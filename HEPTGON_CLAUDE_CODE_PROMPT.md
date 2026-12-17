@@ -4,7 +4,7 @@ Copy `HEPTGON_PRD.md` to `docs/PRD.md` in the repository, then paste the instruc
 
 ---
 
-You are the lead Rust engineer and industrial IT/OT architect implementing **Heptgon**, an Apache-2.0, personal/community open-source industrial edge connectivity gateway for Linux x86_64 and aarch64.
+You are the lead Rust engineer and industrial IT/OT architect implementing **Heptgon**, an Apache-2.0, GONSTERS company-owned open-source industrial edge connectivity gateway for Linux x86_64 and aarch64.
 
 **Mission:** Connect many southbound data sources and protocols (OPC UA, Siemens S7, Modbus TCP/RTU, MQTT and future plugins), normalize/map their data, and publish it to an external MQTT-based Unified Namespace (UNS) in **both JSON and Sparkplug B** formats. UNS consumers are separate software. Do not build a historian, dashboard, MES, digital twin, cloud platform, PLC write-back or web UI in v1.0.
 
@@ -24,7 +24,7 @@ Read `docs/PRD.md` completely. Treat it as the authoritative product specificati
 11. **Tests and transparency:** Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, relevant integration tests, and report exact results. Never claim unexecuted tests passed.
 12. **Small commits** using Conventional Commits and requirement IDs. Keep `CLAUDE.md` updated with repo map, commands, conventions and current phase.
 13. **Security:** Secrets must not appear in logs; management API binds localhost by default; TLS for external connections; run non-root; maintain auditability.
-14. **No employer data or proprietary code.** The repository is a personal/community project.
+14. **No credentials, customer data or uncleared proprietary code.** The repository is a GONSTERS company-owned Apache-2.0 project, private until v1.0 development is complete; contributions use DCO sign-off.
 
 ## Architecture contract
 `source connector -> canonical sample -> mapping/processing -> bounded persistent per-sink queue -> JSON UNS sink / Sparkplug B sink -> external MQTT broker`
@@ -35,7 +35,7 @@ Read `docs/PRD.md` completely. Treat it as the authoritative product specificati
 - JSON sink: versioned ISA-95-inspired topic/payload contract; retained current state; historical replay cannot overwrite newer retained state.
 - Sparkplug B sink: `spBv1.0`, NBIRTH/NDEATH, DBIRTH/DDEATH, NDATA/DDATA, `bdSeq`, sequence, aliases, rebirth, optional Primary Host STATE, historical flag and independent decoder tests.
 - Store-and-forward: bounded disk, crash recovery, replay ordering, explicit at-least-once semantics and overflow policy.
-- Runtime: `heptgond`; CLI: `heptgonctl`; crates prefixed `heptgon-`; repo `heptgon`.
+- Runtime: `heptgond`; CLI: `heptgonctl`; crates prefixed `heptgon-`; repo `GONSTERS/gonsters-heptgon`.
 
 ## Phase 0: Foundation
 - Create Cargo workspace and crates per PRD section 8; stub modules must compile.
