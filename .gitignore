@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pem
+*.key
+*.crt
+!testenv/**/README.md
+.env
+.env.*
+/testenv/compose/certs/
+/sbom/
+lcov.info
+.DS_Store
