@@ -16,6 +16,8 @@ members = [
     "crates/connectors/modbus",
     "crates/connectors/mqtt",
 ]
+# Vendored third-party crates are built as dependencies only (not linted as our code).
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.0.0"
@@ -37,9 +39,12 @@ heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }
 heptgon-api = { path = "crates/heptgon-api" }
 
-# External crates (Phase 0 allows only these; see docs/plans/phase-0.md 3.1)
+# External crates
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# MQTT client: vendored + security-patched rumqttc (ADR-0004, third_party/rumqttc/PATCHES.md).
+# TLS provider is chosen in Phase 1 (default features off: no aws-lc build dependency).
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -61,3 +66,8 @@ print_stderr = "warn"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Security patch for rumqttc until upstream releases the fix (ADR-0004).
+[patch.crates-io]
+rumqttc = { path = "third_party/rumqttc" }
+

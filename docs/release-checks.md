@@ -18,3 +18,7 @@ with evidence.
 | R10 | Real-PLC testing done and documented before any hardware compatibility claim | Open | Decision Q10 |
 | R11 | NFR targets re-baselined and measured on reference hardware (4-core/8-GB IPC or lower) | Open | Decision Q11 |
 | R12 | Licence approvals (ADRs) for any MPL/EPL/LGPL dependency actually shipped | Open | ADR-0003 |
+| R13 | Vendored `third_party/rumqttc` security patch: replace with an upstream release once it contains the `rustls-webpki` 0.103 and `rustls-pemfile` removal fixes | Open | ADR-0004, `third_party/rumqttc/PATCHES.md` |
+| R14 | MPL-2.0 dependencies expected in Phase 3: `async-opcua` (OPC UA) and `serialport` via `tokio-serial` (Modbus RTU). Each needs an approved ADR, plus legal confirmation before public release | Open | Licence audit 2026-12-18; ADR-0003 |
+| R15 | Sparkplug `sparkplug_b.proto` from Eclipse Tahu is EPL-2.0: ADR and legal confirmation | Open | ADR-0003 |
+
