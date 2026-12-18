@@ -1,0 +1,20 @@
+# Heptgon test environment. Phase 0: Mosquitto only. Simulators are added per phase.
+# Usage (from repo root):
+#   testenv/compose/gen-certs.sh                      # once, creates throwaway TLS certs
+#   docker compose -f testenv/compose/docker-compose.yml up -d
+name: heptgon-testenv
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "127.0.0.1:11883:1883" # plain MQTT, localhost only, dev use
+      - "127.0.0.1:18883:8883" # MQTT over TLS
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./certs:/mosquitto/certs:ro
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-h", "127.0.0.1", "-p", "1883", "-t", "$$SYS/broker/version", "-C", "1", "-W", "3"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped

@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose a change within Heptgon's scope
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        v1.0 non-goals: device write-back or control, web UI, historian or other UNS consumers, Windows.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+  - type: input
+    id: reqs
+    attributes:
+      label: Related PRD requirement IDs

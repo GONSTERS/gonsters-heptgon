@@ -1,0 +1,13 @@
+[package]
+name = "heptgon-connector-s7"
+description = "Siemens S7comm connector: DB/M/I/Q area reads, PDU-aware block reads (read-only)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

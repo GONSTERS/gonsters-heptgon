@@ -1,0 +1,13 @@
+[package]
+name = "heptgon-core"
+description = "Canonical data model: typed values, quality, timestamps, per-point sequence, asset hierarchy and validation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
