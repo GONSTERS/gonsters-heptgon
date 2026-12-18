@@ -118,7 +118,7 @@ Sparkplug B are **not** in this phase (Phases 2 and 2.5).
 
 | Need | Candidate(s) | Licence | Notes |
 |---|---|---|---|
-| MQTT client | `rumqttc` 0.25 (MQTT 3.1.1 + 5, rustls) | Apache-2.0 | Most used; **last release 2025-11-21**, so the spike checks maintenance, MQTT 5 and LWT behaviour. Fallback: evaluate `ntex-mqtt` or a thin client. `paho-mqtt` is excluded (C FFI, EPL-2.0). **ADR-0004.** |
+| MQTT client | **`rumqttc` 0.25, vendored and security-patched** (`third_party/rumqttc`) | Apache-2.0 | **Decided in ADR-0004 (2026-12-18).** Upstream 0.25.1 pulls `rustls-webpki` 0.102.8 (5 RustSec advisories) and the unmaintained `rustls-pemfile`; the patch fixes both. Default features are off, and the rustls provider (`ring` preferred) is chosen in Phase 1. A short comparison of maintained alternatives goes into the STOP GATE 1 report. `paho-mqtt` is excluded (C FFI, EPL-2.0). |
 | YAML | `serde-saphyr` 3.x (active, pure Rust) | to verify | `serde_yaml` is **deprecated**; `serde_yml` has had soundness advisories. **ADR-0008.** |
 | JSON | `serde`, `serde_json` | MIT/Apache-2.0 | |
 | Schema gen | `schemars` 1.x | MIT | |
@@ -133,7 +133,7 @@ Sparkplug B are **not** in this phase (Phases 2 and 2.5).
 | Testing | `proptest`, `tokio` test utils | MIT/Apache-2.0 | |
 
 ## 4. ADRs in this phase
-- **ADR-0004:** MQTT client library (spike results, MQTT 5 and LWT support, TLS, maintenance).
+- **ADR-0004:** MQTT client library. **Accepted 2026-12-18:** vendored, security-patched `rumqttc`.
 - **ADR-0005:** JSON UNS topic and payload contract v1 (the tables above, including `_heptgon` and number/NaN encoding).
 - **ADR-0006:** Replay vs retained state (replay is never retained).
 - **ADR-0007:** Per-point sequence and daemon epoch.
@@ -178,7 +178,7 @@ Sparkplug B are **not** in this phase (Phases 2 and 2.5).
 
 | Risk | Mitigation |
 |---|---|
-| `rumqttc` maintenance is slowing (last release 2025-11) | Spike first. Wrap the client behind a small internal trait so it can be swapped. Record a fallback in ADR-0004. |
+| `rumqttc` upstream is slow (fix PRs unmerged for months); we now carry a security patch | Vendored patch with an update procedure (`third_party/rumqttc/PATCHES.md`). The client sits behind an internal trait so it can be swapped. Upstream tests run in CI. Drop the patch when upstream releases. |
 | YAML crate churn | Isolate parsing in `heptgon-config`; golden error-message tests catch regressions. |
 | Retained-topic design is hard to change after consumers depend on it | Version the contract (`v1`) and freeze it with ADR-0005 at this gate. |
 | E2E flakiness from timing | Deterministic seeded sim, explicit waits on messages instead of sleeps, generous CI timeouts. |
@@ -186,7 +186,7 @@ Sparkplug B are **not** in this phase (Phases 2 and 2.5).
 
 ## 8. Task list (one Conventional Commit each, roughly in order)
 1. `docs: add phase-1 plan`
-2. `docs(adr): ADR-0004 MQTT client and ADR-0008 YAML parser (spike results)`
+2. `docs(adr): ADR-0008 YAML parser (spike results)` (ADR-0004 is already done: vendored, patched rumqttc)
 3. `docs(adr): ADR-0005 JSON UNS contract, ADR-0006 replay, ADR-0007 seq/epoch`
 4. `feat(core): canonical values, quality, timestamps, sample (FR-D01..D03)`
 5. `feat(core): asset hierarchy, point ids and topic-safe validation (FR-D04)`

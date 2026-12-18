@@ -60,6 +60,9 @@ jobs:
           key: ${{ matrix.target }}
       - run: cargo build --workspace --all-targets --locked --target ${{ matrix.target }}
       - run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - name: Upstream unit tests of vendored rumqttc (ADR-0004)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo test --manifest-path third_party/rumqttc/Cargo.toml --lib --locked
       - name: Smoke-test binaries
         run: |
           RUN="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER:-}"

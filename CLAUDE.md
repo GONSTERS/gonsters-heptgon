@@ -42,6 +42,7 @@ Next: approval of the Phase 1 plan. Do not write Phase 1 code until it is approv
 | `crates/heptgond` | Daemon |
 | `crates/heptgonctl` | CLI |
 | `crates/connectors/{sim,opcua,s7,modbus,mqtt}` | Connectors (`heptgon-connector-*`) |
+| `third_party/rumqttc` | Vendored, security-patched MQTT client (ADR-0004). Don't edit without updating `PATCHES.md` |
 | `schemas/` | JSON UNS, Sparkplug, config schemas |
 | `testenv/` | Docker Compose test environment and simulators |
 | `deploy/` | systemd and container packaging (Phase 4) |
