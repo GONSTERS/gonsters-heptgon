@@ -4,9 +4,9 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 0: Foundation.** Branch `phase-0/foundation`. Plan: `docs/plans/phase-0.md`.
-Next: STOP GATE 0 report, then a Phase 1 plan (canonical core + JSON UNS MVP). Do not
-start Phase 1 code until its plan is approved.
+**Phase 1: Canonical core and JSON UNS MVP** (planning). Branch `phase-1/core-json-uns`. Plan: `docs/plans/phase-1.md`. Phase 0 merged (PR #1).
+Next: approval of the Phase 1 plan. Do not write Phase 1 code until it is approved.
+`main` has no branch protection (GitHub Free + private repo); always merge via PR with green CI.
 
 ## Source of truth
 
