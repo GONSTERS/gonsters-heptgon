@@ -1,0 +1,13 @@
+[package]
+name = "heptgon-connector-sdk"
+description = "Connector capability interface, lifecycle, supervision and conformance test harness. Read-only: there is no write method."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
