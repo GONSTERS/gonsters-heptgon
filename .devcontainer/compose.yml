@@ -1,0 +1,22 @@
+# Usage: docker compose -f .devcontainer/compose.yml run --rm dev bash
+name: heptgon-dev
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: heptgon-dev:local
+    volumes:
+      - ..:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/workspace/target
+    working_dir: /workspace
+    # Reach the testenv broker on the host (testenv/compose).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      CARGO_TERM_COLOR: always
+      HEPTGON_TEST_MQTT_HOST: host.docker.internal
+volumes:
+  cargo-registry:
+  target:
