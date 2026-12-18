@@ -1,0 +1,13 @@
+[package]
+name = "heptgon-connector-opcua"
+description = "OPC UA client connector: browse, read, monitored subscriptions, security policies (read-only)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

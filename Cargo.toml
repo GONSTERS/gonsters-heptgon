@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/heptgon-core",
+    "crates/heptgon-config",
+    "crates/heptgon-connector-sdk",
+    "crates/heptgon-buffer",
+    "crates/heptgon-sink-json",
+    "crates/heptgon-sink-sparkplug",
+    "crates/heptgon-api",
+    "crates/heptgond",
+    "crates/heptgonctl",
+    "crates/connectors/sim",
+    "crates/connectors/opcua",
+    "crates/connectors/s7",
+    "crates/connectors/modbus",
+    "crates/connectors/mqtt",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+authors = ["GONSTERS and Heptgon contributors"]
+repository = "https://github.com/GONSTERS/gonsters-heptgon"
+homepage = "https://github.com/GONSTERS/gonsters-heptgon"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+heptgon-core = { path = "crates/heptgon-core" }
+heptgon-config = { path = "crates/heptgon-config" }
+heptgon-connector-sdk = { path = "crates/heptgon-connector-sdk" }
+heptgon-buffer = { path = "crates/heptgon-buffer" }
+heptgon-sink-json = { path = "crates/heptgon-sink-json" }
+heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }
+heptgon-api = { path = "crates/heptgon-api" }
+
+# External crates (Phase 0 allows only these; see docs/plans/phase-0.md 3.1)
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+# Expected runtime failures must be errors, not panics.
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
