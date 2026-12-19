@@ -25,11 +25,17 @@ bytebeamio/rumqtt#1037 (webpki bump), #1011 and #1074 (drop rustls-pemfile).
 3. Packaging only: workspace-inherited fields inlined, `publish = false`, upstream
    `examples/` and `certs/` not vendored (their `[[example]]` entries removed).
 
+4. `src/eventloop.rs`, `src/v5/eventloop.rs`: add `EventLoop::discard_queued()`, which drops all
+   queued and carried-over requests. Heptgon calls it right after a new session starts, so a
+   request queued during the outage can never be sent late and confuse the match between
+   broker acknowledgements and queue records (ADR-0010). Not in `heptgon-security.patch`.
+
 Also: `#[allow(deprecated)]` on the two `ClientConfig::builder()` calls (`src/tls.rs`, `src/lib.rs`).
 CI builds with `RUSTFLAGS=-D warnings`, which applies to path dependencies. Heptgon installs the
 `ring` provider process-wide, so `builder()` is the intended call. Not in `heptgon-security.patch`.
 
-`src/` is otherwise byte-identical to upstream `main` at the base commit.
+`src/` is otherwise byte-identical to upstream `main` at the base commit, apart from change 4 above
+and the `#[allow(deprecated)]` lines.
 
 ## Verification (2026-12-18, Linux aarch64 dev container)
 

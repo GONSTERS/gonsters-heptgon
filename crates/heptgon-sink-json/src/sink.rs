@@ -269,7 +269,7 @@ pub async fn run<P: Publisher, E: Events>(
                             s.last_error = Some(reason);
                         });
                     }
-                    Some(LinkEvent::Other) => {}
+                    Some(LinkEvent::Other | LinkEvent::Delivered { .. } | LinkEvent::Rejected { .. }) => {}
                     None => return Ok(()),
                 },
                 _ = heartbeat.tick(), if connected => state.node_online().await?,
