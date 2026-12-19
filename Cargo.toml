@@ -41,6 +41,8 @@ heptgon-api = { path = "crates/heptgon-api" }
 # External crates
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+subtle = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter", "ansi", "std"] }
 thiserror = "2"
