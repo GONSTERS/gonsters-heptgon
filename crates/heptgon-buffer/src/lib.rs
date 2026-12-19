@@ -18,6 +18,10 @@ mod storage;
 
 #[cfg(test)]
 mod conformance;
+#[cfg(test)]
+mod crash;
+#[cfg(test)]
+mod sim;
 
 pub use config::{Overflow, QueueConfig, QueueConfigError};
 pub use disk::{DiskOptions, DiskQueue, Fsync};

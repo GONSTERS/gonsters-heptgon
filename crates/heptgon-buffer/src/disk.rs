@@ -145,7 +145,10 @@ pub struct DiskQueue<S: Storage> {
     dropped: [u64; 5],
     corrupt: u64,
     degraded: bool,
-    dirty: bool,
+    /// Segments written since they were last synced.
+    dirty_segs: std::collections::BTreeSet<String>,
+    /// Directory entries changed since the directory was last synced.
+    dir_dirty: bool,
     last_sync: Instant,
     cursor_dirty: bool,
     cursor_at: Instant,
@@ -213,7 +216,8 @@ impl<S: Storage> DiskQueue<S> {
             dropped: [0; 5],
             corrupt: 0,
             degraded: false,
-            dirty: false,
+            dirty_segs: std::collections::BTreeSet::new(),
+            dir_dirty: false,
             last_sync: now,
             cursor_dirty: false,
             cursor_at: now,
@@ -435,8 +439,12 @@ impl<S: Storage> DiskQueue<S> {
             self.st.remove(&name)?;
             removed = true;
         }
-        // The whole queue is consumed: drop the last segment too.
+        // The whole queue is consumed: drop the last segment too. After that the next id lives
+        // only in the cursor, so write the cursor first (ids must not be reused after a crash).
         if self.head_id >= self.next_id {
+            if !self.segs.is_empty() {
+                self.persist_cursor()?;
+            }
             if let Some(s) = self.segs.pop() {
                 self.st.remove(&s.name)?;
                 self.cache = None;
@@ -446,8 +454,11 @@ impl<S: Storage> DiskQueue<S> {
         }
         if removed {
             self.hint = None;
-            if self.opts.fsync != Fsync::Never {
+            if self.opts.fsync == Fsync::Never {
+                self.dir_dirty = true;
+            } else {
                 self.st.sync_dir()?;
+                self.dir_dirty = false;
             }
         }
         Ok(())
@@ -505,6 +516,7 @@ impl<S: Storage> DiskQueue<S> {
             {
                 let name = prev.name.clone();
                 self.st.sync(&name)?;
+                self.dirty_segs.remove(&name);
             }
             if self.segs.is_empty() {
                 self.head_off = 0;
@@ -530,8 +542,14 @@ impl<S: Storage> DiskQueue<S> {
             return Err(e);
         }
         self.segs[idx].bytes += cost;
-        if roll && self.opts.fsync != Fsync::Never {
-            self.st.sync_dir()?;
+        self.dirty_segs.insert(name);
+        if roll {
+            if self.opts.fsync == Fsync::Never {
+                self.dir_dirty = true;
+            } else {
+                self.st.sync_dir()?;
+                self.dir_dirty = false;
+            }
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -581,7 +599,6 @@ impl<S: Storage> Queue for DiskQueue<S> {
             }
         };
         self.degraded = false;
-        self.dirty = true;
         if was_empty {
             self.oldest_ts = Some(ts_ms);
         }
@@ -677,12 +694,17 @@ impl<S: Storage> Queue for DiskQueue<S> {
     }
 
     fn sync(&mut self) -> Result<(), QueueError> {
-        if self.dirty {
-            if let Some(s) = self.segs.last() {
-                let name = s.name.clone();
+        // An explicit sync is a barrier for every policy: everything appended so far, and the
+        // directory entries that name it, reach stable storage.
+        let live: Vec<String> = self.segs.iter().map(|s| s.name.clone()).collect();
+        for name in std::mem::take(&mut self.dirty_segs) {
+            if live.contains(&name) {
                 self.st.sync(&name)?;
             }
-            self.dirty = false;
+        }
+        if self.dir_dirty {
+            self.st.sync_dir()?;
+            self.dir_dirty = false;
         }
         self.last_sync = Instant::now();
         if self.cursor_dirty {
