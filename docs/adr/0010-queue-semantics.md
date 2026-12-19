@@ -72,7 +72,11 @@ the same effect and is edited there.
 | `never` | loses nothing | loses whatever the OS had not flushed |
 
 "Acknowledged to the pipeline" means the append returned. Cursor loss never loses data, it only
-re-delivers. Segment creation and deletion sync the directory.
+re-delivers. Segment creation and deletion sync the directory (except under `never`).
+An explicit `sync()` is a barrier under every policy: all segments written since the last
+sync and the directory entries are flushed. When the queue drains to empty the cursor is
+written **before** the last segment is deleted, because the next id then lives only in the
+cursor and must not be reused after a crash.
 
 ### 7. Limits and overflow (FR-R01)
 `max_bytes` (default 256 MiB) and `max_age` (default 24 h) per sink.
@@ -120,6 +124,12 @@ On-disk queue format v1 (ADR-0009). No new dependency.
 
 ## Evidence
 
-To be produced by the Phase 2 chaos suite (plan 2.7): outage, `kill -9`, mid-replay kill,
+Crash tests (`crates/heptgon-buffer/src/crash.rs`): a simulated storage logs every operation;
+for every prefix of the log and every byte offset inside every append, the files after a
+process kill and after three kinds of power loss are rebuilt, the queue is reopened and
+checked (no fabricated record, no acknowledged record lost, ids never reused, queue still
+works). 67,042 operation-boundary and 129,664 byte-offset states pass, for `always`,
+`interval` and `never`. Deliberately removing the fsync on append makes them fail.
+The rest is produced by the Phase 2 chaos suite (plan 2.7): outage, `kill -9`, mid-replay kill,
 overflow, disk full, corrupt segment, crash at every write offset. Results are recorded in the
 STOP GATE 2 report.
