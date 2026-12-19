@@ -1,6 +1,6 @@
 # Phase 1 Plan: Canonical core and JSON UNS MVP
 
-**Status:** Decisions Q-P1-1..4 recorded. ADR-0004..0008 written (tasks 2 and 3 done). Awaiting approval of the plan and ADRs; no Phase 1 code until approved.
+**Status:** Approved 2026-12-19. Tasks 1..19 implemented. At STOP GATE 1, awaiting review of the pull request.
 **Branch:** `phase-1/core-json-uns`
 **Source of truth:** `docs/PRD.md` v0.4
 **Exit (STOP GATE 1):** real MQTT messages captured from a running `heptgond`, test logs, the published JSON schemas and passing contract tests.
@@ -196,28 +196,35 @@ Sparkplug B are **not** in this phase (Phases 2 and 2.5).
 
 ## 8. Task list (one Conventional Commit each, roughly in order)
 
-Done:
 1. ✅ `docs: add phase-1 plan` (`24d4bae`)
 2. ✅ `build: vendor security-patched rumqttc as MQTT client (ADR-0004)` (`394ac60`)
 3. ✅ `docs(adr): ADR-0008 YAML parser (serde-saphyr)` (`48a212b`)
 4. ✅ `docs(adr): ADR-0005 JSON UNS contract, ADR-0006 replay, ADR-0007 seq/epoch`
 
-To do:
 5. ✅ `feat(core): validated names, asset hierarchy, point ids and topics (FR-D04)` (`7685cb7`; done before the values because `Sample` needs `PointId`)
 6. ✅ `feat(core): typed values, exact coercion, quality, UTC time, epoch/seq, canonical sample (FR-D01..D03, ADR-0007)`
-7. `feat(config): YAML model, secrets and validation errors (FR-M01, FR-M02, ADR-0008)`
-8. `feat(config): JSON Schema export, example config and heptgonctl validate/schema (FR-M01)`
-9. `feat(sdk): connector trait, capabilities, states and supervisor (FR-C01, C02, C05)`
-10. `feat(connector-sim): signals and fault injection (FR-C06)`
-11. `feat(heptgond): pipeline module: mapping, coercion, seq/epoch assignment`
-12. `feat(sink-json): MQTT client trait over rumqttc, 3.1.1 and 5, TLS with ring (FR-J01)`
-13. `feat(sink-json): payload v1 encoder, JSON Schemas and contract tests (FR-J02..J05, ADR-0005, ADR-0006)`
-14. `feat(sink-json): sink lifecycle: status, LWT, meta, latest-sample cache, reconnect (FR-J04..J06)`
-15. `feat(heptgond): wire pipeline, logging and graceful shutdown`
-16. `feat(api): minimal localhost API (/healthz, /v1/status) and heptgonctl status (FR-M04)`
-17. `test: end-to-end sim -> heptgond -> Mosquitto -> mosquitto_sub, MQTT 3.1.1 and 5, plain and TLS`
-18. `ci: Mosquitto via compose in the workflow, E2E job, coverage gate >= 80% for core and config`
-19. `docs: JSON UNS contract guide, config reference, quick start; update CLAUDE.md`
+7. ✅ `feat(config): YAML model, secrets and validation errors (FR-M01, FR-M02, ADR-0008)`
+8. ✅ `feat(config): JSON Schema export, example config and heptgonctl validate/schema (FR-M01)`
+9. ✅ `feat(sdk): connector trait, capabilities, states and supervisor (FR-C01, C02, C05)`
+10. ✅ `feat(connector-sim): signals and fault injection (FR-C06)`
+11. ✅ `feat(heptgond): pipeline module: mapping, coercion, seq/epoch assignment`
+12. ✅ `feat(sink-json): MQTT client trait over rumqttc, 3.1.1 and 5, TLS with ring (FR-J01)`
+13. ✅ `feat(sink-json): payload v1 encoder, JSON Schemas and contract tests (FR-J02..J05, ADR-0005, ADR-0006)`
+14. ✅ `feat(sink-json): sink lifecycle: status, LWT, meta, latest-sample cache, reconnect (FR-J04..J06)`
+15. ✅ `feat(heptgond): wire pipeline, logging and graceful shutdown`
+16. ✅ `feat(api): minimal localhost API (/healthz, /v1/status) and heptgonctl status (FR-M04)`
+17. ✅ `test: end-to-end sim -> heptgond -> Mosquitto -> mosquitto_sub, MQTT 3.1.1 and 5, plain and TLS`
+18. ✅ `ci: Mosquitto via compose in the workflow, E2E job, coverage gate >= 80% for core and config`
+19. ✅ `docs: JSON UNS contract guide, config reference, quick start; update CLAUDE.md`
+
+Deviations from the plan, found while implementing:
+- `heptgonctl status` speaks HTTP with `std` only (no `ureq`); the API is loopback and plain HTTP.
+- The `Connector` trait has a capability flag for subscriptions but no `subscribe()` method yet, and no write method at all.
+- Config `qos` is 0 or 1 only. The default client id is `heptgon-{node}-{sink}` (ADR-0005 text says `heptgon-{node_id}`), so two sinks on one node do not evict each other.
+- Sink behaviour while the broker is down: the sink stops reading its input (backpressure to connectors). Phase 2 replaces this with the durable queue.
+- The simulator gained a `sim:` config block (`seed`, `source_timestamps`, disconnect and read-timeout windows) and sinks and points gained `retain`, `heartbeat_s`, `include_source_mapping`, `description`, `range`.
+- After every broker reconnect the latest sample per point is republished as retained state, so consumers see a repeated `(ep, seq)`. Documented in `docs/json-uns.md`.
+- CI runs the broker and end-to-end tests on x86_64 only, with `HEPTGON_REQUIRE_BROKER=1`.
 
 ## 9. Decisions (2026-12-18)
 - **Q-P1-1:** The JSON sink supports **both MQTT 3.1.1 and 5** in Phase 1, behind one internal client trait.
