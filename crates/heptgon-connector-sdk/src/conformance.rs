@@ -376,10 +376,7 @@ mod tests {
             all.push(tag(&e));
         }
         handle.await.unwrap();
-        assert_eq!(
-            all,
-            ["connecting", "bad0:config_error", "stopped:config_error"]
-        );
+        assert_eq!(all, ["connecting", "bad0:config_error", "stopped:config"]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -393,7 +390,7 @@ mod tests {
                 "connecting",
                 "online",
                 "bad0:comm_failure",
-                "retrying:protocol_error"
+                "retrying:protocol"
             ]
         );
         finish(run).await;

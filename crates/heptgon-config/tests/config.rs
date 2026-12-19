@@ -43,7 +43,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 21, column 26): \
-         unknown field `adress`, expected one of `path`, `address`, `type`, `unit`, `interval_ms`"
+         unknown field `adress`, expected one of `path`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -338,4 +338,42 @@ fn sim_options_and_fault_windows() {
         ));
         assert!(e.contains(needle), "{sim}: {e}");
     }
+}
+
+#[test]
+fn sink_and_point_options_for_the_contract() {
+    let c = Config::parse(GOOD).unwrap();
+    assert!(c.sinks[0].retain);
+    assert_eq!(c.sinks[0].heartbeat_s, 30);
+    assert!(!c.sinks[0].include_source_mapping);
+
+    let c = Config::parse(&with(
+        "    qos: 1\n",
+        "    qos: 1\n    retain: false\n    heartbeat_s: 10\n    include_source_mapping: true\n",
+    ))
+    .unwrap();
+    assert!(!c.sinks[0].retain);
+    assert_eq!(c.sinks[0].heartbeat_s, 10);
+    assert!(c.sinks[0].include_source_mapping);
+    for bad in ["0", "3601"] {
+        let e = err(&with(
+            "    qos: 1\n",
+            &format!("    qos: 1\n    heartbeat_s: {bad}\n"),
+        ));
+        assert!(
+            e.contains("heartbeat_s") && e.contains("out of range"),
+            "{e}"
+        );
+    }
+
+    let c = Config::parse(&with(
+        "unit: rpm",
+        "unit: rpm, description: Spindle speed, range: { min: 0, max: 24000 }",
+    ))
+    .unwrap();
+    let p = &c.connections[0].points[0];
+    assert_eq!(p.description.as_deref(), Some("Spindle speed"));
+    assert_eq!(p.range.unwrap().max, Some(24000.0));
+    let e = err(&with("unit: rpm", "unit: rpm, range: { min: 5, max: 1 }"));
+    assert!(e.contains("greater than max"), "{e}");
 }

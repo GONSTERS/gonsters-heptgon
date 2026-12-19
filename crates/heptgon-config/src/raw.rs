@@ -66,6 +66,13 @@ pub(crate) struct RawSink {
     pub(crate) password: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    #[serde(default)]
+    pub(crate) retain: Option<bool>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) heartbeat_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    pub(crate) include_source_mapping: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -122,4 +129,17 @@ pub(crate) struct RawPoint {
     #[serde(default)]
     #[schemars(with = "Option<u32>")]
     pub(crate) interval_ms: Option<Spanned<u32>>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    #[serde(default)]
+    pub(crate) range: Option<RawRange>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawRange {
+    #[serde(default)]
+    pub(crate) min: Option<f64>,
+    #[serde(default)]
+    pub(crate) max: Option<f64>,
 }
