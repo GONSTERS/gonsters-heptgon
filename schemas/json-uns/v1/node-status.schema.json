@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://heptgon.dev/schemas/json-uns/v1/node-status.schema.json",
+  "title": "Heptgon JSON UNS v1: node status",
+  "description": "Retained on {enterprise}/{site}/_heptgon/{node}/status. The Last Will has no ts.",
+  "type": "object",
+  "required": ["online", "node", "ep"],
+  "properties": {
+    "online": { "type": "boolean" },
+    "node": { "type": "string" },
+    "version": { "type": "string" },
+    "contract": { "const": "uns-json/1" },
+    "ep": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "started": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "ts": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "heartbeat_s": { "type": "integer", "minimum": 1 },
+    "reason": { "enum": ["connection_lost", "shutdown"] }
+  },
+  "if": { "properties": { "online": { "const": true } } },
+  "then": { "required": ["version", "contract", "started", "ts", "heartbeat_s"], "not": { "required": ["reason"] } },
+  "else": { "required": ["reason"] }
+}

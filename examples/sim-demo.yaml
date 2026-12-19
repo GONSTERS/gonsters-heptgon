@@ -1,0 +1,27 @@
+# Heptgon demo: simulated points published as JSON UNS to a local broker.
+# Start the test broker first: just testenv-up   (plain MQTT on 127.0.0.1:11883)
+node:
+  id: edge-01
+  enterprise: example
+  site: demo
+  hierarchy: [line, asset]      # topic: example/demo/<line>/<asset>/data/<point>
+  api:
+    bind: 127.0.0.1:8080
+
+sinks:
+  - id: json-uns
+    type: mqtt-json
+    url: mqtt://127.0.0.1:11883
+    mqtt_version: '3.1.1'       # or '5'
+    qos: 1
+
+connections:
+  - id: sim01
+    connector: sim
+    asset: line1/press01
+    interval_ms: 1000           # default for points below
+    points:
+      - { path: spindle/speed, address: 'sine:amplitude=1500,offset=1500,period_s=20', type: float64, unit: rpm }
+      - { path: counter/parts, address: 'counter:step=1',                           type: int32 }
+      - { path: door/open,     address: 'toggle:period_s=15',                       type: bool, interval_ms: 500 }
+      - { path: state/name,    address: 'constant:value=run',                       type: string, interval_ms: 2000 }

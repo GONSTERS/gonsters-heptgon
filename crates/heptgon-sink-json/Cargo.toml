@@ -11,3 +11,20 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+base64.workspace = true
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+rumqttc.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros", "rt-multi-thread", "test-util"] }
+jsonschema.workspace = true

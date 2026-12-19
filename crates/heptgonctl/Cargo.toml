@@ -14,3 +14,5 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+heptgon-config.workspace = true
+serde_json.workspace = true
