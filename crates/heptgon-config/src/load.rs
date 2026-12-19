@@ -1,0 +1,762 @@
+//! Parsing and validation (FR-M01, ADR-0008).
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read as _;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
+use heptgon_core::names::Segment;
+use heptgon_core::value::DataType;
+use serde_saphyr::Spanned;
+
+use crate::error::{ConfigError, Diagnostic};
+use crate::model::FaultWindow;
+use crate::model::{
+    ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_HEARTBEAT_S,
+    DEFAULT_INTERVAL_MS, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MqttVersion, NodeConfig, PointConfig,
+    Range, SimSettings, SinkConfig, SinkKind,
+};
+use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawSim, RawSink};
+use crate::secret::SecretRef;
+
+/// Largest accepted config file (ADR-0008).
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+const DEFAULT_API_BIND: &str = "127.0.0.1:8080";
+
+impl Config {
+    /// Reads, parses and validates a config file.
+    ///
+    /// # Errors
+    /// Returns every problem found. File errors (missing, too large, not UTF-8) are reported
+    /// as one problem.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let name = path.display().to_string();
+        let text = read_limited(path).map_err(|e| e.in_file(&name))?;
+        Self::parse(&text).map_err(|e| e.in_file(&name))
+    }
+
+    /// Parses and validates config text.
+    ///
+    /// # Errors
+    /// Returns every problem found. A syntax or type error stops at the first one, because
+    /// the parser cannot continue; value checks report all problems.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(too_large());
+        }
+        let raw = parse_raw(text)?;
+        validate(&raw)
+    }
+}
+
+fn too_large() -> ConfigError {
+    ConfigError::single(
+        "",
+        format!("file is larger than the {MAX_CONFIG_BYTES}-byte limit"),
+    )
+}
+
+fn read_limited(path: &Path) -> Result<String, ConfigError> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| ConfigError::single("", format!("cannot open: {}", e.kind())))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ConfigError::single("", format!("cannot read: {}", e.kind())))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| ConfigError::single("", "file is not valid UTF-8"))
+}
+
+fn parse_raw(text: &str) -> Result<RawConfig, ConfigError> {
+    use std::error::Error as _;
+
+    serde_saphyr::with_deserializer_from_str(text, |de| {
+        serde_path_to_error::deserialize::<_, RawConfig>(de).map_err(|e| {
+            let locations = e.inner().locations();
+            serde_saphyr::Error::from_source(e).with_locations(locations)
+        })
+    })
+    .map_err(|err| {
+        // The wrapper's own text is only "deserialization callback failed". Walk to the
+        // wrapped error for the path and the real cause (ADR-0008).
+        let wrapped = err
+            .source()
+            .and_then(|s| s.downcast_ref::<serde_path_to_error::Error<serde_saphyr::Error>>());
+        let (path, cause) = match wrapped {
+            Some(w) => (w.path().to_string(), strip_location(&w.inner().to_string())),
+            None => (String::new(), err.to_string()),
+        };
+        let location = err.location();
+        ConfigError {
+            file: None,
+            diagnostics: vec![Diagnostic {
+                path: if path == "." { String::new() } else { path },
+                line: location.map(|l| l.line()),
+                column: location.map(|l| l.column()),
+                message: cause,
+            }],
+        }
+    })
+}
+
+/// The parser appends " at line N, column M"; we print the location ourselves.
+fn strip_location(message: &str) -> String {
+    match message.rfind(" at line ") {
+        Some(i) if message[i..].contains(", column ") => message[..i].to_owned(),
+        _ => message.to_owned(),
+    }
+}
+
+/// Collects problems with their YAML paths.
+#[derive(Default)]
+struct Problems(Vec<Diagnostic>);
+
+impl Problems {
+    fn add<T>(&mut self, path: String, at: Option<&Spanned<T>>, message: impl Into<String>) {
+        let (line, column) = match at {
+            Some(s) if s.referenced.line() > 0 => {
+                (Some(s.referenced.line()), Some(s.referenced.column()))
+            }
+            _ => (None, None),
+        };
+        self.0.push(Diagnostic {
+            path,
+            line,
+            column,
+            message: message.into(),
+        });
+    }
+}
+
+fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
+    let mut problems = Problems::default();
+
+    let node = validate_node(&raw.node, &mut problems);
+
+    if raw.sinks.is_empty() {
+        problems.add::<()>("sinks".into(), None, "at least one sink is required");
+    }
+    if raw.connections.is_empty() {
+        problems.add::<()>(
+            "connections".into(),
+            None,
+            "at least one connection is required",
+        );
+    }
+
+    let mut sink_ids = HashSet::new();
+    let sinks: Vec<Option<SinkConfig>> = raw
+        .sinks
+        .iter()
+        .enumerate()
+        .map(|(i, s)| validate_sink(i, s, &mut sink_ids, &mut problems))
+        .collect();
+
+    let mut connection_ids = HashSet::new();
+    let mut point_ids: HashMap<PointId, String> = HashMap::new();
+    let connections: Vec<Option<ConnectionConfig>> = raw
+        .connections
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            validate_connection(
+                i,
+                c,
+                node.as_ref().map(|n| &n.hierarchy),
+                &mut connection_ids,
+                &mut point_ids,
+                &mut problems,
+            )
+        })
+        .collect();
+
+    if let (true, Some(node)) = (problems.0.is_empty(), node) {
+        Ok(Config {
+            node,
+            sinks: sinks.into_iter().flatten().collect(),
+            connections: connections.into_iter().flatten().collect(),
+        })
+    } else {
+        Err(ConfigError {
+            file: None,
+            diagnostics: problems.0,
+        })
+    }
+}
+
+fn segment(value: &Spanned<String>, path: String, problems: &mut Problems) -> Option<Segment> {
+    match Segment::new(&value.value) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            problems.add(path, Some(value), e.to_string());
+            None
+        }
+    }
+}
+
+fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
+    let id = segment(&raw.id, "node.id".into(), problems);
+    let enterprise = segment(&raw.enterprise, "node.enterprise".into(), problems);
+    let site = segment(&raw.site, "node.site".into(), problems);
+
+    let hierarchy = match &raw.hierarchy {
+        None => Hierarchy::new(&[Level::Asset]).ok(),
+        Some(spanned) => {
+            let mut levels = Vec::new();
+            let mut ok = true;
+            for (i, name) in spanned.value.iter().enumerate() {
+                match parse_level(name) {
+                    Some(level) => levels.push(level),
+                    None => {
+                        ok = false;
+                        problems.add(
+                            format!("node.hierarchy[{i}]"),
+                            Some(spanned),
+                            format!("unknown level '{name}'; expected area, line, cell or asset"),
+                        );
+                    }
+                }
+            }
+            if ok {
+                match Hierarchy::new(&levels) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        problems.add("node.hierarchy".into(), Some(spanned), e.to_string());
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        }
+    };
+
+    let api = validate_api(raw, problems);
+    Some(NodeConfig {
+        id: id?,
+        enterprise: enterprise?,
+        site: site?,
+        hierarchy: hierarchy?,
+        api: api?,
+    })
+}
+
+fn parse_level(name: &str) -> Option<Level> {
+    match name {
+        "area" => Some(Level::Area),
+        "line" => Some(Level::Line),
+        "cell" => Some(Level::Cell),
+        "asset" => Some(Level::Asset),
+        _ => None,
+    }
+}
+
+fn validate_api(raw: &RawNode, problems: &mut Problems) -> Option<ApiConfig> {
+    let (bind_text, spanned) = match raw.api.as_ref().and_then(|a| a.bind.as_ref()) {
+        Some(s) => (s.value.as_str(), Some(s)),
+        None => (DEFAULT_API_BIND, None),
+    };
+    let token_file = raw
+        .api
+        .as_ref()
+        .and_then(|a| a.token_file.as_ref())
+        .map(PathBuf::from);
+    let bind: SocketAddr = match bind_text.parse() {
+        Ok(addr) => addr,
+        Err(_) => {
+            problems.add(
+                "node.api.bind".into(),
+                spanned,
+                format!("'{bind_text}' is not a socket address like 127.0.0.1:8080"),
+            );
+            return None;
+        }
+    };
+    if !bind.ip().is_loopback() {
+        problems.add(
+            "node.api.bind".into(),
+            spanned,
+            format!(
+                "'{bind_text}' is not a loopback address; the Phase 1 API listens on localhost only"
+            ),
+        );
+        return None;
+    }
+    Some(ApiConfig { bind, token_file })
+}
+
+fn validate_sink(
+    index: usize,
+    raw: &RawSink,
+    seen: &mut HashSet<String>,
+    problems: &mut Problems,
+) -> Option<SinkConfig> {
+    let base = format!("sinks[{index}]");
+    let mut ok = true;
+
+    let id = segment(&raw.id, format!("{base}.id"), problems);
+    if let Some(id) = &id
+        && !seen.insert(id.as_str().to_owned())
+    {
+        problems.add(
+            format!("{base}.id"),
+            Some(&raw.id),
+            format!("duplicate sink id '{id}'"),
+        );
+        ok = false;
+    }
+
+    let kind = match raw.kind.value.as_str() {
+        "mqtt-json" => Some(SinkKind::MqttJson),
+        other => {
+            problems.add(
+                format!("{base}.type"),
+                Some(&raw.kind),
+                format!("unknown sink type '{other}'; expected mqtt-json"),
+            );
+            None
+        }
+    };
+
+    let url = match parse_url(&raw.url.value) {
+        Ok(url) => Some(url),
+        Err(message) => {
+            problems.add(format!("{base}.url"), Some(&raw.url), message);
+            None
+        }
+    };
+
+    let mqtt_version = match raw.mqtt_version.as_ref() {
+        None => Some(MqttVersion::V311),
+        Some(v) => match v.value.as_str() {
+            "3.1.1" => Some(MqttVersion::V311),
+            "5" => Some(MqttVersion::V5),
+            other => {
+                problems.add(
+                    format!("{base}.mqtt_version"),
+                    Some(v),
+                    format!("unsupported MQTT version '{other}'; expected 3.1.1 or 5"),
+                );
+                None
+            }
+        },
+    };
+
+    let qos = match raw.qos.as_ref() {
+        None => Some(1),
+        Some(q) if q.value <= 1 => Some(q.value),
+        Some(q) => {
+            problems.add(
+                format!("{base}.qos"),
+                Some(q),
+                format!("qos {} is not valid; expected 0 or 1 (ADR-0005)", q.value),
+            );
+            None
+        }
+    };
+
+    let password = match raw.password.as_ref() {
+        None => None,
+        Some(p) => match SecretRef::parse(&p.value) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                problems.add(format!("{base}.password"), Some(p), e.to_string());
+                None
+            }
+        },
+    };
+    if raw.password.is_some() && raw.username.is_none() {
+        problems.add(
+            format!("{base}.username"),
+            None::<&Spanned<()>>,
+            "password is set but username is missing",
+        );
+        ok = false;
+    }
+
+    if raw.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+        problems.add(
+            format!("{base}.ca_file"),
+            Some(&raw.url),
+            "ca_file needs an mqtts:// URL",
+        );
+        ok = false;
+    }
+
+    if let Some(c) = &raw.client_id
+        && (c.value.is_empty() || c.value.len() > 128 || c.value.contains(['\0', '/']))
+    {
+        problems.add(
+            format!("{base}.client_id"),
+            Some(c),
+            "client_id must be 1 to 128 characters without '/' or NUL",
+        );
+        ok = false;
+    }
+
+    let heartbeat_s = match raw.heartbeat_s.as_ref() {
+        None => Some(DEFAULT_HEARTBEAT_S),
+        Some(h) if (1..=3600).contains(&h.value) => Some(h.value),
+        Some(h) => {
+            problems.add(
+                format!("{base}.heartbeat_s"),
+                Some(h),
+                format!(
+                    "heartbeat_s {} is out of range; expected 1 to 3600",
+                    h.value
+                ),
+            );
+            None
+        }
+    };
+
+    if !ok || raw.password.is_some() && password.is_none() {
+        return None;
+    }
+    Some(SinkConfig {
+        id: id?,
+        kind: kind?,
+        url: url?,
+        mqtt_version: mqtt_version?,
+        qos: qos?,
+        client_id: raw.client_id.as_ref().map(|c| c.value.clone()),
+        username: raw.username.clone(),
+        password,
+        ca_file: raw.ca_file.as_ref().map(PathBuf::from),
+        retain: raw.retain.unwrap_or(true),
+        heartbeat_s: heartbeat_s?,
+        include_source_mapping: raw.include_source_mapping.unwrap_or(false),
+    })
+}
+
+fn parse_url(text: &str) -> Result<BrokerUrl, String> {
+    let (tls, rest, default_port) = if let Some(rest) = text.strip_prefix("mqtts://") {
+        (true, rest, 8883_u16)
+    } else if let Some(rest) = text.strip_prefix("mqtt://") {
+        (false, rest, 1883_u16)
+    } else {
+        return Err("expected a URL like mqtt://host:1883 or mqtts://host:8883".into());
+    };
+    if rest.contains('@') {
+        return Err(
+            "user and password must not be part of the URL; use username and password: ${env:NAME}"
+                .into(),
+        );
+    }
+    if rest.contains(['/', '?', '#']) {
+        return Err("the URL must not have a path, query or fragment".into());
+    }
+    let (host, port) = if let Some(bracketed) = rest.strip_prefix('[') {
+        let (host, after) = bracketed
+            .split_once(']')
+            .ok_or("unclosed '[' in IPv6 address")?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if after.is_empty() => None,
+            None => return Err("unexpected text after the IPv6 address".into()),
+        };
+        (host, port)
+    } else {
+        match rest.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (rest, None),
+        }
+    };
+    if host.is_empty() {
+        return Err("the URL has no host".into());
+    }
+    let valid_host = host.parse::<IpAddr>().is_ok()
+        || host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if !valid_host {
+        return Err(format!("'{host}' is not a valid host name"));
+    }
+    let port = match port {
+        None => default_port,
+        Some(p) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p != 0)
+            .ok_or_else(|| format!("'{p}' is not a valid port (1 to 65535)"))?,
+    };
+    Ok(BrokerUrl {
+        host: host.to_owned(),
+        port,
+        tls,
+    })
+}
+
+fn interval(
+    value: Option<&Spanned<u32>>,
+    default: Duration,
+    path: String,
+    problems: &mut Problems,
+) -> Option<Duration> {
+    match value {
+        None => Some(default),
+        Some(v) if (MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&v.value) => {
+            Some(Duration::from_millis(u64::from(v.value)))
+        }
+        Some(v) => {
+            problems.add(
+                path,
+                Some(v),
+                format!(
+                    "interval_ms {} is out of range; expected {MIN_INTERVAL_MS} to {MAX_INTERVAL_MS}",
+                    v.value
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn validate_connection(
+    index: usize,
+    raw: &RawConnection,
+    hierarchy: Option<&Hierarchy>,
+    seen: &mut HashSet<String>,
+    point_ids: &mut HashMap<PointId, String>,
+    problems: &mut Problems,
+) -> Option<ConnectionConfig> {
+    let base = format!("connections[{index}]");
+    let mut ok = true;
+
+    let id = segment(&raw.id, format!("{base}.id"), problems);
+    if let Some(id) = &id
+        && !seen.insert(id.as_str().to_owned())
+    {
+        problems.add(
+            format!("{base}.id"),
+            Some(&raw.id),
+            format!("duplicate connection id '{id}'"),
+        );
+        ok = false;
+    }
+
+    let connector = match raw.connector.value.as_str() {
+        "sim" => Some(ConnectorKind::Sim),
+        other => {
+            problems.add(
+                format!("{base}.connector"),
+                Some(&raw.connector),
+                format!("unknown connector '{other}'; expected sim"),
+            );
+            None
+        }
+    };
+
+    let asset = hierarchy.and_then(|h| match AssetPath::parse(h, &raw.asset.value) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            problems.add(format!("{base}.asset"), Some(&raw.asset), e.to_string());
+            None
+        }
+    });
+
+    let default_interval = interval(
+        raw.interval_ms.as_ref(),
+        Duration::from_millis(u64::from(DEFAULT_INTERVAL_MS)),
+        format!("{base}.interval_ms"),
+        problems,
+    );
+
+    let sim = match raw.sim.as_ref() {
+        None => Some(SimSettings::default()),
+        Some(sim) => validate_sim(&format!("{base}.sim"), sim, problems),
+    };
+    if sim.is_none() {
+        ok = false;
+    }
+
+    if raw.points.is_empty() {
+        problems.add::<()>(
+            format!("{base}.points"),
+            None,
+            "a connection needs at least one point",
+        );
+        ok = false;
+    }
+
+    let mut points = Vec::new();
+    for (i, p) in raw.points.iter().enumerate() {
+        let point = validate_point(
+            &format!("{base}.points[{i}]"),
+            p,
+            default_interval,
+            problems,
+        );
+        if let (Some(point), Some(asset)) = (point, asset.as_ref()) {
+            let pid = PointId::new(asset.clone(), point.path.clone());
+            let here = format!("{base}.points[{i}].path");
+            if let Some(first) = point_ids.get(&pid) {
+                problems.add(
+                    here,
+                    Some(&p.path),
+                    format!("duplicate point '{pid}'; first defined at {first}"),
+                );
+                ok = false;
+            } else {
+                point_ids.insert(pid, here);
+                points.push(point);
+            }
+        } else {
+            ok = false;
+        }
+    }
+
+    if !ok {
+        return None;
+    }
+    Some(ConnectionConfig {
+        id: id?,
+        connector: connector?,
+        asset: asset?,
+        interval: default_interval?,
+        sim: sim?,
+        points,
+    })
+}
+
+fn validate_point(
+    base: &str,
+    raw: &RawPoint,
+    default_interval: Option<Duration>,
+    problems: &mut Problems,
+) -> Option<PointConfig> {
+    let path = match PointPath::parse(&raw.path.value) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            problems.add(format!("{base}.path"), Some(&raw.path), e.to_string());
+            None
+        }
+    };
+    let data_type = match raw.data_type.value.parse::<DataType>() {
+        Ok(t) => Some(t),
+        Err(e) => {
+            problems.add(format!("{base}.type"), Some(&raw.data_type), e.to_string());
+            None
+        }
+    };
+    let address_ok = !raw.address.value.trim().is_empty();
+    if !address_ok {
+        problems.add(
+            format!("{base}.address"),
+            Some(&raw.address),
+            "address must not be empty",
+        );
+    }
+    let interval = interval(
+        raw.interval_ms.as_ref(),
+        default_interval.unwrap_or(Duration::from_millis(u64::from(DEFAULT_INTERVAL_MS))),
+        format!("{base}.interval_ms"),
+        problems,
+    );
+    let range = raw.range.as_ref().map(|r| Range {
+        min: r.min,
+        max: r.max,
+    });
+    let range_ok = match range {
+        Some(Range {
+            min: Some(a),
+            max: Some(b),
+        }) if a > b => {
+            problems.add::<()>(
+                format!("{base}.range"),
+                None,
+                format!("range min ({a}) is greater than max ({b})"),
+            );
+            false
+        }
+        Some(Range { min, max })
+            if min.is_some_and(|x| !x.is_finite()) || max.is_some_and(|x| !x.is_finite()) =>
+        {
+            problems.add::<()>(
+                format!("{base}.range"),
+                None,
+                "range limits must be finite numbers",
+            );
+            false
+        }
+        _ => true,
+    };
+    if !address_ok || !range_ok {
+        return None;
+    }
+    Some(PointConfig {
+        path: path?,
+        address: raw.address.value.clone(),
+        data_type: data_type?,
+        unit: raw.unit.clone(),
+        interval: interval?,
+        description: raw.description.clone(),
+        range,
+    })
+}
+
+fn window(
+    base: &str,
+    name: &str,
+    every: Option<&Spanned<u32>>,
+    duration: Option<&Spanned<u32>>,
+    problems: &mut Problems,
+) -> Result<Option<FaultWindow>, ()> {
+    match (every, duration) {
+        (None, None) => Ok(None),
+        (Some(e), Some(d)) => {
+            if e.value == 0 || d.value == 0 || d.value >= e.value {
+                problems.add(
+                    format!("{base}.{name}_for_s"),
+                    Some(d),
+                    format!(
+                        "{name}_for_s ({}) must be at least 1 and less than {name}_every_s ({})",
+                        d.value, e.value
+                    ),
+                );
+                return Err(());
+            }
+            Ok(Some(FaultWindow {
+                every: Duration::from_secs(u64::from(e.value)),
+                duration: Duration::from_secs(u64::from(d.value)),
+            }))
+        }
+        (Some(only), None) | (None, Some(only)) => {
+            problems.add(
+                format!("{base}.{name}_every_s"),
+                Some(only),
+                format!("{name}_every_s and {name}_for_s must be set together"),
+            );
+            Err(())
+        }
+    }
+}
+
+fn validate_sim(base: &str, raw: &RawSim, problems: &mut Problems) -> Option<SimSettings> {
+    let disconnect = window(
+        base,
+        "disconnect",
+        raw.disconnect_every_s.as_ref(),
+        raw.disconnect_for_s.as_ref(),
+        problems,
+    );
+    let read_timeout = window(
+        base,
+        "read_timeout",
+        raw.read_timeout_every_s.as_ref(),
+        raw.read_timeout_for_s.as_ref(),
+        problems,
+    );
+    let defaults = SimSettings::default();
+    Some(SimSettings {
+        seed: raw.seed.unwrap_or(defaults.seed),
+        source_timestamps: raw.source_timestamps.unwrap_or(defaults.source_timestamps),
+        disconnect: disconnect.ok()?,
+        read_timeout: read_timeout.ok()?,
+    })
+}

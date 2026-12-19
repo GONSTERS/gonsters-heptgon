@@ -4,9 +4,9 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 0: Foundation.** Branch `phase-0/foundation`. Plan: `docs/plans/phase-0.md`.
-Next: STOP GATE 0 report, then a Phase 1 plan (canonical core + JSON UNS MVP). Do not
-start Phase 1 code until its plan is approved.
+**Phase 2: Reliability and management** (planning). Branch `phase-2/reliability`. Plan: `docs/plans/phase-2.md`. Phases 0 (PR #1) and 1 (PR #2, STOP GATE 1 approved 2026-12-19) are merged.
+Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approved.
+`main` has no branch protection (GitHub Free + private repo); always merge via PR with green CI.
 
 ## Source of truth
 
@@ -42,10 +42,12 @@ start Phase 1 code until its plan is approved.
 | `crates/heptgond` | Daemon |
 | `crates/heptgonctl` | CLI |
 | `crates/connectors/{sim,opcua,s7,modbus,mqtt}` | Connectors (`heptgon-connector-*`) |
-| `schemas/` | JSON UNS, Sparkplug, config schemas |
+| `third_party/rumqttc` | Vendored, security-patched MQTT client (ADR-0004). Don't edit without updating `PATCHES.md` |
+| `schemas/` | Config schema (generated, `UPDATE_SCHEMA=1`), JSON UNS v1 schemas (Sparkplug later) |
+| `examples/` | Example configs (`sim-demo.yaml`) |
 | `testenv/` | Docker Compose test environment and simulators |
 | `deploy/` | systemd and container packaging (Phase 4) |
-| `docs/` | PRD, ADRs, plans, connector and testing docs, release checks |
+| `docs/` | PRD, ADRs, plans, quick start, config reference, JSON UNS consumer guide, release checks |
 
 Dependency direction is towards `heptgon-core`; see ADR-0002.
 
@@ -66,6 +68,8 @@ just test      # cargo test --workspace
 just deny      # cargo deny check
 just audit     # cargo audit
 just ci        # all of the above
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e   # needs the test broker
+heptgonctl validate --config examples/sim-demo.yaml
 ```
 
 On the host:

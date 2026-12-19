@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://heptgon.dev/schemas/json-uns/v1/meta.schema.json",
+  "title": "Heptgon JSON UNS v1: meta payload",
+  "type": "object",
+  "required": ["contract", "node", "name", "type"],
+  "properties": {
+    "contract": { "const": "uns-json/1" },
+    "node": { "type": "string" },
+    "name": { "type": "string", "minLength": 1 },
+    "type": { "enum": ["bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "string", "bytes", "datetime", "json", "array"] },
+    "items": { "enum": ["bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "string", "bytes", "datetime"] },
+    "unit": { "type": "string" },
+    "description": { "type": "string" },
+    "range": { "type": "object", "properties": { "min": { "type": "number" }, "max": { "type": "number" } } },
+    "source": { "type": "object", "required": ["connector", "address"], "properties": { "connector": { "type": "string" }, "address": { "type": "string" } } }
+  },
+  "if": { "properties": { "type": { "const": "array" } } },
+  "then": { "required": ["items"] }
+}

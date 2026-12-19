@@ -1,0 +1,20 @@
+# cargo test --workspace --locked with HEPTGON_REQUIRE_BROKER=1 (dev container, broker on host:11883/18883), 2026-12-19. Suites with 0 tests omitted.
+ Running unittests src/lib.rs (target/debug/build/heptgon-api/6fb078a8313c2dd6/out/heptgon_api-6fb078a8313c2dd6)	test result: ok. 5 passed; 0 failed; 0 ignor
+ Running unittests src/lib.rs (target/debug/build/heptgon-buffer/7ae724b0c4659886/out/heptgon_buffer-7ae724b0c4659886)	test result: ok. 1 passed; 0 failed; 0
+ Running unittests src/lib.rs (target/debug/build/heptgon-config/d9d6c25c1a94c303/out/heptgon_config-d9d6c25c1a94c303)	test result: ok. 11 passed; 0 failed; 
+ Running tests/config.rs (target/debug/build/heptgon-config/038803ae6f0ac858/out/config-038803ae6f0ac858)	test result: ok. 23 passed; 0 failed; 0 ignored; 0 
+ Running unittests src/lib.rs (target/debug/build/heptgon-connector-modbus/20870d7580691adf/out/heptgon_connector_modbus-20870d7580691adf)	test result: ok. 1
+ Running unittests src/lib.rs (target/debug/build/heptgon-connector-mqtt/c9e98b2543060bbb/out/heptgon_connector_mqtt-c9e98b2543060bbb)	test result: ok. 1 pas
+ Running unittests src/lib.rs (target/debug/build/heptgon-connector-opcua/1f5736e77668d38d/out/heptgon_connector_opcua-1f5736e77668d38d)	test result: ok. 1 p
+ Running unittests src/lib.rs (target/debug/build/heptgon-connector-s7/73561625cfb3a4bd/out/heptgon_connector_s7-73561625cfb3a4bd)	test result: ok. 1 passed;
+ Running unittests src/lib.rs (target/debug/build/heptgon-connector-sdk/6a2b47372e365118/out/heptgon_connector_sdk-6a2b47372e365118)	test result: ok. 14 pass
+ Running unittests src/lib.rs (target/debug/build/heptgon-connector-sim/da6cb45824403fe9/out/heptgon_connector_sim-da6cb45824403fe9)	test result: ok. 17 pass
+ Running unittests src/lib.rs (target/debug/build/heptgon-core/2baa496a3709add8/out/heptgon_core-2baa496a3709add8)	test result: ok. 55 passed; 0 failed; 0 ig
+ Running unittests src/lib.rs (target/debug/build/heptgon-sink-json/1636416c8dc9f4cc/out/heptgon_sink_json-1636416c8dc9f4cc)	test result: ok. 3 passed; 0 fai
+ Running tests/broker.rs (target/debug/build/heptgon-sink-json/879490c08167599c/out/broker-879490c08167599c)	test result: ok. 8 passed; 0 failed; 0 ignored; 
+ Running tests/contract.rs (target/debug/build/heptgon-sink-json/ac538840c0a055f0/out/contract-ac538840c0a055f0)	test result: ok. 14 passed; 0 failed; 0 igno
+ Running tests/lifecycle.rs (target/debug/build/heptgon-sink-json/cc416556b10dfa9f/out/lifecycle-cc416556b10dfa9f)	test result: ok. 11 passed; 0 failed; 0 ig
+ Running unittests src/lib.rs (target/debug/build/heptgon-sink-sparkplug/0f55992733f4e953/out/heptgon_sink_sparkplug-0f55992733f4e953)	test result: ok. 1 pas
+ Running unittests src/main.rs (target/debug/build/heptgonctl/9b58470ec8c1bc15/out/heptgonctl-9b58470ec8c1bc15)	test result: ok. 10 passed; 0 failed; 0 ignor
+ Running unittests src/main.rs (target/debug/build/heptgond/7a654bcc51215826/out/heptgond-7a654bcc51215826)	test result: ok. 15 passed; 0 failed; 0 ignored; 
+ Running tests/e2e.rs (target/debug/build/heptgond/71a721b57d3ceae4/out/e2e-71a721b57d3ceae4)	test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 f
