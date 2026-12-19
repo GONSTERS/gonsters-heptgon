@@ -4,8 +4,8 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 1: Canonical core and JSON UNS MVP** (implemented, at STOP GATE 1). Branch `phase-1/core-json-uns`, draft PR #2. Plan: `docs/plans/phase-1.md`. Phase 0 merged (PR #1).
-Next: review of PR #2 and the STOP GATE 1 report. Do not start Phase 2 without approval.
+**Phase 2: Reliability and management** (planning). Branch `phase-2/reliability`. Plan: `docs/plans/phase-2.md`. Phases 0 (PR #1) and 1 (PR #2, STOP GATE 1 approved 2026-12-19) are merged.
+Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approved.
 `main` has no branch protection (GitHub Free + private repo); always merge via PR with green CI.
 
 ## Source of truth

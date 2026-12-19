@@ -1,6 +1,6 @@
 # Phase 1 Plan: Canonical core and JSON UNS MVP
 
-**Status:** Approved 2026-12-19. Tasks 1..19 implemented. At STOP GATE 1, awaiting review of the pull request.
+**Status:** Approved 2026-12-19. Tasks 1..19 implemented. STOP GATE 1 approved 2026-12-19; PR #2 merged.
 **Branch:** `phase-1/core-json-uns`
 **Source of truth:** `docs/PRD.md` v0.4
 **Exit (STOP GATE 1):** real MQTT messages captured from a running `heptgond`, test logs, the published JSON schemas and passing contract tests.
