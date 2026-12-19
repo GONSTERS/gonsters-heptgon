@@ -455,9 +455,12 @@ connections:
     async fn a_disconnecting_source_makes_every_point_bad_once() {
         let flaky = YAML.replace(
             "    interval_ms: 100\n",
-            "    interval_ms: 100\n    sim: { disconnect_every_s: 4, disconnect_for_s: 2 }\n",
+            "    interval_ms: 100\n    sim: { disconnect_every_s: 8, disconnect_for_s: 2 }\n",
         );
-        let out = run_for(&flaky, 6).await;
+        // The window is active in [6 s, 8 s) and [14 s, 16 s). Reconnect backoff (1 s, 2 s, with
+        // jitter) ends the outage by about 10 s. Stopping at 12 s leaves margin on both sides, so
+        // a slow machine sees exactly one outage and its recovery.
+        let out = run_for(&flaky, 12).await;
         out.sent.iter().for_each(validate);
         let speed: Vec<Json> = out
             .sent
