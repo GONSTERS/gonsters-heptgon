@@ -86,6 +86,8 @@ pub async fn rustls_connector(tls_config: &TlsConfiguration) -> Result<RustlsCon
                 return Err(Error::NoValidCertInChain);
             }
 
+            // Heptgon installs the ring provider process-wide; builder() uses it (PATCHES.md).
+            #[allow(deprecated)]
             let config = ClientConfig::builder().with_root_certificates(root_cert_store);
 
             // Add der encoded client cert and key

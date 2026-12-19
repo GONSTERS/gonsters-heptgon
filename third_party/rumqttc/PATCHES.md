@@ -25,7 +25,11 @@ bytebeamio/rumqtt#1037 (webpki bump), #1011 and #1074 (drop rustls-pemfile).
 3. Packaging only: workspace-inherited fields inlined, `publish = false`, upstream
    `examples/` and `certs/` not vendored (their `[[example]]` entries removed).
 
-No other source changes. `src/` is otherwise byte-identical to upstream `main` at the base commit.
+Also: `#[allow(deprecated)]` on the two `ClientConfig::builder()` calls (`src/tls.rs`, `src/lib.rs`).
+CI builds with `RUSTFLAGS=-D warnings`, which applies to path dependencies. Heptgon installs the
+`ring` provider process-wide, so `builder()` is the intended call. Not in `heptgon-security.patch`.
+
+`src/` is otherwise byte-identical to upstream `main` at the base commit.
 
 ## Verification (2026-12-18, Linux aarch64 dev container)
 

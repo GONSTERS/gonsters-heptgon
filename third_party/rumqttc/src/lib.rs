@@ -369,6 +369,7 @@ impl Default for TlsConfiguration {
         for cert in load_native_certs().expect("could not load platform certs") {
             root_cert_store.add(cert).unwrap();
         }
+        #[allow(deprecated)]
         let tls_config = ClientConfig::builder()
             .with_root_certificates(root_cert_store)
             .with_no_client_auth();
