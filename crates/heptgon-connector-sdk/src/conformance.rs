@@ -282,6 +282,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_connect_that_keeps_failing_reports_bad_only_once() {
+        let (mut mock, _) = Mock::new();
+        for _ in 0..3 {
+            mock.connects
+                .push_back(Err(ConnectorError::Connect("refused".into())));
+        }
+        let mut run = start(mock, vec![spec("p1", 100)], fast());
+        let got = take(&mut run, 10).await;
+        assert_eq!(
+            got,
+            [
+                "connecting",
+                "bad0:comm_failure",
+                "retrying:connect_failed",
+                "connecting",
+                "retrying:connect_failed",
+                "connecting",
+                "retrying:connect_failed",
+                "connecting",
+                "online",
+                "good0",
+            ]
+        );
+        finish(run).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn read_link_error_disconnects_and_reconnects() {
         let (mut mock, disc) = Mock::new();
         mock.reads.push_back(Step::Ok);

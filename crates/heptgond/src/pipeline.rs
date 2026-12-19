@@ -125,10 +125,6 @@ impl Mapper {
         &self.sequencer
     }
 
-    pub(crate) fn point_id(&self, index: usize) -> Option<&PointId> {
-        self.points.get(index).map(|p| &p.id)
-    }
-
     /// Maps one reading. `index` is the daemon-wide point number.
     pub(crate) fn map(
         &mut self,
@@ -348,6 +344,5 @@ connections:
             m.map(9, Reading::bad(QualityReason::Timeout), now()),
             Err(MapError::UnknownPoint(9))
         ));
-        assert!(m.point_id(0).is_some() && m.point_id(9).is_none());
     }
 }

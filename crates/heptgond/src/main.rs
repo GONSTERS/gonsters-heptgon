@@ -1,23 +1,114 @@
 //! `heptgond`: the Heptgon edge connectivity daemon.
 //!
-//! **Status:** Phase 0 stub. It parses `--version`/`--help` and exits.
+//! Exit codes: 0 clean stop, 2 configuration or start-up error, 1 runtime failure.
 
-#[allow(
-    dead_code,
-    reason = "wired into the daemon runtime in the pipeline wiring task"
-)]
 mod pipeline;
+mod runtime;
+mod settings;
+mod status;
 
-use clap::Parser;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::{Parser, ValueEnum};
+use heptgon_config::Config;
+use heptgon_connector_sdk::Settings;
+use tokio::sync::watch;
 
 /// Heptgon edge connectivity daemon.
 #[derive(Debug, Parser)]
 #[command(name = "heptgond", version, about)]
-struct Cli {}
+struct Cli {
+    /// Path to the YAML config file.
+    #[arg(short, long, value_name = "FILE")]
+    config: PathBuf,
+    /// Log format on stderr.
+    #[arg(long, value_enum, default_value_t = LogFormat::Pretty)]
+    log_format: LogFormat,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum LogFormat {
+    Pretty,
+    Json,
+}
+
+fn init_logging(format: LogFormat) {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr);
+    match format {
+        LogFormat::Pretty => builder.init(),
+        LogFormat::Json => builder.json().init(),
+    }
+}
+
+/// Turns SIGINT and SIGTERM into a `true` on the returned channel.
+fn stop_signal() -> std::io::Result<watch::Receiver<bool>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    let (tx, rx) = watch::channel(false);
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = term.recv() => tracing::info!("SIGTERM received"),
+            _ = int.recv() => tracing::info!("SIGINT received"),
+        }
+        let _ = tx.send(true);
+    });
+    Ok(rx)
+}
 
 #[tokio::main]
-async fn main() {
-    let _cli = Cli::parse();
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(cli.log_format);
+
+    let config = match Config::load(&cli.config) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("invalid configuration\n{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (mapper, plan) = match runtime::prepare(&config) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!("{e}");
+            return ExitCode::from(e.exit_code());
+        }
+    };
+    let shutdown = match stop_signal() {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot install signal handlers");
+            return ExitCode::from(1);
+        }
+    };
+    let status = Arc::new(status::DaemonStatus::new(
+        config.node.id.to_string(),
+        mapper.sequencer().epoch().to_string(),
+    ));
+    let result = runtime::run(
+        config,
+        heptgon_sink_json::client::connect,
+        shutdown,
+        status,
+        Settings::default(),
+        mapper,
+        plan,
+    )
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::from(e.exit_code())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -97,6 +97,8 @@ struct Ctx<'a> {
     id: &'a Segment,
     tx: &'a mpsc::Sender<Event>,
     state: ConnectionState,
+    /// Every point was already reported bad for the current outage (reset by a good read).
+    all_bad: bool,
 }
 
 impl Ctx<'_> {
@@ -154,6 +156,7 @@ pub async fn supervise<C: Connector>(
         id: &connection,
         tx: &tx,
         state: ConnectionState::Disconnected,
+        all_bad: false,
     };
     let mut backoff = Backoff::new(&settings);
     let all = 0..points.len();
@@ -183,8 +186,12 @@ pub async fn supervise<C: Connector>(
 
         // Disconnected: report every point bad once, then wait and retry.
         connector.disconnect().await;
-        if !ctx.emit_bad(all.clone(), &failure).await {
-            break;
+        // Once per outage: a connect that keeps failing does not repeat the bad samples.
+        if !ctx.all_bad {
+            ctx.all_bad = true;
+            if !ctx.emit_bad(all.clone(), &failure).await {
+                break;
+            }
         }
         if failure.is_permanent() {
             let _ = ctx
@@ -264,6 +271,7 @@ async fn run_online<C: Connector>(
         match result {
             Ok(readings) => {
                 failures = 0;
+                ctx.all_bad = false;
                 for (&index, reading) in indices.iter().zip(readings) {
                     if !ctx.emit(index, reading).await {
                         return Exit::Shutdown;
