@@ -12,11 +12,13 @@ use heptgon_core::value::DataType;
 use serde_saphyr::Spanned;
 
 use crate::error::{ConfigError, Diagnostic};
+use crate::model::FaultWindow;
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_INTERVAL_MS,
-    MAX_INTERVAL_MS, MIN_INTERVAL_MS, MqttVersion, NodeConfig, PointConfig, SinkConfig, SinkKind,
+    MAX_INTERVAL_MS, MIN_INTERVAL_MS, MqttVersion, NodeConfig, PointConfig, SimSettings,
+    SinkConfig, SinkKind,
 };
-use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawSink};
+use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawSim, RawSink};
 use crate::secret::SecretRef;
 
 /// Largest accepted config file (ADR-0008).
@@ -537,6 +539,14 @@ fn validate_connection(
         problems,
     );
 
+    let sim = match raw.sim.as_ref() {
+        None => Some(SimSettings::default()),
+        Some(sim) => validate_sim(&format!("{base}.sim"), sim, problems),
+    };
+    if sim.is_none() {
+        ok = false;
+    }
+
     if raw.points.is_empty() {
         problems.add::<()>(
             format!("{base}.points"),
@@ -581,6 +591,7 @@ fn validate_connection(
         connector: connector?,
         asset: asset?,
         interval: default_interval?,
+        sim: sim?,
         points,
     })
 }
@@ -628,5 +639,66 @@ fn validate_point(
         data_type: data_type?,
         unit: raw.unit.clone(),
         interval: interval?,
+    })
+}
+
+fn window(
+    base: &str,
+    name: &str,
+    every: Option<&Spanned<u32>>,
+    duration: Option<&Spanned<u32>>,
+    problems: &mut Problems,
+) -> Result<Option<FaultWindow>, ()> {
+    match (every, duration) {
+        (None, None) => Ok(None),
+        (Some(e), Some(d)) => {
+            if e.value == 0 || d.value == 0 || d.value >= e.value {
+                problems.add(
+                    format!("{base}.{name}_for_s"),
+                    Some(d),
+                    format!(
+                        "{name}_for_s ({}) must be at least 1 and less than {name}_every_s ({})",
+                        d.value, e.value
+                    ),
+                );
+                return Err(());
+            }
+            Ok(Some(FaultWindow {
+                every: Duration::from_secs(u64::from(e.value)),
+                duration: Duration::from_secs(u64::from(d.value)),
+            }))
+        }
+        (Some(only), None) | (None, Some(only)) => {
+            problems.add(
+                format!("{base}.{name}_every_s"),
+                Some(only),
+                format!("{name}_every_s and {name}_for_s must be set together"),
+            );
+            Err(())
+        }
+    }
+}
+
+fn validate_sim(base: &str, raw: &RawSim, problems: &mut Problems) -> Option<SimSettings> {
+    let disconnect = window(
+        base,
+        "disconnect",
+        raw.disconnect_every_s.as_ref(),
+        raw.disconnect_for_s.as_ref(),
+        problems,
+    );
+    let read_timeout = window(
+        base,
+        "read_timeout",
+        raw.read_timeout_every_s.as_ref(),
+        raw.read_timeout_for_s.as_ref(),
+        problems,
+    );
+    let defaults = SimSettings::default();
+    Some(SimSettings {
+        seed: raw.seed.unwrap_or(defaults.seed),
+        source_timestamps: raw.source_timestamps.unwrap_or(defaults.source_timestamps),
+        disconnect: disconnect.ok()?,
+        read_timeout: read_timeout.ok()?,
     })
 }

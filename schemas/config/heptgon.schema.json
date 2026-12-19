@@ -70,6 +70,16 @@
           "items": {
             "$ref": "#/$defs/RawPoint"
           }
+        },
+        "sim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSim"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -154,6 +164,64 @@
         "address",
         "type"
       ]
+    },
+    "RawSim": {
+      "type": "object",
+      "properties": {
+        "disconnect_every_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "disconnect_for_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "read_timeout_every_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "read_timeout_for_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "source_timestamps": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     },
     "RawSink": {
       "type": "object",
