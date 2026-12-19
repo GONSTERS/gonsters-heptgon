@@ -133,8 +133,43 @@ pub struct ConnectionConfig {
     pub asset: AssetPath,
     /// Default polling interval.
     pub interval: Duration,
+    /// Simulator settings (the only connector in Phase 1).
+    pub sim: SimSettings,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
+}
+
+/// A repeating fault: active for the last `duration` of every `every`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaultWindow {
+    /// Length of one cycle.
+    pub every: Duration,
+    /// How long the fault lasts. Shorter than `every`.
+    pub duration: Duration,
+}
+
+/// Settings of the simulator connector, including fault injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimSettings {
+    /// Seed of the `random` signal.
+    pub seed: u64,
+    /// Add source timestamps to readings.
+    pub source_timestamps: bool,
+    /// Drop the link periodically.
+    pub disconnect: Option<FaultWindow>,
+    /// Hang reads periodically.
+    pub read_timeout: Option<FaultWindow>,
+}
+
+impl Default for SimSettings {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            source_timestamps: true,
+            disconnect: None,
+            read_timeout: None,
+        }
+    }
 }
 
 /// One point of a connection.

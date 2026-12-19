@@ -302,3 +302,40 @@ fn password_reference_is_kept_and_not_resolved_at_parse_time() {
     let dbg = format!("{:?}", c.sinks[0]);
     assert!(dbg.contains("${env:BROKER_PASSWORD}"), "{dbg}");
 }
+
+#[test]
+fn sim_options_and_fault_windows() {
+    let c = Config::parse(&with(
+        "    interval_ms: 500\n",
+        "    interval_ms: 500\n    sim: { seed: 9, source_timestamps: false, disconnect_every_s: 30, disconnect_for_s: 5 }\n",
+    ))
+    .unwrap();
+    let sim = c.connections[0].sim;
+    assert_eq!((sim.seed, sim.source_timestamps), (9, false));
+    assert_eq!(sim.disconnect.unwrap().every.as_secs(), 30);
+    assert!(sim.read_timeout.is_none());
+    assert_eq!(
+        Config::parse(GOOD).unwrap().connections[0].sim,
+        Default::default()
+    );
+
+    for (sim, needle) in [
+        ("{ disconnect_every_s: 30 }", "must be set together"),
+        ("{ read_timeout_for_s: 5 }", "must be set together"),
+        (
+            "{ disconnect_every_s: 5, disconnect_for_s: 5 }",
+            "less than disconnect_every_s",
+        ),
+        (
+            "{ disconnect_every_s: 5, disconnect_for_s: 0 }",
+            "at least 1",
+        ),
+        ("{ wobble: 1 }", "unknown field"),
+    ] {
+        let e = err(&with(
+            "    interval_ms: 500\n",
+            &format!("    interval_ms: 500\n    sim: {sim}\n"),
+        ));
+        assert!(e.contains(needle), "{sim}: {e}");
+    }
+}
