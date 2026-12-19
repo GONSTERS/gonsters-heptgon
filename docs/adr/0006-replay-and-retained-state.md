@@ -1,6 +1,6 @@
 # ADR-0006: Replay and retained state
 
-- **Status:** Proposed. The encoder-level rules are implemented and tested in Phase 1. The queue behaviour is implemented in Phase 2 and this ADR is re-checked against the chaos-test results at STOP GATE 2.
+- **Status:** Accepted (2026-12-19). The encoder-level rules are implemented and tested in Phase 1. The queue behaviour is implemented in Phase 2 and this ADR is re-checked against the chaos-test results at STOP GATE 2.
 - **Date:** 2026-12-19
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-J05, FR-S05, FR-R02, FR-R03; risk "Retained state vs replay" in PRD section 13. Related: ADR-0005, ADR-0007

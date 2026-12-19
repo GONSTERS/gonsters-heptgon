@@ -1,6 +1,6 @@
 # ADR-0007: Per-point sequence number and daemon epoch
 
-- **Status:** Proposed. Implemented in Phase 1 (`heptgon-core`). Persistence across restarts and queue interaction are verified in Phase 2.
+- **Status:** Accepted (2026-12-19). Implemented in Phase 1 (`heptgon-core`). Persistence across restarts and queue interaction are verified in Phase 2.
 - **Date:** 2026-12-19
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-D02 (`seq` in the canonical sample), FR-R03 (preserve per-point ordering and detect gaps by sequence), FR-R02 (duplicate tolerance), FR-S03 (Sparkplug has its own sequence). Related: ADR-0005, ADR-0006
