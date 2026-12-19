@@ -580,6 +580,10 @@ dependencies = [
 [[package]]
 name = "heptgon-buffer"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "thiserror",
+]
 
 [[package]]
 name = "heptgon-config"
