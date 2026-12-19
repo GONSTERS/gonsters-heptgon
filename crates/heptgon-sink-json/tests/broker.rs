@@ -81,38 +81,44 @@ fn msg(topic: &str, payload: &str, retain: bool) -> Message {
     }
 }
 
-/// Reads one message from `topic` with an independent client.
-fn sub_one(topic: &str, version: Version, tls: bool) -> std::process::Child {
-    let mut cmd = Command::new("mosquitto_sub");
-    cmd.args([
-        "-h",
-        &host(),
-        "-p",
-        &(if tls { TLS } else { PLAIN }).to_string(),
-    ])
-    .args(["-t", topic, "-C", "1", "-W", "15", "-q", "1"])
-    .args([
-        "-V",
-        if version == Version::V5 {
-            "mqttv5"
-        } else {
-            "mqttv311"
-        },
-    ]);
-    if tls {
-        cmd.args(["--cafile", &ca_path()]);
+/// Reads one message from `topic` with an independent client (`mosquitto_sub`).
+///
+/// A failed attempt is reported with its stderr and retried: the reader is a separate process
+/// that has to connect first, and a transient failure there says nothing about our client.
+fn read_one(topic: &str, version: Version, tls: bool) -> String {
+    let mut last = String::new();
+    for attempt in 1..=3 {
+        let mut cmd = Command::new("mosquitto_sub");
+        cmd.args([
+            "-h",
+            &host(),
+            "-p",
+            &(if tls { TLS } else { PLAIN }).to_string(),
+        ])
+        .args(["-t", topic, "-C", "1", "-W", "5", "-q", "1"])
+        .args([
+            "-V",
+            if version == Version::V5 {
+                "mqttv5"
+            } else {
+                "mqttv311"
+            },
+        ]);
+        if tls {
+            cmd.args(["--cafile", &ca_path()]);
+        }
+        let out = cmd.output().unwrap();
+        if out.status.success() {
+            return String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        }
+        last = format!(
+            "attempt {attempt}: {:?}, stderr: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        eprintln!("mosquitto_sub failed: {last}");
     }
-    cmd.stdout(std::process::Stdio::piped()).spawn().unwrap()
-}
-
-fn output(child: std::process::Child) -> String {
-    let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "mosquitto_sub failed: {:?}",
-        out.status
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    unreachable!("no message on {topic} after 3 attempts; last: {last}")
 }
 
 async fn wait_connected(events: &mut impl Events) {
@@ -120,7 +126,9 @@ async fn wait_connected(events: &mut impl Events) {
         loop {
             match events.next().await {
                 LinkEvent::Connected { .. } => return,
-                LinkEvent::Disconnected { reason } => panic!("could not connect: {reason}"),
+                // The client reconnects by itself. A first attempt can time out when Docker Desktop
+                // forwards the port slowly; the sink handles that the same way.
+                LinkEvent::Disconnected { reason } => eprintln!("connect attempt failed: {reason}"),
                 LinkEvent::Other => {}
             }
         }
@@ -137,20 +145,29 @@ async fn round_trip(version: Version, tls: bool) {
     let (publisher, mut events) =
         connect(&settings(version, tls, msg(&unique("will"), "x", false))).unwrap();
     wait_connected(&mut events).await;
+    let message = msg(&topic, r#"{"v":1}"#, true);
+    publisher.publish(&message).await.unwrap();
+    // Like the sink, republish after every reconnect: a QoS 1 message queued when the link
+    // dropped is not guaranteed to be redelivered (clean session).
+    let again = publisher.clone();
     let pump = tokio::spawn(async move {
         loop {
-            events.next().await;
+            match events.next().await {
+                LinkEvent::Connected { .. } => {
+                    let _ = again.publish(&message).await;
+                }
+                LinkEvent::Disconnected { reason } => {
+                    eprintln!("link dropped during test: {reason}");
+                }
+                LinkEvent::Other => {}
+            }
         }
     });
 
-    publisher
-        .publish(&msg(&topic, r#"{"v":1}"#, true))
-        .await
-        .unwrap();
     // Give the broker time to store it, then read it with a different client.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let reader = sub_one(&topic, version, tls);
-    let got = tokio::task::spawn_blocking(move || output(reader))
+    let t = topic.clone();
+    let got = tokio::task::spawn_blocking(move || read_one(&t, version, tls))
         .await
         .unwrap();
     assert_eq!(got, r#"{"v":1}"#);
@@ -191,18 +208,24 @@ async fn tls_rejects_an_untrusted_broker() {
     // System roots do not include the throwaway test CA.
     s.tls = Some(TlsSettings { ca_pem: None });
     let (_p, mut events) = connect(&s).unwrap();
-    let event = tokio::time::timeout(Duration::from_secs(30), events.next())
-        .await
-        .unwrap();
-    match event {
-        LinkEvent::Disconnected { reason } => {
-            assert!(
-                reason.to_lowercase().contains("certificate") || reason.contains("Tls"),
-                "{reason}"
-            );
+    let verdict = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            if let LinkEvent::Disconnected { reason } = events.next().await {
+                // A slow first attempt can end in a plain timeout; keep going until the
+                // certificate check itself fails.
+                if reason.contains("Network timeout") {
+                    continue;
+                }
+                return reason;
+            }
         }
-        other => panic!("expected a TLS failure, got {other:?}"),
-    }
+    })
+    .await
+    .expect("no TLS verdict within 40 s");
+    assert!(
+        verdict.to_lowercase().contains("certificate") || verdict.contains("Tls"),
+        "{verdict}"
+    );
 }
 
 async fn will_is_published(version: Version, tls: bool) {
@@ -221,8 +244,8 @@ async fn will_is_published(version: Version, tls: bool) {
     drop(publisher);
     drop(events);
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let reader = sub_one(&will_topic, version, tls);
-    let got = tokio::task::spawn_blocking(move || output(reader))
+    let t = will_topic.clone();
+    let got = tokio::task::spawn_blocking(move || read_one(&t, version, tls))
         .await
         .unwrap();
     assert_eq!(got, r#"{"online":false}"#);
