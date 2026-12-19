@@ -2,6 +2,12 @@
 //!
 //! **Status:** Phase 0 stub. It parses `--version`/`--help` and exits.
 
+#[allow(
+    dead_code,
+    reason = "wired into the daemon runtime in the pipeline wiring task"
+)]
+mod pipeline;
+
 use clap::Parser;
 
 /// Heptgon edge connectivity daemon.
