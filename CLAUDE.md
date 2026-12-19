@@ -91,7 +91,6 @@ just testenv-down
 
 - Rust 1.100.1 pinned (`rust-toolchain.toml`), edition 2024, resolver 3, MSRV 1.100 (ADR-0001).
 - Conventional Commits with requirement IDs, small commits, every commit signed off (`git commit -s`).
-- Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` for AI-assisted commits.
 - One branch per phase (`phase-N/<name>`), PR opened at the STOP GATE.
 - New architecture or dependency decisions get an ADR from `docs/adr/0000-template.md`.
 - Workspace lints forbid `unsafe` and deny `unwrap`/`panic!`/`todo!` in non-test code.
