@@ -1,0 +1,141 @@
+//! Turns validated config into what the sink and the MQTT client need.
+
+use std::time::Duration;
+
+use heptgon_config::Config;
+use heptgon_config::model::{MqttVersion, SinkConfig};
+use heptgon_config::secret::SecretError;
+use heptgon_core::epoch::Epoch;
+use heptgon_core::time::UtcTime;
+use heptgon_sink_json::client::{LinkSettings, Password, TlsSettings, Version};
+use heptgon_sink_json::encode::{NodeInfo, Options, PointMeta, will_message};
+use heptgon_sink_json::sink::{ConnectionInfo, Setup};
+use thiserror::Error;
+
+/// Something is wrong that only shows when starting (secrets, files). Exit code 2.
+#[derive(Debug, Error)]
+pub(crate) enum StartError {
+    #[error("sink '{sink}': password: {source}")]
+    Secret { sink: String, source: SecretError },
+    #[error("sink '{sink}': cannot read ca_file '{path}': {reason}")]
+    CaFile {
+        sink: String,
+        path: String,
+        reason: String,
+    },
+    #[error("{0}")]
+    Other(String),
+}
+
+pub(crate) fn options(sink: &SinkConfig) -> Options {
+    Options {
+        qos: sink.qos,
+        retain_data: sink.retain,
+        include_source: sink.include_source_mapping,
+    }
+}
+
+pub(crate) fn node_info(
+    config: &Config,
+    sink: &SinkConfig,
+    epoch: Epoch,
+    started: UtcTime,
+) -> NodeInfo {
+    NodeInfo {
+        node: config.node.id.clone(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        epoch,
+        started,
+        heartbeat_s: sink.heartbeat_s,
+    }
+}
+
+/// The topic data for `meta` messages, one entry per configured point.
+pub(crate) fn point_metas(config: &Config) -> Vec<PointMeta> {
+    config
+        .connections
+        .iter()
+        .flat_map(|c| {
+            c.points.iter().map(move |p| PointMeta {
+                id: c.point_id(p),
+                data_type: p.data_type.clone(),
+                unit: p.unit.clone(),
+                description: p.description.clone(),
+                range: p.range.map(|r| (r.min, r.max)),
+                connector: "sim".to_owned(),
+                address: p.address.clone(),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> Setup {
+    Setup {
+        ns: config.namespace(),
+        node,
+        options: options(sink),
+        points: point_metas(config),
+        connections: config
+            .connections
+            .iter()
+            .map(|c| ConnectionInfo {
+                id: c.id.clone(),
+                asset: c.asset.clone(),
+            })
+            .collect(),
+        shutdown_grace: Duration::from_secs(3),
+    }
+}
+
+pub(crate) fn link_settings(
+    config: &Config,
+    sink: &SinkConfig,
+    node: &NodeInfo,
+) -> Result<LinkSettings, StartError> {
+    let password = match &sink.password {
+        None => None,
+        Some(reference) => Some(Password::new(
+            reference
+                .resolve()
+                .map_err(|source| StartError::Secret {
+                    sink: sink.id.to_string(),
+                    source,
+                })?
+                .expose()
+                .to_owned(),
+        )),
+    };
+    let tls = if sink.url.tls {
+        let ca_pem = match &sink.ca_file {
+            None => None,
+            Some(path) => Some(std::fs::read(path).map_err(|e| StartError::CaFile {
+                sink: sink.id.to_string(),
+                path: path.display().to_string(),
+                reason: e.kind().to_string(),
+            })?),
+        };
+        Some(TlsSettings { ca_pem })
+    } else {
+        None
+    };
+    let will = will_message(&config.namespace(), node, &options(sink))
+        .map_err(|e| StartError::Other(e.to_string()))?;
+    Ok(LinkSettings {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        client_id: sink
+            .client_id
+            .clone()
+            .unwrap_or_else(|| format!("heptgon-{}-{}", config.node.id, sink.id)),
+        version: match sink.mqtt_version {
+            MqttVersion::V311 => Version::V311,
+            MqttVersion::V5 => Version::V5,
+        },
+        username: sink.username.clone(),
+        password,
+        tls,
+        keep_alive: Duration::from_secs(30),
+        will,
+        queue: 256,
+    })
+}

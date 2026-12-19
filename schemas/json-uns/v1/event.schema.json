@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://heptgon.dev/schemas/json-uns/v1/event.schema.json",
+  "title": "Heptgon JSON UNS v1: connection_state event",
+  "type": "object",
+  "required": ["type", "connection", "from", "to", "ts", "error_code"],
+  "properties": {
+    "type": { "const": "connection_state" },
+    "connection": { "type": "string" },
+    "from": { "enum": ["disconnected", "connecting", "online", "degraded", "retrying", "stopped"] },
+    "to": { "enum": ["disconnected", "connecting", "online", "degraded", "retrying", "stopped"] },
+    "ts": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "error_code": { "enum": [null, "connect_failed", "timeout", "protocol", "auth", "config", "unknown"] }
+  }
+}

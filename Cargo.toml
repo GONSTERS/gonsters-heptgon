@@ -16,6 +16,8 @@ members = [
     "crates/connectors/modbus",
     "crates/connectors/mqtt",
 ]
+# Vendored third-party crates are built as dependencies only (not linted as our code).
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.0.0"
@@ -24,7 +26,6 @@ rust-version = "1.100"
 license = "Apache-2.0"
 authors = ["GONSTERS and Heptgon contributors"]
 repository = "https://github.com/GONSTERS/gonsters-heptgon"
-homepage = "https://github.com/GONSTERS/gonsters-heptgon"
 publish = false
 
 [workspace.dependencies]
@@ -37,9 +38,29 @@ heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }
 heptgon-api = { path = "crates/heptgon-api" }
 
-# External crates (Phase 0 allows only these; see docs/plans/phase-0.md 3.1)
+# External crates
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+subtle = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter", "ansi", "std"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", default-features = false, features = ["std", "parsing"] }
+getrandom = "0.4"
+proptest = "1"
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+serde_path_to_error = "0.1"
+schemars = "1"
+base64 = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+jsonschema = { version = "0.30", default-features = false }
+# MQTT client: vendored + security-patched rumqttc (ADR-0004, third_party/rumqttc/PATCHES.md).
+# TLS provider is chosen in Phase 1 (default features off: no aws-lc build dependency).
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -61,3 +82,8 @@ print_stderr = "warn"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Security patch for rumqttc until upstream releases the fix (ADR-0004).
+[patch.crates-io]
+rumqttc = { path = "third_party/rumqttc" }
+
