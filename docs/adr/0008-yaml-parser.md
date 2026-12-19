@@ -1,6 +1,6 @@
 # ADR-0008: YAML parser for configuration
 
-- **Status:** Proposed. Becomes Accepted when the Phase 1 pull request is approved.
+- **Status:** Accepted (2026-12-19).
 - **Date:** 2026-12-19
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-M01 (YAML config, schema validation, helpful errors), FR-M02 (secrets never printed), FR-M03 (atomic validation on reload), NFR-07 (security checks)

@@ -1,6 +1,6 @@
 # ADR-0005: JSON UNS topic and payload contract, version 1
 
-- **Status:** Proposed. Frozen at STOP GATE 1 once the Phase 1 pull request is approved.
+- **Status:** Accepted and frozen (2026-12-19, STOP GATE 1 approved).
 - **Date:** 2026-12-19
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-J01..FR-J06, FR-D02, FR-D03, FR-D04, FR-C05, G4. Related: ADR-0006 (replay and retained state), ADR-0007 (sequence and epoch)
