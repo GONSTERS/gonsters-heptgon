@@ -1,6 +1,6 @@
 # Phase 2 Plan: Reliability and management
 
-**Status:** Draft, awaiting approval. No Phase 2 code until approved.
+**Status:** Approved 2026-12-19, with the recommended defaults for Q-P2-2..6.
 **Branch:** `phase-2/reliability`
 **Source of truth:** `docs/PRD.md` v0.4, ADR-0005..0008 (accepted), `docs/plans/phase-1.md`
 **Exit (STOP GATE 2):** buffer ADR, API contract (OpenAPI), metrics list, chaos-test results.
@@ -254,6 +254,10 @@ any write or control path, any UI.
 - **Q-P2-6 `browse` and `test-read`:** `test-read` ships now (read-only). `browse` returns 501
   until a Phase 3 connector supports it. *Recommend: as written.*
 
-## 10. Repository note
+## 10. Approval record
+Approved by the maintainer on 2026-12-19. Q-P2-2..6 accepted as recommended. Q-P2-1 is
+decided by ADR-0009.
+
+## 11. Repository note
 `main` still has no branch protection (GitHub Free, private repo). Every change goes through a
 PR with green CI before merge.
