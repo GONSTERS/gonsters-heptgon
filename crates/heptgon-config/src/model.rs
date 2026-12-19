@@ -113,7 +113,16 @@ pub struct SinkConfig {
     pub password: Option<SecretRef>,
     /// PEM file with the CA certificates that verify the broker.
     pub ca_file: Option<PathBuf>,
+    /// Publish `data` messages retained (default `true`). `meta` and status are always retained.
+    pub retain: bool,
+    /// Seconds between node status heartbeats (default 30).
+    pub heartbeat_s: u32,
+    /// Add the connector name and address to `meta` payloads (default `false`).
+    pub include_source_mapping: bool,
 }
+
+/// Default node status heartbeat.
+pub const DEFAULT_HEARTBEAT_S: u32 = 30;
 
 /// The connector that reads a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +132,7 @@ pub enum ConnectorKind {
 }
 
 /// One southbound connection and its points.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
     /// Unique connection id.
     pub id: Segment,
@@ -173,7 +182,7 @@ impl Default for SimSettings {
 }
 
 /// One point of a connection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PointConfig {
     /// Path below the asset.
     pub path: PointPath,
@@ -185,6 +194,19 @@ pub struct PointConfig {
     pub unit: Option<String>,
     /// Polling interval of this point.
     pub interval: Duration,
+    /// Free text for the `meta` payload.
+    pub description: Option<String>,
+    /// Expected value range for the `meta` payload. Informational: values are not clipped.
+    pub range: Option<Range>,
+}
+
+/// An informational value range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Range {
+    /// Lower bound, if any.
+    pub min: Option<f64>,
+    /// Upper bound, if any.
+    pub max: Option<f64>,
 }
 
 impl ConnectionConfig {

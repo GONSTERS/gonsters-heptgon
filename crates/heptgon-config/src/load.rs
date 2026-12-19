@@ -14,9 +14,9 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::model::FaultWindow;
 use crate::model::{
-    ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_INTERVAL_MS,
-    MAX_INTERVAL_MS, MIN_INTERVAL_MS, MqttVersion, NodeConfig, PointConfig, SimSettings,
-    SinkConfig, SinkKind,
+    ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_HEARTBEAT_S,
+    DEFAULT_INTERVAL_MS, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MqttVersion, NodeConfig, PointConfig,
+    Range, SimSettings, SinkConfig, SinkKind,
 };
 use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawSim, RawSink};
 use crate::secret::SecretRef;
@@ -390,6 +390,22 @@ fn validate_sink(
         ok = false;
     }
 
+    let heartbeat_s = match raw.heartbeat_s.as_ref() {
+        None => Some(DEFAULT_HEARTBEAT_S),
+        Some(h) if (1..=3600).contains(&h.value) => Some(h.value),
+        Some(h) => {
+            problems.add(
+                format!("{base}.heartbeat_s"),
+                Some(h),
+                format!(
+                    "heartbeat_s {} is out of range; expected 1 to 3600",
+                    h.value
+                ),
+            );
+            None
+        }
+    };
+
     if !ok || raw.password.is_some() && password.is_none() {
         return None;
     }
@@ -403,6 +419,9 @@ fn validate_sink(
         username: raw.username.clone(),
         password,
         ca_file: raw.ca_file.as_ref().map(PathBuf::from),
+        retain: raw.retain.unwrap_or(true),
+        heartbeat_s: heartbeat_s?,
+        include_source_mapping: raw.include_source_mapping.unwrap_or(false),
     })
 }
 
@@ -630,7 +649,35 @@ fn validate_point(
         format!("{base}.interval_ms"),
         problems,
     );
-    if !address_ok {
+    let range = raw.range.as_ref().map(|r| Range {
+        min: r.min,
+        max: r.max,
+    });
+    let range_ok = match range {
+        Some(Range {
+            min: Some(a),
+            max: Some(b),
+        }) if a > b => {
+            problems.add::<()>(
+                format!("{base}.range"),
+                None,
+                format!("range min ({a}) is greater than max ({b})"),
+            );
+            false
+        }
+        Some(Range { min, max })
+            if min.is_some_and(|x| !x.is_finite()) || max.is_some_and(|x| !x.is_finite()) =>
+        {
+            problems.add::<()>(
+                format!("{base}.range"),
+                None,
+                "range limits must be finite numbers",
+            );
+            false
+        }
+        _ => true,
+    };
+    if !address_ok || !range_ok {
         return None;
     }
     Some(PointConfig {
@@ -639,6 +686,8 @@ fn validate_point(
         data_type: data_type?,
         unit: raw.unit.clone(),
         interval: interval?,
+        description: raw.description.clone(),
+        range,
     })
 }
 

@@ -119,9 +119,8 @@ impl ConnectorError {
         match self {
             Self::Connect(_) => "connect_failed",
             Self::Timeout(_) => "timeout",
-            Self::Protocol(_) => "protocol_error",
-            Self::Config(_) => "config_error",
-            Self::Unsupported(_) => "unsupported",
+            Self::Protocol(_) => "protocol",
+            Self::Config(_) | Self::Unsupported(_) => "config",
         }
     }
 
