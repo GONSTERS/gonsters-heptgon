@@ -65,6 +65,25 @@ pub struct ApiConfig {
     pub token_file: Option<PathBuf>,
 }
 
+impl ApiConfig {
+    /// Where the API token file is: `token_file`, else `$STATE_DIRECTORY/api-token` (set by
+    /// systemd), else `./heptgon-api-token`.
+    #[must_use]
+    pub fn token_path(&self) -> PathBuf {
+        if let Some(path) = &self.token_file {
+            return path.clone();
+        }
+        match std::env::var("STATE_DIRECTORY") {
+            // systemd may list several directories separated by ':'.
+            Ok(dirs) if !dirs.is_empty() => {
+                let first = dirs.split(':').next().unwrap_or_default();
+                PathBuf::from(first).join("api-token")
+            }
+            _ => PathBuf::from("heptgon-api-token"),
+        }
+    }
+}
+
 /// The kind of sink. Only the JSON UNS sink exists in Phase 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkKind {

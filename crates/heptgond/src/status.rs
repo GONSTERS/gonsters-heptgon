@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use heptgon_api::{ConnectionReport, Report, SinkReport, StatusSource};
 use heptgon_connector_sdk::{ConnectionState, StateChange};
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::sink::SinkStatus;
@@ -19,7 +20,6 @@ pub(crate) struct ConnectionStatus {
 
 /// What `heptgonctl status` shows.
 #[derive(Debug)]
-#[expect(dead_code, reason = "read by the management API (next commit)")]
 pub(crate) struct DaemonStatus {
     pub(crate) node: String,
     pub(crate) version: &'static str,
@@ -71,7 +71,6 @@ impl DaemonStatus {
         }
     }
 
-    #[expect(dead_code, reason = "read by the management API (next commit)")]
     pub(crate) fn connections(&self) -> Vec<(String, ConnectionStatus)> {
         self.connections
             .lock()
@@ -79,7 +78,6 @@ impl DaemonStatus {
             .unwrap_or_default()
     }
 
-    #[expect(dead_code, reason = "read by the management API (next commit)")]
     pub(crate) fn sinks(&self) -> Vec<(String, SinkStatus)> {
         self.sinks
             .lock()
@@ -89,5 +87,81 @@ impl DaemonStatus {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+impl StatusSource for DaemonStatus {
+    fn report(&self) -> Report {
+        let connections: Vec<ConnectionReport> = self
+            .connections()
+            .into_iter()
+            .map(|(id, c)| ConnectionReport {
+                id,
+                state: c.state.as_str().to_owned(),
+                since: c.since.to_rfc3339_millis(),
+                error_code: c.error_code.map(str::to_owned),
+                points: c.points,
+            })
+            .collect();
+        let sinks: Vec<SinkReport> = self
+            .sinks()
+            .into_iter()
+            .map(|(id, s)| SinkReport {
+                id,
+                connected: s.connected,
+                connects: s.connects,
+                published: s.published,
+                last_error: s.last_error,
+            })
+            .collect();
+        Report {
+            status: Report::verdict(&connections, &sinks),
+            node: self.node.clone(),
+            version: self.version.to_owned(),
+            epoch: self.epoch.clone(),
+            started: self.started.to_rfc3339_millis(),
+            connections,
+            sinks,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use heptgon_core::names::Segment;
+
+    use super::*;
+
+    #[test]
+    fn report_reflects_connections_and_sinks() {
+        let s = DaemonStatus::new("edge-01".into(), "abcd".into());
+        s.register_connection("c1", 3);
+        let (tx, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("json", rx);
+        let r = s.report();
+        assert_eq!(
+            (r.status.as_str(), r.connections[0].state.as_str()),
+            ("degraded", "disconnected")
+        );
+        assert!(!r.sinks[0].connected);
+
+        s.connection_changed(&StateChange {
+            connection: Segment::new("c1").unwrap(),
+            state: ConnectionState::Online,
+            since: UtcTime::now(),
+            error_code: None,
+        });
+        tx.send_modify(|v| {
+            v.connected = true;
+            v.connects = 1;
+            v.published = 7;
+        });
+        let r = s.report();
+        assert_eq!(r.status, "ok");
+        assert_eq!(
+            (r.node.as_str(), r.epoch.as_str(), r.sinks[0].published),
+            ("edge-01", "abcd", 7)
+        );
+        assert_eq!(r.connections[0].points, 3);
     }
 }

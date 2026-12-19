@@ -62,6 +62,26 @@ fn stop_signal() -> std::io::Result<watch::Receiver<bool>> {
     Ok(rx)
 }
 
+async fn start_api(
+    config: &Config,
+    status: Arc<status::DaemonStatus>,
+    mut stop: watch::Receiver<bool>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    let listener = tokio::net::TcpListener::bind(config.node.api.bind).await?;
+    let token = heptgon_api::generate_token()?;
+    let path = config.node.api.token_path();
+    heptgon_api::write_token_file(&path, &token)?;
+    tracing::info!(bind = %config.node.api.bind, token_file = %path.display(), "management API listening");
+    Ok(tokio::spawn(async move {
+        let shutdown = async move {
+            let _ = stop.wait_for(|s| *s).await;
+        };
+        if let Err(e) = heptgon_api::serve(listener, token, status, shutdown).await {
+            tracing::error!(error = %e, "management API stopped");
+        }
+    }))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -92,6 +112,13 @@ async fn main() -> ExitCode {
         config.node.id.to_string(),
         mapper.sequencer().epoch().to_string(),
     ));
+    let api = match start_api(&config, Arc::clone(&status), shutdown.clone()).await {
+        Ok(handle) => handle,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot start the management API");
+            return ExitCode::from(1);
+        }
+    };
     let result = runtime::run(
         config,
         heptgon_sink_json::client::connect,
@@ -102,6 +129,7 @@ async fn main() -> ExitCode {
         plan,
     )
     .await;
+    api.abort();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
