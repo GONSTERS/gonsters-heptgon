@@ -1,9 +1,10 @@
 //! The YAML shape, as written by operators. Converted and checked by [`crate::load`].
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawConfig {
     pub(crate) node: RawNode,
@@ -13,69 +14,89 @@ pub(crate) struct RawConfig {
     pub(crate) connections: Vec<RawConnection>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawNode {
+    #[schemars(with = "String")]
     pub(crate) id: Spanned<String>,
+    #[schemars(with = "String")]
     pub(crate) enterprise: Spanned<String>,
+    #[schemars(with = "String")]
     pub(crate) site: Spanned<String>,
     #[serde(default)]
+    #[schemars(with = "Option<Vec<String>>")]
     pub(crate) hierarchy: Option<Spanned<Vec<String>>>,
     #[serde(default)]
     pub(crate) api: Option<RawApi>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawApi {
     #[serde(default)]
+    #[schemars(with = "Option<String>")]
     pub(crate) bind: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) token_file: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawSink {
+    #[schemars(with = "String")]
     pub(crate) id: Spanned<String>,
     #[serde(rename = "type")]
+    #[schemars(with = "String")]
     pub(crate) kind: Spanned<String>,
+    #[schemars(with = "String")]
     pub(crate) url: Spanned<String>,
     #[serde(default)]
+    #[schemars(with = "Option<String>")]
     pub(crate) mqtt_version: Option<Spanned<String>>,
     #[serde(default)]
+    #[schemars(with = "Option<u8>")]
     pub(crate) qos: Option<Spanned<u8>>,
     #[serde(default)]
+    #[schemars(with = "Option<String>")]
     pub(crate) client_id: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) username: Option<String>,
     #[serde(default)]
+    #[schemars(with = "Option<String>")]
     pub(crate) password: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawConnection {
+    #[schemars(with = "String")]
     pub(crate) id: Spanned<String>,
+    #[schemars(with = "String")]
     pub(crate) connector: Spanned<String>,
+    #[schemars(with = "String")]
     pub(crate) asset: Spanned<String>,
     #[serde(default)]
+    #[schemars(with = "Option<u32>")]
     pub(crate) interval_ms: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPoint {
+    #[schemars(with = "String")]
     pub(crate) path: Spanned<String>,
+    #[schemars(with = "String")]
     pub(crate) address: Spanned<String>,
     #[serde(rename = "type")]
+    #[schemars(with = "String")]
     pub(crate) data_type: Spanned<String>,
     #[serde(default)]
     pub(crate) unit: Option<String>,
     #[serde(default)]
+    #[schemars(with = "Option<u32>")]
     pub(crate) interval_ms: Option<Spanned<u32>>,
 }

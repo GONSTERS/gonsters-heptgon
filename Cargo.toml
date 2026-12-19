@@ -49,6 +49,7 @@ getrandom = "0.4"
 proptest = "1"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 serde_path_to_error = "0.1"
+schemars = "1"
 # MQTT client: vendored + security-patched rumqttc (ADR-0004, third_party/rumqttc/PATCHES.md).
 # TLS provider is chosen in Phase 1 (default features off: no aws-lc build dependency).
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
