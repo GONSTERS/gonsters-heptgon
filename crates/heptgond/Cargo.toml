@@ -18,6 +18,7 @@ tokio = { workspace = true, features = ["signal", "time", "sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 heptgon-sink-json.workspace = true
+heptgon-api.workspace = true
 heptgon-config.workspace = true
 heptgon-connector-sdk.workspace = true
 heptgon-connector-sim = { path = "../connectors/sim" }
