@@ -203,8 +203,8 @@ Done:
 4. ✅ `docs(adr): ADR-0005 JSON UNS contract, ADR-0006 replay, ADR-0007 seq/epoch`
 
 To do:
-5. `feat(core): canonical values, quality, timestamps, sample, seq and epoch (FR-D01..D03, ADR-0007)`
-6. `feat(core): asset hierarchy, point ids and topic-safe validation (FR-D04, ADR-0005)`
+5. ✅ `feat(core): validated names, asset hierarchy, point ids and topics (FR-D04)` (`7685cb7`; done before the values because `Sample` needs `PointId`)
+6. ✅ `feat(core): typed values, exact coercion, quality, UTC time, epoch/seq, canonical sample (FR-D01..D03, ADR-0007)`
 7. `feat(config): YAML model, secrets and validation errors (FR-M01, FR-M02, ADR-0008)`
 8. `feat(config): JSON Schema export, example config and heptgonctl validate/schema (FR-M01)`
 9. `feat(sdk): connector trait, capabilities, states and supervisor (FR-C01, C02, C05)`
