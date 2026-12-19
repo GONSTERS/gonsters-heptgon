@@ -283,6 +283,11 @@ pub async fn run<P: Publisher, E: Events>(
     .await;
 
     if connected && result.is_ok() {
+        // Deliver what is already queued (for example the final connection states), so a
+        // clean stop does not lose them.
+        while let Ok(pending) = input.try_recv() {
+            state.handle(pending).await?;
+        }
         let payload = node_offline_payload(
             &state.setup.node,
             OfflineReason::Shutdown,

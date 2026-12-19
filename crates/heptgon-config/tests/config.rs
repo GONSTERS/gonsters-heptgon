@@ -48,7 +48,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
         "configuration: 2 problems\n  \
-         - sinks[0].qos (line 11, column 10): qos 9 is not valid; expected 0, 1 or 2\n  \
+         - sinks[0].qos (line 11, column 10): qos 9 is not valid; expected 0 or 1 (ADR-0005)\n  \
          - connections[0].points[1].type (line 21, column 49): unknown type 'int33'"
     );
 }
@@ -142,7 +142,7 @@ fn url_rules() {
 
 #[test]
 fn qos_and_version_are_checked() {
-    assert!(err(&with("qos: 1", "qos: 3")).contains("qos 3 is not valid"));
+    assert!(err(&with("qos: 1", "qos: 3")).contains("qos 3 is not valid; expected 0 or 1"));
     assert!(err(&with("'5'", "'4'")).contains("unsupported MQTT version '4'"));
     let c = Config::parse(&with("    mqtt_version: '5'\n", "")).unwrap();
     assert_eq!(
@@ -376,4 +376,22 @@ fn sink_and_point_options_for_the_contract() {
     assert_eq!(p.range.unwrap().max, Some(24000.0));
     let e = err(&with("unit: rpm", "unit: rpm, range: { min: 5, max: 1 }"));
     assert!(e.contains("greater than max"), "{e}");
+}
+
+#[test]
+fn ca_file_needs_tls() {
+    let e = err(&with(
+        "mqtts://broker.local:8883",
+        "mqtt://broker.local:1883\n    ca_file: /etc/ca.pem",
+    ));
+    assert!(e.contains("ca_file needs an mqtts:// URL"), "{e}");
+    let c = Config::parse(&with(
+        "    qos: 1\n",
+        "    qos: 1\n    ca_file: /etc/ca.pem\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        c.sinks[0].ca_file.as_deref().unwrap().to_str(),
+        Some("/etc/ca.pem")
+    );
 }
