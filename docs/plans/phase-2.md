@@ -222,7 +222,7 @@ any write or control path, any UI.
 3. ✅ `docs(adr): ADR-0010 queue semantics, ADR-0011 hot reload`
 4. ✅ `feat(buffer): queue API, bounds, policies and in-memory model (FR-R01)`
 5. ✅ `feat(buffer): durable engine, fsync policies, recovery and corruption handling (FR-R02, R04, R05)`
-6. `test(buffer): crash-at-every-offset and model-based property tests (NFR-04)`
+6. ✅ `test(buffer): crash-at-every-offset and model-based property tests (NFR-04)`
 7. `feat(sink-json): consume from the queue, ack after broker ack, replay flag, rate limit (FR-R02, R03, FR-J05)`
 8. `feat(config): queue, scheduler and transform fields, schema and validation (FR-C03, FR-D05, FR-D06, FR-R01)`
 9. `feat(sdk): poll scheduler with jitter, concurrency, rate limit, batching and isolation (FR-C03)`
