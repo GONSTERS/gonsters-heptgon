@@ -444,6 +444,11 @@ dependencies = [
 [[package]]
 name = "heptgon-connector-sim"
 version = "0.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "tokio",
+]
 
 [[package]]
 name = "heptgon-core"
