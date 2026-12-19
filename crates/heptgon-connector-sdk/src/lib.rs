@@ -1,18 +1,18 @@
-//! Connector capability interface, lifecycle, supervision and conformance test harness. Read-only: there is no write method.
+//! Connector interface, connection lifecycle, supervisor and conformance checks.
 //!
-//! Requirements: FR-C01..FR-C05 (see `docs/PRD.md`).
+//! Requirements: FR-C01 (interface and capabilities), FR-C02 (connection states),
+//! FR-C05 (bad on disconnect, no fabricated data), FR-M07 (read-only).
 //!
-//! **Status:** Phase 0 stub. No behaviour is implemented yet.
+//! **There is no write method anywhere in this crate.** [`Capabilities::write`] is reserved
+//! and always `false`.
 
-/// Name of this crate, used in diagnostics and conformance reports.
-pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+pub mod conformance;
+mod connector;
+mod state;
+mod supervisor;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crate_name_is_set() {
-        assert_eq!(CRATE_NAME, "heptgon-connector-sdk");
-    }
-}
+pub use connector::{
+    BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
+};
+pub use state::{ConnectionState, StateChange};
+pub use supervisor::{Event, PointReading, Settings, supervise};
