@@ -395,3 +395,20 @@ pub fn connection_event_message(
         qos: options.qos,
     })
 }
+
+/// The Last Will: the retained offline status without `ts` (ADR-0005).
+///
+/// # Errors
+/// Returns an error if the topic is invalid.
+pub fn will_message(
+    ns: &Namespace,
+    info: &NodeInfo,
+    options: &Options,
+) -> Result<Message, EncodeError> {
+    node_status_message(
+        ns,
+        info,
+        node_offline_payload(info, OfflineReason::ConnectionLost, None),
+        options,
+    )
+}

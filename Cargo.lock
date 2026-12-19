@@ -586,6 +586,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
  "jsonschema",
+ "proptest",
  "rumqttc",
  "rustls",
  "rustls-native-certs",
