@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RawConfig",
+  "type": "object",
+  "properties": {
+    "connections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RawConnection"
+      }
+    },
+    "node": {
+      "$ref": "#/$defs/RawNode"
+    },
+    "sinks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RawSink"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "node"
+  ],
+  "$defs": {
+    "RawApi": {
+      "type": "object",
+      "properties": {
+        "bind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "token_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawConnection": {
+      "type": "object",
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "connector": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "interval_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawPoint"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "connector",
+        "asset"
+      ]
+    },
+    "RawNode": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawApi"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enterprise": {
+          "type": "string"
+        },
+        "hierarchy": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "site": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "enterprise",
+        "site"
+      ]
+    },
+    "RawPoint": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "interval_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "address",
+        "type"
+      ]
+    },
+    "RawSink": {
+      "type": "object",
+      "properties": {
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "id": {
+          "type": "string"
+        },
+        "mqtt_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "qos": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "type": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "url"
+      ]
+    }
+  }
+}
