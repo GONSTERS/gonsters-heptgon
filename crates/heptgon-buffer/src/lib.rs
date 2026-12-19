@@ -11,15 +11,19 @@
 //! implements the same [`Queue`] trait and runs the same conformance tests.
 
 mod config;
+mod disk;
 mod mem;
 mod queue;
+mod storage;
 
 #[cfg(test)]
 mod conformance;
 
 pub use config::{Overflow, QueueConfig, QueueConfigError};
+pub use disk::{DiskOptions, DiskQueue, Fsync};
 pub use mem::MemQueue;
 pub use queue::{AppendOutcome, DropReason, Queue, QueueError, Record, Stats, record_cost};
+pub use storage::{FsStorage, Storage};
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

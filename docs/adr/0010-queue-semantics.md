@@ -81,8 +81,9 @@ re-delivers. Segment creation and deletion sync the directory.
 - `drop_newest`: reject new records with reason `full`. Existing data is kept.
 - Both emit an event (rate limited to one per 10 s per reason) and bump
   `queue_dropped_total{reason}`.
-- Age is checked from the record timestamp `ets` at segment granularity, so a segment goes only
-  when its newest record is too old.
+- Age is checked per record from the record timestamp `ets`: the head advances past records
+  older than `max_age` and a segment file is deleted once the head has left it. Disk space is
+  therefore released at segment granularity, the limit itself is exact.
 
 ### 8. Disk full and I/O errors
 A failed write marks the queue `degraded`: new records are dropped with reason `io_error` (or,
@@ -91,7 +92,8 @@ surfaced in `/readyz`, metrics and an event. The daemon keeps running and keeps 
 is already queued. When writes succeed again the state clears. Never a panic.
 
 ### 9. Corruption and recovery (FR-R04)
-On open: scan the last segment, truncate a torn tail. For earlier segments the reader verifies
+On open: scan the last segment and truncate it at the first bad frame (a torn tail; a damaged
+frame in the middle of the open segment therefore also costs the records after it). For earlier segments the reader verifies
 each record's CRC as it reads. A bad record is skipped (`queue_corrupt_records_total`), a bad
 segment header skips the segment, an unreadable cursor restarts from the oldest segment
 (duplicates, not loss). The first corruption of a run logs once with the segment name.
