@@ -433,3 +433,55 @@ fn payload_sizes_stay_small() {
     let p = data_payload(&good(Value::F64(12000.0)), false);
     assert!(p.len() < 200, "{} bytes", p.len());
 }
+
+mod model_broker {
+    //! ADR-0006 / C6: a model broker that keeps one retained message per topic. For any mix
+    //! of live and replayed samples, the retained state equals the last *live* sample.
+    use std::collections::HashMap;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn replay_never_changes_retained_state(
+            steps in proptest::collection::vec((any::<bool>(), 1_u64..1000, any::<bool>()), 1..40),
+            retain_data in any::<bool>(),
+        ) {
+            let o = Options { qos: 1, retain_data, include_source: false };
+            let mut retained: HashMap<String, Vec<u8>> = HashMap::new();
+            let mut last_live: Option<Vec<u8>> = None;
+            for (replay, seq, as_good) in steps {
+                let s = if as_good {
+                    sample(Some(Value::I32(1)), Quality::Good, None, None)
+                } else {
+                    sample(None, Quality::Bad, Some(QualityReason::CommFailure), None)
+                };
+                let s = Sample::new(SampleParts {
+                    point: s.point().clone(),
+                    value: s.value().cloned(),
+                    quality: s.quality(),
+                    quality_reason: s.quality_reason(),
+                    source_ts: None,
+                    edge_ts: s.edge_ts(),
+                    seq: Seq::new(seq).unwrap(),
+                    epoch: s.epoch(),
+                    source: s.source().clone(),
+                }).unwrap();
+                let m = data_message(&ns(), &s, replay, &o).unwrap();
+                if m.retain {
+                    retained.insert(m.topic.clone(), m.payload.clone());
+                }
+                if !replay && retain_data {
+                    last_live = Some(m.payload.clone());
+                }
+                if replay {
+                    prop_assert!(!m.retain);
+                }
+            }
+            let topic = "example/duisburg/line1/cnc01/data/spindle/speed";
+            prop_assert_eq!(retained.get(topic).cloned(), last_live);
+        }
+    }
+}
