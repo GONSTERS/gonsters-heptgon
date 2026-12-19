@@ -13,4 +13,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
 rumqttc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
