@@ -58,11 +58,24 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
+      - name: Start Mosquitto test broker (plain 11883, TLS 18883)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mosquitto-clients
+          testenv/compose/gen-certs.sh
+          docker compose -f testenv/compose/docker-compose.yml up -d --wait
+          echo "HEPTGON_REQUIRE_BROKER=1" >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked --target ${{ matrix.target }}
+      # On x86_64 the broker and end-to-end tests must run (HEPTGON_REQUIRE_BROKER=1);
+      # on aarch64 under QEMU they skip and the rest of the suite runs.
       - run: cargo test --workspace --locked --target ${{ matrix.target }}
       - name: Upstream unit tests of vendored rumqttc (ADR-0004)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo test --manifest-path third_party/rumqttc/Cargo.toml --lib --locked
+      - name: Stop test broker
+        if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
+        run: docker compose -f testenv/compose/docker-compose.yml down
       - name: Smoke-test binaries
         run: |
           RUN="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER:-}"
@@ -71,7 +84,7 @@ jobs:
           $RUN target/${{ matrix.target }}/debug/heptgonctl --version
 
   coverage:
-    name: coverage (report only, NFR-07)
+    name: coverage (core and config >= 80%, NFR-07)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,6 +96,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
       - run: cargo llvm-cov report --summary-only
+      - name: Gate - heptgon-core and heptgon-config line coverage >= 80%
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(connector|buffer|sink|api)|heptgond|heptgonctl|connectors))'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lcov
