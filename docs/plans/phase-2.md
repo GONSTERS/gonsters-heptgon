@@ -217,9 +217,9 @@ any write or control path, any UI.
 
 ## 8. Task list (one Conventional Commit each, roughly in order)
 
-1. `docs: add phase-2 plan`
-2. `docs(adr): ADR-0009 queue storage, with spike results` (spike code under `spikes/`, not in the workspace build)
-3. `docs(adr): ADR-0010 queue semantics, ADR-0011 hot reload`
+1. ✅ `docs: add phase-2 plan`
+2. ✅ `docs(adr): ADR-0009 queue storage, with spike results` (spike code under `spikes/`, not in the workspace build)
+3. ✅ `docs(adr): ADR-0010 queue semantics, ADR-0011 hot reload`
 4. `feat(buffer): queue API, bounds, policies and in-memory model (FR-R01)`
 5. `feat(buffer): durable engine, fsync policies, recovery and corruption handling (FR-R02, R04, R05)`
 6. `test(buffer): crash-at-every-offset and model-based property tests (NFR-04)`
