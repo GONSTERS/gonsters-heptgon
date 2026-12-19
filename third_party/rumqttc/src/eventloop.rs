@@ -142,6 +142,15 @@ impl EventLoop {
         self.pending.extend(requests_in_channel);
     }
 
+    /// Heptgon patch: throw away every request that was queued but not yet sent, and every
+    /// request carried over from the last session. Call it right after a new session started.
+    /// The caller then knows that only requests queued after this call are ever sent, which
+    /// lets it match broker acknowledgements to its own records without guessing.
+    pub fn discard_queued(&mut self) {
+        self.pending.clear();
+        let _ = self.requests_rx.drain().count();
+    }
+
     /// Yields Next notification or outgoing request and periodically pings
     /// the broker. Continuing to poll will reconnect to the broker if there is
     /// a disconnection.
