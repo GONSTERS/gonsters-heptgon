@@ -81,7 +81,30 @@ pub(crate) struct RawConnection {
     #[schemars(with = "Option<u32>")]
     pub(crate) interval_ms: Option<Spanned<u32>>,
     #[serde(default)]
+    pub(crate) sim: Option<RawSim>,
+    #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSim {
+    #[serde(default)]
+    pub(crate) seed: Option<u64>,
+    #[serde(default)]
+    pub(crate) source_timestamps: Option<bool>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) disconnect_every_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) disconnect_for_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) read_timeout_every_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) read_timeout_for_s: Option<Spanned<u32>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
