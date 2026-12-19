@@ -38,10 +38,12 @@ Format (version 1, to be written down in `docs/` with the implementation):
 - Record: `len u32 | crc32c u32 | body`, big-endian, body holds the sample record. A reader
   stops a segment at the first record whose length or CRC is wrong and counts it as
   corruption. Startup truncates a torn tail of the last segment only.
-- `cursor` file: first unacknowledged record. Written after each ack batch, rename-atomic.
+- `cursor` file: first unacknowledged record, with a CRC. Replaced atomically (temporary file
+  and rename), at most every 100 ms after acks, and on `sync` and close.
   Losing a cursor update causes duplicates, never loss (at-least-once, FR-R02).
-- Acked segments are deleted whole. Age and size limits (FR-R01) drop whole oldest segments,
-  counted by records, so `seq` holes are reported (ADR-0006 rule 8).
+- Acked segments are deleted whole. Size and age limits (FR-R01) move the head past the oldest
+  records (counted per record, so `seq` holes are reported, ADR-0006 rule 8); a segment file
+  goes once the head has left it.
 - fsync policy (FR-R05): `always` = `fdatasync` per append batch, `interval(ms)` = a timer
   syncs the open segment, `never` = OS decides. Segment roll and directory entries are always
   synced.

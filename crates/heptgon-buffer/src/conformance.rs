@@ -294,3 +294,61 @@ fn config_limits_are_checked() {
     };
     assert!(young.validate().is_err());
 }
+
+struct DiskTest {
+    q: crate::DiskQueue<crate::FsStorage>,
+    _dir: tempfile::TempDir,
+}
+
+macro_rules! delegate {
+    () => {
+        fn append(&mut self, ts: i64, d: &[u8]) -> Result<AppendOutcome, QueueError> {
+            self.q.append(ts, d)
+        }
+        fn read(&mut self, f: u64, m: usize) -> Result<Vec<crate::Record>, QueueError> {
+            self.q.read(f, m)
+        }
+        fn ack(&mut self, u: u64) -> Result<(), QueueError> {
+            self.q.ack(u)
+        }
+        fn expire(&mut self, n: i64) -> Result<(), QueueError> {
+            self.q.expire(n)
+        }
+        fn sync(&mut self) -> Result<(), QueueError> {
+            self.q.sync()
+        }
+        fn stats(&self) -> crate::Stats {
+            self.q.stats()
+        }
+    };
+}
+
+impl Queue for DiskTest {
+    delegate!();
+}
+
+fn disk(segment_bytes: u64) -> impl Fn(QueueConfig) -> DiskTest {
+    move |config| {
+        let dir = tempfile::tempdir().unwrap();
+        let q = crate::DiskQueue::open_dir(
+            dir.path(),
+            config,
+            crate::DiskOptions {
+                segment_bytes,
+                fsync: crate::Fsync::Never,
+            },
+        )
+        .unwrap();
+        DiskTest { q, _dir: dir }
+    }
+}
+
+#[test]
+fn disk_queue_conforms_with_small_segments() {
+    run_all(&disk(4096));
+}
+
+#[test]
+fn disk_queue_conforms_with_large_segments() {
+    run_all(&disk(16 * 1024 * 1024));
+}
