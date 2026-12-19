@@ -349,12 +349,12 @@ fn validate_sink(
 
     let qos = match raw.qos.as_ref() {
         None => Some(1),
-        Some(q) if q.value <= 2 => Some(q.value),
+        Some(q) if q.value <= 1 => Some(q.value),
         Some(q) => {
             problems.add(
                 format!("{base}.qos"),
                 Some(q),
-                format!("qos {} is not valid; expected 0, 1 or 2", q.value),
+                format!("qos {} is not valid; expected 0 or 1 (ADR-0005)", q.value),
             );
             None
         }
@@ -375,6 +375,15 @@ fn validate_sink(
             format!("{base}.username"),
             None::<&Spanned<()>>,
             "password is set but username is missing",
+        );
+        ok = false;
+    }
+
+    if raw.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+        problems.add(
+            format!("{base}.ca_file"),
+            Some(&raw.url),
+            "ca_file needs an mqtts:// URL",
         );
         ok = false;
     }
