@@ -105,8 +105,8 @@ ADR-0013.
   session again when the host is back (the specification's "wait for primary host" behaviour). The
   node does not claim to do host failover between several brokers.
 - **Status and metrics.** Same shape as the JSON sink in `/v1/sinks` and `/metrics` (`sink_*`,
-  `queue_*`) plus `sparkplug_births_total`, `sparkplug_rebirth_requests_total{result}`,
-  `sparkplug_ignored_commands_total`, `sparkplug_host_state`.
+  `queue_*`) plus `heptgon_sparkplug_births_total`, `heptgon_sparkplug_rebirth_requests_total{sink,result}`,
+  `heptgon_sparkplug_ignored_commands_total`, `heptgon_sparkplug_host_state` (as built; see ADR-0014 amendments).
 
 ### 3.3 `heptgon-config`
 Sink `type: mqtt-sparkplug` with `url`, `username`, `password`, `ca_file`, `client_id`,
@@ -186,7 +186,7 @@ packaging (Phase 4), and the reference-hardware benchmark (Phase 4).
 10. ✅ `feat(heptgond): start Sparkplug sinks, reload with device births and deaths, status and metrics`
 11. ✅ `test(sparkplug): lifecycle tests with a scripted broker`
 12. ✅ `test(e2e): decoder and host simulator against Mosquitto, dual sink isolation`
-13. `test(chaos): outage, kill -9, overflow, full disk and reload under load for Sparkplug`
+13. ✅ `test(chaos): outage, kill -9, overflow, full disk and reload under load for Sparkplug`
 14. `ci: Sparkplug decoder in the broker jobs, coverage gate for heptgon-sink-sparkplug`
 15. `docs: sparkplug consumer guide and mapping table, operations guide, update CLAUDE.md and README`
 
