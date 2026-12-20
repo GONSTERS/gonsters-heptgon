@@ -35,7 +35,7 @@ Phase 4 (Q-P2-4).
 
 **Errors.** Every non-2xx answer is JSON `{"error": "<short text>", "code": "<stable code>"}`.
 Codes: `unauthorized`, `not_found`, `not_supported`, `rate_limited`, `invalid_request`,
-`reload_invalid`, `reload_refused`, `reload_busy`, `internal`. Error text never contains secrets,
+`reload_invalid`, `reload_refused`, `reload_busy`, `source_error` (a test read could not reach or read the source; 502), `internal`. Error text never contains secrets,
 credentials, or raw connector errors that could carry them.
 
 **Versioning.** Paths under `/v1` change only additively (new fields, new endpoints). A breaking

@@ -85,6 +85,8 @@ pub struct Stats {
     pub dropped: [u64; 5],
     /// Corrupt records skipped on read or recovery (durable engine).
     pub corrupt_records: u64,
+    /// The last write failed (disk full, I/O error). Clears with the next successful write.
+    pub degraded: bool,
 }
 
 impl Stats {

@@ -1,9 +1,10 @@
-//! Minimal localhost management API (FR-M04, FR-M05 subset, Q-P1-2).
+//! Localhost management API (FR-M04, FR-M05, FR-M06, ADR-0012). The contract is
+//! `schemas/api/openapi.yaml`; [`ROUTES`] lists what the router serves and a test compares the two.
 //!
-//! Two endpoints: `GET /healthz` (liveness, no token) and `GET /v1/status` (bearer token).
 //! The token is random, written to a `0600` file at start-up, compared in constant time and
-//! never logged. TLS and the remaining endpoints are Phase 2. The caller binds the listener,
-//! and `heptgon-config` only allows loopback addresses.
+//! never logged. `/healthz` and `/readyz` need no token. TLS and remote exposure are Phase 4.
+//! The caller binds the listener, and `heptgon-config` only allows loopback addresses. There is
+//! no endpoint that writes to a source (FR-M07).
 
 use std::future::Future;
 use std::io;
@@ -11,11 +12,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 
@@ -32,6 +34,26 @@ pub struct ConnectionReport {
     pub error_code: Option<String>,
     /// Number of configured points.
     pub points: usize,
+    /// Read calls finished.
+    #[serde(default)]
+    pub reads: u64,
+    /// Failed read calls by error code.
+    #[serde(default)]
+    pub read_errors: std::collections::BTreeMap<String, u64>,
+    /// Samples produced by quality.
+    #[serde(default)]
+    pub samples: SampleCounts,
+}
+
+/// Samples of a connection by quality.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleCounts {
+    /// Good samples.
+    pub good: u64,
+    /// Uncertain samples.
+    pub uncertain: u64,
+    /// Bad samples.
+    pub bad: u64,
 }
 
 /// One sink, as shown by `heptgonctl status`.
@@ -45,8 +67,173 @@ pub struct SinkReport {
     pub connects: u64,
     /// Messages handed to the MQTT client.
     pub published: u64,
+    /// Queue records the broker acknowledged.
+    #[serde(default)]
+    pub acked: u64,
+    /// Records the broker refused.
+    #[serde(default)]
+    pub rejected: u64,
     /// The last connection problem. Never contains credentials.
     pub last_error: Option<String>,
+    /// The sink's queue.
+    #[serde(default)]
+    pub queue: QueueReport,
+}
+
+/// A sink's queue, as shown by the API.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueReport {
+    /// Records waiting.
+    pub depth: u64,
+    /// Bytes stored.
+    pub bytes: u64,
+    /// Age of the oldest record in milliseconds.
+    pub oldest_age_ms: Option<u64>,
+    /// Records dropped by reason (`size`, `age`, `full`, `io_error`, `memory_full`).
+    pub dropped: std::collections::BTreeMap<String, u64>,
+    /// Damaged records or segments skipped.
+    pub corrupt_records: u64,
+    /// A backlog is being delivered as replay.
+    pub replaying: bool,
+}
+
+/// One readiness check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    /// What was checked.
+    pub name: String,
+    /// The result.
+    pub ok: bool,
+    /// Why not, if it failed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub detail: Option<String>,
+}
+
+/// The answer of `GET /readyz`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Readiness {
+    /// Every check passed.
+    pub ready: bool,
+    /// The checks.
+    pub checks: Vec<Check>,
+}
+
+impl Readiness {
+    /// Builds the answer from its checks.
+    #[must_use]
+    pub fn from_checks(checks: Vec<Check>) -> Self {
+        Self {
+            ready: checks.iter().all(|c| c.ok),
+            checks,
+        }
+    }
+}
+
+/// The body of `POST /v1/connections/{id}/test-read`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestReadRequest {
+    /// Point paths. Empty means the first 50.
+    #[serde(default)]
+    pub points: Vec<String>,
+}
+
+/// One point of a test read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TestReading {
+    /// Point path.
+    pub point: String,
+    /// `good`, `uncertain` or `bad`.
+    pub quality: String,
+    /// Why the quality is not good.
+    pub reason: Option<String>,
+    /// The value, if any.
+    pub value: Option<serde_json::Value>,
+}
+
+/// The answer of a test read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TestReadResult {
+    /// Connection id.
+    pub connection: String,
+    /// One entry per point.
+    pub results: Vec<TestReading>,
+}
+
+/// What a reload changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadResult {
+    /// `applied` or `unchanged`.
+    pub result: String,
+    /// Ids added.
+    pub added: Vec<String>,
+    /// Ids removed.
+    pub removed: Vec<String>,
+    /// Ids restarted.
+    pub restarted: Vec<String>,
+    /// Ids not touched.
+    pub unchanged: Vec<String>,
+    /// SHA-256 of the config file before.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub config_sha256_before: Option<String>,
+    /// SHA-256 of the config file after.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub config_sha256_after: Option<String>,
+}
+
+/// A problem found in a config file, for a 422 answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticReport {
+    /// YAML path.
+    pub path: String,
+    /// 1-based line.
+    pub line: Option<u64>,
+    /// 1-based column.
+    pub column: Option<u64>,
+    /// What is wrong.
+    pub message: String,
+}
+
+/// An API failure, shown as `{"error", "code"}` with the matching status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    /// HTTP status.
+    pub status: u16,
+    /// Stable code (see ADR-0012).
+    pub code: &'static str,
+    /// Text for people. Never contains secrets.
+    pub message: String,
+    /// Config problems, for `reload_invalid`.
+    pub diagnostics: Vec<DiagnosticReport>,
+}
+
+impl ApiError {
+    /// An error without diagnostics.
+    #[must_use]
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    /// 404.
+    #[must_use]
+    pub fn not_found(what: &str) -> Self {
+        Self::new(404, "not_found", format!("no such {what}"))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let mut body = serde_json::json!({ "error": self.message, "code": self.code });
+        if !self.diagnostics.is_empty() {
+            body["diagnostics"] = serde_json::json!(self.diagnostics);
+        }
+        (status, axum::Json(body)).into_response()
+    }
 }
 
 /// The answer of `GET /v1/status`.
@@ -78,13 +265,43 @@ impl Report {
     }
 }
 
-/// Where the API gets its data.
+/// Where the API gets its data and how it acts. The daemon implements it.
 pub trait StatusSource: Send + Sync + 'static {
     /// The current status.
     fn report(&self) -> Report;
     /// The Prometheus text page for `GET /metrics`.
     fn metrics(&self) -> String;
+    /// Readiness checks.
+    fn readiness(&self) -> Readiness;
+    /// The running config as JSON, secrets as references only.
+    fn config(&self) -> serde_json::Value;
+    /// Whether the connection exists and what its connector can browse. `Err` is the answer.
+    fn browse(&self, connection: &str) -> Result<(), ApiError>;
+    /// One read of `points` through a temporary connector. Read-only, not published.
+    fn test_read(
+        &self,
+        connection: &str,
+        points: Vec<String>,
+    ) -> impl Future<Output = Result<TestReadResult, ApiError>> + Send;
+    /// Reloads the config file. `actor` is for the audit event.
+    fn reload(&self, actor: &str) -> impl Future<Output = Result<ReloadResult, ApiError>> + Send;
 }
+
+/// `(method, path)` of every route, as in `openapi.yaml`.
+pub const ROUTES: &[(&str, &str)] = &[
+    ("get", "/healthz"),
+    ("get", "/readyz"),
+    ("get", "/metrics"),
+    ("get", "/v1/status"),
+    ("get", "/v1/connections"),
+    ("get", "/v1/connections/{id}"),
+    ("post", "/v1/connections/{id}/test-read"),
+    ("get", "/v1/connections/{id}/browse"),
+    ("get", "/v1/sinks"),
+    ("get", "/v1/sinks/{id}"),
+    ("get", "/v1/config"),
+    ("post", "/v1/reload"),
+];
 
 struct App<S> {
     token: String,
@@ -142,47 +359,216 @@ async fn healthz() -> impl IntoResponse {
     axum::Json(serde_json::json!({ "status": "ok" }))
 }
 
-async fn status<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.token) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            axum::Json(serde_json::json!({ "error": "missing or invalid token" })),
-        )
-            .into_response();
-    }
-    axum::Json(app.source.report()).into_response()
-}
-
-async fn metrics<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &app.token) {
-        return unauthorized();
-    }
-    (
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        app.source.metrics(),
-    )
-        .into_response()
+/// A short id of the token for audit events: first 8 hex digits of its SHA-256.
+fn token_id(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("token:{hex}")
 }
 
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, "Bearer")],
-        axum::Json(serde_json::json!({ "error": "missing or invalid token" })),
+        axum::Json(
+            serde_json::json!({ "error": "missing or invalid token", "code": "unauthorized" }),
+        ),
     )
         .into_response()
+}
+
+/// Checks the token, then runs `f`.
+macro_rules! guarded {
+    ($app:expr, $headers:expr, $body:expr) => {{
+        if !authorized(&$headers, &$app.token) {
+            return unauthorized();
+        }
+        $body
+    }};
+}
+
+async fn readyz<S: StatusSource>(State(app): State<Arc<App<S>>>) -> Response {
+    let r = app.source.readiness();
+    let code = if r.ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (code, axum::Json(r)).into_response()
+}
+
+async fn metrics<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        (
+            [(
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8"
+            )],
+            app.source.metrics(),
+        )
+            .into_response()
+    )
+}
+
+async fn status<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.report()).into_response()
+    )
+}
+
+async fn connections<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.report().connections).into_response()
+    )
+}
+
+async fn connection<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    guarded!(app, headers, {
+        match app
+            .source
+            .report()
+            .connections
+            .into_iter()
+            .find(|c| c.id == id)
+        {
+            Some(c) => axum::Json(c).into_response(),
+            None => ApiError::not_found("connection").into_response(),
+        }
+    })
+}
+
+async fn browse<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    guarded!(app, headers, {
+        match app.source.browse(&id) {
+            Ok(()) => {
+                ApiError::new(501, "not_supported", "browse is not supported").into_response()
+            }
+            Err(e) => e.into_response(),
+        }
+    })
+}
+
+async fn sinks<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.report().sinks).into_response()
+    )
+}
+
+async fn sink<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    guarded!(app, headers, {
+        match app.source.report().sinks.into_iter().find(|c| c.id == id) {
+            Some(c) => axum::Json(c).into_response(),
+            None => ApiError::not_found("sink").into_response(),
+        }
+    })
+}
+
+async fn config<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.config()).into_response()
+    )
+}
+
+/// Most points one test read may ask for.
+pub const MAX_TEST_READ_POINTS: usize = 50;
+
+async fn test_read<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    guarded!(app, headers, {
+        let request: TestReadRequest = if body.is_empty() {
+            TestReadRequest::default()
+        } else {
+            match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(_) => {
+                    return ApiError::new(
+                        400,
+                        "invalid_request",
+                        "body must be {\"points\": [...]}",
+                    )
+                    .into_response();
+                }
+            }
+        };
+        if request.points.len() > MAX_TEST_READ_POINTS {
+            return ApiError::new(
+                400,
+                "invalid_request",
+                format!("at most {MAX_TEST_READ_POINTS} points per test read"),
+            )
+            .into_response();
+        }
+        let actor = token_id(&app.token);
+        let result = app.source.test_read(&id, request.points).await;
+        tracing::info!(
+            target: "audit",
+            actor = %actor,
+            action = "test-read",
+            target = %id,
+            result = if result.is_ok() { "ok" } else { "failed" },
+            "audit"
+        );
+        match result {
+            Ok(r) => axum::Json(r).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+}
+
+async fn reload<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(app, headers, {
+        let actor = token_id(&app.token);
+        match app.source.reload(&actor).await {
+            Ok(r) => axum::Json(r).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
 }
 
 /// The router, for tests and for [`serve`].
 pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/v1/status", get(status::<S>))
+        .route("/readyz", get(readyz::<S>))
         .route("/metrics", get(metrics::<S>))
+        .route("/v1/status", get(status::<S>))
+        .route("/v1/connections", get(connections::<S>))
+        .route("/v1/connections/{id}", get(connection::<S>))
+        .route("/v1/connections/{id}/test-read", post(test_read::<S>))
+        .route("/v1/connections/{id}/browse", get(browse::<S>))
+        .route("/v1/sinks", get(sinks::<S>))
+        .route("/v1/sinks/{id}", get(sink::<S>))
+        .route("/v1/config", get(config::<S>))
+        .route("/v1/reload", post(reload::<S>))
         .with_state(Arc::new(App { token, source }))
 }
 
@@ -208,11 +594,59 @@ mod tests {
 
     use super::*;
 
-    struct Fixed;
+    #[derive(Default)]
+    struct Fixed {
+        not_ready: bool,
+    }
 
     impl StatusSource for Fixed {
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness::from_checks(vec![Check {
+                name: "config".into(),
+                ok: !self.not_ready,
+                detail: None,
+            }])
+        }
+        fn config(&self) -> serde_json::Value {
+            serde_json::json!({ "node": { "id": "edge-01" } })
+        }
+        fn browse(&self, connection: &str) -> Result<(), ApiError> {
+            if connection == "c1" {
+                Ok(())
+            } else {
+                Err(ApiError::not_found("connection"))
+            }
+        }
+        async fn test_read(
+            &self,
+            connection: &str,
+            points: Vec<String>,
+        ) -> Result<TestReadResult, ApiError> {
+            if connection != "c1" {
+                return Err(ApiError::not_found("connection"));
+            }
+            Ok(TestReadResult {
+                connection: connection.to_owned(),
+                results: points
+                    .into_iter()
+                    .map(|p| TestReading {
+                        point: p,
+                        quality: "good".into(),
+                        reason: None,
+                        value: Some(serde_json::json!(1)),
+                    })
+                    .collect(),
+            })
+        }
+        async fn reload(&self, _actor: &str) -> Result<ReloadResult, ApiError> {
+            Err(ApiError::new(
+                409,
+                "reload_busy",
+                "another reload is running",
+            ))
         }
         fn report(&self) -> Report {
             Report {
@@ -248,6 +682,32 @@ mod tests {
         (code, head.to_lowercase(), body.to_owned())
     }
 
+    async fn post_raw(
+        addr: std::net::SocketAddr,
+        path: &str,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (u16, String, String) {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let auth = auth
+            .map(|t| format!("Authorization: {t}\r\n"))
+            .unwrap_or_default();
+        s.write_all(
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).await.unwrap();
+        let (head, body) = buf.split_once("\r\n\r\n").unwrap();
+        let code = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (code, head.to_lowercase(), body.to_owned())
+    }
+
     async fn start(token: &str) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -255,12 +715,140 @@ mod tests {
         tokio::spawn(serve(
             listener,
             token.to_owned(),
-            Arc::new(Fixed),
+            Arc::new(Fixed::default()),
             async move {
                 let _ = rx.await;
             },
         ));
         (addr, tx)
+    }
+
+    #[test]
+    fn the_router_and_openapi_yaml_agree() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../schemas/api/openapi.yaml"
+        ))
+        .unwrap();
+        let doc: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
+        let mut declared: Vec<(String, String)> = doc["paths"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(path, item)| {
+                item.as_object()
+                    .unwrap()
+                    .keys()
+                    .filter(|k| ["get", "post", "put", "patch", "delete"].contains(&k.as_str()))
+                    .map(|m| (m.clone(), path.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut served: Vec<(String, String)> = ROUTES
+            .iter()
+            .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+            .collect();
+        declared.sort();
+        served.sort();
+        assert_eq!(declared, served);
+        // No write or control method exists anywhere (FR-M07).
+        assert!(declared.iter().all(|(m, _)| m == "get" || m == "post"));
+        assert!(
+            declared
+                .iter()
+                .filter(|(m, _)| m == "post")
+                .all(|(_, p)| { p == "/v1/reload" || p.ends_with("/test-read") }),
+            "the only POST routes are reload and test-read"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_route_but_the_probes_needs_the_token() {
+        let (addr, _stop) = start("secret").await;
+        for (method, path) in ROUTES {
+            let path = path.replace("{id}", "c1");
+            let (code, _, _) = if *method == "get" {
+                get_raw(addr, &path, None).await
+            } else {
+                post_raw(addr, &path, None, "").await
+            };
+            let open = path == "/healthz" || path == "/readyz";
+            assert_eq!(code == 401, !open, "{method} {path} -> {code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn readyz_is_open_and_503_when_not_ready() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve(
+            listener,
+            "t".into(),
+            Arc::new(Fixed { not_ready: true }),
+            std::future::pending(),
+        ));
+        let (code, _, body) = get_raw(addr, "/readyz", None).await;
+        assert_eq!(code, 503);
+        let r: Readiness = serde_json::from_str(&body).unwrap();
+        assert!(!r.ready && r.checks[0].name == "config");
+        let (code, _, _) = get_raw(addr, "/readyz", None).await;
+        assert_eq!(code, 503);
+    }
+
+    #[tokio::test]
+    async fn connections_sinks_config_browse_and_not_found() {
+        let (addr, _stop) = start("t").await;
+        let a = Some("Bearer t");
+        assert_eq!(get_raw(addr, "/v1/connections", a).await.0, 200);
+        assert_eq!(get_raw(addr, "/v1/connections/zz", a).await.0, 404);
+        assert_eq!(get_raw(addr, "/v1/sinks", a).await.0, 200);
+        assert_eq!(get_raw(addr, "/v1/sinks/zz", a).await.0, 404);
+        let (code, _, body) = get_raw(addr, "/v1/config", a).await;
+        assert_eq!(code, 200);
+        assert!(body.contains("edge-01"));
+        let (code, _, body) = get_raw(addr, "/v1/connections/c1/browse", a).await;
+        assert_eq!(code, 501);
+        assert!(body.contains("not_supported"));
+        assert_eq!(get_raw(addr, "/v1/connections/zz/browse", a).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn test_read_validates_its_body_and_reload_reports_errors() {
+        let (addr, _stop) = start("t").await;
+        let a = Some("Bearer t");
+        let (code, _, body) = post_raw(
+            addr,
+            "/v1/connections/c1/test-read",
+            a,
+            r#"{"points":["a","b"]}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        let r: TestReadResult = serde_json::from_str(&body).unwrap();
+        assert_eq!(r.results.len(), 2);
+        let (code, _, _) = post_raw(addr, "/v1/connections/c1/test-read", a, "not json").await;
+        assert_eq!(code, 400);
+        let many = serde_json::json!({ "points": vec!["p"; 51] }).to_string();
+        let (code, _, _) = post_raw(addr, "/v1/connections/c1/test-read", a, &many).await;
+        assert_eq!(code, 400);
+        assert_eq!(
+            post_raw(addr, "/v1/connections/zz/test-read", a, "")
+                .await
+                .0,
+            404
+        );
+        let (code, _, body) = post_raw(addr, "/v1/reload", a, "").await;
+        assert_eq!(code, 409);
+        assert!(body.contains("reload_busy"));
+    }
+
+    #[test]
+    fn token_ids_do_not_reveal_the_token() {
+        let id = token_id("secret");
+        assert!(id.starts_with("token:") && id.len() == "token:".len() + 8);
+        assert!(!id.contains("secret"));
+        assert_eq!(id, token_id("secret"));
+        assert_ne!(id, token_id("secre"));
     }
 
     #[tokio::test]
@@ -312,8 +900,11 @@ mod tests {
     #[tokio::test]
     async fn unknown_paths_and_methods_are_rejected() {
         let (addr, _stop) = start("t").await;
-        assert_eq!(get_raw(addr, "/v1/config", Some("Bearer t")).await.0, 404);
+        assert_eq!(get_raw(addr, "/v1/nothing", Some("Bearer t")).await.0, 404);
         assert_eq!(get_raw(addr, "/", None).await.0, 404);
+        // A write method on a read route is refused.
+        let (code, _, _) = post_raw(addr, "/v1/status", Some("Bearer t"), "").await;
+        assert_eq!(code, 405);
     }
 
     #[test]
@@ -346,6 +937,9 @@ mod tests {
             since: String::new(),
             error_code: None,
             points: 1,
+            reads: 0,
+            read_errors: Default::default(),
+            samples: SampleCounts::default(),
         };
         let retry = ConnectionReport {
             state: "retrying".into(),
@@ -356,7 +950,10 @@ mod tests {
             connected: true,
             connects: 1,
             published: 0,
+            acked: 0,
+            rejected: 0,
             last_error: None,
+            queue: QueueReport::default(),
         };
         let down = SinkReport {
             connected: false,

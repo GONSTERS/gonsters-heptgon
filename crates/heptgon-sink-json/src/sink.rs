@@ -120,6 +120,8 @@ pub struct QueueStatus {
     pub corrupt_records: u64,
     /// A backlog is being delivered as replay.
     pub replaying: bool,
+    /// The queue could not write its last record (disk full or I/O error).
+    pub degraded: bool,
 }
 
 /// The sink's state, for the status API.
@@ -245,6 +247,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             dropped: st.dropped,
             corrupt_records: st.corrupt_records,
             replaying,
+            degraded: st.degraded,
         };
         self.status.send_if_modified(|s| {
             // The age changes every call; only report it when something else changed or it
@@ -254,6 +257,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 && s.queue.dropped == queue.dropped
                 && s.queue.corrupt_records == queue.corrupt_records
                 && s.queue.replaying == queue.replaying
+                && s.queue.degraded == queue.degraded
                 && s.queue.oldest_age_ms.unwrap_or(0) / 1000
                     == queue.oldest_age_ms.unwrap_or(0) / 1000;
             if !same {
