@@ -2,7 +2,7 @@
 //! test read and reload (ADR-0012).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,10 @@ use heptgon_config::Config;
 use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
 use heptgon_connector_sdk::{Connector, Reading};
 use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::pipeline::{build_connector, point_specs};
+use crate::reload::ReloadRequest;
 use crate::status::DaemonStatus;
 
 /// Least time between two test reads of one connection.
@@ -25,21 +27,39 @@ const TEST_READ_GAP: Duration = Duration::from_secs(1);
 pub(crate) struct Backend {
     pub(crate) status: Arc<DaemonStatus>,
     config: Mutex<Arc<Config>>,
-    config_path: PathBuf,
+    reloads: mpsc::Sender<ReloadRequest>,
+    reload_busy: Arc<AtomicBool>,
     last_test_read: Mutex<HashMap<String, Instant>>,
+}
+
+/// Clears the busy flag of a reload when the request ends, however it ends.
+struct BusyGuard(Arc<AtomicBool>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Backend {
     pub(crate) fn new(
         status: Arc<DaemonStatus>,
         config: Arc<Config>,
-        config_path: PathBuf,
+        reloads: mpsc::Sender<ReloadRequest>,
     ) -> Self {
         Self {
             status,
             config: Mutex::new(config),
-            config_path,
+            reloads,
+            reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Replaces the running config (after a successful reload).
+    pub(crate) fn set_config(&self, config: Arc<Config>) {
+        if let Ok(mut c) = self.config.lock() {
+            *c = config;
         }
     }
 
@@ -281,14 +301,26 @@ impl StatusSource for Backend {
     }
 
     async fn reload(&self, actor: &str) -> Result<ReloadResult, ApiError> {
-        crate::reload::request(self, actor).await
-    }
-}
-
-impl Backend {
-    /// The path of the config file, for reload.
-    pub(crate) fn config_path(&self) -> &PathBuf {
-        &self.config_path
+        // One reload at a time (ADR-0011): a second request does not queue.
+        if self.reload_busy.swap(true, Ordering::SeqCst) {
+            return Err(ApiError::new(
+                409,
+                "reload_busy",
+                "another reload is running",
+            ));
+        }
+        let _guard = BusyGuard(Arc::clone(&self.reload_busy));
+        let (reply, answer) = oneshot::channel();
+        self.reloads
+            .send(ReloadRequest {
+                actor: actor.to_owned(),
+                reply,
+            })
+            .await
+            .map_err(|_| ApiError::new(503, "internal", "the daemon is shutting down"))?;
+        answer
+            .await
+            .map_err(|_| ApiError::new(503, "internal", "the daemon is shutting down"))?
     }
 }
 
@@ -326,7 +358,8 @@ connections:
     fn backend() -> Backend {
         let config = Arc::new(Config::parse(YAML).unwrap());
         let status = Arc::new(DaemonStatus::new("edge-01".into(), "ab".into()));
-        Backend::new(status, config, PathBuf::from("/nonexistent.yaml"))
+        let (tx, _rx) = mpsc::channel(1);
+        Backend::new(status, config, tx)
     }
 
     #[test]
@@ -395,25 +428,5 @@ connections:
             b.readiness().ready,
             "connected is ready even if a write failed once"
         );
-    }
-
-    #[tokio::test]
-    async fn reload_reports_invalid_files_with_diagnostics() {
-        let dir = std::env::temp_dir().join(format!("heptgond-reload-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("c.yaml");
-        std::fs::write(&path, YAML.replace("drop_oldest", "block")).unwrap();
-        let config = Arc::new(Config::parse(YAML).unwrap());
-        let status = Arc::new(DaemonStatus::new("n".into(), "e".into()));
-        let b = Backend::new(Arc::clone(&status), config, path.clone());
-        let e = b.reload("token:test").await.unwrap_err();
-        assert_eq!((e.status, e.code), (422, "reload_invalid"));
-        assert!(
-            e.diagnostics
-                .iter()
-                .any(|d| d.path == "sinks[0].queue.overflow")
-        );
-        assert_eq!(status.reload_failed.get(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

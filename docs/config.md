@@ -110,3 +110,19 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 `counter`, `toggle`, `constant`, `random`. Example:
 `sine:amplitude=1500,offset=1500,period_s=20`. `fault=` forces that point into a bad,
 uncertain or NaN state, to test consumers.
+
+## Reloading the config (FR-M03)
+
+`SIGHUP` or `POST /v1/reload` re-reads the config file. The new file is parsed and validated as a whole; if anything is wrong the old config keeps running and the reload fails with `reload_invalid` (422) and the diagnostics.
+
+What happens to each part, matched by `id`:
+
+| Change | Effect |
+|---|---|
+| New connection or sink | Started. |
+| Changed connection | Stopped and started with the new settings. Its points keep their `seq` counters. |
+| Changed sink | Restarted on the same queue directory. Samples that arrive meanwhile wait; nothing is lost. If the new settings do not start, the old settings are started again. |
+| Removed connection or sink | Stopped. A removed connection publishes a final `stopped` state. Retained messages of removed points stay on the broker. |
+| Unchanged | Not touched. |
+
+`node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).

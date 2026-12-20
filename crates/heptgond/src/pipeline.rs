@@ -26,8 +26,6 @@ use crate::transform::PointTransform;
 #[derive(Debug)]
 pub(crate) struct ConnectionPlan {
     pub(crate) id: Segment,
-    /// Index of this connection's first point in the daemon-wide point numbering.
-    pub(crate) offset: usize,
     pub(crate) specs: Vec<PointSpec>,
     /// Transforms of each point, in the order of `specs`.
     pub(crate) transforms: Vec<TransformSettings>,
@@ -84,21 +82,17 @@ pub(crate) fn build_connector(
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
-    let mut offset = 0;
     for conn in &config.connections {
         let specs = point_specs(conn);
         let connector = build_connector(conn, &specs)?;
-        let n = specs.len();
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
-            offset,
             specs,
             transforms: conn.points.iter().map(|p| p.transform).collect(),
             connector,
             schedule: conn.schedule,
             interval: conn.interval,
         });
-        offset += n;
     }
     Ok(plans)
 }
@@ -128,6 +122,7 @@ struct PointInfo {
 #[derive(Debug)]
 pub(crate) struct Mapper {
     points: Vec<PointInfo>,
+    slots: HashMap<PointId, usize>,
     sequencer: Sequencer,
     /// Connections whose source is up, for heartbeat and stale handling.
     online: HashMap<Segment, bool>,
@@ -135,24 +130,44 @@ pub(crate) struct Mapper {
 
 impl Mapper {
     pub(crate) fn new(plan: &[ConnectionPlan]) -> Result<Self, MapError> {
-        let points: Vec<PointInfo> = plan
+        let mut mapper = Self {
+            points: Vec::new(),
+            slots: HashMap::new(),
+            sequencer: Sequencer::new(0)?,
+            online: HashMap::new(),
+        };
+        for c in plan {
+            mapper.register(c);
+        }
+        Ok(mapper)
+    }
+
+    /// Gives every point of `plan` a slot and returns the slots in point order. A point that
+    /// already has one keeps it, and with it its `seq` counter (ADR-0011); its transform state
+    /// and settings are replaced.
+    pub(crate) fn register(&mut self, plan: &ConnectionPlan) -> Vec<usize> {
+        plan.specs
             .iter()
-            .flat_map(|c| {
-                c.specs.iter().zip(&c.transforms).map(|(s, t)| PointInfo {
+            .zip(&plan.transforms)
+            .map(|(s, t)| {
+                let info = PointInfo {
                     id: s.id.clone(),
                     address: s.address.clone(),
-                    connection: c.id.clone(),
+                    connection: plan.id.clone(),
                     data_type: s.data_type.clone(),
                     transform: PointTransform::new(*t),
-                })
+                };
+                if let Some(&slot) = self.slots.get(&s.id) {
+                    self.points[slot] = info;
+                    slot
+                } else {
+                    let slot = self.sequencer.add_point();
+                    self.points.push(info);
+                    self.slots.insert(s.id.clone(), slot);
+                    slot
+                }
             })
-            .collect();
-        let sequencer = Sequencer::new(points.len())?;
-        Ok(Self {
-            points,
-            sequencer,
-            online: HashMap::new(),
-        })
+            .collect()
     }
 
     pub(crate) fn sequencer(&self) -> &Sequencer {
@@ -327,14 +342,20 @@ connections:
     }
 
     #[test]
-    fn plan_numbers_points_across_connections() {
-        let (_, plan) = mapper();
-        assert_eq!(
-            plan.iter()
-                .map(|p| (p.offset, p.specs.len()))
-                .collect::<Vec<_>>(),
-            [(0, 2), (2, 1)]
-        );
+    fn points_get_slots_across_connections_and_keep_them_when_registered_again() {
+        let (mut m, plan) = mapper();
+        let slots: Vec<Vec<usize>> = plan.iter().map(|p| m.register(p)).collect();
+        assert_eq!(slots, [vec![0, 1], vec![2]]);
+        // A point that exists keeps its slot, so its seq continues (ADR-0011).
+        let s = m
+            .map1(1, Reading::good(Value::I64(1), None), now())
+            .unwrap();
+        assert_eq!(s.seq().get(), 1);
+        assert_eq!(m.register(&plan[0]), [0, 1]);
+        let s = m
+            .map1(1, Reading::good(Value::I64(2), None), now())
+            .unwrap();
+        assert_eq!(s.seq().get(), 2);
     }
 
     #[test]

@@ -50,22 +50,28 @@ pub(crate) fn node_info(
     }
 }
 
+/// The `meta` data of one connection's points.
+pub(crate) fn connection_metas(c: &heptgon_config::model::ConnectionConfig) -> Vec<PointMeta> {
+    c.points
+        .iter()
+        .map(|p| PointMeta {
+            id: c.point_id(p),
+            data_type: p.data_type.clone(),
+            unit: p.unit.clone(),
+            description: p.description.clone(),
+            range: p.range.map(|r| (r.min, r.max)),
+            connector: "sim".to_owned(),
+            address: p.address.clone(),
+        })
+        .collect()
+}
+
 /// The topic data for `meta` messages, one entry per configured point.
 pub(crate) fn point_metas(config: &Config) -> Vec<PointMeta> {
     config
         .connections
         .iter()
-        .flat_map(|c| {
-            c.points.iter().map(move |p| PointMeta {
-                id: c.point_id(p),
-                data_type: p.data_type.clone(),
-                unit: p.unit.clone(),
-                description: p.description.clone(),
-                range: p.range.map(|r| (r.min, r.max)),
-                connector: "sim".to_owned(),
-                address: p.address.clone(),
-            })
-        })
+        .flat_map(connection_metas)
         .collect()
 }
 
