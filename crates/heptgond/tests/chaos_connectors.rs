@@ -118,9 +118,11 @@ connections:
     }
 
     fn start(&mut self, seconds: u32) {
-        let out = std::fs::File::create(self.dir.join("capture.txt")).unwrap();
-        self.recorder = Some(
-            Command::new("mosquitto_sub")
+        // `mosquitto_sub` exits at once when its connection fails, and then nothing is
+        // recorded: start it again until it stays up.
+        for attempt in 1..=5 {
+            let out = std::fs::File::create(self.dir.join("capture.txt")).unwrap();
+            let mut rec = Command::new("mosquitto_sub")
                 .args([
                     "-h",
                     &host(),
@@ -137,9 +139,15 @@ connections:
                 ])
                 .stdout(out)
                 .spawn()
-                .unwrap(),
-        );
-        std::thread::sleep(Duration::from_millis(800));
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+            let up = rec.try_wait().unwrap().is_none();
+            self.recorder = Some(rec);
+            if up {
+                break;
+            }
+            assert!(attempt < 5, "mosquitto_sub keeps failing to start");
+        }
         self.daemon = Some(
             Command::new(env!("CARGO_BIN_EXE_heptgond"))
                 .args([
@@ -217,6 +225,27 @@ connections:
         std::thread::sleep(Duration::from_millis(800));
     }
 
+    /// Like `wait_until`, but a timeout also shows the daemon log and what was seen.
+    fn wait(&self, what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !cond() {
+            assert!(
+                start.elapsed() < timeout,
+                "timed out waiting for {what}; {} messages seen, last: {:?}; connections: {}; daemon log:\n{}",
+                self.seen().len(),
+                self.seen()
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .map(|m| (m.topic.clone(), m.doc["q"].clone(), m.retain, m.replay))
+                    .collect::<Vec<_>>(),
+                self.api("/v1/connections"),
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn finish(mut self) {
         if let Some(mut r) = self.recorder.take() {
             let _ = r.kill();
@@ -292,7 +321,7 @@ fn broker_outage(case: &Case) {
             .count()
     };
     let paths: Vec<&str> = case.points.iter().map(|(_, p, _)| *p).collect();
-    wait_until(
+    h.wait(
         &format!("{}: live data", case.name),
         Duration::from_secs(60),
         || paths.iter().all(|p| count(&h, p, false) >= 4),
@@ -302,13 +331,13 @@ fn broker_outage(case: &Case) {
     // The connector keeps reading; the samples wait in the queue.
     std::thread::sleep(Duration::from_secs(9));
     h.broker.restore();
-    wait_until(
+    h.wait(
         &format!("{}: the backlog as replay", case.name),
         Duration::from_secs(90),
         || paths.iter().all(|p| count(&h, p, true) >= 4),
     );
     let live_after = paths.iter().map(|p| count(&h, p, false)).sum::<usize>();
-    wait_until(
+    h.wait(
         &format!("{}: live data after the replay", case.name),
         Duration::from_secs(60),
         || paths.iter().map(|p| count(&h, p, false)).sum::<usize>() >= live_after + paths.len() * 2,
@@ -357,7 +386,7 @@ fn server_outages(case: &Case) {
                 .any(|m| m.topic == h.topic(p) && m.doc["q"] == q)
         })
     };
-    wait_until(
+    h.wait(
         &format!("{}: first good values", case.name),
         Duration::from_secs(60),
         || quality_since(&h, 0, "good"),
@@ -365,14 +394,14 @@ fn server_outages(case: &Case) {
     for cycle in 1..=CYCLES {
         let from = h.seen().len();
         case.server.cut();
-        wait_until(
+        h.wait(
             &format!("{}: cycle {cycle}: bad quality", case.name),
             Duration::from_secs(40),
             || quality_since(&h, from, "bad"),
         );
         let mid = h.seen().len();
         case.server.restore();
-        wait_until(
+        h.wait(
             &format!("{}: cycle {cycle}: good again", case.name),
             Duration::from_secs(60),
             || quality_since(&h, mid, "good"),
@@ -448,7 +477,9 @@ fn mqtt_case() -> Option<(
         let (stop, topic) = (stop.clone(), topic.clone());
         std::thread::spawn(move || {
             while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = Command::new("mosquitto_pub")
+                // `timeout`: a connect that hangs under load must not stop the feed for good.
+                let _ = Command::new("timeout")
+                    .args(["3", "mosquitto_pub"])
                     .args([
                         "-h",
                         &host(),
