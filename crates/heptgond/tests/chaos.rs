@@ -151,11 +151,15 @@ fn pipe(from: &TcpStream, to: &TcpStream, delay: Option<Arc<AtomicU64>>) {
 }
 
 fn unique(prefix: &str) -> String {
+    // The clock of a virtual machine can be coarse, so parallel tests need more than the time
+    // to get different names (they share the temp directory and the broker).
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{prefix}{}x{n}", std::process::id())
+    let c = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}{}x{n}x{c}", std::process::id())
 }
 
 fn free_port() -> u16 {
@@ -169,7 +173,6 @@ fn free_port() -> u16 {
 /// One message as the recorder saw it.
 #[derive(Debug, Clone)]
 struct Seen {
-    retained: bool,
     topic: String,
     doc: Json,
 }
@@ -390,9 +393,8 @@ connections:
         text.lines()
             .filter_map(|l| {
                 let mut parts = l.splitn(3, '|');
-                let (r, t, p) = (parts.next()?, parts.next()?, parts.next()?);
+                let (_retain_flag, t, p) = (parts.next()?, parts.next()?, parts.next()?);
                 Some(Seen {
-                    retained: r == "1",
                     topic: t.to_owned(),
                     doc: serde_json::from_str(p).ok()?,
                 })
@@ -543,6 +545,20 @@ connections:
     }
 }
 
+impl Drop for Chaos {
+    /// A failed test must not leave a daemon or a recorder behind.
+    fn drop(&mut self) {
+        for child in [self.daemon.take(), self.recorder.take()]
+            .into_iter()
+            .flatten()
+        {
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
     let start = Instant::now();
     while !cond() {
@@ -551,17 +567,12 @@ fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
     }
 }
 
-/// The delivery guarantees, per epoch: every `seq` from 1 to the highest seen arrived at least
-/// once (no gap), every replayed message is non-retained, and a retained message is never a
-/// replay. Returns the epochs found.
+/// The delivery guarantee, per epoch: every `seq` from 1 to the highest seen arrived at least
+/// once (no gap). Returns the seqs found per epoch. (The live recorder cannot see the retain flag
+/// of forwarded messages, so retained state is checked separately by [`assert_retained_is_live`].)
 fn check_delivery(c: &Chaos, point: &str) -> BTreeMap<String, BTreeSet<u64>> {
     let mut per_epoch: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     for m in c.data(point) {
-        assert!(
-            !(m.retained && m.replay()),
-            "a replayed message was retained: {:?}",
-            m.doc
-        );
         per_epoch
             .entry(m.epoch().unwrap().to_owned())
             .or_default()
@@ -579,6 +590,36 @@ fn check_delivery(c: &Chaos, point: &str) -> BTreeMap<String, BTreeSet<u64>> {
         );
     }
     per_epoch
+}
+
+/// What a new subscriber is told is retained: it must never be a replayed message. This is the
+/// broker-side check of "replayed samples are published non-retained".
+fn assert_retained_is_live(c: &Chaos) {
+    let out = Command::new("mosquitto_sub")
+        .args([
+            "-h",
+            &host(),
+            "-p",
+            &PLAIN.to_string(),
+            "-t",
+            &format!("{}/#", c.enterprise),
+            "--retained-only",
+            "-F",
+            "%t|%p",
+            "-W",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let data: Vec<&str> = text.lines().filter(|l| l.contains("/data/")).collect();
+    assert!(!data.is_empty(), "no retained data on the broker at all");
+    for line in data {
+        assert!(
+            !line.contains("\"replay\":true"),
+            "a replayed message is retained: {line}"
+        );
+    }
 }
 
 /// How often a message of `point` arrived with a lower `seq` than the one before it in the same
@@ -645,6 +686,7 @@ fn a_broker_outage_is_delivered_afterwards_as_replay() {
 
     let epochs = check_delivery(&c, "counter");
     check_delivery(&c, "spindle/speed");
+    assert_retained_is_live(&c);
     assert_eq!(epochs.len(), 1, "one daemon run, one epoch: {epochs:?}");
     // Backlog and live data arrive in per-point order, the live samples wait behind the backlog.
     // The one exception: records that were handed to the broker just before the cut and never
@@ -691,6 +733,7 @@ fn kill_9_with_a_backlog_loses_nothing_that_was_synced() {
 
     let epochs = check_delivery(&c, "counter");
     check_delivery(&c, "spindle/speed");
+    assert_retained_is_live(&c);
     assert_eq!(epochs.len(), 2, "two runs, two epochs: {epochs:?}");
     // The first run's records arrived as replay under the first epoch.
     let first = c.data("counter")[0].epoch().unwrap().to_owned();
@@ -748,6 +791,7 @@ fn kill_9_in_the_middle_of_a_replay_still_delivers_everything() {
 
     let epochs = check_delivery(&c, "counter");
     check_delivery(&c, "spindle/speed");
+    assert_retained_is_live(&c);
     assert_eq!(epochs.len(), 2, "two runs, two epochs: {epochs:?}");
     // Two disruptions (the cut and the kill): the records that were handed out but not
     // acknowledged are sent again each time, so the order breaks at most twice per point.
@@ -832,12 +876,7 @@ fn overflow_keeps_the_right_end(policy: &str) {
     }
     // Live data went on after the gap.
     assert!(max > missing[0]);
-    for m in &all {
-        assert!(
-            !(m.retained && m.replay()),
-            "a replayed message was retained"
-        );
-    }
+    assert_retained_is_live(&c);
     c.finish();
 }
 
@@ -1046,6 +1085,7 @@ fn reload_under_load_loses_no_sample() {
     // The untouched connection never skipped a number, through all three reloads.
     let epochs = check_delivery(&c, "counter");
     check_delivery(&c, "spindle/speed");
+    assert_retained_is_live(&c);
     assert_eq!(
         epochs.len(),
         1,
