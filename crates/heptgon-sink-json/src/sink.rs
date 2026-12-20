@@ -713,7 +713,9 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                 }
                 _ = heartbeat.tick(), if state.connected => state.node_online().await?,
                 _ = expire.tick() => state.maintain()?,
-                () = tick_or_pending(&mut sync_timer) => state.queue.sync()?,
+                // A failing sync (disk full) shows as `degraded` in the queue status; it is
+                // retried on the next tick and never stops the sink.
+                () = tick_or_pending(&mut sync_timer) => { let _ = state.queue.sync(); }
                 next = input.recv() => match next {
                     Some(i) => {
                         state.handle(i).await?;
@@ -778,11 +780,12 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         }
     }
     // Whatever happened, make what is queued durable before the process goes away.
-    let synced = state.queue.sync();
+    // A sync that fails here (disk full) is not an error of the sink: what could not be synced
+    // is in the operating system's hands, and the next start recovers from what is on disk.
+    let _ = state.queue.sync();
     pump.abort();
     state.status.send_modify(|s| s.connected = false);
     result?;
-    synced?;
     Ok(())
 }
 

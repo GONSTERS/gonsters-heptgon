@@ -145,6 +145,8 @@ pub struct DiskQueue<S: Storage> {
     dropped: [u64; 5],
     corrupt: u64,
     degraded: bool,
+    /// A sync or a cursor write failed (disk full, I/O error). Cleared by the next success.
+    sync_degraded: bool,
     /// Segments written since they were last synced.
     dirty_segs: std::collections::BTreeSet<String>,
     /// Directory entries changed since the directory was last synced.
@@ -216,6 +218,7 @@ impl<S: Storage> DiskQueue<S> {
             dropped: [0; 5],
             corrupt: 0,
             degraded: false,
+            sync_degraded: false,
             dirty_segs: std::collections::BTreeSet::new(),
             dir_dirty: false,
             last_sync: now,
@@ -435,15 +438,26 @@ impl<S: Storage> DiskQueue<S> {
     /// Delete segments that lie entirely before the head. Files are removed here.
     fn gc(&mut self) -> Result<(), QueueError> {
         let mut removed = false;
-        for name in std::mem::take(&mut self.pending_rm) {
-            self.st.remove(&name)?;
+        let mut names = std::mem::take(&mut self.pending_rm).into_iter();
+        while let Some(name) = names.next() {
+            if let Err(e) = self.st.remove(&name) {
+                // Keep what is left: the files are removed on a later attempt, none leaks.
+                self.pending_rm.push(name);
+                self.pending_rm.extend(names);
+                return Err(e.into());
+            }
             removed = true;
         }
         // The whole queue is consumed: drop the last segment too. After that the next id lives
         // only in the cursor, so write the cursor first (ids must not be reused after a crash).
         if self.head_id >= self.next_id {
-            if !self.segs.is_empty() {
-                self.persist_cursor()?;
+            if !self.segs.is_empty() && self.persist_cursor().is_err() {
+                // A full disk has no room for the cursor, yet the space of the consumed
+                // segment must come back or the queue could never recover. The queue is empty,
+                // so a crash before the cursor is written can only reuse ids that no record
+                // carries. The cursor stays dirty; the next sync writes it.
+                self.cursor_dirty = true;
+                self.sync_degraded = true;
             }
             if let Some(s) = self.segs.pop() {
                 self.st.remove(&s.name)?;
@@ -476,6 +490,31 @@ impl<S: Storage> DiskQueue<S> {
 
     fn mark_cursor(&mut self) {
         self.cursor_dirty = true;
+    }
+
+    /// Makes everything appended so far, and the directory entries that name it, durable. What
+    /// could not be synced stays marked dirty for the next attempt.
+    fn sync_inner(&mut self) -> Result<(), QueueError> {
+        let live: Vec<String> = self.segs.iter().map(|s| s.name.clone()).collect();
+        let mut names = std::mem::take(&mut self.dirty_segs).into_iter();
+        while let Some(name) = names.next() {
+            if live.contains(&name)
+                && let Err(e) = self.st.sync(&name)
+            {
+                self.dirty_segs.insert(name);
+                self.dirty_segs.extend(names);
+                return Err(e.into());
+            }
+        }
+        if self.dir_dirty {
+            self.st.sync_dir()?;
+            self.dir_dirty = false;
+        }
+        self.last_sync = Instant::now();
+        if self.cursor_dirty {
+            self.persist_cursor()?;
+        }
+        Ok(())
     }
 
     fn persist_cursor(&mut self) -> Result<(), QueueError> {
@@ -602,9 +641,15 @@ impl<S: Storage> Queue for DiskQueue<S> {
         if was_empty {
             self.oldest_ts = Some(ts_ms);
         }
+        // The record is stored. A failing sync (disk full) is reported as `degraded`, not as an
+        // error: the data is in the operating system's hands and the daemon keeps running.
         match self.opts.fsync {
-            Fsync::Always => self.sync()?,
-            Fsync::Interval(d) if self.last_sync.elapsed() >= d => self.sync()?,
+            Fsync::Always => {
+                let _ = self.sync();
+            }
+            Fsync::Interval(d) if self.last_sync.elapsed() >= d => {
+                let _ = self.sync();
+            }
             _ => {}
         }
         Ok(AppendOutcome::Stored(id))
@@ -660,11 +705,17 @@ impl<S: Storage> Queue for DiskQueue<S> {
         }
         self.advance_head_to(upto + 1)?;
         self.head_id = upto + 1;
-        self.gc()?;
+        // The records are acknowledged whatever happens next. Housekeeping that fails (a full
+        // disk cannot delete a file or write the cursor) is retried later and shows as
+        // `degraded`; the worst outcome is a duplicate after a crash, never a lost record.
+        self.sync_degraded = false;
+        if self.gc().is_err() {
+            self.sync_degraded = true;
+        }
         self.refresh_oldest()?;
         self.mark_cursor();
-        if self.cursor_at.elapsed() >= CURSOR_DEBOUNCE {
-            self.persist_cursor()?;
+        if self.cursor_at.elapsed() >= CURSOR_DEBOUNCE && self.persist_cursor().is_err() {
+            self.sync_degraded = true;
         }
         Ok(())
     }
@@ -686,7 +737,9 @@ impl<S: Storage> Queue for DiskQueue<S> {
             any = true;
         }
         if any {
-            self.gc()?;
+            if self.gc().is_err() {
+                self.sync_degraded = true;
+            }
             self.refresh_oldest()?;
             self.mark_cursor();
         }
@@ -694,23 +747,9 @@ impl<S: Storage> Queue for DiskQueue<S> {
     }
 
     fn sync(&mut self) -> Result<(), QueueError> {
-        // An explicit sync is a barrier for every policy: everything appended so far, and the
-        // directory entries that name it, reach stable storage.
-        let live: Vec<String> = self.segs.iter().map(|s| s.name.clone()).collect();
-        for name in std::mem::take(&mut self.dirty_segs) {
-            if live.contains(&name) {
-                self.st.sync(&name)?;
-            }
-        }
-        if self.dir_dirty {
-            self.st.sync_dir()?;
-            self.dir_dirty = false;
-        }
-        self.last_sync = Instant::now();
-        if self.cursor_dirty {
-            self.persist_cursor()?;
-        }
-        Ok(())
+        let r = self.sync_inner();
+        self.sync_degraded = r.is_err();
+        r
     }
 
     fn stats(&self) -> Stats {
@@ -722,7 +761,7 @@ impl<S: Storage> Queue for DiskQueue<S> {
             oldest_ts_ms: self.oldest_ts,
             dropped: self.dropped,
             corrupt_records: self.corrupt,
-            degraded: self.degraded,
+            degraded: self.degraded || self.sync_degraded,
         }
     }
 }

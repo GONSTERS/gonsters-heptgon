@@ -6,7 +6,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use heptgon_buffer::{
@@ -303,9 +303,20 @@ struct Probe {
     syncs: Arc<AtomicU64>,
     dir_syncs: Arc<AtomicU64>,
     capacity: Arc<AtomicU64>,
+    /// When set, syncs, cursor writes and file removals fail, like on a full disk.
+    broken: Arc<AtomicBool>,
+    /// When set, only cursor writes fail (a disk with no room for a new file).
+    cursor_broken: Arc<AtomicBool>,
 }
 
 impl Probe {
+    fn fail_if_broken(&self) -> io::Result<()> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(io::Error::other("no space left on device"));
+        }
+        Ok(())
+    }
+
     fn used(&self) -> u64 {
         self.inner
             .list()
@@ -340,19 +351,26 @@ impl Storage for Probe {
     }
     fn sync(&mut self, name: &str) -> io::Result<()> {
         self.syncs.fetch_add(1, Ordering::SeqCst);
+        self.fail_if_broken()?;
         self.inner.sync(name)
     }
     fn sync_dir(&mut self) -> io::Result<()> {
         self.dir_syncs.fetch_add(1, Ordering::SeqCst);
+        self.fail_if_broken()?;
         self.inner.sync_dir()
     }
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
         self.inner.truncate(name, len)
     }
     fn remove(&mut self, name: &str) -> io::Result<()> {
+        self.fail_if_broken()?;
         self.inner.remove(name)
     }
     fn write_atomic(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
+        self.fail_if_broken()?;
+        if self.cursor_broken.load(Ordering::SeqCst) {
+            return Err(io::Error::other("no space left on device"));
+        }
         self.inner.write_atomic(name, data)
     }
     fn read_all(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
@@ -364,6 +382,8 @@ struct Handles {
     syncs: Arc<AtomicU64>,
     dir_syncs: Arc<AtomicU64>,
     capacity: Arc<AtomicU64>,
+    broken: Arc<AtomicBool>,
+    cursor_broken: Arc<AtomicBool>,
 }
 
 fn probe(dir: &Path) -> (Probe, Handles) {
@@ -371,6 +391,8 @@ fn probe(dir: &Path) -> (Probe, Handles) {
         syncs: Arc::default(),
         dir_syncs: Arc::default(),
         capacity: Arc::new(AtomicU64::new(u64::MAX)),
+        broken: Arc::default(),
+        cursor_broken: Arc::default(),
     };
     (
         Probe {
@@ -378,6 +400,8 @@ fn probe(dir: &Path) -> (Probe, Handles) {
             syncs: h.syncs.clone(),
             dir_syncs: h.dir_syncs.clone(),
             capacity: h.capacity.clone(),
+            broken: h.broken.clone(),
+            cursor_broken: h.cursor_broken.clone(),
         },
         h,
     )
@@ -503,6 +527,61 @@ fn a_full_disk_under_drop_oldest_frees_the_oldest_segment_and_retries() {
         .filter(|n| n.starts_with("seg-"))
         .count();
     assert_eq!(segs, 4, "the freed segment's file is gone");
+}
+
+#[test]
+fn a_disk_that_cannot_sync_or_delete_degrades_the_queue_and_never_returns_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let (st, h) = probe(d.path());
+    let mut q = DiskQueue::open(st, cfg(Overflow::DropOldest), opts(1024, Fsync::Always)).unwrap();
+    fill(&mut q, 1, 20);
+    h.broken.store(true, Ordering::SeqCst);
+
+    // Appends are stored although every sync fails.
+    assert_eq!(q.append(21, &data(21)).unwrap(), AppendOutcome::Stored(21));
+    assert!(q.stats().degraded);
+    // Acknowledging everything cannot delete files or write the cursor, and still succeeds.
+    q.ack(21).unwrap();
+    assert_eq!(q.stats().depth, 0);
+    assert!(q.stats().degraded);
+    // An explicit sync reports the problem to its caller and keeps what is left to do.
+    assert!(q.sync().is_err());
+
+    // The disk works again: the next sync finishes the work and the state clears.
+    h.broken.store(false, Ordering::SeqCst);
+    q.sync().unwrap();
+    assert!(!q.stats().degraded);
+    assert_eq!(q.append(22, &data(22)).unwrap(), AppendOutcome::Stored(22));
+    drop(q);
+    let mut q = open(d.path(), 1 << 20);
+    assert_eq!(
+        ids(&mut q),
+        vec![22],
+        "nothing acknowledged comes back, ids are not reused"
+    );
+}
+
+#[test]
+fn a_consumed_queue_gives_its_space_back_even_when_the_cursor_cannot_be_written() {
+    let d = tempfile::tempdir().unwrap();
+    let (st, h) = probe(d.path());
+    let mut q =
+        DiskQueue::open(st, cfg(Overflow::DropOldest), opts(1 << 20, Fsync::Never)).unwrap();
+    fill(&mut q, 1, 20);
+    h.cursor_broken.store(true, Ordering::SeqCst);
+    q.ack(20).unwrap();
+    assert!(
+        files(d.path()).iter().all(|n| !n.starts_with("seg-")),
+        "the consumed segment is deleted: {:?}",
+        files(d.path())
+    );
+    assert!(q.stats().degraded);
+    // New records still fit, with ids that continue.
+    assert_eq!(q.append(21, &data(21)).unwrap(), AppendOutcome::Stored(21));
+    // Space for the cursor returns.
+    h.cursor_broken.store(false, Ordering::SeqCst);
+    q.sync().unwrap();
+    assert!(!q.stats().degraded);
 }
 
 // ---- model comparison across reopen ----------------------------------------------------
