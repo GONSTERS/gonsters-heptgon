@@ -1,0 +1,8 @@
+target
+.git
+**/target
+testenv/simulators/certs
+testenv/compose/certs
+*.pem
+*.key
+*.der
