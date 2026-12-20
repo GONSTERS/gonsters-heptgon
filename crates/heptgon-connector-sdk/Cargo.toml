@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 heptgon-core.workspace = true
+heptgon-obs.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }
 

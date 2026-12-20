@@ -40,6 +40,19 @@ pub struct Settings {
     pub max_batch: usize,
     /// The first reads are spread over this time. `None` starts everything at once.
     pub start_jitter: Option<Duration>,
+    /// Where read counts, errors and latency go. `None` records nothing.
+    pub metrics: Option<Arc<ReadMetrics>>,
+}
+
+/// What the scheduler measures about the reads of one connection (FR-M06).
+#[derive(Debug, Default)]
+pub struct ReadMetrics {
+    /// Read calls finished (successful or not).
+    pub reads: heptgon_obs::Counter,
+    /// Failed read calls by error code.
+    pub errors: heptgon_obs::Counters,
+    /// Duration of read calls.
+    pub latency: heptgon_obs::Histogram,
 }
 
 impl Default for Settings {
@@ -54,6 +67,7 @@ impl Default for Settings {
             max_reads_per_s: None,
             max_batch: 100,
             start_jitter: None,
+            metrics: None,
         }
     }
 }
@@ -308,6 +322,7 @@ fn jitter_offset(connection: &Segment, interval: Duration, window: Duration) -> 
 
 /// What one finished read call returns to the loop.
 struct Done {
+    elapsed: Duration,
     indices: Vec<usize>,
     result: Result<Vec<Reading>, ConnectorError>,
 }
@@ -379,6 +394,7 @@ async fn schedule<C: Connector + Sync>(
             let conn = Arc::clone(connector);
             let timeout = settings.read_timeout;
             tasks.spawn(async move {
+                let began = Instant::now();
                 let result = match tokio::time::timeout(timeout, conn.read(&specs)).await {
                     Ok(Ok(r)) if r.len() == specs.len() => Ok(r),
                     Ok(Ok(r)) => Err(ConnectorError::Protocol(format!(
@@ -389,7 +405,11 @@ async fn schedule<C: Connector + Sync>(
                     Ok(Err(e)) => Err(e),
                     Err(_) => Err(ConnectorError::Timeout("read".into())),
                 };
-                Done { indices, result }
+                Done {
+                    elapsed: began.elapsed(),
+                    indices,
+                    result,
+                }
             });
         }
 
@@ -414,6 +434,7 @@ async fn schedule<C: Connector + Sync>(
             Ok(d) => d,
             // A panic inside the connector: contained to this connection (FR-C05).
             Err(e) => Done {
+                elapsed: Duration::ZERO,
                 indices: Vec::new(),
                 result: Err(ConnectorError::Protocol(format!(
                     "connector task failed: {}",
@@ -421,6 +442,13 @@ async fn schedule<C: Connector + Sync>(
                 ))),
             },
         };
+        if let Some(m) = &settings.metrics {
+            m.reads.inc();
+            m.latency.observe(done.elapsed);
+            if let Err(e) = &done.result {
+                m.errors.inc(e.code());
+            }
+        }
         match done.result {
             Ok(readings) => {
                 failures = 0;

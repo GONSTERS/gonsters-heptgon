@@ -580,6 +580,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
+ "heptgon-obs",
  "serde",
  "serde_json",
  "subtle",
@@ -630,6 +631,7 @@ name = "heptgon-connector-sdk"
 version = "0.0.0"
 dependencies = [
  "heptgon-core",
+ "heptgon-obs",
  "thiserror",
  "tokio",
 ]
@@ -656,6 +658,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-obs"
+version = "0.0.0"
+
+[[package]]
 name = "heptgon-sink-json"
 version = "0.0.0"
 dependencies = [
@@ -663,6 +669,7 @@ dependencies = [
  "heptgon-buffer",
  "heptgon-connector-sdk",
  "heptgon-core",
+ "heptgon-obs",
  "jsonschema",
  "proptest",
  "rumqttc",
@@ -698,6 +705,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-connector-sim",
  "heptgon-core",
+ "heptgon-obs",
  "heptgon-sink-json",
  "jsonschema",
  "proptest",
