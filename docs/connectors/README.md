@@ -1,3 +1,22 @@
 # Connector documentation
 
-One page per connector: configuration, addressing, data types, and simulator vs. hardware compatibility caveats (Phase 3).
+One page per connector: options, addressing, data types, quality, limits, and what the test
+servers do **not** prove. Option tables are in [../config.md](../config.md).
+
+| Connector | Page | Direction | Library | Tested against |
+|---|---|---|---|---|
+| `modbus` (TCP and RTU) | [modbus.md](modbus.md) | read (poll) | own code | `pymodbus`, an in-process server, a pseudo-terminal |
+| `mqtt` (ingest) | [mqtt.md](mqtt.md) | subscribe (push) | the shared `heptgon-mqtt` client | Mosquitto and a scripted publisher |
+| `opcua` | [opcua.md](opcua.md) | read, browse, subscribe | `async-opcua` ([ADR-0017](../adr/0017-opc-ua-library.md)) | `asyncua` |
+| `s7` | [s7.md](s7.md) | read (poll) | own code ([ADR-0018](../adr/0018-s7-client.md)) | Snap7 server, an in-process server |
+| `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
+
+Rules that hold for every connector:
+
+- **Read-only.** There is no write, method call or control path. Each crate has a test that fails
+  if a write function code appears in its source, and the test servers log every write or control
+  request they receive (`testenv/check-no-writes.sh`).
+- **Bad is bad.** When a source is down or refuses a point, the sample has quality `bad`, no value
+  and a reason. A value is never invented or kept from before.
+- **Simulators only.** Nothing here claims compatibility with a real PLC, gateway or server
+  product. Each page lists what the test server cannot show.

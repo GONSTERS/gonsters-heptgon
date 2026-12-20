@@ -8,9 +8,11 @@ MQTT and future connectors), normalises it into a canonical model, maps it into 
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
-> **Status: pre-alpha (Phase 2.5, Sparkplug B).** The simulator source and both sinks work end to
-> end: JSON UNS and Sparkplug B, each with its own durable queue, replay after outages, hot
-> reload, a local REST API and `heptgonctl`. Real connectors are later phases.
+> **Status: pre-alpha (Phase 3, real connectors).** Modbus TCP/RTU, MQTT ingest, OPC UA and
+> Siemens S7 read into both sinks (JSON UNS and Sparkplug B), each with its own durable queue,
+> replay after outages, hot reload, a local REST API and `heptgonctl`. All connectors are
+> read-only and have been tested against **simulators only**, never against real PLCs
+> ([`docs/connectors/`](docs/connectors/) lists what each test server cannot show).
 > See [`docs/plans/`](docs/plans/) for the current phase, [`docs/quickstart.md`](docs/quickstart.md)
 > to run it, [`docs/operations.md`](docs/operations.md) to operate it,
 > [`docs/json-uns.md`](docs/json-uns.md) and [`docs/sparkplug.md`](docs/sparkplug.md) to consume it.
