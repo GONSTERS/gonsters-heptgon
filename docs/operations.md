@@ -1,0 +1,132 @@
+# Operations guide
+
+For people who run `heptgond`. Config keys are in [config.md](config.md), the HTTP API is in
+`schemas/api/openapi.yaml`, the delivery rules are in ADR-0006, ADR-0009 and ADR-0010.
+
+## What happens when the broker is away
+
+Every sink has its own durable queue on disk (`$STATE_DIRECTORY/queues/<sink id>`). Samples go
+into the queue first and leave it only after the broker acknowledged them (MQTT QoS 1 or 2 ack).
+
+- While the broker is unreachable the queue grows. Nothing is dropped until a limit is reached.
+- After the connection returns the backlog is delivered in order, marked `"replay": true` and
+  published **non-retained**. Replayed messages never overwrite the newer retained value.
+  After the backlog, the newest value of each replayed point is published again as retained,
+  unless a live sample already did that.
+- Delivery is at least once. After a crash a few messages can arrive twice. `ep` and `seq` let
+  a consumer drop the duplicates (see [json-uns.md](json-uns.md)).
+- A `kill -9` loses nothing that was appended: the data is in the operating system before the
+  daemon moves on. A power cut can lose the records of the last `fsync_interval_ms` (see below).
+
+## Sizing the queue
+
+Two limits apply, whichever is hit first: `max_bytes` and `max_age_s`. Defaults are 256 MiB and
+24 hours.
+
+A record is a few hundred bytes. In the chaos tests (short topics, one float or integer per
+record) it was about 200 to 250 bytes including the framing. Use your real topics to measure:
+`GET /v1/sinks/<id>` shows `queue.depth` and `queue.bytes`.
+
+```
+outage you want to survive  =  records per second  x  seconds  x  bytes per record
+records per second          =  sum over points of  (1 / poll interval)   (less with deadband)
+```
+
+Example: 500 points at 1 s, 250 bytes per record: 125 KB/s, 450 MB/h. A 4 hour outage needs
+about 1.8 GB, so `max_bytes: 2GiB` and `max_age_s: 14400` or more. Leave at least the same
+again free on the disk: segment files are deleted only after everything in them is acknowledged.
+
+When the queue is full, `overflow` decides, and it has no default on purpose:
+
+| `overflow` | Keeps | Use when |
+|---|---|---|
+| `drop_oldest` | the newest data | you want the current picture after an outage |
+| `drop_newest` | the oldest data, rejects new records | you want a gapless start of the outage |
+
+Both count every dropped record in `heptgon_queue_dropped_total{reason}` and leave a gap in `seq`.
+
+## Durability (`fsync`)
+
+| `fsync` | Power cut loses | Cost |
+|---|---|---|
+| `always` | nothing that was appended | one sync per record, slowest, wears flash |
+| `interval` (default, 1000 ms) | up to `fsync_interval_ms` of records | low |
+| `never` | whatever the OS had not written | lowest |
+
+A process crash or `kill -9` loses nothing in any mode. On flash storage keep `interval` or
+`never` and prefer a longer interval.
+
+## Disk full and damaged queues
+
+- **Disk full.** Appends that fail are dropped and counted as `io_error`. The queue shows as
+  `degraded` and `GET /readyz` returns `ready: false`. The daemon keeps running and keeps
+  delivering what is queued. As soon as the broker acknowledges records their space comes back,
+  and the state clears on the next successful write. Free space on the queue disk or lower
+  `max_bytes`.
+- **Damaged records.** A torn tail from a crash is cut off when the daemon starts. A damaged
+  record in the middle of a closed segment is skipped and counted in
+  `heptgon_queue_corrupt_records_total`. The first one of a run is logged with the segment name.
+  A damaged record in the open segment also costs the records after it in that segment.
+- **Missing queue directory.** It is created again, empty. Records that were in it are gone.
+
+## Metrics
+
+`GET /metrics` (needs the API token) returns Prometheus text. The full list is in ADR-0012.
+There are no per-point labels, so the series count depends on connections and sinks only.
+
+What to alert on:
+
+| Condition | Metric | Meaning |
+|---|---|---|
+| `heptgon_sink_connected == 0` for 5 min | `sink_connected` | broker unreachable, queue is growing |
+| `heptgon_queue_oldest_age_seconds` rising | `queue_oldest_age_seconds` | data is not reaching the broker |
+| `heptgon_queue_bytes` near `max_bytes` | `queue_bytes` | next step is data loss |
+| `rate(heptgon_queue_dropped_total[5m]) > 0` | `queue_dropped_total{reason}` | data was dropped |
+| `heptgon_connection_state{state="online"} == 0` | `connection_state` | source unreachable |
+| `rate(heptgon_connection_read_errors_total[5m])` | `connection_read_errors_total{code}` | source errors by stable code |
+| `heptgon_process_resident_memory_bytes` growing | `process_resident_memory_bytes` | memory is bounded by design, growth is a bug |
+
+`GET /readyz` is true when the config loaded, the queues work and the sinks run. It stays true
+during a broker outage: use the metrics above for that.
+
+## Reloading the config
+
+`kill -HUP <pid>`, `heptgonctl reload` or `POST /v1/reload` re-read
+the config file. The file is checked as a whole first; if anything is wrong the old config
+keeps running. Connections and sinks are matched by `id`. Details and what cannot change at
+runtime are in [config.md](config.md#reloading-the-config-fr-m03). Every reload writes an
+`audit` log event with the SHA-256 of the file before and after.
+
+## Commands
+
+```
+heptgonctl status                    # exit 0 ok, 3 degraded, 1 unreachable
+heptgonctl connections [ID]
+heptgonctl sinks [ID]                # includes the queue
+heptgonctl test-read ID [POINT...]   # one read, nothing is published, exit 3 if a point is not good
+heptgonctl reload
+heptgonctl config                    # secrets are shown as references
+```
+
+All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
+`--json`. They only talk to loopback addresses.
+
+## Running the chaos tests
+
+They need the test broker and `mosquitto_sub`. Inside the dev container:
+
+```
+just testenv-up                                   # on the host
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos
+```
+
+The disk-full test needs a small filesystem and is skipped without one. CI mounts a 1 MiB
+tmpfs. Locally, start the dev image with one:
+
+```
+docker run --rm --user 1000:1000 --tmpfs /mnt/small:size=1m,uid=1000,gid=1000 \
+  --add-host host.docker.internal:host-gateway -v "$PWD":/workspace -w /workspace \
+  -e HEPTGON_CHAOS_SMALL_FS=/mnt/small -e HEPTGON_REQUIRE_SMALL_FS=1 \
+  -e HEPTGON_REQUIRE_BROKER=1 -e HEPTGON_TEST_MQTT_HOST=host.docker.internal \
+  heptgon-dev:local cargo test -p heptgond --test chaos
+```
