@@ -5,6 +5,7 @@ members = [
     "crates/heptgon-config",
     "crates/heptgon-connector-sdk",
     "crates/heptgon-buffer",
+    "crates/heptgon-mqtt",
     "crates/heptgon-obs",
     "crates/heptgon-sink-json",
     "crates/heptgon-sink-sparkplug",
@@ -35,6 +36,7 @@ heptgon-core = { path = "crates/heptgon-core" }
 heptgon-config = { path = "crates/heptgon-config" }
 heptgon-connector-sdk = { path = "crates/heptgon-connector-sdk" }
 heptgon-buffer = { path = "crates/heptgon-buffer" }
+heptgon-mqtt = { path = "crates/heptgon-mqtt" }
 heptgon-obs = { path = "crates/heptgon-obs" }
 heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }

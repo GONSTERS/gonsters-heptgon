@@ -708,6 +708,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-mqtt"
+version = "0.0.0"
+dependencies = [
+ "rumqttc",
+ "rustls",
+ "rustls-native-certs",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-obs"
 version = "0.0.0"
 
@@ -719,12 +730,10 @@ dependencies = [
  "heptgon-buffer",
  "heptgon-connector-sdk",
  "heptgon-core",
+ "heptgon-mqtt",
  "heptgon-obs",
  "jsonschema",
  "proptest",
- "rumqttc",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror",
