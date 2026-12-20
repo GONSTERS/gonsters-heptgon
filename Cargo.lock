@@ -679,6 +679,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
  "proptest",
+ "rustix",
  "tokio",
 ]
 

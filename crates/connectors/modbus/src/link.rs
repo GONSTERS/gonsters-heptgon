@@ -7,6 +7,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::frame::{self, Data, FrameError, Func};
+use crate::rtu::{Line, RtuLink};
 
 /// Why an exchange failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,49 @@ impl From<FrameError> for LinkError {
             FrameError::Exception(c) => Self::Exception(c),
             FrameError::Malformed(m) => Self::Protocol(m),
         }
+    }
+}
+
+/// A connection to the device over either transport.
+#[derive(Debug)]
+pub(crate) enum Link {
+    Tcp(TcpLink),
+    Rtu(RtuLink),
+}
+
+impl Link {
+    pub(crate) async fn connect_tcp(
+        host: &str,
+        port: u16,
+        unit: u8,
+        wait: Duration,
+    ) -> Result<Self, LinkError> {
+        TcpLink::connect(host, port, unit, wait)
+            .await
+            .map(Self::Tcp)
+    }
+
+    pub(crate) fn open_rtu(line: &Line, unit: u8, wait: Duration) -> Result<Self, LinkError> {
+        RtuLink::open(line, unit, wait).map(Self::Rtu)
+    }
+
+    pub(crate) async fn exchange(
+        &mut self,
+        f: Func,
+        addr: u16,
+        count: u16,
+    ) -> Result<Data, LinkError> {
+        match self {
+            Self::Tcp(l) => l.exchange(f, addr, count).await,
+            Self::Rtu(l) => l.exchange(f, addr, count).await,
+        }
+    }
+
+    pub(crate) async fn close(self) {
+        if let Self::Tcp(l) = self {
+            l.close().await;
+        }
+        // The serial device closes when the file is dropped.
     }
 }
 
@@ -94,7 +138,7 @@ impl TcpLink {
         Ok(frame::parse_pdu(f, count, &pdu)?)
     }
 
-    pub(crate) async fn close(mut self) {
+    async fn close(mut self) {
         let _ = self.stream.shutdown().await;
     }
 }

@@ -13,6 +13,7 @@ mod codec;
 mod frame;
 mod link;
 mod plan;
+mod rtu;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,10 +24,11 @@ use heptgon_core::value::DataType;
 use tokio::sync::Mutex;
 
 pub use codec::Endian;
+pub use rtu::Parity;
 
 use address::{Target, parse};
 use frame::Func;
-use link::{LinkError, TcpLink};
+use link::{Link, LinkError};
 use plan::{Block, Limits, plan};
 
 /// Name of this crate, used in diagnostics and conformance reports.
@@ -41,6 +43,17 @@ pub enum Transport {
         host: String,
         /// TCP port (502 by default).
         port: u16,
+    },
+    /// Modbus RTU on a serial device.
+    Rtu {
+        /// Absolute path of the device, for example `/dev/ttyUSB0`.
+        device: String,
+        /// Baud rate.
+        baud: u32,
+        /// Parity.
+        parity: Parity,
+        /// Stop bits, 1 or 2.
+        stop_bits: u8,
     },
 }
 
@@ -73,7 +86,7 @@ pub struct ModbusConnector {
     options: ModbusOptions,
     /// Parsed targets of the configured points, by `(address, type)`; checked at build time.
     targets: HashMap<(String, DataType), Target>,
-    link: Mutex<Option<TcpLink>>,
+    link: Mutex<Option<Link>>,
 }
 
 impl ModbusConnector {
@@ -119,10 +132,7 @@ impl ModbusConnector {
     }
 
     /// Reads one block. `Ok(Err(code))` is an exception answer: the link is fine.
-    async fn read_block(
-        link: &mut TcpLink,
-        block: &Block,
-    ) -> Result<Result<Vec<u16>, u8>, LinkError> {
+    async fn read_block(link: &mut Link, block: &Block) -> Result<Result<Vec<u16>, u8>, LinkError> {
         let f = match block.area {
             address::Area::Coil => Func::Coils,
             address::Area::Discrete => Func::DiscreteInputs,
@@ -169,10 +179,28 @@ impl Connector for ModbusConnector {
     }
 
     async fn connect(&mut self) -> Result<(), ConnectorError> {
-        let Transport::Tcp { host, port } = &self.options.transport;
-        let link = TcpLink::connect(host, *port, self.options.unit_id, self.options.timeout)
-            .await
-            .map_err(to_error)?;
+        let o = &self.options;
+        let link = match &o.transport {
+            Transport::Tcp { host, port } => {
+                Link::connect_tcp(host, *port, o.unit_id, o.timeout).await
+            }
+            Transport::Rtu {
+                device,
+                baud,
+                parity,
+                stop_bits,
+            } => Link::open_rtu(
+                &rtu::Line {
+                    device: device.clone(),
+                    baud: *baud,
+                    parity: *parity,
+                    stop_bits: *stop_bits,
+                },
+                o.unit_id,
+                o.timeout,
+            ),
+        }
+        .map_err(to_error)?;
         *self.link.get_mut() = Some(link);
         Ok(())
     }
@@ -223,7 +251,7 @@ impl Connector for ModbusConnector {
 impl ModbusConnector {
     async fn read_blocks(
         &self,
-        link: &mut TcpLink,
+        link: &mut Link,
         blocks: &[Block],
         by_index: &HashMap<usize, &Target>,
         out: &mut [Option<Reading>],
