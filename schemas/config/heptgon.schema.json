@@ -486,6 +486,22 @@
           ],
           "default": null
         },
+        "edge_node_id": {
+          "description": "`mqtt-sparkplug` only: edge node id (default the node id).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "group_id": {
+          "description": "`mqtt-sparkplug` only: group id (default `<enterprise>-<site>`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "heartbeat_s": {
           "type": [
             "integer",
@@ -519,6 +535,14 @@
           ],
           "default": null
         },
+        "primary_host_id": {
+          "description": "`mqtt-sparkplug` only: wait for this primary host before the births.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "qos": {
           "type": [
             "integer",
@@ -539,6 +563,16 @@
               "type": "null"
             }
           ]
+        },
+        "rebirth_min_interval_s": {
+          "description": "`mqtt-sparkplug` only: at most one rebirth per this many seconds (default 5).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
         },
         "retain": {
           "type": [
