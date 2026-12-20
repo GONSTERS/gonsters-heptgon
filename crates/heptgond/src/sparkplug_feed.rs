@@ -6,7 +6,7 @@
 //! step with the reloads and turns connection states into device deaths and births. It runs in
 //! front of that one sink only; the two sinks share no state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use heptgon_connector_sdk::ConnectionState;
 use heptgon_sink_json::encode::PointMeta;
@@ -22,6 +22,8 @@ pub(crate) struct Model {
     devices: Vec<DeviceDef>,
     /// Connection id to device id.
     connections: HashMap<String, String>,
+    /// Connections that finished. A device dies only when all of its connections did.
+    stopped: HashSet<String>,
 }
 
 fn metric(meta: &PointMeta) -> MetricDef {
@@ -39,6 +41,7 @@ impl Model {
         Self {
             devices,
             connections,
+            stopped: HashSet::new(),
         }
     }
 
@@ -77,6 +80,7 @@ impl Model {
         }
         for c in &update.removed_connections {
             self.connections.remove(c.as_str());
+            self.stopped.remove(c.as_str());
         }
         for c in &update.connections {
             if let Ok(device) = device_id(&c.asset.to_string()) {
@@ -93,14 +97,25 @@ impl Model {
         match input {
             Input::Sample(s) => vec![SparkplugInput::Sample(s)],
             Input::Connection(change) => {
-                let Some(device) = self.connections.get(change.connection.as_str()) else {
+                let conn = change.connection.to_string();
+                let Some(device) = self.connections.get(&conn).cloned() else {
                     return Vec::new();
                 };
-                vec![if change.state == ConnectionState::Stopped {
-                    SparkplugInput::DeviceStopped(device.clone())
+                if change.state != ConnectionState::Stopped {
+                    self.stopped.remove(&conn);
+                    return vec![SparkplugInput::DeviceRunning(device)];
+                }
+                self.stopped.insert(conn);
+                let all_stopped = self
+                    .connections
+                    .iter()
+                    .filter(|(_, d)| **d == device)
+                    .all(|(c, _)| self.stopped.contains(c));
+                if all_stopped {
+                    vec![SparkplugInput::DeviceStopped(device)]
                 } else {
-                    SparkplugInput::DeviceRunning(device.clone())
-                }]
+                    Vec::new()
+                }
             }
             Input::Update(update) => {
                 if self.update(&update) {
@@ -143,6 +158,7 @@ pub(crate) async fn feed(
                 }
                 return;
             }
+            () = tx.closed() => return,
             input = rx.recv() => match input {
                 Some(i) => i,
                 None => return,
@@ -330,5 +346,38 @@ mod tests {
         let got = rx_out.recv().await;
         assert!(matches!(got, Some(SparkplugInput::DeviceStopped(d)) if d == "line1.press"));
         assert!(rx_out.recv().await.is_none(), "the sink's input is closed");
+    }
+
+    #[test]
+    fn a_device_with_two_connections_dies_only_when_both_stopped() {
+        let mut m = model();
+        m.connections.insert("sim02".into(), "line1.press".into());
+        assert!(
+            m.translate(state("sim01", ConnectionState::Stopped))
+                .is_empty()
+        );
+        assert_eq!(
+            kinds(&m.translate(state("sim02", ConnectionState::Stopped))),
+            ["stopped line1.press"]
+        );
+        assert_eq!(
+            kinds(&m.translate(state("sim01", ConnectionState::Online))),
+            ["running line1.press"]
+        );
+    }
+
+    #[tokio::test]
+    async fn feed_ends_when_the_sink_is_gone_without_new_input() {
+        let (_tx_in, rx_in) = mpsc::channel::<Input>(8);
+        let (tx_out, rx_out) = mpsc::channel(8);
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let (alive, _alive_rx) = watch::channel(false);
+        drop(rx_out);
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            feed(rx_in, tx_out, stop_rx, model(), alive),
+        )
+        .await;
+        assert!(done.is_ok(), "the feeder must notice the closed sink");
     }
 }

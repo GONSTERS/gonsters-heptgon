@@ -360,7 +360,15 @@ where
                 let targets = sinks_rx.borrow_and_update().clone();
                 for tx in targets.iter() {
                     // A sink that is stopping closes its channel; that is not an error here.
-                    let _ = tx.send(input.clone()).await;
+                    // One stuck sink must not stop the others and the connectors (sink isolation).
+                    if tokio::time::timeout(Duration::from_secs(2), tx.send(input.clone()))
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            "a sink did not take its input for 2 s; the input is dropped for it"
+                        );
+                    }
                 }
             }
         });
