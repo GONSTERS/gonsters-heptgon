@@ -1,0 +1,7 @@
+#!/bin/sh
+# Keeps /etc/heptgon and /var/lib/heptgon (queues hold unsent data); the user stays too.
+set -e
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+exit 0

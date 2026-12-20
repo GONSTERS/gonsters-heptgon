@@ -38,3 +38,44 @@ thiserror.workspace = true
 proptest.workspace = true
 jsonschema.workspace = true
 tokio = { workspace = true, features = ["test-util", "time", "sync", "signal"] }
+
+# Package metadata for cargo-deb and cargo-generate-rpm (build tools only, not linked). See docs/packaging.md.
+[package.metadata.deb]
+name = "heptgon"
+maintainer = "GONSTERS and Heptgon contributors <noreply@gonsters.com>"
+section = "net"
+priority = "optional"
+extended-description = "Read-only industrial edge connectivity gateway: Modbus, OPC UA, S7 and MQTT in, JSON UNS and Sparkplug B out."
+depends = "$auto, ca-certificates, adduser"
+assets = [
+    ["target/release/heptgond", "usr/bin/", "755"],
+    ["target/release/heptgonctl", "usr/bin/", "755"],
+    ["../../deploy/systemd/heptgond.service", "usr/lib/systemd/system/", "644"],
+    ["../../deploy/systemd/heptgon.sysusers", "usr/lib/sysusers.d/heptgon.conf", "644"],
+    ["../../deploy/systemd/heptgon.tmpfiles", "usr/lib/tmpfiles.d/heptgon.conf", "644"],
+    ["../../deploy/systemd/modbus-rtu.conf.example", "usr/share/doc/heptgon/", "644"],
+    ["../../examples/sim-demo.yaml", "etc/heptgon/heptgon.yaml.example", "644"],
+    ["../../LICENSE", "usr/share/doc/heptgon/", "644"],
+    ["../../NOTICE", "usr/share/doc/heptgon/", "644"],
+]
+maintainer-scripts = "../../deploy/packaging/"
+
+[package.metadata.generate-rpm]
+name = "heptgon"
+license = "Apache-2.0"
+summary = "Read-only industrial edge connectivity gateway"
+post_install_script = "../../deploy/packaging/postinst"
+pre_uninstall_script = "../../deploy/packaging/prerm"
+post_uninstall_script = "../../deploy/packaging/postrm"
+assets = [
+    { source = "../../target/release/heptgond", dest = "/usr/bin/heptgond", mode = "755" },
+    { source = "../../target/release/heptgonctl", dest = "/usr/bin/heptgonctl", mode = "755" },
+    { source = "../../deploy/systemd/heptgond.service", dest = "/usr/lib/systemd/system/heptgond.service", mode = "644" },
+    { source = "../../deploy/systemd/heptgon.sysusers", dest = "/usr/lib/sysusers.d/heptgon.conf", mode = "644" },
+    { source = "../../deploy/systemd/heptgon.tmpfiles", dest = "/usr/lib/tmpfiles.d/heptgon.conf", mode = "644" },
+    { source = "../../examples/sim-demo.yaml", dest = "/etc/heptgon/heptgon.yaml.example", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/doc/heptgon/LICENSE", mode = "644", doc = true },
+    { source = "../../NOTICE", dest = "/usr/share/doc/heptgon/NOTICE", mode = "644", doc = true },
+]
+[package.metadata.generate-rpm.requires]
+ca-certificates = "*"
