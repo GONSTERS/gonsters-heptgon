@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use heptgon_buffer::{MemQueue, Overflow, Queue, QueueConfig};
 use heptgon_connector_sdk::{ConnectionState, StateChange};
 use heptgon_core::epoch::{Epoch, Seq};
 use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
@@ -18,7 +19,7 @@ use heptgon_core::value::{DataType, Value};
 use heptgon_sink_json::client::{Events, LinkError, LinkEvent, Publisher};
 use heptgon_sink_json::encode::{NodeInfo, Options, PointMeta};
 use heptgon_sink_json::message::Message;
-use heptgon_sink_json::sink::{ConnectionInfo, Input, Setup, SinkStatus, run};
+use heptgon_sink_json::sink::{ConnectionInfo, DeliverySettings, Input, Setup, SinkStatus, run};
 use serde_json::Value as Json;
 use tokio::sync::{mpsc, watch};
 
@@ -26,11 +27,25 @@ use tokio::sync::{mpsc, watch};
 struct MockPublisher {
     sent: Arc<Mutex<Vec<Message>>>,
     disconnected: Arc<Mutex<bool>>,
+    /// Where tracked publishes are acknowledged. `None` acknowledges nothing.
+    acks: Option<mpsc::UnboundedSender<LinkEvent>>,
+    reject: Arc<Mutex<bool>>,
 }
 
 impl Publisher for MockPublisher {
     async fn publish(&self, m: &Message) -> Result<(), LinkError> {
         self.sent.lock().unwrap().push(m.clone());
+        Ok(())
+    }
+    async fn publish_tracked(&self, m: &Message, token: u64) -> Result<(), LinkError> {
+        self.sent.lock().unwrap().push(m.clone());
+        if let Some(tx) = &self.acks {
+            let _ = tx.send(if *self.reject.lock().unwrap() {
+                LinkEvent::Rejected { token }
+            } else {
+                LinkEvent::Delivered { token }
+            });
+        }
         Ok(())
     }
     async fn disconnect(&self) -> Result<(), LinkError> {
@@ -120,6 +135,7 @@ fn change(state: ConnectionState, code: Option<&'static str>) -> StateChange {
 struct Rig {
     sent: Arc<Mutex<Vec<Message>>>,
     disconnected: Arc<Mutex<bool>>,
+    reject: Arc<Mutex<bool>>,
     link: mpsc::UnboundedSender<LinkEvent>,
     input: mpsc::Sender<Input>,
     stop: watch::Sender<bool>,
@@ -128,10 +144,38 @@ struct Rig {
 }
 
 fn rig(options: Options, capacity: usize) -> Rig {
+    rig_with(options, capacity, mem(), delivery(), EP, true)
+}
+
+fn mem() -> MemQueue {
+    MemQueue::new(QueueConfig {
+        max_bytes: 1 << 20,
+        max_age: Duration::from_secs(3600),
+        overflow: Overflow::DropOldest,
+    })
+}
+
+fn delivery() -> DeliverySettings {
+    DeliverySettings {
+        window: 8,
+        replay_max_msgs_per_s: 0,
+        expire_every: Duration::from_secs(1),
+        sync_every: None,
+    }
+}
+
+fn rig_with<Q: Queue + Send + Sync + 'static>(
+    options: Options,
+    capacity: usize,
+    queue: Q,
+    delivery: DeliverySettings,
+    epoch: u64,
+    auto_ack: bool,
+) -> Rig {
     let node = NodeInfo {
         node: Segment::new("edge-01").unwrap(),
         version: "0.1.0".into(),
-        epoch: Epoch::from_u64(EP),
+        epoch: Epoch::from_u64(epoch),
         started: UtcTime::now(),
         heartbeat_s: 30,
     };
@@ -158,19 +202,25 @@ fn rig(options: Options, capacity: usize) -> Rig {
             asset: pid("a").asset().clone(),
         }],
         shutdown_grace: Duration::from_millis(50),
+        delivery,
     };
-    let publisher = MockPublisher::default();
     let (link, link_rx) = mpsc::unbounded_channel();
+    let publisher = MockPublisher {
+        acks: auto_ack.then(|| link.clone()),
+        ..MockPublisher::default()
+    };
     let (input, input_rx) = mpsc::channel(capacity);
     let (stop, stop_rx) = watch::channel(false);
     let (status_tx, status) = watch::channel(SinkStatus::default());
     let sent = publisher.sent.clone();
     let disconnected = publisher.disconnected.clone();
+    let reject = publisher.reject.clone();
     let task = tokio::spawn(async move {
         run(
             setup,
             publisher,
             MockEvents(link_rx),
+            queue,
             input_rx,
             stop_rx,
             status_tx,
@@ -181,6 +231,7 @@ fn rig(options: Options, capacity: usize) -> Rig {
     Rig {
         sent,
         disconnected,
+        reject,
         link,
         input,
         stop,
@@ -199,6 +250,17 @@ impl Rig {
             tokio::task::yield_now().await;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    /// Connects once and drops the connection again, so what is taken next is history.
+    async fn connect_then_lose(&self) {
+        self.connect().await;
+        self.link
+            .send(LinkEvent::Disconnected {
+                reason: "lost".into(),
+            })
+            .unwrap();
+        self.settle().await;
+        self.take();
     }
     async fn connect(&self) {
         self.link
@@ -246,42 +308,260 @@ async fn on_connect_it_publishes_status_then_meta() {
     );
 }
 
+fn data(ms: &[Message]) -> Vec<&Message> {
+    ms.iter().filter(|m| m.topic.contains("/data/")).collect()
+}
+
+fn text(m: &Message) -> String {
+    String::from_utf8_lossy(&m.payload).into_owned()
+}
+
 #[tokio::test(start_paused = true)]
-async fn input_waits_while_the_broker_is_down_and_the_channel_fills() {
+async fn input_is_never_blocked_and_data_taken_while_down_goes_out_as_replay() {
     let rig = rig(opts(), 2);
-    rig.settle().await;
-    rig.input
-        .try_send(Input::Sample(sample("a", 1.0, 1)))
-        .unwrap();
-    rig.input
-        .try_send(Input::Sample(sample("a", 2.0, 2)))
-        .unwrap();
-    assert!(
+    rig.connect_then_lose().await;
+    for i in 1..=5u32 {
         rig.input
-            .try_send(Input::Sample(sample("a", 3.0, 3)))
-            .is_err(),
-        "backpressure"
-    );
+            .send(Input::Sample(sample("a", f64::from(i), u64::from(i))))
+            .await
+            .unwrap();
+        rig.settle().await;
+    }
     assert!(
         rig.take().is_empty(),
         "nothing is published while disconnected"
     );
+    assert_eq!(rig.status.borrow().queue.depth, 5);
 
     rig.connect().await;
     let sent = rig.take();
     sent.iter().for_each(validate);
+    let d = data(&sent);
+    // The retained state comes from the status refresh, the backlog is replay, non-retained.
+    let replayed: Vec<_> = d
+        .iter()
+        .filter(|m| text(m).contains(r#""replay":true"#))
+        .collect();
+    assert_eq!(replayed.len(), 5, "{:?}", topics(&sent));
+    assert!(replayed.iter().all(|m| !m.retain));
+    assert!(d.iter().any(|m| m.retain && text(m).contains(r#""v":5.0"#)));
     assert_eq!(
-        sent.iter().filter(|m| m.topic.contains("/data/")).count(),
-        2,
+        rig.status.borrow().queue.depth,
+        0,
+        "acknowledged records are gone"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_samples_are_retained_with_replay_false_and_leave_the_queue_on_ack() {
+    let rig = rig(opts(), 8);
+    rig.connect().await;
+    rig.take();
+    rig.input
+        .send(Input::Sample(sample("a", 1.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    let sent = rig.take();
+    assert!(sent[0].retain && text(&sent[0]).contains(r#""replay":false"#));
+    assert_eq!(rig.status.borrow().queue.depth, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_acks_records_stay_queued_and_are_sent_again_after_a_reconnect() {
+    let rig = rig_with(opts(), 8, mem(), delivery(), EP, false);
+    rig.connect().await;
+    rig.take();
+    rig.input
+        .send(Input::Sample(sample("a", 1.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    assert_eq!(data(&rig.take()).len(), 1);
+    assert_eq!(
+        rig.status.borrow().queue.depth,
+        1,
+        "not acknowledged, not removed"
+    );
+
+    rig.link
+        .send(LinkEvent::Disconnected {
+            reason: "reset".into(),
+        })
+        .unwrap();
+    rig.settle().await;
+    rig.connect().await;
+    let sent = rig.take();
+    let replayed: Vec<_> = data(&sent)
+        .into_iter()
+        .filter(|m| text(m).contains(r#""replay":true"#))
+        .collect();
+    assert_eq!(
+        replayed.len(),
+        1,
+        "the unacknowledged record is delivered again as replay"
+    );
+    assert!(!replayed[0].retain);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_replay_rate_is_limited_then_live_data_flows_unflagged() {
+    let rig = rig_with(
+        opts(),
+        64,
+        mem(),
+        DeliverySettings {
+            replay_max_msgs_per_s: 10,
+            ..delivery()
+        },
+        EP,
+        true,
+    );
+    rig.connect_then_lose().await;
+    for i in 1..=30u64 {
+        rig.input
+            .send(Input::Sample(sample("a", 1.0, i)))
+            .await
+            .unwrap();
+    }
+    rig.settle().await;
+    rig.connect().await;
+    let first = data(&rig.take())
+        .iter()
+        .filter(|m| text(m).contains(r#""replay":true"#))
+        .count();
+    assert!(first <= 11, "burst limited to the rate, got {first}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    rig.settle().await;
+    let second = rig
+        .take()
+        .iter()
+        .filter(|m| text(m).contains(r#""replay":true"#))
+        .count();
+    assert!(
+        (9..=11).contains(&second),
+        "about the rate per second, got {second}"
+    );
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    rig.settle().await;
+    assert_eq!(
+        rig.status.borrow().queue.depth,
+        0,
+        "everything delivered in the end"
+    );
+    // Once the backlog is gone, live data is not limited and not marked replay.
+    rig.input
+        .send(Input::Sample(sample("b", 7.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    let live = rig.take();
+    assert!(
+        live.iter()
+            .any(|m| text(m).contains(r#""v":7.0"#) && text(m).contains(r#""replay":false"#))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rejected_record_is_counted_and_removed() {
+    let rig = rig(opts(), 8);
+    rig.connect().await;
+    rig.take();
+    *rig.reject.lock().unwrap() = true;
+    rig.input
+        .send(Input::Sample(sample("a", 1.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    assert_eq!(rig.status.borrow().rejected, 1);
+    assert_eq!(rig.status.borrow().queue.depth, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn backlog_of_an_earlier_run_is_replay_and_refreshes_retained_state_last() {
+    // A queue left behind by another process (different epoch).
+    let mut q = mem();
+    {
+        let ns = Namespace::new(
+            Segment::new("example").unwrap(),
+            Segment::new("duisburg").unwrap(),
+            hierarchy(),
+        );
+        let old = Sample::new(SampleParts {
+            point: pid("a"),
+            value: Some(Value::F64(41.0)),
+            quality: Quality::Good,
+            quality_reason: None,
+            source_ts: None,
+            edge_ts: UtcTime::now(),
+            seq: Seq::new(9).unwrap(),
+            epoch: Epoch::from_u64(0x9999),
+            source: SourceRef {
+                connection: Segment::new("cnc01").unwrap(),
+                address: "a".into(),
+            },
+        })
+        .unwrap();
+        let bytes = heptgon_sink_json::record::encode(&ns, &old, &opts()).unwrap();
+        q.append(
+            i64::try_from(UtcTime::now().unix_nanos() / 1_000_000).unwrap(),
+            &bytes,
+        )
+        .unwrap();
+    }
+    let rig = rig_with(opts(), 8, q, delivery(), EP, true);
+    rig.connect().await;
+    let sent = rig.take();
+    sent.iter().for_each(validate);
+    let d = data(&sent);
+    assert_eq!(d.len(), 2, "{:?}", topics(&sent));
+    assert!(text(d[0]).contains(r#""replay":true"#) && !d[0].retain);
+    assert!(
+        text(d[1]).contains(r#""replay":false"#)
+            && d[1].retain
+            && text(d[1]).contains(r#""v":41.0"#),
+        "newest replayed value restored as retained state, flagged live"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn replay_does_not_overwrite_a_newer_retained_state() {
+    let rig = rig(opts(), 8);
+    rig.connect_then_lose().await;
+    rig.input
+        .send(Input::Sample(sample("a", 1.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    rig.connect().await;
+    let sent = rig.take();
+    let on_a: Vec<_> = data(&sent)
+        .into_iter()
+        .filter(|m| m.topic.ends_with("/data/a"))
+        .collect();
+    // One retained live state from the reconnect refresh, one non-retained replay, no more.
+    assert_eq!(
+        on_a.iter().filter(|m| m.retain).count(),
+        1,
         "{:?}",
         topics(&sent)
     );
-    assert!(
-        rig.input
-            .try_send(Input::Sample(sample("a", 3.0, 3)))
-            .is_ok(),
-        "space again"
-    );
+    assert_eq!(on_a.iter().filter(|m| !m.retain).count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_keeps_undelivered_records_in_the_queue() {
+    let q = mem();
+    let rig = rig_with(opts(), 8, q, delivery(), EP, true);
+    rig.settle().await;
+    rig.input
+        .send(Input::Sample(sample("a", 1.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    rig.stop.send(true).unwrap();
+    rig.task.await.unwrap();
+    assert!(rig.sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

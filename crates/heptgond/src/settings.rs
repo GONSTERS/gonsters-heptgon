@@ -9,7 +9,7 @@ use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{LinkSettings, Password, TlsSettings, Version};
 use heptgon_sink_json::encode::{NodeInfo, Options, PointMeta, will_message};
-use heptgon_sink_json::sink::{ConnectionInfo, Setup};
+use heptgon_sink_json::sink::{ConnectionInfo, DeliverySettings, Setup};
 use thiserror::Error;
 
 /// Something is wrong that only shows when starting (secrets, files). Exit code 2.
@@ -84,6 +84,7 @@ pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> 
             })
             .collect(),
         shutdown_grace: Duration::from_secs(3),
+        delivery: DeliverySettings::default(),
     }
 }
 
@@ -138,4 +139,25 @@ pub(crate) fn link_settings(
         will,
         queue: 256,
     })
+}
+
+/// Where queues live: `$STATE_DIRECTORY` (systemd), else `./heptgon-state`.
+pub(crate) fn state_dir() -> std::path::PathBuf {
+    std::env::var_os("STATE_DIRECTORY")
+        .map(|v| {
+            // systemd may pass several, separated by ':'. The first is ours.
+            let s = v.to_string_lossy().into_owned();
+            std::path::PathBuf::from(s.split(':').next().unwrap_or("").to_owned())
+        })
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::PathBuf::from("heptgon-state"))
+}
+
+/// Temporary queue defaults until the config carries them (task 8).
+pub(crate) fn queue_config() -> heptgon_buffer::QueueConfig {
+    heptgon_buffer::QueueConfig {
+        max_bytes: 256 * 1024 * 1024,
+        max_age: Duration::from_secs(24 * 3600),
+        overflow: heptgon_buffer::Overflow::DropOldest,
+    }
 }
