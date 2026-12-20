@@ -4,9 +4,8 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 2: Reliability and management** (planning). Branch `phase-2/reliability`. Plan: `docs/plans/phase-2.md`. Phases 0 (PR #1) and 1 (PR #2, STOP GATE 1 approved 2026-12-19) are merged.
-Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approved.
-`main` has no branch protection (GitHub Free + private repo); always merge via PR with green CI.
+**Phase 2.5: Sparkplug B sink** (planning). Branch `phase-2.5/sparkplug`, plan `docs/plans/phase-2.5.md`. Do not write Phase 2.5 code until the plan is approved. Phases 0 (PR #1), 1 (PR #2) and 2 (PR #3, STOP GATE 2 approved 2026-12-20) are merged.
+`main` is protected (required checks, PR only); merge via PR with green CI. The repository is public.
 
 ## Source of truth
 
@@ -39,6 +38,7 @@ Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approv
 | `crates/heptgon-sink-json` | JSON UNS sink |
 | `crates/heptgon-sink-sparkplug` | Sparkplug B sink |
 | `crates/heptgon-api` | Localhost REST management API |
+| `crates/heptgon-obs` | Counters, histograms and the Prometheus text encoder |
 | `crates/heptgond` | Daemon |
 | `crates/heptgonctl` | CLI |
 | `crates/connectors/{sim,opcua,s7,modbus,mqtt}` | Connectors (`heptgon-connector-*`) |
@@ -47,7 +47,7 @@ Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approv
 | `examples/` | Example configs (`sim-demo.yaml`) |
 | `testenv/` | Docker Compose test environment and simulators |
 | `deploy/` | systemd and container packaging (Phase 4) |
-| `docs/` | PRD, ADRs, plans, quick start, config reference, JSON UNS consumer guide, release checks |
+| `docs/` | PRD, ADRs, plans, quick start, config reference, operations guide, JSON UNS consumer guide, release checks |
 
 Dependency direction is towards `heptgon-core`; see ADR-0002.
 
@@ -68,7 +68,8 @@ just test      # cargo test --workspace
 just deny      # cargo deny check
 just audit     # cargo audit
 just ci        # all of the above
-HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e   # needs the test broker
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e    # needs the test broker
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos  # fault proxy, kill -9, overflow ... (docs/operations.md)
 heptgonctl validate --config examples/sim-demo.yaml
 ```
 
@@ -91,7 +92,6 @@ just testenv-down
 
 - Rust 1.100.1 pinned (`rust-toolchain.toml`), edition 2024, resolver 3, MSRV 1.100 (ADR-0001).
 - Conventional Commits with requirement IDs, small commits, every commit signed off (`git commit -s`).
-- Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` for AI-assisted commits.
 - One branch per phase (`phase-N/<name>`), PR opened at the STOP GATE.
 - New architecture or dependency decisions get an ADR from `docs/adr/0000-template.md`.
 - Workspace lints forbid `unsafe` and deny `unwrap`/`panic!`/`todo!` in non-test code.

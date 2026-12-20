@@ -28,11 +28,16 @@ fn ca_path() -> String {
 
 fn broker_up() -> bool {
     use std::net::ToSocketAddrs;
-    let up = (host().as_str(), PLAIN)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok());
+    // Docker Desktop sometimes takes longer than one timeout to forward a new connection.
+    let up = (0..3).any(|_| {
+        (host().as_str(), PLAIN)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut a| a.next())
+            .is_some_and(|a| {
+                std::net::TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok()
+            })
+    });
     if !up {
         assert!(
             std::env::var_os("HEPTGON_REQUIRE_BROKER").is_none(),
@@ -129,7 +134,7 @@ async fn wait_connected(events: &mut impl Events) {
                 // The client reconnects by itself. A first attempt can time out when Docker Desktop
                 // forwards the port slowly; the sink handles that the same way.
                 LinkEvent::Disconnected { reason } => eprintln!("connect attempt failed: {reason}"),
-                LinkEvent::Other => {}
+                LinkEvent::Other | LinkEvent::Delivered { .. } | LinkEvent::Rejected { .. } => {}
             }
         }
     })
@@ -159,7 +164,7 @@ async fn round_trip(version: Version, tls: bool) {
                 LinkEvent::Disconnected { reason } => {
                     eprintln!("link dropped during test: {reason}");
                 }
-                LinkEvent::Other => {}
+                LinkEvent::Other | LinkEvent::Delivered { .. } | LinkEvent::Rejected { .. } => {}
             }
         }
     });
@@ -280,4 +285,117 @@ fn password_is_redacted_in_settings_debug() {
     s.password = Some(Password::new("hunter2".into()));
     s.username = Some("u".into());
     assert!(!format!("{s:?}").contains("hunter2"));
+}
+
+/// Publishes `items` and waits until every token was reported. Like the sink, it republishes
+/// what is still missing after every reconnect: a drop loses requests that were in flight.
+async fn deliver_all(
+    publisher: &impl Publisher,
+    events: &mut impl Events,
+    items: &[(Message, u64)],
+) -> Vec<u64> {
+    let mut missing: Vec<u64> = items.iter().map(|(_, t)| *t).collect();
+    for (m, t) in items {
+        publisher.publish_tracked(m, *t).await.unwrap();
+    }
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while !missing.is_empty() {
+            match events.next().await {
+                LinkEvent::Delivered { token } => {
+                    missing.retain(|t| *t != token);
+                    got.push(token);
+                }
+                LinkEvent::Rejected { token } => unreachable!("token {token} was rejected"),
+                LinkEvent::Connected { .. } => {
+                    for (m, t) in items {
+                        if missing.contains(t) {
+                            publisher.publish_tracked(m, *t).await.unwrap();
+                        }
+                    }
+                }
+                LinkEvent::Disconnected { reason } => eprintln!("link dropped: {reason}"),
+                LinkEvent::Other => {}
+            }
+        }
+    })
+    .await
+    .expect("acknowledgements did not arrive in 40 s");
+    got
+}
+
+async fn delivery_is_reported(version: Version) {
+    if !broker_up() {
+        return;
+    }
+    let (publisher, mut events) =
+        connect(&settings(version, false, msg(&unique("will"), "x", false))).unwrap();
+    wait_connected(&mut events).await;
+    let topic = unique("tracked");
+    let mut qos0 = msg(&topic, "zero", false);
+    qos0.qos = 0;
+    let items = [
+        (msg(&topic, "one", false), 41),
+        (qos0, 42),
+        (msg(&topic, "two", false), 43),
+    ];
+    let mut got = deliver_all(&publisher, &mut events, &items).await;
+    got.sort_unstable();
+    got.dedup();
+    assert_eq!(got, vec![41, 42, 43]);
+    // A message nobody tracks produces no report.
+    publisher
+        .publish(&msg(&topic, "untracked", false))
+        .await
+        .unwrap();
+    let extra = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            if let LinkEvent::Delivered { token } = events.next().await {
+                return token;
+            }
+        }
+    })
+    .await;
+    assert!(extra.is_err(), "unexpected report {extra:?}");
+    publisher.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_is_reported_mqtt311() {
+    delivery_is_reported(Version::V311).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_is_reported_mqtt5() {
+    delivery_is_reported(Version::V5).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_is_reported_before_the_retry_delay() {
+    // Nothing listens on port 1: the connection is refused at once.
+    let mut s = settings(Version::V311, false, msg(&unique("will"), "x", false));
+    s.host = "127.0.0.1".into();
+    s.port = 1;
+    let (_p, mut events) = connect(&s).unwrap();
+    let t0 = std::time::Instant::now();
+    assert!(matches!(
+        events.next().await,
+        LinkEvent::Disconnected { .. }
+    ));
+    let first = t0.elapsed();
+    assert!(
+        first < Duration::from_millis(500),
+        "reported after {first:?}"
+    );
+    // The back-off is paid before the next attempt.
+    let t1 = std::time::Instant::now();
+    assert!(matches!(
+        events.next().await,
+        LinkEvent::Disconnected { .. }
+    ));
+    assert!(
+        t1.elapsed() >= Duration::from_millis(900),
+        "{:?}",
+        t1.elapsed()
+    );
 }

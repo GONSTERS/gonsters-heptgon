@@ -347,7 +347,9 @@ impl Value {
         }
     }
 
-    fn as_integer(&self) -> Option<i128> {
+    /// The value as an integer, if it is one of the integer types.
+    #[must_use]
+    pub fn as_integer(&self) -> Option<i128> {
         Some(match *self {
             Self::I8(x) => x.into(),
             Self::I16(x) => x.into(),
@@ -361,12 +363,22 @@ impl Value {
         })
     }
 
-    fn as_float(&self) -> Option<f64> {
+    /// The value as a float, if it is one of the float types.
+    #[must_use]
+    pub fn as_float(&self) -> Option<f64> {
         match *self {
             Self::F32(x) => Some(f64::from(x)),
             Self::F64(x) => Some(x),
             _ => None,
         }
+    }
+
+    /// Any numeric value (integer or float) as `f64`. Large integers may lose precision.
+    #[must_use]
+    pub fn to_f64(&self) -> Option<f64> {
+        #[allow(clippy::cast_precision_loss)]
+        self.as_float()
+            .or_else(|| self.as_integer().map(|n| n as f64))
     }
 
     /// Converts the value to `to`, exactly or not at all.

@@ -73,6 +73,37 @@ pub(crate) struct RawSink {
     pub(crate) heartbeat_s: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) include_source_mapping: Option<bool>,
+    /// Required: the overflow policy must be chosen, there is no silent default (Q-P2-2).
+    #[serde(default)]
+    pub(crate) queue: Option<RawQueue>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawQueue {
+    #[serde(default)]
+    pub(crate) dir: Option<String>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) max_bytes: Option<Spanned<String>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u64>")]
+    pub(crate) max_age_s: Option<Spanned<u64>>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) overflow: Option<Spanned<String>>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) fsync: Option<Spanned<String>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) fsync_interval_ms: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) inflight: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) replay_max_msgs_per_s: Option<Spanned<u32>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -87,6 +118,21 @@ pub(crate) struct RawConnection {
     #[serde(default)]
     #[schemars(with = "Option<u32>")]
     pub(crate) interval_ms: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) timeout_ms: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) max_inflight: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) max_reads_per_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) max_batch: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) start_jitter_ms: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) sim: Option<RawSim>,
     #[serde(default)]
@@ -133,6 +179,37 @@ pub(crate) struct RawPoint {
     pub(crate) description: Option<String>,
     #[serde(default)]
     pub(crate) range: Option<RawRange>,
+    #[serde(default)]
+    pub(crate) scale: Option<RawScale>,
+    #[serde(default)]
+    pub(crate) deadband: Option<RawDeadband>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) heartbeat_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) stale_after_s: Option<Spanned<u32>>,
+    #[serde(default)]
+    #[schemars(with = "Option<u8>")]
+    pub(crate) bit: Option<Spanned<u8>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawScale {
+    #[serde(default)]
+    pub(crate) factor: Option<f64>,
+    #[serde(default)]
+    pub(crate) offset: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawDeadband {
+    #[serde(default)]
+    pub(crate) abs: Option<f64>,
+    #[serde(default)]
+    pub(crate) percent: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

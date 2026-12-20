@@ -2,26 +2,42 @@
 //!
 //! `connections --> forwarder (mapping, seq/epoch) --> sink input --> MQTT`
 //!
-//! Every channel is bounded. When a sink is slow or the broker is down, its input channel
-//! fills, the forwarders wait, the supervisors wait, and the connectors stop reading. Nothing
-//! is dropped silently and nothing is buffered on disk in Phase 1.
+//! Every channel is bounded. A sink always reads its input into its own durable queue, so a
+//! broker outage never stops the connectors (ADR-0010). Sinks and connections can be added,
+//! restarted and removed while running (hot reload, ADR-0011).
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use heptgon_api::{ApiError, ReloadResult};
+use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
-use heptgon_connector_sdk::{Event, Settings, supervise};
+use heptgon_config::model::{ConnectionConfig, SinkConfig};
+use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
+use heptgon_core::quality::Quality;
+use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
-use heptgon_sink_json::sink::{Input, SinkError, SinkStatus, run as run_sink};
+use heptgon_sink_json::sink::{
+    ConnectionInfo, Input, SinkError, SinkStatus, Update, run as run_sink,
+};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::JoinHandle;
 
+use crate::control::{diagnostics, sha256_hex};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
-use crate::settings::{StartError, link_settings, node_info, sink_setup};
+use crate::reload::{ReloadRequest, diff};
+use crate::settings::{
+    StartError, connection_metas, link_settings, node_info, queue_config, queue_fsync, sink_setup,
+};
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
 const CHANNEL: usize = 256;
+/// How often heartbeat and stale transforms are checked.
+const TICK: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Error)]
 pub(crate) enum RunError {
@@ -47,79 +63,177 @@ impl RunError {
     }
 }
 
-/// Runs the daemon until `shutdown` turns `true`.
-///
-/// `connect` creates the MQTT client for a sink. The real one is
-/// `heptgon_sink_json::client::connect`; tests pass a scripted one.
-pub(crate) async fn run<P, E, F>(
-    config: Config,
+/// What the daemon needs to run.
+pub(crate) struct RunInput {
+    pub(crate) config: Config,
+    pub(crate) shutdown: watch::Receiver<bool>,
+    pub(crate) status: Arc<DaemonStatus>,
+    pub(crate) supervisor: Settings,
+    pub(crate) mapper: Mapper,
+    pub(crate) plan: Vec<ConnectionPlan>,
+    pub(crate) state_dir: PathBuf,
+    /// Reload support. `None` in tests that do not reload.
+    pub(crate) control: Option<Control>,
+}
+
+/// Reload support: where requests come from and how the result is published.
+pub(crate) struct Control {
+    pub(crate) requests: mpsc::Receiver<ReloadRequest>,
+    pub(crate) config_path: PathBuf,
+    /// SHA-256 of the config file as it was loaded.
+    pub(crate) initial_hash: String,
+    /// Called with the new config after a successful reload.
+    pub(crate) applied: Box<dyn Fn(Arc<Config>) + Send>,
+}
+
+/// A running sink.
+struct SinkHandle {
+    generation: u64,
+    stop: watch::Sender<bool>,
+    join: JoinHandle<()>,
+    tx: mpsc::Sender<Input>,
+}
+
+/// A running connection.
+struct ConnHandle {
+    stop: watch::Sender<bool>,
+    supervisor: JoinHandle<()>,
+    forwarder: JoinHandle<()>,
+}
+
+type SinkExit = (String, u64, Result<(), SinkError>);
+
+/// Everything that runs, and how to change it (ADR-0011).
+struct Daemon<P, E, F> {
     connect: F,
-    shutdown: watch::Receiver<bool>,
     status: Arc<DaemonStatus>,
     supervisor: Settings,
-    mapper: Mapper,
-    plan: Vec<ConnectionPlan>,
-) -> Result<(), RunError>
+    mapper: Arc<Mutex<Mapper>>,
+    state_dir: PathBuf,
+    epoch: heptgon_core::epoch::Epoch,
+    started: UtcTime,
+    config: Arc<Config>,
+    fanout: watch::Sender<Arc<Vec<mpsc::Sender<Input>>>>,
+    sinks: HashMap<String, SinkHandle>,
+    conns: HashMap<String, ConnHandle>,
+    next_generation: u64,
+    exits: mpsc::UnboundedSender<SinkExit>,
+    _types: std::marker::PhantomData<fn() -> (P, E)>,
+}
+
+impl<P, E, F> Daemon<P, E, F>
 where
     P: Publisher,
     E: Events,
     F: Fn(&LinkSettings) -> Result<(P, E), LinkError>,
 {
-    let started = status.started;
-    let epoch = mapper.sequencer().epoch();
-    let mapper = Arc::new(Mutex::new(mapper));
-
-    // Two stop signals, so the sinks outlive the connections and flush the final states.
-    let (conn_stop_tx, conn_stop_rx) = watch::channel(false);
-    let (sink_stop_tx, sink_stop_rx) = watch::channel(false);
-
-    // Sinks.
-    let mut sink_inputs = Vec::new();
-    let mut sinks: JoinSet<(String, Result<(), SinkError>)> = JoinSet::new();
-    for sink in &config.sinks {
-        let node = node_info(&config, sink, epoch, started);
-        let link = link_settings(&config, sink, &node)?;
-        let (publisher, events) =
-            connect(&link).map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
-        let (tx, rx) = mpsc::channel::<Input>(CHANNEL);
-        let (status_tx, status_rx) = watch::channel(SinkStatus::default());
-        status.register_sink(sink.id.as_str(), status_rx);
-        let setup = sink_setup(&config, sink, node);
-        let stop = sink_stop_rx.clone();
-        let id = sink.id.to_string();
-        sinks.spawn(async move {
-            (
-                id,
-                run_sink(setup, publisher, events, rx, stop, status_tx).await,
-            )
-        });
-        sink_inputs.push(tx);
+    fn publish_fanout(&self) {
+        self.publish_fanout_with(None);
     }
 
-    // Connections: supervisor -> forwarder -> every sink.
-    let mut forwarders: JoinSet<()> = JoinSet::new();
-    let mut supervisors: JoinSet<()> = JoinSet::new();
-    for ConnectionPlan {
-        id,
-        offset,
-        specs,
-        connector,
-    } in plan
-    {
-        status.register_connection(id.as_str(), specs.len());
+    /// Publishes the sink channels, plus `extra` (the channel of a sink that is being replaced).
+    fn publish_fanout_with(&self, extra: Option<mpsc::Sender<Input>>) {
+        let mut all: Vec<_> = self.sinks.values().map(|s| s.tx.clone()).collect();
+        all.extend(extra);
+        // `send_replace`: `send` keeps the old value when nobody is subscribed yet.
+        self.fanout.send_replace(Arc::new(all));
+    }
+
+    fn start_sink(
+        &mut self,
+        config: &Config,
+        sink: &SinkConfig,
+        channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
+    ) -> Result<(), RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let link = link_settings(config, sink, &node)?;
+        let (publisher, events) = (self.connect)(&link)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        let (tx, rx) = channel.unwrap_or_else(|| mpsc::channel::<Input>(CHANNEL));
+        let (status_tx, status_rx) = watch::channel(SinkStatus::default());
+        let setup = sink_setup(
+            config,
+            sink,
+            node,
+            Some(self.status.sink_latency(sink.id.as_str())),
+        );
+        let queue_dir = sink
+            .queue
+            .dir
+            .clone()
+            .unwrap_or_else(|| self.state_dir.join("queues").join(sink.id.as_str()));
+        let queue = DiskQueue::open_dir(
+            &queue_dir,
+            queue_config(sink),
+            DiskOptions {
+                fsync: queue_fsync(sink),
+                ..DiskOptions::default()
+            },
+        )
+        .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
+        self.status.register_sink(sink.id.as_str(), status_rx);
+        let (stop, stop_rx) = watch::channel(false);
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        let id = sink.id.to_string();
+        let exits = self.exits.clone();
+        let join = tokio::spawn(async move {
+            let result = run_sink(setup, publisher, events, queue, rx, stop_rx, status_tx).await;
+            let _ = exits.send((id, generation, result));
+        });
+        self.sinks.insert(
+            sink.id.to_string(),
+            SinkHandle {
+                generation,
+                stop,
+                join,
+                tx,
+            },
+        );
+        self.publish_fanout();
+        Ok(())
+    }
+
+    /// Stops a sink and waits until its final status is out and its queue is synced.
+    async fn stop_sink(&mut self, id: &str) {
+        if let Some(handle) = self.sinks.remove(id) {
+            self.publish_fanout();
+            let _ = handle.stop.send(true);
+            let _ = handle.join.await;
+        }
+    }
+
+    fn start_connection(&mut self, plan: ConnectionPlan) {
+        let slots = match self.mapper.lock() {
+            Ok(mut m) => m.register(&plan),
+            Err(_) => return,
+        };
+        let ConnectionPlan {
+            id,
+            specs,
+            connector,
+            schedule,
+            interval,
+            ..
+        } = plan;
+        let conn_metrics = self.status.register_connection(id.as_str(), specs.len());
         let (tx, mut rx) = mpsc::channel::<Event>(CHANNEL);
-        supervisors.spawn(supervise(
+        let (stop, stop_rx) = watch::channel(false);
+        let mut settings =
+            crate::settings::connection_settings(&self.supervisor, &schedule, interval);
+        settings.metrics = Some(Arc::clone(&conn_metrics.read));
+        let supervisor = tokio::spawn(supervise(
             connector,
             id.clone(),
             specs,
-            supervisor.clone(),
+            settings,
             tx,
-            conn_stop_rx.clone(),
+            stop_rx,
         ));
-        let mapper = Arc::clone(&mapper);
-        let sinks_tx = sink_inputs.clone();
-        let status = Arc::clone(&status);
-        forwarders.spawn(async move {
+        let mapper = Arc::clone(&self.mapper);
+        let mut sinks_rx = self.fanout.subscribe();
+        let status = Arc::clone(&self.status);
+        let forwarder = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 let input = match event {
                     Event::State(change) => {
@@ -130,15 +244,34 @@ where
                             "connection state"
                         );
                         status.connection_changed(&change);
+                        if let Ok(mut m) = mapper.lock() {
+                            let up = matches!(
+                                change.state,
+                                ConnectionState::Online | ConnectionState::Degraded
+                            );
+                            m.set_online(&change.connection, up, Instant::now());
+                        }
                         Input::Connection(change)
                     }
                     Event::Reading(r) => {
+                        let Some(&slot) = slots.get(r.index) else {
+                            continue;
+                        };
                         let mapped = match mapper.lock() {
-                            Ok(mut m) => m.map(offset + r.index, r.reading, r.edge_ts),
+                            Ok(mut m) => m.map(slot, r.reading, r.edge_ts, Instant::now()),
                             Err(_) => return,
                         };
                         match mapped {
-                            Ok(sample) => Input::Sample(sample),
+                            Ok(Some(sample)) => {
+                                match sample.quality() {
+                                    Quality::Good => conn_metrics.good.inc(),
+                                    Quality::Uncertain => conn_metrics.uncertain.inc(),
+                                    Quality::Bad => conn_metrics.bad.inc(),
+                                }
+                                Input::Sample(sample)
+                            }
+                            // A transform suppressed it (deadband): nothing to publish.
+                            Ok(None) => continue,
                             Err(e) => {
                                 tracing::error!(error = %e, "dropping a reading");
                                 continue;
@@ -146,15 +279,356 @@ where
                         }
                     }
                 };
-                for tx in &sinks_tx {
-                    if tx.send(input.clone()).await.is_err() {
-                        return;
-                    }
+                let targets = sinks_rx.borrow_and_update().clone();
+                for tx in targets.iter() {
+                    // A sink that is stopping closes its channel; that is not an error here.
+                    let _ = tx.send(input.clone()).await;
                 }
             }
         });
+        self.conns.insert(
+            id.to_string(),
+            ConnHandle {
+                stop,
+                supervisor,
+                forwarder,
+            },
+        );
     }
-    drop(sink_inputs);
+
+    /// Stops a connection and waits until its `stopped` state reached the sinks.
+    async fn stop_connection(&mut self, id: &str) {
+        if let Some(handle) = self.conns.remove(id) {
+            let _ = handle.stop.send(true);
+            let _ = handle.supervisor.await;
+            let _ = handle.forwarder.await;
+        }
+    }
+
+    /// Sends the same input to every running sink.
+    async fn broadcast(&self, input: Input) {
+        let targets = self.fanout.borrow().clone();
+        for tx in targets.iter() {
+            let _ = tx.send(input.clone()).await;
+        }
+    }
+
+    /// Applies a reload (ADR-0011). Everything that can be checked is checked before anything
+    /// is touched; the old config keeps running if a check fails.
+    async fn reload(&mut self, control: &mut Control) -> Result<ReloadResult, ApiError> {
+        let fail = |status: &DaemonStatus, e: ApiError| {
+            status.reload_failed.inc();
+            e
+        };
+        let bytes = read_config_file(&control.config_path).map_err(|e| {
+            fail(
+                &self.status,
+                ApiError::new(
+                    422,
+                    "reload_invalid",
+                    format!("cannot read the config file: {}", e.kind()),
+                ),
+            )
+        })?;
+        let after = sha256_hex(&bytes);
+        let before = control.initial_hash.clone();
+        let new = Config::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| {
+            let mut err = ApiError::new(422, "reload_invalid", e.to_string());
+            err.diagnostics = diagnostics(&e);
+            fail(&self.status, err)
+        })?;
+        let changes = diff(&self.config, &new)
+            .map_err(|why| fail(&self.status, ApiError::new(409, "reload_refused", why)))?;
+        let names = |prefix: &str, ids: &[String]| -> Vec<String> {
+            ids.iter().map(|i| format!("{prefix}:{i}")).collect()
+        };
+        let mut result = ReloadResult {
+            result: if changes.is_empty() {
+                "unchanged"
+            } else {
+                "applied"
+            }
+            .to_owned(),
+            added: [
+                names("sink", &changes.sinks.added),
+                names("connection", &changes.connections.added),
+            ]
+            .concat(),
+            removed: [
+                names("sink", &changes.sinks.removed),
+                names("connection", &changes.connections.removed),
+            ]
+            .concat(),
+            restarted: [
+                names("sink", &changes.sinks.changed),
+                names("connection", &changes.connections.changed),
+            ]
+            .concat(),
+            unchanged: [
+                names("sink", &changes.sinks.same),
+                names("connection", &changes.connections.same),
+            ]
+            .concat(),
+            config_sha256_before: Some(before.clone()),
+            config_sha256_after: Some(after.clone()),
+        };
+        if changes.is_empty() {
+            control.initial_hash = after;
+            self.status.reload_ok.inc();
+            return Ok(result);
+        }
+
+        // Validate everything that can fail before touching anything.
+        let new = Arc::new(new);
+        let mut plan: HashMap<String, ConnectionPlan> = build_plan(&new)
+            .map_err(|e| {
+                fail(
+                    &self.status,
+                    ApiError::new(422, "reload_invalid", e.to_string()),
+                )
+            })?
+            .into_iter()
+            .map(|p| (p.id.to_string(), p))
+            .collect();
+        for sink in &new.sinks {
+            let id = sink.id.to_string();
+            if changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id) {
+                let node = node_info(&new, sink, self.epoch, self.started);
+                link_settings(&new, sink, &node).map_err(|e| {
+                    fail(
+                        &self.status,
+                        ApiError::new(422, "reload_invalid", e.to_string()),
+                    )
+                })?;
+            }
+        }
+
+        let old_config = Arc::clone(&self.config);
+        let internal =
+            |status: &DaemonStatus, msg: String| fail(status, ApiError::new(500, "internal", msg));
+
+        // 1. Added sinks.
+        for id in &changes.sinks.added {
+            if let Some(cfg) = new.sinks.iter().find(|s| s.id.as_str() == id) {
+                self.start_sink(&new, cfg, None).map_err(|e| {
+                    internal(&self.status, format!("sink '{id}' did not start: {e}"))
+                })?;
+            }
+        }
+        // 2. Added connections.
+        for id in &changes.connections.added {
+            if let Some(p) = plan.remove(id) {
+                self.start_connection(p);
+            }
+        }
+        // 3. Changed sinks: the queue is kept. If the new one does not start, the old comes back.
+        for id in &changes.sinks.changed {
+            let Some(cfg) = new.sinks.iter().find(|s| s.id.as_str() == id) else {
+                continue;
+            };
+            // Samples that arrive while the sink restarts wait in the new channel: the fan-out
+            // points at it before the old sink stops, so nothing is lost and `seq` has no gap.
+            let (tx, rx) = mpsc::channel::<Input>(CHANNEL);
+            if let Some(old) = self.sinks.remove(id) {
+                self.publish_fanout_with(Some(tx.clone()));
+                let _ = old.stop.send(true);
+                let _ = old.join.await;
+            }
+            if let Err(e) = self.start_sink(&new, cfg, Some((tx, rx))) {
+                // The inputs that waited in the failed channel are lost; the old settings
+                // start with a fresh channel.
+                let restored = old_config
+                    .sinks
+                    .iter()
+                    .find(|s| s.id.as_str() == id)
+                    .map(|old| self.start_sink(&old_config, old, None).is_ok())
+                    .unwrap_or(false);
+                return Err(internal(
+                    &self.status,
+                    format!(
+                        "sink '{id}' did not start: {e}; the previous settings were {}",
+                        if restored { "restored" } else { "NOT restored" }
+                    ),
+                ));
+            }
+        }
+        // 4. Changed connections: stop, start with the new settings. Points keep their seq.
+        for id in &changes.connections.changed {
+            if let Some(p) = plan.remove(id) {
+                self.stop_connection(id).await;
+                self.start_connection(p);
+            }
+        }
+        // 5. Removed connections, then removed sinks.
+        for id in &changes.connections.removed {
+            self.stop_connection(id).await;
+            self.status.unregister_connection(id);
+        }
+        for id in &changes.sinks.removed {
+            self.stop_sink(id).await;
+            self.status.unregister_sink(id);
+        }
+
+        // Tell the sinks that kept running which points and connections changed (meta).
+        let mut update = Update::default();
+        let touched: Vec<&ConnectionConfig> = new
+            .connections
+            .iter()
+            .filter(|c| {
+                let id = c.id.to_string();
+                changes.connections.added.contains(&id) || changes.connections.changed.contains(&id)
+            })
+            .collect();
+        for c in &touched {
+            update.points.extend(connection_metas(c));
+            update.connections.push(ConnectionInfo {
+                id: c.id.clone(),
+                asset: c.asset.clone(),
+            });
+        }
+        let new_points: std::collections::HashSet<_> = new
+            .connections
+            .iter()
+            .flat_map(|c| c.points.iter().map(|p| c.point_id(p)))
+            .collect();
+        for c in &old_config.connections {
+            let id = c.id.to_string();
+            if changes.connections.removed.contains(&id)
+                || changes.connections.changed.contains(&id)
+            {
+                update.removed_points.extend(
+                    c.points
+                        .iter()
+                        .map(|p| c.point_id(p))
+                        .filter(|p| !new_points.contains(p)),
+                );
+            }
+            if changes.connections.removed.contains(&id) {
+                update.removed_connections.push(c.id.clone());
+            }
+        }
+        // Sinks that were started above already have the new lists in their setup; the update
+        // is idempotent for them, so it goes to everyone.
+        self.config = Arc::clone(&new);
+        if !(update.points.is_empty()
+            && update.removed_points.is_empty()
+            && update.connections.is_empty()
+            && update.removed_connections.is_empty())
+        {
+            self.broadcast(Input::Update(update)).await;
+        }
+
+        (control.applied)(Arc::clone(&new));
+        control.initial_hash = after;
+        self.status.reload_ok.inc();
+        result.result = "applied".to_owned();
+        Ok(result)
+    }
+}
+
+fn read_config_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(heptgon_config::MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > heptgon_config::MAX_CONFIG_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "config file too large",
+        ));
+    }
+    Ok(bytes)
+}
+
+async fn stopped(rx: &mut watch::Receiver<bool>) {
+    // A `true` value and a dropped sender both mean: stop.
+    let _ = rx.wait_for(|stop| *stop).await;
+}
+
+/// Runs the daemon until `shutdown` turns `true`.
+///
+/// `connect` creates the MQTT client for a sink. The real one is
+/// `heptgon_sink_json::client::connect`; tests pass a scripted one.
+pub(crate) async fn run<P, E, F>(input: RunInput, connect: F) -> Result<(), RunError>
+where
+    P: Publisher,
+    E: Events,
+    F: Fn(&LinkSettings) -> Result<(P, E), LinkError>,
+{
+    let RunInput {
+        config,
+        shutdown,
+        status,
+        supervisor,
+        mapper,
+        plan,
+        state_dir,
+        control,
+    } = input;
+    let epoch = mapper.sequencer().epoch();
+    let (fanout, _) = watch::channel(Arc::new(Vec::new()));
+    let (exits, mut exits_rx) = mpsc::unbounded_channel::<SinkExit>();
+    let config = Arc::new(config);
+    let mut daemon = Daemon::<P, E, F> {
+        connect,
+        status: Arc::clone(&status),
+        supervisor,
+        mapper: Arc::new(Mutex::new(mapper)),
+        state_dir,
+        epoch,
+        started: status.started,
+        config: Arc::clone(&config),
+        fanout,
+        sinks: HashMap::new(),
+        conns: HashMap::new(),
+        next_generation: 0,
+        exits,
+        _types: std::marker::PhantomData,
+    };
+
+    for sink in &config.sinks {
+        daemon.start_sink(&config, sink, None)?;
+    }
+    let mut plans: HashMap<String, ConnectionPlan> =
+        plan.into_iter().map(|p| (p.id.to_string(), p)).collect();
+    for cfg in &config.connections {
+        if let Some(p) = plans.remove(cfg.id.as_str()) {
+            daemon.start_connection(p);
+        }
+    }
+
+    // Heartbeat and stale samples come from a timer, not from a reading.
+    let (tick_stop, mut tick_stop_rx) = watch::channel(false);
+    let ticker = {
+        let mapper = Arc::clone(&daemon.mapper);
+        let mut sinks_rx = daemon.fanout.subscribe();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(TICK);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = stopped(&mut tick_stop_rx) => return,
+                    _ = timer.tick() => {}
+                }
+                let due = match mapper.lock() {
+                    Ok(mut m) => m.tick(Instant::now(), UtcTime::now()),
+                    Err(_) => return,
+                };
+                match due {
+                    Ok(samples) => {
+                        let targets = sinks_rx.borrow_and_update().clone();
+                        for sample in samples {
+                            for tx in targets.iter() {
+                                let _ = tx.send(Input::Sample(sample.clone())).await;
+                            }
+                        }
+                    }
+                    Err(e) => tracing::error!(error = %e, "dropping a heartbeat"),
+                }
+            }
+        })
+    };
 
     tracing::info!(
         node = %config.node.id,
@@ -164,31 +638,75 @@ where
         "heptgond running"
     );
 
-    // Wait for a stop request or a sink failure.
+    // Wait for a stop request, a sink failure, or reload requests.
     let mut stop = shutdown;
+    let mut control = control;
     let mut failure: Option<RunError> = None;
-    tokio::select! {
-        _ = stop.wait_for(|s| *s) => {}
-        Some(done) = sinks.join_next() => {
-            // A sink only ends early when something is broken.
-            failure = Some(match done {
-                Ok((sink, Err(source))) => RunError::Sink { sink, source },
-                Ok((sink, Ok(()))) => RunError::Internal(format!("sink '{sink}' stopped unexpectedly")),
-                Err(e) => RunError::Internal(e.to_string()),
-            });
+    loop {
+        let request = async {
+            match control.as_mut() {
+                Some(c) => c.requests.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = stopped(&mut stop) => break,
+            Some((id, generation, result)) = exits_rx.recv() => {
+                // Only a sink that is still the current one failing is a problem; a sink that
+                // was stopped for a reload reports here too and is ignored.
+                if daemon.sinks.get(&id).is_some_and(|h| h.generation == generation) {
+                    failure = Some(match result {
+                        Err(source) => RunError::Sink { sink: id, source },
+                        Ok(()) => RunError::Internal(format!("sink '{id}' stopped unexpectedly")),
+                    });
+                    break;
+                }
+            }
+            Some(req) = request => {
+                let Some(ctl) = control.as_mut() else { continue };
+                let outcome = daemon.reload(ctl).await;
+                tracing::info!(
+                    target: "audit",
+                    actor = %req.actor,
+                    action = "reload",
+                    result = match &outcome {
+                        Ok(r) => r.result.as_str(),
+                        Err(e) => e.code,
+                    },
+                    config_sha256_before = outcome.as_ref().ok().and_then(|r| r.config_sha256_before.as_deref()),
+                    config_sha256_after = outcome.as_ref().ok().and_then(|r| r.config_sha256_after.as_deref()),
+                    "audit"
+                );
+                let _ = req.reply.send(outcome);
+            }
         }
     }
 
     tracing::info!("stopping");
-    let _ = conn_stop_tx.send(true);
-    while supervisors.join_next().await.is_some() {}
-    while forwarders.join_next().await.is_some() {}
-    let _ = sink_stop_tx.send(true);
-    while let Some(done) = sinks.join_next().await {
-        if let Ok((sink, Err(source))) = done
+    // Connections first, so the sinks still flush the final states.
+    let ids: Vec<String> = daemon.conns.keys().cloned().collect();
+    for id in ids {
+        daemon.stop_connection(&id).await;
+    }
+    let _ = tick_stop.send(true);
+    let _ = ticker.await;
+    let ids: Vec<String> = daemon.sinks.keys().cloned().collect();
+    for id in &ids {
+        if let Some(handle) = daemon.sinks.get(id) {
+            let _ = handle.stop.send(true);
+        }
+    }
+    for id in &ids {
+        if let Some(handle) = daemon.sinks.remove(id) {
+            let _ = handle.join.await;
+        }
+    }
+    // Late exit reports of sinks that failed while stopping.
+    while let Ok((id, _, result)) = exits_rx.try_recv() {
+        if let Err(source) = result
             && failure.is_none()
         {
-            failure = Some(RunError::Sink { sink, source });
+            failure = Some(RunError::Sink { sink: id, source });
         }
     }
     tracing::info!("stopped");
@@ -209,6 +727,7 @@ mod tests {
     use heptgon_sink_json::client::LinkEvent;
     use heptgon_sink_json::message::Message;
     use serde_json::Value as Json;
+    use tokio::sync::oneshot;
 
     use super::*;
 
@@ -216,11 +735,20 @@ mod tests {
     struct MockPublisher {
         sent: Arc<Mutex<Vec<Message>>>,
         disconnected: Arc<Mutex<bool>>,
+        /// Acknowledges tracked publishes, like a broker that answers every PUBLISH.
+        acks: Arc<Mutex<Option<mpsc::UnboundedSender<LinkEvent>>>>,
     }
 
     impl Publisher for MockPublisher {
         async fn publish(&self, m: &Message) -> Result<(), LinkError> {
             self.sent.lock().unwrap().push(m.clone());
+            Ok(())
+        }
+        async fn publish_tracked(&self, m: &Message, token: u64) -> Result<(), LinkError> {
+            self.sent.lock().unwrap().push(m.clone());
+            if let Some(tx) = self.acks.lock().unwrap().as_ref() {
+                let _ = tx.send(LinkEvent::Delivered { token });
+            }
             Ok(())
         }
         async fn disconnect(&self) -> Result<(), LinkError> {
@@ -243,7 +771,7 @@ mod tests {
     const YAML: &str = "\
 node: { id: edge-01, enterprise: example, site: demo, hierarchy: [line, asset] }
 sinks:
-  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.test:1883', qos: 1 }
+  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.test:1883', qos: 1, queue: { overflow: drop_oldest } }
 connections:
   - id: sim01
     connector: sim
@@ -289,7 +817,23 @@ connections:
         epoch: String,
     }
 
+    fn scratch_dir() -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "heptgond-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
     async fn run_for(yaml: &str, seconds: u64) -> Outcome {
+        run_in(yaml, seconds, scratch_dir(), true).await
+    }
+
+    /// Runs the daemon on `state_dir`. With `ack` false the scripted broker never
+    /// acknowledges, so everything published stays in the queue.
+    async fn run_in(yaml: &str, seconds: u64, state_dir: PathBuf, ack: bool) -> Outcome {
         let config = Config::parse(yaml).unwrap();
         let (mapper, plan) = prepare(&config).unwrap();
         let epoch = mapper.sequencer().epoch().to_string();
@@ -298,6 +842,9 @@ connections:
         let sent = Arc::clone(&publisher.sent);
         let disconnected = Arc::clone(&publisher.disconnected);
         let (link, link_rx) = mpsc::unbounded_channel();
+        if ack {
+            *publisher.acks.lock().unwrap() = Some(link.clone());
+        }
         link.send(LinkEvent::Connected {
             session_present: false,
         })
@@ -305,16 +852,20 @@ connections:
         let link_rx = Mutex::new(Some(link_rx));
         let (stop_tx, stop_rx) = watch::channel(false);
         let task = tokio::spawn(run(
-            config,
+            RunInput {
+                config,
+                shutdown: stop_rx,
+                status,
+                supervisor: Settings::default(),
+                mapper,
+                plan,
+                state_dir,
+                control: None,
+            },
             move |_: &LinkSettings| {
                 let rx = link_rx.lock().unwrap().take().unwrap();
                 Ok((publisher.clone(), MockEvents(rx)))
             },
-            stop_rx,
-            status,
-            Settings::default(),
-            mapper,
-            plan,
         ));
         tokio::time::sleep(Duration::from_secs(seconds)).await;
         stop_tx.send(true).unwrap();
@@ -481,23 +1032,27 @@ connections:
     #[tokio::test]
     async fn an_unset_secret_is_a_start_error_with_exit_code_2() {
         let yaml = YAML.replace(
-            "qos: 1 }",
-            "qos: 1, username: u, password: '${env:HEPTGON_TEST_SURELY_UNSET}' }",
+            "qos: 1, queue",
+            "qos: 1, username: u, password: '${env:HEPTGON_TEST_SURELY_UNSET}', queue",
         );
         let config = Config::parse(&yaml).unwrap();
         let (mapper, plan) = prepare(&config).unwrap();
         let status = Arc::new(DaemonStatus::new("n".into(), "e".into()));
         let (_tx, rx) = watch::channel(false);
         let err = run(
-            config,
+            RunInput {
+                config,
+                shutdown: rx,
+                status,
+                supervisor: Settings::default(),
+                mapper,
+                plan,
+                state_dir: scratch_dir(),
+                control: None,
+            },
             |_: &LinkSettings| -> Result<(MockPublisher, MockEvents), LinkError> {
                 Err(LinkError::Closed)
             },
-            rx,
-            status,
-            Settings::default(),
-            mapper,
-            plan,
         )
         .await
         .unwrap_err();
@@ -516,5 +1071,232 @@ connections:
         let err = prepare(&config).map(|_| ()).unwrap_err();
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("unknown signal 'wobble'"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unacknowledged_records_survive_a_restart_and_come_back_as_replay() {
+        let dir = scratch_dir();
+        let first = run_in(YAML, 2, dir.clone(), false).await;
+        assert!(first.result.is_ok());
+        let live_first = first
+            .sent
+            .iter()
+            .filter(|m| m.topic.contains("/data/speed"))
+            .count();
+        assert!(live_first >= 5, "{live_first}");
+
+        // A new process: a new epoch and a broker that acknowledges everything.
+        let second = run_in(YAML, 2, dir, true).await;
+        assert!(second.result.is_ok());
+        assert_ne!(first.epoch, second.epoch);
+        second.sent.iter().for_each(validate);
+        let speed: Vec<(bool, Json)> = second
+            .sent
+            .iter()
+            .filter(|m| m.topic.ends_with("/data/speed"))
+            .map(|m| (m.retain, doc(m)))
+            .collect();
+        let replayed: Vec<_> = speed.iter().filter(|(_, d)| d["replay"] == true).collect();
+        assert!(!replayed.is_empty(), "the old records are delivered again");
+        assert!(
+            replayed
+                .iter()
+                .all(|(retain, d)| { !retain && d["ep"].as_str() == Some(first.epoch.as_str()) })
+        );
+        // The first message after the backlog restores retained state with replay:false.
+        let last_old = speed
+            .iter()
+            .rposition(|(_, d)| d["ep"].as_str() == Some(first.epoch.as_str()))
+            .unwrap();
+        assert!(
+            speed[last_old + 1..]
+                .iter()
+                .any(|(retain, d)| *retain && d["replay"] == false),
+            "retained state follows the replay"
+        );
+        // Live data of the new run is never flagged.
+        assert!(
+            speed
+                .iter()
+                .filter(|(_, d)| d["ep"].as_str() == Some(second.epoch.as_str()))
+                .all(|(_, d)| d["replay"] == false)
+        );
+        // Within one point, seq never goes backwards inside an epoch.
+        for epoch in [&first.epoch, &second.epoch] {
+            let seqs: Vec<u64> = speed
+                .iter()
+                .filter(|(_, d)| d["ep"].as_str() == Some(epoch.as_str()) && d["replay"] == false)
+                .map(|(_, d)| d["seq"].as_u64().unwrap())
+                .collect();
+            assert!(seqs.windows(2).all(|w| w[1] > w[0]), "{seqs:?}");
+        }
+    }
+
+    /// A running daemon that takes reloads from a config file.
+    struct Reloading {
+        sent: Arc<Mutex<Vec<Message>>>,
+        path: PathBuf,
+        requests: mpsc::Sender<ReloadRequest>,
+        stop: watch::Sender<bool>,
+        task: JoinHandle<Result<(), RunError>>,
+    }
+
+    impl Reloading {
+        async fn start(yaml: &str) -> Self {
+            let dir = scratch_dir();
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("heptgon.yaml");
+            std::fs::write(&path, yaml).unwrap();
+            let config = Config::parse(yaml).unwrap();
+            let (mapper, plan) = prepare(&config).unwrap();
+            let status = Arc::new(DaemonStatus::new("edge-01".into(), "e".into()));
+            let publisher = MockPublisher::default();
+            let sent = Arc::clone(&publisher.sent);
+            let (requests, rx) = mpsc::channel(4);
+            let (stop, stop_rx) = watch::channel(false);
+            let task = tokio::spawn(run(
+                RunInput {
+                    config,
+                    shutdown: stop_rx,
+                    status,
+                    supervisor: Settings::default(),
+                    mapper,
+                    plan,
+                    state_dir: dir.join("state"),
+                    control: Some(Control {
+                        requests: rx,
+                        config_path: path.clone(),
+                        initial_hash: sha256_hex(yaml.as_bytes()),
+                        applied: Box::new(|_| {}),
+                    }),
+                },
+                move |_: &LinkSettings| {
+                    // Every sink start gets its own broker link, connected and acknowledging.
+                    let (link, link_rx) = mpsc::unbounded_channel();
+                    *publisher.acks.lock().unwrap() = Some(link.clone());
+                    link.send(LinkEvent::Connected {
+                        session_present: false,
+                    })
+                    .unwrap();
+                    std::mem::forget(link);
+                    Ok((publisher.clone(), MockEvents(link_rx)))
+                },
+            ));
+            Self {
+                sent,
+                path,
+                requests,
+                stop,
+                task,
+            }
+        }
+
+        async fn reload(&self, yaml: &str) -> Result<ReloadResult, ApiError> {
+            std::fs::write(&self.path, yaml).unwrap();
+            let (reply, answer) = oneshot::channel();
+            self.requests
+                .send(ReloadRequest {
+                    actor: "test".into(),
+                    reply,
+                })
+                .await
+                .unwrap();
+            answer.await.unwrap()
+        }
+
+        async fn finish(self) -> Vec<Message> {
+            self.stop.send(true).unwrap();
+            self.task.await.unwrap().unwrap();
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    fn seqs(sent: &[Message], suffix: &str) -> Vec<u64> {
+        sent.iter()
+            .filter(|m| m.topic.ends_with(suffix))
+            .filter_map(|m| doc(m)["seq"].as_u64())
+            .collect()
+    }
+
+    const SECOND: &str =
+        "      - { path: speed, address: 'ramp:min=0,max=10,period_s=1', type: float64 }\n";
+
+    fn two_connections() -> String {
+        format!(
+            "{}  - id: sim02\n    connector: sim\n    asset: line1/press02\n    interval_ms: 100\n    points:\n{SECOND}",
+            YAML
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reload_adds_changes_and_removes_without_a_gap_in_seq() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        // Add a connection and change the interval of the existing one.
+        let both = two_connections().replace("interval_ms: 100\n    points:\n      - { path: speed, address: 'ramp:min=0,max=10,period_s=1', type: float64, unit: rpm }", "interval_ms: 200\n    points:\n      - { path: speed, address: 'ramp:min=0,max=10,period_s=1', type: float64, unit: rpm }");
+        let r = d.reload(&both).await.unwrap();
+        assert_eq!(r.result, "applied");
+        assert_eq!(r.added, vec!["connection:sim02"]);
+        assert_eq!(r.restarted, vec!["connection:sim01"]);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        // Remove the new one again.
+        let r = d.reload(YAML).await.unwrap();
+        assert_eq!(r.removed, vec!["connection:sim02"]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sent = d.finish().await;
+
+        sent.iter().for_each(validate);
+        let first = seqs(&sent, "/line1/press01/data/speed");
+        assert!(first.len() > 20, "{}", first.len());
+        // The point kept its counter through both reloads: no gap, no repeat.
+        assert!(first.windows(2).all(|w| w[1] == w[0] + 1), "{first:?}");
+        let second = seqs(&sent, "/line1/press02/data/speed");
+        assert!(second.len() > 5, "the new connection published");
+        // The removed connection reported `stopped`.
+        assert!(sent.iter().any(
+            |m| m.topic.ends_with("/connections/sim02/status") && doc(m)["state"] == "stopped"
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_invalid_file_is_refused_and_the_old_config_keeps_running() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let e = d.reload("node: [").await.unwrap_err();
+        assert_eq!((e.status, e.code), (422, "reload_invalid"));
+        let e = d
+            .reload(&YAML.replace("id: edge-01", "id: edge-02"))
+            .await
+            .unwrap_err();
+        assert_eq!((e.status, e.code), (409, "reload_refused"));
+        let before = d.sent.lock().unwrap().len();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sent = d.finish().await;
+        assert!(sent.len() > before, "data kept flowing");
+        let speed = seqs(&sent, "/data/speed");
+        assert!(speed.windows(2).all(|w| w[1] == w[0] + 1), "{speed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_sink_restarts_on_its_own_queue() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let r = d.reload(&YAML.replace("qos: 1", "qos: 0")).await.unwrap();
+        assert_eq!(r.restarted, vec!["sink:json-uns"]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sent = d.finish().await;
+        let speed = seqs(&sent, "/data/speed");
+        assert!(speed.windows(2).all(|w| w[1] == w[0] + 1), "{speed:?}");
+        assert!(speed.len() > 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unchanged_file_reloads_to_unchanged() {
+        let d = Reloading::start(YAML).await;
+        let r = d.reload(YAML).await.unwrap();
+        assert_eq!(r.result, "unchanged");
+        d.finish().await;
     }
 }

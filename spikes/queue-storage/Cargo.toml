@@ -1,0 +1,14 @@
+# Throwaway spike for ADR-0009. Not part of the workspace build.
+[package]
+name = "queue-storage-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+crc32fast = "1"
+redb = "5.0"
+fjall = "3.1"
+rusqlite = { version = "0.44", features = ["bundled"] }

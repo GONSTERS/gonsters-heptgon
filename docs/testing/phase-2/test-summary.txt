@@ -1,0 +1,31 @@
+# cargo test --workspace --locked with HEPTGON_REQUIRE_BROKER=1 (dev container, aarch64 Linux VM on Apple M4 via Docker Desktop, broker on host:11883/18883), 2026-12-20. Suites with 0 tests omitted. The disk-full chaos test is skipped here (needs a small filesystem, see chaos20 below).
+     Running unittests src/lib.rs	test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.94s
+     Running tests/disk.rs	test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/throughput.rs	test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/config.rs	test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running unittests src/lib.rs	test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs	test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/broker.rs	test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+     Running tests/contract.rs	test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/lifecycle.rs	test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running unittests src/lib.rs	test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs	test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/main.rs	test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.12s
+     Running tests/chaos.rs	test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.62s
+     Running tests/e2e.rs	test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.40s
+
+# Chaos file repeated 20 times in a row (final code), dev container with a 1 MiB tmpfs for the disk-full test, broker required:
+# docker run --rm --user 1000:1000 --tmpfs /mnt/small:size=1m,uid=1000,gid=1000 ... -e HEPTGON_CHAOS_SMALL_FS=/mnt/small -e HEPTGON_REQUIRE_SMALL_FS=1 -e HEPTGON_REQUIRE_BROKER=1 heptgon-dev:local bash -c 'for i in $(seq 20); do cargo test -p heptgond --test chaos; done'
+  20 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; 
+
+# Coverage of heptgon-buffer alone (cargo llvm-cov -p heptgon-buffer --summary-only): 94.95 % lines (disk.rs 94.43, mem.rs 95.18, storage.rs 94.95). CI gate: 80 %.
+# Gate: cargo fmt --check, clippy -D warnings, test --workspace (309 passed, 0 failed), doc, deny (advisories, bans, licenses, sources ok), audit --deny warnings (ok).
