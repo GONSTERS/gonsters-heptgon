@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Transport};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -79,12 +80,53 @@ pub(crate) fn build_connector(
                     other => other,
                 })
         }
+        ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         other => Err(ConnectorError::Unsupported(format!(
             "connection '{}': connector '{}' is not available in this build yet",
             conn.id,
             other.as_str()
         ))),
     }
+}
+
+fn build_modbus(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<ModbusConnector, ConnectorError> {
+    use heptgon_config::model::{Endian as CfgEndian, ModbusTransport};
+    let m = conn.modbus.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing modbus settings", conn.id))
+    })?;
+    let endian = |e: CfgEndian| match e {
+        CfgEndian::Big => Endian::Big,
+        CfgEndian::Little => Endian::Little,
+    };
+    let ModbusTransport::Tcp { host, port } = &m.transport else {
+        return Err(ConnectorError::Unsupported(format!(
+            "connection '{}': Modbus RTU is not available in this build yet",
+            conn.id
+        )));
+    };
+    let options = ModbusOptions {
+        transport: Transport::Tcp {
+            host: host.clone(),
+            port: *port,
+        },
+        unit_id: m.unit_id,
+        byte_order: endian(m.byte_order),
+        word_order: endian(m.word_order),
+        address_base: m.address_base,
+        max_registers_per_read: m.max_registers_per_read,
+        max_coils_per_read: m.max_coils_per_read,
+        max_gap: m.max_gap,
+        timeout: std::time::Duration::from_secs(3),
+    };
+    ModbusConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
 }
 
 /// Builds every connector. A wrong point address is reported here, before anything starts.

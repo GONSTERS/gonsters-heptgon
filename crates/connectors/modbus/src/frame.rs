@@ -1,0 +1,217 @@
+//! Modbus request and response frames. Only the four read functions exist here (FR-M07): there is
+//! no way to build a write or control request.
+
+/// A read function. The only requests this crate can send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Func {
+    Coils,
+    DiscreteInputs,
+    HoldingRegisters,
+    InputRegisters,
+}
+
+impl Func {
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::Coils => 0x01,
+            Self::DiscreteInputs => 0x02,
+            Self::HoldingRegisters => 0x03,
+            Self::InputRegisters => 0x04,
+        }
+    }
+
+    const fn is_bit(self) -> bool {
+        matches!(self, Self::Coils | Self::DiscreteInputs)
+    }
+}
+
+/// The data of a normal response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Data {
+    /// One entry per requested coil or input.
+    Bits(Vec<bool>),
+    /// One entry per requested register.
+    Words(Vec<u16>),
+}
+
+impl Data {
+    /// The data as register-sized units: a bit becomes 0 or 1.
+    pub(crate) fn into_words(self) -> Vec<u16> {
+        match self {
+            Self::Bits(b) => b.into_iter().map(u16::from).collect(),
+            Self::Words(w) => w,
+        }
+    }
+}
+
+/// Why a response was not data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FrameError {
+    /// The device answered with an exception code (the link is fine).
+    Exception(u8),
+    /// The bytes are not a valid response (the link cannot be trusted any more).
+    Malformed(String),
+}
+
+/// The 5-byte request PDU: function, address, count.
+pub(crate) fn request_pdu(f: Func, addr: u16, count: u16) -> [u8; 5] {
+    let a = addr.to_be_bytes();
+    let c = count.to_be_bytes();
+    [f.code(), a[0], a[1], c[0], c[1]]
+}
+
+/// Parses a response PDU for a request of `f` with `count` units.
+pub(crate) fn parse_pdu(f: Func, count: u16, pdu: &[u8]) -> Result<Data, FrameError> {
+    let bad = |m: &str| FrameError::Malformed(m.to_owned());
+    let (&code, body) = pdu.split_first().ok_or_else(|| bad("empty response"))?;
+    if code == f.code() | 0x80 {
+        return match body {
+            [e] => Err(FrameError::Exception(*e)),
+            _ => Err(bad("exception response of the wrong length")),
+        };
+    }
+    if code != f.code() {
+        return Err(FrameError::Malformed(format!(
+            "function {code:#04x} answers a request of {:#04x}",
+            f.code()
+        )));
+    }
+    let (&n, data) = body
+        .split_first()
+        .ok_or_else(|| bad("missing byte count"))?;
+    if usize::from(n) != data.len() {
+        return Err(bad("byte count does not match the data"));
+    }
+    if f.is_bit() {
+        if usize::from(n) != usize::from(count).div_ceil(8) {
+            return Err(bad("wrong number of bytes for the requested coils"));
+        }
+        Ok(Data::Bits(
+            (0..usize::from(count))
+                .map(|i| data[i / 8] >> (i % 8) & 1 == 1)
+                .collect(),
+        ))
+    } else {
+        if usize::from(n) != usize::from(count) * 2 {
+            return Err(bad("wrong number of bytes for the requested registers"));
+        }
+        Ok(Data::Words(
+            data.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
+                .collect(),
+        ))
+    }
+}
+
+/// The 7-byte MBAP header and the PDU of one TCP request.
+pub(crate) fn tcp_request(tid: u16, unit: u8, f: Func, addr: u16, count: u16) -> [u8; 12] {
+    let pdu = request_pdu(f, addr, count);
+    let t = tid.to_be_bytes();
+    [
+        t[0], t[1], 0, 0, 0, 6, unit, pdu[0], pdu[1], pdu[2], pdu[3], pdu[4],
+    ]
+}
+
+/// A checked MBAP header: the length of the PDU that follows.
+pub(crate) fn parse_mbap(h: [u8; 7], tid: u16, unit: u8) -> Result<usize, FrameError> {
+    let bad = |m: &str| Err(FrameError::Malformed(m.to_owned()));
+    if u16::from_be_bytes([h[0], h[1]]) != tid {
+        return bad("transaction id does not match");
+    }
+    if h[2] != 0 || h[3] != 0 {
+        return bad("protocol id is not 0");
+    }
+    let len = usize::from(u16::from_be_bytes([h[4], h[5]]));
+    if !(2..=254).contains(&len) {
+        return bad("length field out of range");
+    }
+    if h[6] != unit {
+        return bad("unit id does not match");
+    }
+    Ok(len - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn request_layout() {
+        assert_eq!(
+            tcp_request(0x0102, 7, Func::HoldingRegisters, 0x0010, 2),
+            [1, 2, 0, 0, 0, 6, 7, 3, 0, 0x10, 0, 2]
+        );
+    }
+
+    #[test]
+    fn register_and_bit_responses() {
+        assert_eq!(
+            parse_pdu(Func::HoldingRegisters, 2, &[3, 4, 0x41, 0xC0, 0, 0]),
+            Ok(Data::Words(vec![0x41C0, 0]))
+        );
+        assert_eq!(
+            parse_pdu(Func::Coils, 10, &[1, 2, 0b0000_0101, 0b10]),
+            Ok(Data::Bits(vec![
+                true, false, true, false, false, false, false, false, false, true
+            ]))
+        );
+    }
+
+    #[test]
+    fn exceptions_and_garbage() {
+        assert_eq!(
+            parse_pdu(Func::HoldingRegisters, 1, &[0x83, 2]),
+            Err(FrameError::Exception(2))
+        );
+        for (f, n, pdu) in [
+            (Func::HoldingRegisters, 1, &[][..]),
+            (Func::HoldingRegisters, 1, &[0x83][..]),
+            (Func::HoldingRegisters, 1, &[0x83, 2, 3][..]),
+            (Func::HoldingRegisters, 1, &[4, 2, 0, 0][..]),
+            (Func::HoldingRegisters, 1, &[3][..]),
+            (Func::HoldingRegisters, 1, &[3, 4, 0, 0][..]),
+            (Func::HoldingRegisters, 2, &[3, 2, 0, 0][..]),
+            (Func::Coils, 9, &[1, 1, 0][..]),
+        ] {
+            assert!(
+                matches!(parse_pdu(f, n, pdu), Err(FrameError::Malformed(_))),
+                "{pdu:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mbap_checks() {
+        let h = |tid: u16, proto: u16, len: u16, unit: u8| {
+            let (t, p, l) = (tid.to_be_bytes(), proto.to_be_bytes(), len.to_be_bytes());
+            [t[0], t[1], p[0], p[1], l[0], l[1], unit]
+        };
+        assert_eq!(parse_mbap(h(5, 0, 7, 1), 5, 1), Ok(6));
+        for bad in [
+            h(6, 0, 7, 1),
+            h(5, 1, 7, 1),
+            h(5, 0, 1, 1),
+            h(5, 0, 255, 1),
+            h(5, 0, 7, 2),
+        ] {
+            assert!(parse_mbap(bad, 5, 1).is_err());
+        }
+    }
+
+    proptest! {
+        // Malformed input never panics (plan section 6.2).
+        #[test]
+        fn parse_never_panics(pdu in proptest::collection::vec(any::<u8>(), 0..300), n in 0u16..200, f in 0u8..4) {
+            let f = [Func::Coils, Func::DiscreteInputs, Func::HoldingRegisters, Func::InputRegisters][usize::from(f)];
+            let _ = parse_pdu(f, n, &pdu);
+        }
+
+        #[test]
+        fn mbap_never_panics(h in proptest::array::uniform7(any::<u8>()), tid in any::<u16>(), unit in any::<u8>()) {
+            let _ = parse_mbap(h, tid, unit);
+        }
+    }
+}
