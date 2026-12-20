@@ -47,6 +47,32 @@ pub enum MapError {
     },
 }
 
+/// What the sink keeps of a sample: the value, how far it can be trusted and its time.
+///
+/// Sparkplug has no place for sequence numbers, epochs or provenance, so the queue record
+/// holds this and nothing more of the sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    /// The value. `None` for a `bad` sample.
+    pub value: Option<Value>,
+    /// Quality.
+    pub quality: Quality,
+    /// Time of the value, milliseconds since the Unix epoch.
+    pub ts_ms: u64,
+}
+
+impl Reading {
+    /// The reading of a sample. The time is the sample's `ts` (source time if there is one).
+    #[must_use]
+    pub fn from_sample(sample: &Sample) -> Self {
+        Self {
+            value: sample.value().cloned(),
+            quality: sample.quality(),
+            ts_ms: millis(sample.ts()),
+        }
+    }
+}
+
 /// What a metric is: fixed for a session, repeated in every birth.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MetricDef {
@@ -219,8 +245,8 @@ fn quality_prop(q: Quality) -> (String, PropertyValue) {
     )
 }
 
-fn check(def: &MetricDef, sample: &Sample) -> Result<(), MapError> {
-    if let Some(v) = sample.value() {
+fn check(def: &MetricDef, reading: &Reading) -> Result<(), MapError> {
+    if let Some(v) = &reading.value {
         let found = v.data_type();
         if found != def.data_type {
             return Err(MapError::TypeMismatch {
@@ -232,8 +258,8 @@ fn check(def: &MetricDef, sample: &Sample) -> Result<(), MapError> {
     Ok(())
 }
 
-fn fill_value(m: &mut Metric, sample: &Sample) -> Result<(), MapError> {
-    match (sample.quality(), sample.value()) {
+fn fill_value(m: &mut Metric, reading: &Reading) -> Result<(), MapError> {
+    match (reading.quality, &reading.value) {
         (Quality::Bad, _) | (_, None) => m.is_null = Some(true),
         (_, Some(v)) => m.value = Some(scalar(v)?),
     }
@@ -249,7 +275,7 @@ fn fill_value(m: &mut Metric, sample: &Sample) -> Result<(), MapError> {
 pub fn birth_metric(
     def: &MetricDef,
     alias: u64,
-    latest: Option<&Sample>,
+    latest: Option<&Reading>,
 ) -> Result<Metric, MapError> {
     let mut m = Metric {
         name: Some(def.name.clone()),
@@ -261,9 +287,9 @@ pub fn birth_metric(
     match latest {
         Some(s) => {
             check(def, s)?;
-            m.timestamp = Some(millis(s.ts()));
+            m.timestamp = Some(s.ts_ms);
             fill_value(&mut m, s)?;
-            props.push(quality_prop(s.quality()));
+            props.push(quality_prop(s.quality));
         }
         None => {
             m.timestamp = Some(millis(UtcTime::now()));
@@ -318,27 +344,31 @@ pub fn birth_metric(
 pub fn data_metric(
     def: &MetricDef,
     alias: u64,
-    sample: &Sample,
+    reading: &Reading,
     historical: bool,
 ) -> Result<Metric, MapError> {
-    check(def, sample)?;
+    check(def, reading)?;
     let mut m = Metric {
         alias: Some(alias),
-        timestamp: Some(millis(sample.ts())),
+        timestamp: Some(reading.ts_ms),
         datatype: Some(datatype_of(&def.data_type)?),
         is_historical: historical.then_some(true),
-        properties: Some(set(vec![quality_prop(sample.quality())])),
+        properties: Some(set(vec![quality_prop(reading.quality)])),
         ..Metric::default()
     };
-    fill_value(&mut m, sample)?;
+    fill_value(&mut m, reading)?;
     Ok(m)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::sample;
+    use crate::testutil::sample as sample_of;
     use metric::Value as M;
+
+    fn sample(value: Option<Value>, quality: Quality) -> Reading {
+        Reading::from_sample(&sample_of(value, quality))
+    }
 
     fn def(t: DataType) -> MetricDef {
         MetricDef {

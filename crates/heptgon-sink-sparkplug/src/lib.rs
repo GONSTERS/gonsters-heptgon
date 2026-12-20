@@ -7,7 +7,9 @@
 
 pub mod mapping;
 pub mod proto;
+pub mod record;
 pub mod session;
+pub mod sink;
 pub mod topic;
 
 #[cfg(test)]

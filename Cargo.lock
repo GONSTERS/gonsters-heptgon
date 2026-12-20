@@ -756,11 +756,14 @@ dependencies = [
 name = "heptgon-sink-sparkplug"
 version = "0.0.0"
 dependencies = [
+ "heptgon-buffer",
  "heptgon-core",
  "heptgon-mqtt",
+ "heptgon-obs",
  "prost",
  "serde_json",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

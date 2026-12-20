@@ -4,7 +4,7 @@
 //! caller publishes it. That keeps the rules checkable in plain tests:
 //!
 //! * `bdSeq` is fixed for one MQTT connection. The will, the NBIRTH and the NDEATH of a clean
-//!   shutdown carry the same value. A new connection ([`NodeSession::reconnect`]) adds one.
+//!   shutdown carry the same value. A new connection ([`NodeSession::begin_connection`]) takes the next one.
 //!   A rebirth on the same connection does not change it.
 //! * `seq` is 0 in the NBIRTH and goes up by one for every later NBIRTH-session message
 //!   (DBIRTH, DDEATH, NDATA, DDATA), 255 wraps to 0. NDEATH has none.
@@ -13,12 +13,11 @@
 
 use std::collections::BTreeMap;
 
-use heptgon_core::sample::Sample;
 use heptgon_mqtt::message::Message;
 use prost::Message as _;
 use thiserror::Error;
 
-use crate::mapping::{self, MapError, MetricDef};
+use crate::mapping::{self, MapError, MetricDef, Reading};
 use crate::proto::{Metric, Payload, datatype, metric};
 use crate::topic::{MessageType, Topics};
 
@@ -65,7 +64,7 @@ pub enum SessionError {
 struct Device {
     defs: Vec<MetricDef>,
     by_name: BTreeMap<String, usize>,
-    latest: Vec<Option<Sample>>,
+    latest: Vec<Option<Reading>>,
     born: bool,
 }
 
@@ -110,6 +109,32 @@ fn bd_seq_metric(bd_seq: u64, now_ms: u64) -> Metric {
         value: Some(metric::Value::LongValue(bd_seq)),
         ..Metric::default()
     }
+}
+
+/// The NDEATH message for `bd_seq`: one `bdSeq` metric, no `seq`, not retained.
+#[must_use]
+pub fn ndeath_message(topics: &Topics, bd_seq: u64, qos: u8) -> Message {
+    let payload = Payload {
+        metrics: vec![bd_seq_metric(bd_seq, 0)],
+        ..Payload::default()
+    };
+    Message {
+        topic: topics.node_topic(MessageType::NDeath),
+        payload: payload.encode_to_vec(),
+        retain: false,
+        qos,
+    }
+}
+
+/// One value for [`NodeSession::ddata`].
+#[derive(Debug, Clone, Copy)]
+pub struct Datum<'a> {
+    /// The metric name (the point path).
+    pub metric: &'a str,
+    /// The value.
+    pub reading: &'a Reading,
+    /// The value is a replay of an older one.
+    pub historical: bool,
 }
 
 impl NodeSession {
@@ -172,33 +197,24 @@ impl NodeSession {
     /// The NDEATH for the current `bdSeq`: the will, QoS 1, no retain, no `seq`.
     #[must_use]
     pub fn will(&self) -> Message {
-        self.ndeath_with(1)
+        ndeath_message(&self.topics, self.bd_seq, 1)
     }
 
     /// The NDEATH of a clean shutdown, sent before the DISCONNECT, so a host does not wait for
     /// the will. Same `bdSeq` as the NBIRTH.
     #[must_use]
     pub fn ndeath(&self) -> Message {
-        self.ndeath_with(self.qos)
+        ndeath_message(&self.topics, self.bd_seq, self.qos)
     }
 
-    fn ndeath_with(&self, qos: u8) -> Message {
-        let payload = Payload {
-            metrics: vec![bd_seq_metric(self.bd_seq, 0)],
-            ..Payload::default()
-        };
-        self.msg(self.topics.node_topic(MessageType::NDeath), &payload, qos)
-    }
-
-    /// A new MQTT connection begins: `bdSeq` goes up by one, the node and every device are
-    /// unborn, `seq` restarts. Returns the will for the new connection.
-    pub fn reconnect(&mut self) -> Message {
-        self.bd_seq = self.bd_seq.wrapping_add(1);
+    /// A new MQTT connection begins with `bd_seq` (the value in its will): the node and every
+    /// device are unborn and `seq` restarts.
+    pub fn begin_connection(&mut self, bd_seq: u64) {
+        self.bd_seq = bd_seq;
         self.reset();
-        self.will()
     }
 
-    /// The node went offline without a new connection yet: nothing may be sent until the births.
+    /// The node is offline: nothing may be sent until the births.
     pub fn reset(&mut self) {
         self.seq = 0;
         self.born = false;
@@ -314,16 +330,44 @@ impl NodeSession {
         ))
     }
 
-    /// A DDATA with one metric per `(sample, historical)`. A live sample also becomes the newest
-    /// known value (what the next DBIRTH carries); a historical one never does.
+    /// Records `reading` as the newest known value of a metric: what the next DBIRTH carries.
+    /// Returns `false` for an unknown device or metric.
+    pub fn observe(&mut self, device: &str, metric: &str, reading: Reading) -> bool {
+        let Some(d) = self.devices.get_mut(device) else {
+            return false;
+        };
+        let Some(&i) = d.by_name.get(metric) else {
+            return false;
+        };
+        d.latest[i] = Some(reading);
+        true
+    }
+
+    /// The definition of a metric, if the device has it.
+    #[must_use]
+    pub fn metric_def(&self, device: &str, metric: &str) -> Option<&MetricDef> {
+        let d = self.devices.get(device)?;
+        d.by_name.get(metric).and_then(|&i| d.defs.get(i))
+    }
+
+    /// Whether `device` has a metric called `metric`.
+    #[must_use]
+    pub fn has_metric(&self, device: &str, metric: &str) -> bool {
+        self.devices
+            .get(device)
+            .is_some_and(|d| d.by_name.contains_key(metric))
+    }
+
+    /// A DDATA with one metric per item. It does not change the newest known values; use
+    /// [`observe`](Self::observe) for that when a sample is produced.
     ///
     /// # Errors
     /// Returns an error if the device is not born, a metric is not one of its metrics, or a value
-    /// cannot be mapped. Nothing is changed then.
+    /// cannot be mapped. Nothing is changed then (`seq` is not used).
     pub fn ddata(
         &mut self,
         device: &str,
-        items: &[(&Sample, bool)],
+        items: &[Datum<'_>],
         now_ms: u64,
     ) -> Result<Message, SessionError> {
         let d = self
@@ -334,30 +378,20 @@ impl NodeSession {
             return Err(SessionError::DeviceNotBorn(device.to_owned()));
         }
         let mut metrics = Vec::with_capacity(items.len());
-        let mut indexes = Vec::with_capacity(items.len());
-        for (sample, historical) in items {
-            let name = sample.point().point().to_string();
+        for item in items {
             let i = *d
                 .by_name
-                .get(&name)
+                .get(item.metric)
                 .ok_or_else(|| SessionError::UnknownMetric {
                     device: device.to_owned(),
-                    metric: name,
+                    metric: item.metric.to_owned(),
                 })?;
             metrics.push(mapping::data_metric(
                 &d.defs[i],
                 alias_of(i),
-                sample,
-                *historical,
+                item.reading,
+                item.historical,
             )?);
-            indexes.push(i);
-        }
-        if let Some(d) = self.devices.get_mut(device) {
-            for (i, (sample, historical)) in indexes.into_iter().zip(items) {
-                if !historical {
-                    d.latest[i] = Some((*sample).clone());
-                }
-            }
         }
         let seq = self.next_seq();
         let payload = Payload {
@@ -398,7 +432,6 @@ impl NodeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::sample_at;
     use heptgon_core::quality::Quality;
     use heptgon_core::value::{DataType, Value};
 
@@ -438,8 +471,20 @@ mod tests {
         })
     }
 
-    fn speed(v: f64, seq: u64) -> Sample {
-        sample_at("press", "speed", Some(Value::F64(v)), Quality::Good, seq)
+    fn reading(v: f64) -> Reading {
+        Reading {
+            value: Some(Value::F64(v)),
+            quality: Quality::Good,
+            ts_ms: 1_700_000_000_000,
+        }
+    }
+
+    fn datum<'a>(metric: &'a str, r: &'a Reading, historical: bool) -> Datum<'a> {
+        Datum {
+            metric,
+            reading: r,
+            historical,
+        }
     }
 
     #[test]
@@ -486,9 +531,9 @@ mod tests {
         assert_eq!(s.dbirth("press", 1), Err(SessionError::NodeNotBorn));
         assert_eq!(s.ddeath("press", 1), Err(SessionError::NodeNotBorn));
         s.nbirth(1);
-        let sample = speed(1.0, 1);
+        let r = reading(1.0);
         assert_eq!(
-            s.ddata("press", &[(&sample, false)], 1),
+            s.ddata("press", &[datum("speed", &r, false)], 1),
             Err(SessionError::DeviceNotBorn("press".into()))
         );
         assert!(matches!(
@@ -501,10 +546,12 @@ mod tests {
     fn seq_continues_through_data_and_wraps_at_256() {
         let mut s = session();
         s.births(1).unwrap_or_default(); // seq 0, 1, 2
-        let sample = speed(1.0, 1);
+        let r = reading(1.0);
         let mut seen = Vec::new();
         for _ in 0..300 {
-            let m = s.ddata("press", &[(&sample, false)], 1).unwrap_or_default();
+            let m = s
+                .ddata("press", &[datum("speed", &r, false)], 1)
+                .unwrap_or_default();
             seen.push(payload(&m).seq.unwrap_or(999));
         }
         for (i, seq) in seen.iter().enumerate() {
@@ -517,10 +564,13 @@ mod tests {
     fn data_uses_alias_without_name_and_flags_history() {
         let mut s = session();
         s.births(1).unwrap_or_default();
-        let a = sample_at("press", "temp", Some(Value::F64(3.0)), Quality::Good, 1);
-        let b = speed(2.0, 2);
+        let (a, b) = (reading(3.0), reading(2.0));
         let m = s
-            .ddata("press", &[(&a, false), (&b, true)], 9)
+            .ddata(
+                "press",
+                &[datum("temp", &a, false), datum("speed", &b, true)],
+                9,
+            )
             .unwrap_or_default();
         assert_eq!(m.topic, "spBv1.0/g/DDATA/n/press");
         let p = payload(&m);
@@ -530,28 +580,37 @@ mod tests {
             .map(|x| (x.name.clone(), x.alias, x.is_historical))
             .collect();
         assert_eq!(got, [(None, Some(2), None), (None, Some(1), Some(true))]);
+        assert_eq!(p.metrics[0].timestamp, Some(1_700_000_000_000));
     }
 
     #[test]
     fn unknown_metric_changes_nothing() {
         let mut s = session();
         s.births(1).unwrap_or_default();
-        let ghost = sample_at("press", "ghost", Some(Value::F64(1.0)), Quality::Good, 1);
-        let good = speed(1.0, 2);
-        let err = s.ddata("press", &[(&good, false), (&ghost, false)], 1);
+        let r = reading(1.0);
+        let err = s.ddata(
+            "press",
+            &[datum("speed", &r, false), datum("ghost", &r, false)],
+            1,
+        );
         assert!(matches!(err, Err(SessionError::UnknownMetric { .. })));
-        let next = s.ddata("press", &[(&good, false)], 1).unwrap_or_default();
+        let next = s
+            .ddata("press", &[datum("speed", &r, false)], 1)
+            .unwrap_or_default();
         assert_eq!(payload(&next).seq, Some(3), "the failed call used no seq");
     }
 
     #[test]
-    fn rebirth_keeps_bdseq_restarts_seq_and_carries_the_newest_live_value() {
+    fn rebirth_keeps_bdseq_restarts_seq_and_carries_the_newest_observed_value() {
         let mut s = session();
         s.births(1).unwrap_or_default();
-        let live = speed(5.0, 2);
-        let old = speed(1.0, 1);
-        s.ddata("press", &[(&live, false)], 1).unwrap_or_default();
-        s.ddata("press", &[(&old, true)], 1).unwrap_or_default();
+        assert!(s.observe("press", "speed", reading(5.0)));
+        assert!(!s.observe("press", "ghost", reading(5.0)));
+        assert!(!s.observe("nope", "speed", reading(5.0)));
+        let old = reading(1.0);
+        // Sending an old value as data does not change what a birth carries.
+        s.ddata("press", &[datum("speed", &old, true)], 1)
+            .unwrap_or_default();
         let again = s.births(2).unwrap_or_default();
         assert_eq!(bd_seq_of(&payload(&again[0])), Some(10));
         assert_eq!(payload(&again[0]).seq, Some(0));
@@ -564,11 +623,11 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_adds_one_to_bdseq_and_unbirths_everything() {
+    fn a_new_connection_takes_its_bdseq_and_unbirths_everything() {
         let mut s = session();
         s.births(1).unwrap_or_default();
-        let will = s.reconnect();
-        assert_eq!(bd_seq_of(&payload(&will)), Some(11));
+        s.begin_connection(11);
+        assert_eq!(bd_seq_of(&payload(&s.will())), Some(11));
         assert!(!s.is_born() && !s.device_is_born("press"));
         let b = payload(&s.nbirth(1));
         assert_eq!((bd_seq_of(&b), b.seq), (Some(11), Some(0)));
@@ -591,23 +650,23 @@ mod tests {
         let d = s.ddeath("press", 1).unwrap_or_default();
         assert_eq!(d.topic, "spBv1.0/g/DDEATH/n/press");
         assert!(!s.device_is_born("press") && s.device_is_born("lathe"));
-        let sample = speed(1.0, 1);
-        assert!(s.ddata("press", &[(&sample, false)], 1).is_err());
+        let r = reading(1.0);
+        assert!(s.ddata("press", &[datum("speed", &r, false)], 1).is_err());
         s.dbirth("press", 1).unwrap_or_default();
-        assert!(s.ddata("press", &[(&sample, false)], 1).is_ok());
+        assert!(s.ddata("press", &[datum("speed", &r, false)], 1).is_ok());
     }
 
     #[test]
     fn upsert_keeps_values_of_metrics_that_stay_and_renumbers_aliases() {
         let mut s = session();
         s.births(1).unwrap_or_default();
-        let live = speed(7.0, 1);
-        s.ddata("press", &[(&live, false)], 1).unwrap_or_default();
+        s.observe("press", "speed", reading(7.0));
         s.ddeath("press", 1).unwrap_or_default();
         s.upsert_device(DeviceDef {
             id: "press".into(),
             metrics: vec![def("torque"), def("speed")],
         });
+        assert!(s.has_metric("press", "torque") && !s.has_metric("press", "temp"));
         let m = s.dbirth("press", 2).unwrap_or_default();
         let p = payload(&m);
         let speed_metric = p
