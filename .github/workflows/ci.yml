@@ -66,6 +66,18 @@ jobs:
           testenv/compose/gen-certs.sh
           docker compose -f testenv/compose/docker-compose.yml up -d --wait
           echo "HEPTGON_REQUIRE_BROKER=1" >> "$GITHUB_ENV"
+      - name: Start protocol test servers (Modbus, OPC UA, S7)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          testenv/simulators/gen-opcua-certs.sh
+          docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --build --wait
+          testenv/wait-for-sims.sh
+          {
+            echo "HEPTGON_REQUIRE_SIMS=1"
+            echo "HEPTGON_TEST_MODBUS=127.0.0.1:15020"
+            echo "HEPTGON_TEST_OPCUA=127.0.0.1"
+            echo "HEPTGON_TEST_S7=127.0.0.1:11102"
+          } >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked --target ${{ matrix.target }}
       # On x86_64 the broker and end-to-end tests must run (HEPTGON_REQUIRE_BROKER=1);
       # on aarch64 under QEMU they skip and the rest of the suite runs.
@@ -91,9 +103,13 @@ jobs:
       - name: Upstream unit tests of vendored rumqttc (ADR-0004)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo test --manifest-path third_party/rumqttc/Cargo.toml --lib --locked
-      - name: Stop test broker
+      # Read-only proof on the wire (FR-M07): the test servers log every write or control request.
+      - name: No server saw a write or control request
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1
+      - name: Stop test broker and servers
         if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
-        run: docker compose -f testenv/compose/docker-compose.yml down
+        run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
       - name: Smoke-test binaries
         run: |
           RUN="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER:-}"
@@ -117,6 +133,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends mosquitto-clients
           testenv/compose/gen-certs.sh
           docker compose -f testenv/compose/docker-compose.yml up -d --wait
+      - name: Start protocol test servers (Modbus, OPC UA, S7)
+        run: |
+          testenv/simulators/gen-opcua-certs.sh
+          docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --build --wait
+          testenv/wait-for-sims.sh
+          {
+            echo "HEPTGON_REQUIRE_SIMS=1"
+            echo "HEPTGON_TEST_MODBUS=127.0.0.1:15020"
+            echo "HEPTGON_TEST_OPCUA=127.0.0.1"
+            echo "HEPTGON_TEST_S7=127.0.0.1:11102"
+          } >> "$GITHUB_ENV"
       - name: Mount a 1 MiB filesystem for the disk-full test
         run: |
           sudo mkdir -p /mnt/heptgon-small
@@ -145,9 +172,22 @@ jobs:
             cargo test -p heptgond --test chaos_sparkplug --locked
             echo "::endgroup::"
           done
-      - name: Stop test broker
+      # Connector faults: broker outage replay per connector, 20 server outages per connector,
+      # secrets out of logs. Repeated 20 times (plan section 6.8).
+      - name: Connector chaos tests, 20 runs
+        env:
+          HEPTGON_REQUIRE_BROKER: "1"
+        run: |
+          for i in $(seq 1 20); do
+            echo "::group::run $i"
+            cargo test -p heptgond --test chaos_connectors --locked
+            echo "::endgroup::"
+          done
+      - name: No server saw a write or control request
+        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1
+      - name: Stop test broker and servers
         if: always()
-        run: docker compose -f testenv/compose/docker-compose.yml down
+        run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
 
   coverage:
     name: coverage (core, config and buffer >= 80%, NFR-07)
@@ -174,6 +214,46 @@ jobs:
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
             --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(core|config|connector|buffer|api|obs|mqtt|sink-json)|heptgond|heptgonctl|connectors))'
+      # The connector crates are measured with their own tests against the test servers (the
+      # workspace run above has no servers and skips those tests).
+      - name: Start test broker and protocol test servers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mosquitto-clients
+          testenv/compose/gen-certs.sh
+          testenv/simulators/gen-opcua-certs.sh
+          docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --build --wait
+          testenv/wait-for-sims.sh
+      - name: Connector crates under coverage
+        env:
+          HEPTGON_REQUIRE_BROKER: "1"
+          HEPTGON_REQUIRE_SIMS: "1"
+          HEPTGON_TEST_MODBUS: 127.0.0.1:15020
+          HEPTGON_TEST_OPCUA: 127.0.0.1
+          HEPTGON_TEST_S7: 127.0.0.1:11102
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --locked \
+            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7
+      - name: Gate - Modbus connector line coverage >= 80% (FR-C06)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(mqtt|opcua|s7|sim)))'
+      - name: Gate - MQTT ingest connector line coverage >= 80% (FR-C06)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|opcua|s7|sim)))'
+      - name: Gate - OPC UA connector line coverage >= 80% (FR-C06)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|s7|sim)))'
+      - name: Gate - S7 connector line coverage >= 80% (FR-C06)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|sim)))'
+      - name: Stop test broker and servers
+        if: always()
+        run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lcov
