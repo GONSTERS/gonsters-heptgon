@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
-use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Transport};
+use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -93,7 +93,7 @@ fn build_modbus(
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
 ) -> Result<ModbusConnector, ConnectorError> {
-    use heptgon_config::model::{Endian as CfgEndian, ModbusTransport};
+    use heptgon_config::model::{Endian as CfgEndian, ModbusTransport, Parity as CfgParity};
     let m = conn.modbus.as_ref().ok_or_else(|| {
         ConnectorError::Config(format!("connection '{}': missing modbus settings", conn.id))
     })?;
@@ -101,16 +101,27 @@ fn build_modbus(
         CfgEndian::Big => Endian::Big,
         CfgEndian::Little => Endian::Little,
     };
-    let ModbusTransport::Tcp { host, port } = &m.transport else {
-        return Err(ConnectorError::Unsupported(format!(
-            "connection '{}': Modbus RTU is not available in this build yet",
-            conn.id
-        )));
-    };
     let options = ModbusOptions {
-        transport: Transport::Tcp {
-            host: host.clone(),
-            port: *port,
+        transport: match &m.transport {
+            ModbusTransport::Tcp { host, port } => Transport::Tcp {
+                host: host.clone(),
+                port: *port,
+            },
+            ModbusTransport::Rtu {
+                device,
+                baud,
+                parity,
+                stop_bits,
+            } => Transport::Rtu {
+                device: device.clone(),
+                baud: *baud,
+                parity: match parity {
+                    CfgParity::None => Parity::None,
+                    CfgParity::Even => Parity::Even,
+                    CfgParity::Odd => Parity::Odd,
+                },
+                stop_bits: *stop_bits,
+            },
         },
         unit_id: m.unit_id,
         byte_order: endian(m.byte_order),

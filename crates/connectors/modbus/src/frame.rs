@@ -114,6 +114,60 @@ pub(crate) fn tcp_request(tid: u16, unit: u8, f: Func, addr: u16, count: u16) ->
     ]
 }
 
+/// Modbus CRC-16 (polynomial 0xA001, start 0xFFFF).
+pub(crate) fn crc16(data: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for b in data {
+        crc ^= u16::from(*b);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                crc >> 1 ^ 0xA001
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
+}
+
+/// One RTU request: unit, PDU, CRC (low byte first).
+pub(crate) fn rtu_request(unit: u8, f: Func, addr: u16, count: u16) -> [u8; 8] {
+    let p = request_pdu(f, addr, count);
+    let body = [unit, p[0], p[1], p[2], p[3], p[4]];
+    let c = crc16(&body).to_le_bytes();
+    [
+        body[0], body[1], body[2], body[3], body[4], body[5], c[0], c[1],
+    ]
+}
+
+/// How many more bytes complete an RTU response after its first two (unit and function), given
+/// the next byte if it is already known. `None` means the byte count is needed first.
+pub(crate) fn rtu_rest_len(function: u8, byte_count: Option<u8>) -> Option<usize> {
+    if function & 0x80 != 0 {
+        Some(3) // exception code and CRC
+    } else {
+        byte_count.map(|n| 1 + usize::from(n) + 2)
+    }
+}
+
+/// Checks the CRC and unit of a complete RTU response and returns its PDU.
+pub(crate) fn rtu_pdu(frame: &[u8], unit: u8) -> Result<&[u8], FrameError> {
+    let bad = |m: &str| Err(FrameError::Malformed(m.to_owned()));
+    let Some((body, crc)) = frame.split_last_chunk::<2>().map(|(b, c)| (b, *c)) else {
+        return bad("frame too short");
+    };
+    if body.len() < 2 {
+        return bad("frame too short");
+    }
+    if crc16(body).to_le_bytes() != crc {
+        return bad("CRC mismatch");
+    }
+    if body[0] != unit {
+        return bad("unit id does not match");
+    }
+    Ok(&body[1..])
+}
+
 /// A checked MBAP header: the length of the PDU that follows.
 pub(crate) fn parse_mbap(h: [u8; 7], tid: u16, unit: u8) -> Result<usize, FrameError> {
     let bad = |m: &str| Err(FrameError::Malformed(m.to_owned()));
@@ -201,7 +255,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn crc_known_vector_and_rtu_frames() {
+        // The classic example frame: read 10 holding registers from unit 1.
+        assert_eq!(crc16(&[1, 3, 0, 0, 0, 10]), 0xCDC5);
+        assert_eq!(
+            rtu_request(1, Func::HoldingRegisters, 0, 10),
+            [1, 3, 0, 0, 0, 10, 0xC5, 0xCD]
+        );
+        let mut ok = vec![1u8, 3, 2, 0x12, 0x34];
+        ok.extend(crc16(&ok).to_le_bytes());
+        assert_eq!(rtu_pdu(&ok, 1), Ok(&ok[1..5]));
+        assert!(rtu_pdu(&ok, 2).is_err());
+        ok[3] ^= 1;
+        assert!(rtu_pdu(&ok, 1).is_err());
+        assert_eq!(rtu_rest_len(0x83, None), Some(3));
+        assert_eq!(rtu_rest_len(3, None), None);
+        assert_eq!(rtu_rest_len(3, Some(4)), Some(7));
+    }
+
     proptest! {
+        #[test]
+        fn rtu_never_panics(frame in proptest::collection::vec(any::<u8>(), 0..300), unit in any::<u8>()) {
+            let _ = rtu_pdu(&frame, unit);
+        }
+
         // Malformed input never panics (plan section 6.2).
         #[test]
         fn parse_never_panics(pdu in proptest::collection::vec(any::<u8>(), 0..300), n in 0u16..200, f in 0u8..4) {
