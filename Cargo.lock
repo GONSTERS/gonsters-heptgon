@@ -789,6 +789,7 @@ dependencies = [
  "heptgon-core",
  "heptgon-obs",
  "heptgon-sink-json",
+ "heptgon-sink-sparkplug",
  "jsonschema",
  "proptest",
  "serde_json",

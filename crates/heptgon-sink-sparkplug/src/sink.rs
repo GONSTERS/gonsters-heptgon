@@ -18,7 +18,7 @@
 //! * On shutdown the queue keeps what was not delivered. The sink sends NDEATH itself, so a host
 //!   does not wait for the will, and disconnects cleanly.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +35,9 @@ use tracing::warn;
 use crate::mapping::Reading;
 use crate::proto::{Payload, metric};
 use crate::record;
-use crate::session::{Datum, DeviceDef, NodeSession, REBIRTH, SessionError, ndeath_message};
+use crate::session::{
+    BD_SEQ_MODULUS, Datum, DeviceDef, NodeSession, REBIRTH, SessionError, ndeath_message,
+};
 use crate::topic::{Incoming, MessageType, Topics, device_id, parse_host_state, state_topic};
 
 /// How the delivery loop reads the queue (ADR-0010).
@@ -73,7 +75,7 @@ pub struct Setup {
     pub qos: u8,
     /// The epoch of this run (ADR-0007). Records of another epoch are history.
     pub own_epoch: u64,
-    /// `bdSeq` of the first connection.
+    /// `bdSeq` of the first connection (0 to 255).
     pub bd_seq_start: u64,
     /// The primary host to wait for (FR-S05), if any.
     pub primary_host_id: Option<String>,
@@ -100,6 +102,14 @@ impl Setup {
 pub enum Input {
     /// A sample.
     Sample(Sample),
+    /// The complete list of devices after a hot reload (ADR-0011). A device that is new is born; one
+    /// whose metrics changed dies and is born again; one that is gone is retired once the data
+    /// already queued for it has been sent. Other devices are not touched, and the node is not reborn.
+    Devices(Vec<DeviceDef>),
+    /// The connection of this device stopped: its DDEATH follows the data already queued for it.
+    DeviceStopped(String),
+    /// The connection of this device runs again: a pending DDEATH is cancelled, or the device is born again.
+    DeviceRunning(String),
 }
 
 /// The queue, for the status API and metrics.
@@ -237,6 +247,20 @@ struct State<P: Publisher, Q: Queue> {
     host_online: Option<bool>,
     host_ts: Option<u64>,
     last_rebirth: Option<Instant>,
+    /// Deaths and retirements that wait until the records queued before them have been handed
+    /// over, so a device never dies with data still waiting behind its DDEATH.
+    pending: VecDeque<Pending>,
+    /// Devices whose connection stopped: no DBIRTH until they run again.
+    dead: HashSet<String>,
+}
+
+/// A DDEATH, and for a retirement the removal of the device, that waits for the queue.
+struct Pending {
+    /// Records with an id below this were queued before the request.
+    boundary: u64,
+    device: String,
+    /// The device is gone for good (reload) instead of only stopped.
+    retire: bool,
 }
 
 fn unix_ms() -> u64 {
@@ -330,10 +354,108 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(())
     }
 
-    fn handle(&mut self, input: &Input) -> Result<(), SinkError> {
+    async fn handle(&mut self, input: Input) -> Result<(), SinkError> {
         match input {
-            Input::Sample(sample) => self.append(sample),
+            Input::Sample(sample) => self.append(&sample),
+            Input::Devices(list) => self.apply_devices(list).await,
+            Input::DeviceStopped(device) => {
+                self.request_death(&device, false);
+                Ok(())
+            }
+            Input::DeviceRunning(device) => self.device_running(&device).await,
         }
+    }
+
+    fn boundary(&self) -> u64 {
+        self.queue.stats().next_id
+    }
+
+    /// Queues a DDEATH (and, for `retire`, the removal) behind the data queued so far.
+    fn request_death(&mut self, device: &str, retire: bool) {
+        if !self.session.has_device(device) {
+            return;
+        }
+        if let Some(p) = self.pending.iter_mut().find(|p| p.device == device) {
+            p.retire |= retire;
+            return;
+        }
+        let boundary = self.boundary();
+        self.pending.push_back(Pending {
+            boundary,
+            device: device.to_owned(),
+            retire,
+        });
+    }
+
+    async fn device_running(&mut self, device: &str) -> Result<(), SinkError> {
+        // The stop was not carried out yet: the device never died.
+        let before = self.pending.len();
+        self.pending.retain(|p| p.device != device || p.retire);
+        if self.pending.len() != before {
+            return Ok(());
+        }
+        if self.dead.remove(device) && self.session.is_born() && self.session.has_device(device) {
+            let m = self.session.dbirth(device, unix_ms())?;
+            self.send(m).await?;
+        }
+        Ok(())
+    }
+
+    /// Hot reload: new, changed and removed devices (ADR-0011). Other devices keep their
+    /// aliases and the node is not reborn.
+    async fn apply_devices(&mut self, list: Vec<DeviceDef>) -> Result<(), SinkError> {
+        let wanted: HashSet<&str> = list.iter().map(|d| d.id.as_str()).collect();
+        for gone in self
+            .session
+            .device_ids()
+            .into_iter()
+            .filter(|id| !wanted.contains(id.as_str()))
+        {
+            self.request_death(&gone, true);
+        }
+        let now = unix_ms();
+        for def in list {
+            let known = self.session.device_def(&def.id);
+            if known.as_ref() == Some(&def) {
+                // Back after being retired: the retirement is cancelled.
+                self.pending.retain(|p| p.device != def.id || !p.retire);
+                continue;
+            }
+            // The device is reborn right now; a death that waited for the queue has no point.
+            self.pending.retain(|p| p.device != def.id);
+            let live = self.session.is_born() && !self.dead.contains(&def.id);
+            if live && known.is_some() && self.session.device_is_born(&def.id) {
+                let m = self.session.ddeath(&def.id, now)?;
+                self.send(m).await?;
+            }
+            let id = def.id.clone();
+            self.session.upsert_device(def);
+            if live {
+                let m = self.session.dbirth(&id, now)?;
+                self.send(m).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Carries out the deaths whose data has been handed over (`handed`: every record below it).
+    async fn run_pending(&mut self, handed: u64) -> Result<(), SinkError> {
+        while self.pending.front().is_some_and(|p| p.boundary <= handed) {
+            let Some(p) = self.pending.pop_front() else {
+                break;
+            };
+            if self.session.device_is_born(&p.device) {
+                let m = self.session.ddeath(&p.device, unix_ms())?;
+                self.send(m).await?;
+            }
+            if p.retire {
+                self.session.remove_device(&p.device);
+                self.dead.remove(&p.device);
+            } else {
+                self.dead.insert(p.device);
+            }
+        }
+        Ok(())
     }
 
     /// The broker connection came up with `bd_seq` in its will.
@@ -492,8 +614,15 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
 
     /// NBIRTH and every DBIRTH, in that order, before any data.
     async fn birth(&mut self) -> Result<(), SinkError> {
-        for message in self.session.births(unix_ms())? {
-            self.send(message).await?;
+        let now = unix_ms();
+        let nbirth = self.session.nbirth(now);
+        self.send(nbirth).await?;
+        for device in self.session.device_ids() {
+            // A device whose connection stopped stays out until it runs again.
+            if !self.dead.contains(&device) {
+                let m = self.session.dbirth(&device, now)?;
+                self.send(m).await?;
+            }
         }
         self.status.send_modify(|s| s.births += 1);
         Ok(())
@@ -563,11 +692,14 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         }
         let window = self.setup.delivery.window.max(1);
         let mut wait = None;
+        self.run_pending(self.next_read).await?;
         'outer: while self.inflight.len() < window {
             let room = window - self.inflight.len();
             let records = self.queue.read(self.next_read, room)?;
             let exhausted = records.len() < room;
             for rec in &records {
+                // Deaths that were requested before this record go out first.
+                self.run_pending(rec.id).await?;
                 let Some(r) = record::decode(&rec.data) else {
                     // Not ours or damaged: nothing to send, nothing to keep.
                     self.status.send_modify(|s| s.bad_records += 1);
@@ -617,6 +749,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 break;
             }
         }
+        self.run_pending(self.next_read).await?;
         // An acked prefix (for example only skipped records) can be removed at once.
         self.release_acked()?;
         self.refresh_status();
@@ -683,7 +816,7 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                 LinkEvent::Other => {}
                 LinkEvent::Disconnected { reason } => {
                     let finished = bd;
-                    bd = bd.wrapping_add(1);
+                    bd = (bd + 1) % BD_SEQ_MODULUS;
                     events.set_will(&ndeath_message(&pump_topics, bd, 1));
                     if event_tx
                         .send((LinkEvent::Disconnected { reason }, finished))
@@ -734,6 +867,8 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         host_online: None,
         host_ts: None,
         last_rebirth: None,
+        pending: VecDeque::new(),
+        dead: HashSet::new(),
     };
     state
         .status
@@ -779,7 +914,7 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                 () = tick_or_pending(&mut sync_timer) => { let _ = state.queue.sync(); }
                 next = input.recv() => match next {
                     Some(i) => {
-                        state.handle(&i)?;
+                        state.handle(i).await?;
                         if throttled.is_none() {
                             throttled = state.deliver().await?.map(|w| Instant::now() + w);
                         }
@@ -794,7 +929,7 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
     if result.is_ok() {
         // Whatever the connectors produced last goes into the queue.
         while let Ok(pending) = input.try_recv() {
-            let _ = state.handle(&pending);
+            let _ = state.handle(pending).await;
         }
         if state.connected {
             // The broker may be gone already; whatever is not delivered stays queued.

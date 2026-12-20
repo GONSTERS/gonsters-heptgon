@@ -7,6 +7,7 @@ mod pipeline;
 mod reload;
 mod runtime;
 mod settings;
+mod sparkplug_feed;
 mod status;
 mod transform;
 
