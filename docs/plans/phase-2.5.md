@@ -184,7 +184,7 @@ packaging (Phase 4), and the reference-hardware benchmark (Phase 4).
 8. ✅ `feat(sparkplug): rebirth command, ignored commands, primary host state (FR-S05, FR-S07)`
 9. ✅ `feat(config): mqtt-sparkplug sink, schema, docs and example (FR-S06)`
 10. ✅ `feat(heptgond): start Sparkplug sinks, reload with device births and deaths, status and metrics`
-11. `test(sparkplug): lifecycle tests with a scripted broker`
+11. ✅ `test(sparkplug): lifecycle tests with a scripted broker`
 12. `test(e2e): decoder and host simulator against Mosquitto, dual sink isolation`
 13. `test(chaos): outage, kill -9, overflow, full disk and reload under load for Sparkplug`
 14. `ci: Sparkplug decoder in the broker jobs, coverage gate for heptgon-sink-sparkplug`
