@@ -17,3 +17,4 @@ testenv/sparkplug/captures/
 /testenv/simulators/certs/
 *.der
 dist/
+soak-out/
