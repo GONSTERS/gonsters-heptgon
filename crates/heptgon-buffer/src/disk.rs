@@ -722,6 +722,7 @@ impl<S: Storage> Queue for DiskQueue<S> {
             oldest_ts_ms: self.oldest_ts,
             dropped: self.dropped,
             corrupt_records: self.corrupt,
+            degraded: self.degraded,
         }
     }
 }

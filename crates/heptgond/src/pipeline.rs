@@ -38,44 +38,56 @@ pub(crate) struct ConnectionPlan {
     pub(crate) interval: std::time::Duration,
 }
 
+/// The point specs of a connection, in config order.
+pub(crate) fn point_specs(conn: &heptgon_config::model::ConnectionConfig) -> Vec<PointSpec> {
+    conn.points
+        .iter()
+        .map(|p| PointSpec {
+            id: conn.point_id(p),
+            address: p.address.clone(),
+            data_type: p.data_type.clone(),
+            interval: p.interval,
+        })
+        .collect()
+}
+
+/// Builds the connector of one connection for `specs`.
+pub(crate) fn build_connector(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SimConnector, ConnectorError> {
+    match conn.connector {
+        ConnectorKind::Sim => {
+            let s = conn.sim;
+            let options = SimOptions {
+                seed: s.seed,
+                source_timestamps: s.source_timestamps,
+                disconnect: s.disconnect.map(|w| Window {
+                    every: w.every,
+                    duration: w.duration,
+                }),
+                read_timeout: s.read_timeout.map(|w| Window {
+                    every: w.every,
+                    duration: w.duration,
+                }),
+            };
+            SimConnector::new(options, specs).map_err(|e| match e {
+                ConnectorError::Config(m) => {
+                    ConnectorError::Config(format!("connection '{}': {m}", conn.id))
+                }
+                other => other,
+            })
+        }
+    }
+}
+
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
     let mut offset = 0;
     for conn in &config.connections {
-        let specs: Vec<PointSpec> = conn
-            .points
-            .iter()
-            .map(|p| PointSpec {
-                id: conn.point_id(p),
-                address: p.address.clone(),
-                data_type: p.data_type.clone(),
-                interval: p.interval,
-            })
-            .collect();
-        let connector = match conn.connector {
-            ConnectorKind::Sim => {
-                let s = conn.sim;
-                let options = SimOptions {
-                    seed: s.seed,
-                    source_timestamps: s.source_timestamps,
-                    disconnect: s.disconnect.map(|w| Window {
-                        every: w.every,
-                        duration: w.duration,
-                    }),
-                    read_timeout: s.read_timeout.map(|w| Window {
-                        every: w.every,
-                        duration: w.duration,
-                    }),
-                };
-                SimConnector::new(options, &specs).map_err(|e| match e {
-                    ConnectorError::Config(m) => {
-                        ConnectorError::Config(format!("connection '{}': {m}", conn.id))
-                    }
-                    other => other,
-                })?
-            }
-        };
+        let specs = point_specs(conn);
+        let connector = build_connector(conn, &specs)?;
         let n = specs.len();
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
