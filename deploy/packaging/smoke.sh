@@ -15,7 +15,7 @@ check='
   test -f /usr/lib/systemd/system/heptgond.service && echo "unit: installed"
   test -f /etc/heptgon/heptgon.yaml && { echo "FAIL: package must not create the real config"; exit 1; } || echo "real config not created: ok"
   # runs as the service user, not root, and stops on SIGTERM (no systemd needed)
-  su -s /bin/sh heptgon -c "STATE_DIRECTORY=/var/lib/heptgon exec heptgond --config /etc/heptgon/heptgon.yaml.example --log-format json" >/tmp/run.log 2>&1 &
+  runuser -u heptgon -- env STATE_DIRECTORY=/var/lib/heptgon heptgond --config /etc/heptgon/heptgon.yaml.example --log-format json >/tmp/run.log 2>&1 &
   sleep 4
   pkill -TERM -x heptgond || { echo "FAIL: the daemon is not running"; cat /tmp/run.log; exit 1; }
   sleep 2
