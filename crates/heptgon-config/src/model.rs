@@ -84,11 +84,13 @@ impl ApiConfig {
     }
 }
 
-/// The kind of sink. Only the JSON UNS sink exists in Phase 1.
+/// The kind of sink. The two are separate sinks with separate queues and encoders (FR-S06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkKind {
     /// JSON UNS over MQTT.
     MqttJson,
+    /// Sparkplug B v3.0 over MQTT.
+    MqttSparkplug,
 }
 
 /// MQTT protocol version.
@@ -140,7 +142,25 @@ pub struct SinkConfig {
     pub include_source_mapping: bool,
     /// The durable queue in front of this sink (FR-R01, FR-S06).
     pub queue: QueueSettings,
+    /// Sparkplug identity and behaviour. `Some` exactly when `kind` is [`SinkKind::MqttSparkplug`].
+    pub sparkplug: Option<SparkplugSettings>,
 }
+
+/// Settings only the Sparkplug B sink has (FR-S02, FR-S05, FR-S07).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparkplugSettings {
+    /// Sparkplug group id. Default `<enterprise>-<site>`.
+    pub group_id: String,
+    /// Sparkplug edge node id. Default the node id.
+    pub edge_node_id: String,
+    /// The primary host to wait for. `None`: do not wait.
+    pub primary_host_id: Option<String>,
+    /// At most one rebirth per this time.
+    pub rebirth_min_interval: Duration,
+}
+
+/// Default time between rebirths a host may cause, in seconds.
+pub const DEFAULT_REBIRTH_MIN_INTERVAL_S: u32 = 5;
 
 /// What happens when a queue is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

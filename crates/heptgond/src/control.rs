@@ -82,9 +82,21 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
         .sinks
         .iter()
         .map(|s| {
+            let sparkplug = s.sparkplug.as_ref().map(|sp| {
+                serde_json::json!({
+                    "group_id": sp.group_id,
+                    "edge_node_id": sp.edge_node_id,
+                    "primary_host_id": sp.primary_host_id,
+                    "rebirth_min_interval_s": sp.rebirth_min_interval.as_secs(),
+                })
+            });
             serde_json::json!({
                 "id": s.id.as_str(),
-                "type": "mqtt-json",
+                "type": match s.kind {
+                    heptgon_config::model::SinkKind::MqttJson => "mqtt-json",
+                    heptgon_config::model::SinkKind::MqttSparkplug => "mqtt-sparkplug",
+                },
+                "sparkplug": sparkplug,
                 "url": format!("{}://{}:{}", if s.url.tls { "mqtts" } else { "mqtt" }, s.url.host, s.url.port),
                 "mqtt_version": match s.mqtt_version {
                     heptgon_config::model::MqttVersion::V311 => "3.1.1",

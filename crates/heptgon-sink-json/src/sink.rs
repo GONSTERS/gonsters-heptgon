@@ -638,7 +638,7 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         let mut events = events;
         loop {
             match events.next().await {
-                LinkEvent::Other => {}
+                LinkEvent::Other | LinkEvent::Message { .. } => {}
                 other => {
                     if event_tx.send(other).is_err() {
                         break;
@@ -705,7 +705,7 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                         state.on_ack(token, true)?;
                         throttled = state.deliver().await?.map(|w| Instant::now() + w);
                     }
-                    Some(LinkEvent::Other) => {}
+                    Some(LinkEvent::Other | LinkEvent::Message { .. }) => {}
                     None => return Ok(()),
                 },
                 () = sleep_or_pending(throttled), if throttled.is_some() => {

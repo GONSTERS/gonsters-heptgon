@@ -60,4 +60,19 @@ mod tests {
         let config = crate::Config::load(&path).unwrap();
         assert_eq!(config.connections[0].points.len(), 4);
     }
+
+    #[test]
+    fn dual_sink_example_is_valid() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sim-both.yaml");
+        let config = crate::Config::load(&path).unwrap();
+        let kinds: Vec<_> = config.sinks.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                crate::model::SinkKind::MqttJson,
+                crate::model::SinkKind::MqttSparkplug
+            ]
+        );
+    }
 }

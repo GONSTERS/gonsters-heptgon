@@ -1,0 +1,54 @@
+# cargo test --workspace --locked with HEPTGON_REQUIRE_BROKER=1 and HEPTGON_TEST_MQTT_HOST=host.docker.internal
+# (dev container, aarch64 Linux VM on Apple M4 via Docker Desktop, Mosquitto 2 on host:11883), 2026-12-20, final code.
+# Suites with 0 tests omitted. The full-disk chaos test is skipped in this run (needs a small filesystem); see below.
+# Suites in this phase: heptgon-mqtt broker tests (4), heptgon-sink-sparkplug (39 unit, 10 commands, 11 delivery, 10 devices, 4 lifecycle),
+# heptgond unit (50), heptgond chaos_sparkplug (6, one skipped here), heptgond sparkplug e2e (4).
+     Running unittests src/lib.rs 	 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs 	 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+     Running tests/disk.rs 	 test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/throughput.rs 	 test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/config.rs 	 test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/lib.rs 	 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running unittests src/lib.rs 	 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/broker.rs 	 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s
+     Running unittests src/lib.rs 	 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs 	 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/broker.rs 	 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.56s
+     Running tests/contract.rs 	 test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/lifecycle.rs 	 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running unittests src/lib.rs 	 test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/commands.rs 	 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/delivery.rs 	 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/devices.rs 	 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/lifecycle.rs 	 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running unittests src/main.rs 	 test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/main.rs 	 test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.12s
+     Running tests/chaos.rs 	 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.59s
+     Running tests/chaos_sparkplug.rs 	 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.03s
+     Running tests/e2e.rs 	 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.28s
+     Running tests/sparkplug.rs 	 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.14s
+
+# Gate (host script that runs fmt, clippy, test, doc, deny, audit in the dev container): fmt OK, clippy -D warnings exit 0,
+# tests passed=411 failed=0, doc OK, cargo deny check: advisories ok, bans ok, licenses ok, sources ok, cargo audit --deny warnings exit 0.
+
+# Sparkplug chaos tests repeated, final code, broker required:
+#   for i in $(seq 20); do cargo test -p heptgond --test chaos_sparkplug -- --skip a_full_disk; done
+#   -> 20 of 20 runs: test result: ok. 5 passed; 0 failed
+# Full-disk test, 1 MiB tmpfs (docker run --tmpfs /mnt/small:size=1m ... -e HEPTGON_CHAOS_SMALL_FS=/mnt/small -e HEPTGON_REQUIRE_SMALL_FS=1):
+#   cargo test -p heptgond --test chaos_sparkplug a_full_disk   -> 3 runs in a row ok (about 165 s each), after a first failing run that was a test bug
+#   (the recorder ended before the disk was full; fixed by recording 420 s). The daemon was healthy in the failing run (status in the log).
+# The JSON chaos file (10 tests) passed in the workspace run above; it was not repeated 20 times in this phase.
+
+# Independent decoder (official Eclipse Tahu definition, testenv/sparkplug):
+#   unit tests: python -m unittest -> Ran 11 tests, OK
+#   testenv/sparkplug/run-e2e.sh: 4 e2e tests ok; replay of the 3 captures: dual-sinks.txt (7 messages), killed.txt (13), host-and-commands.txt (231): "violations": [] in all three.
+
+# Coverage of heptgon-sink-sparkplug alone (cargo llvm-cov -p heptgon-sink-sparkplug --summary-only, its own tests only): 92.34 % lines
+# (mapping 93.79, proto 99.26, record 88.89, session 96.89, sink 87.30, topic 96.09). CI gate: 80 %.

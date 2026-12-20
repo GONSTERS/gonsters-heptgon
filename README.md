@@ -8,11 +8,12 @@ MQTT and future connectors), normalises it into a canonical model, maps it into 
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
-> **Status: pre-alpha (Phase 2, reliability and management).** The simulator source and the
-> JSON UNS sink work end to end, with a durable per-sink queue, replay after outages, hot
-> reload, a local REST API and `heptgonctl`. Real connectors and Sparkplug B are later phases.
+> **Status: pre-alpha (Phase 2.5, Sparkplug B).** The simulator source and both sinks work end to
+> end: JSON UNS and Sparkplug B, each with its own durable queue, replay after outages, hot
+> reload, a local REST API and `heptgonctl`. Real connectors are later phases.
 > See [`docs/plans/`](docs/plans/) for the current phase, [`docs/quickstart.md`](docs/quickstart.md)
-> to run it and [`docs/operations.md`](docs/operations.md) to operate it.
+> to run it, [`docs/operations.md`](docs/operations.md) to operate it,
+> [`docs/json-uns.md`](docs/json-uns.md) and [`docs/sparkplug.md`](docs/sparkplug.md) to consume it.
 
 ## Scope
 
@@ -48,7 +49,7 @@ is claimed until hardware testing has been done and documented.
 |---|---|
 | `crates/` | Rust workspace crates (`heptgon-*`), the daemon `heptgond` and the CLI `heptgonctl` |
 | `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `modbus`, `mqtt` |
-| `schemas/` | JSON UNS, Sparkplug and configuration schemas |
+| `schemas/` | JSON UNS and configuration schemas, and the Sparkplug field numbers the encoder is checked against |
 | `testenv/` | Docker Compose test environment (Mosquitto, simulators) |
 | `deploy/` | systemd and container packaging |
 | `docs/` | PRD, ADRs, phase plans, connector and testing docs |

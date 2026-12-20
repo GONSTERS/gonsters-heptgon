@@ -1,0 +1,44 @@
+# Heptgon demo: the same simulated points published twice, as JSON UNS and as Sparkplug B, to one
+# local broker. The two are separate sinks with separate queues (FR-S06): stopping or flooding one
+# does not touch the other.
+# Start the test broker first: just testenv-up   (plain MQTT on 127.0.0.1:11883)
+node:
+  id: edge-01
+  enterprise: example
+  site: demo
+  hierarchy: [line, asset]      # JSON topic: example/demo/<line>/<asset>/data/<point>
+  api:
+    bind: 127.0.0.1:8080
+
+sinks:
+  - id: json-uns
+    type: mqtt-json
+    url: mqtt://127.0.0.1:11883
+    qos: 1
+    queue:
+      overflow: drop_oldest     # required: drop_oldest | drop_newest
+
+  - id: sparkplug
+    type: mqtt-sparkplug
+    url: mqtt://127.0.0.1:11883
+    # Sparkplug topic: spBv1.0/example-demo/DDATA/edge-01/line1.press01
+    group_id: example-demo      # default: <enterprise>-<site>
+    edge_node_id: edge-01       # default: the node id
+    qos: 1                      # the specification says 0; 1 keeps the delivery guarantee (docs/config.md)
+    # primary_host_id: scada    # wait for this host's STATE before the births
+    # rebirth_min_interval_s: 5
+    queue:
+      overflow: drop_oldest
+      max_bytes: 256MiB
+      max_age_s: 86400
+
+connections:
+  - id: sim01
+    connector: sim
+    asset: line1/press01
+    interval_ms: 1000
+    points:
+      - { path: spindle/speed, address: 'sine:amplitude=1500,offset=1500,period_s=20', type: float64, unit: rpm, deadband: { abs: 5 }, heartbeat_s: 60 }
+      - { path: counter/parts, address: 'counter:step=1',                           type: int32 }
+      - { path: door/open,     address: 'toggle:period_s=15',                       type: bool, interval_ms: 500 }
+      - { path: state/name,    address: 'constant:value=run',                       type: string, interval_ms: 2000 }

@@ -246,6 +246,7 @@ components:
       required: [id, connected, connects, published]
       properties:
         id: { type: string }
+        kind: { type: string, enum: [mqtt-json, mqtt-sparkplug] }
         connected: { type: boolean }
         connects: { type: integer }
         published: { type: integer }
@@ -253,6 +254,19 @@ components:
         rejected: { type: integer }
         last_error: { type: [string, "null"] }
         queue: { $ref: "#/components/schemas/Queue" }
+        sparkplug:
+          description: Only for mqtt-sparkplug sinks.
+          type: object
+          properties:
+            bd_seq: { type: integer }
+            births: { type: integer }
+            rebirths_accepted: { type: integer }
+            rebirths_rate_limited: { type: integer }
+            rebirths_not_ready: { type: integer }
+            ignored_commands: { type: integer }
+            unmapped: { type: integer }
+            host_online: { type: [boolean, "null"] }
+            awaiting_host: { type: boolean }
     Queue:
       type: object
       properties:
