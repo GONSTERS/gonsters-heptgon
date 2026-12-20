@@ -181,7 +181,7 @@ packaging (Phase 4), and the reference-hardware benchmark (Phase 4).
 5. ✅ `test(testenv): independent Sparkplug decoder and host simulator`
 6. ✅ `feat(sparkplug): topics, node session state machine, bdSeq, seq, aliases, births and will (FR-S02, FR-S03)`
 7. ✅ `feat(sparkplug): queue consumption, historical replay and acknowledgement rule (FR-R01, FR-R02, FR-S05)`
-8. `feat(sparkplug): rebirth command, ignored commands, primary host state (FR-S05, FR-S07)`
+8. ✅ `feat(sparkplug): rebirth command, ignored commands, primary host state (FR-S05, FR-S07)`
 9. `feat(config): mqtt-sparkplug sink, schema, docs and example (FR-S06)`
 10. `feat(heptgond): start Sparkplug sinks, reload with device births and deaths, status and metrics`
 11. `test(sparkplug): lifecycle tests with a scripted broker`

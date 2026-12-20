@@ -30,11 +30,13 @@ use heptgon_mqtt::message::Message;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
+use tracing::warn;
 
 use crate::mapping::Reading;
+use crate::proto::{Payload, metric};
 use crate::record;
-use crate::session::{Datum, DeviceDef, NodeSession, SessionError, ndeath_message};
-use crate::topic::{Topics, device_id};
+use crate::session::{Datum, DeviceDef, NodeSession, REBIRTH, SessionError, ndeath_message};
+use crate::topic::{Incoming, MessageType, Topics, device_id, parse_host_state, state_topic};
 
 /// How the delivery loop reads the queue (ADR-0010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,10 @@ pub struct Setup {
     pub own_epoch: u64,
     /// `bdSeq` of the first connection.
     pub bd_seq_start: u64,
+    /// The primary host to wait for (FR-S05), if any.
+    pub primary_host_id: Option<String>,
+    /// At most one rebirth per this time. Further requests are counted and ignored (FR-S07).
+    pub rebirth_min_interval: Duration,
     /// Time allowed for the broker to take the final messages on shutdown.
     pub shutdown_grace: Duration,
     /// Queue delivery settings.
@@ -134,6 +140,19 @@ pub struct SinkStatus {
     pub unmapped: u64,
     /// NBIRTH messages sent (first birth and rebirths).
     pub births: u64,
+    /// Rebirth commands carried out.
+    pub rebirths_accepted: u64,
+    /// Rebirth commands ignored because the last rebirth was too recent.
+    pub rebirths_rate_limited: u64,
+    /// Rebirth commands ignored because the node had not sent its births yet.
+    pub rebirths_not_ready: u64,
+    /// Commands ignored: every metric of an NCMD that is not a rebirth request, every `DCMD`,
+    /// every command that cannot be decoded. There is no path that acts on them (FR-S07).
+    pub ignored_commands: u64,
+    /// The state of the primary host, `None` until it announced one or if none is configured.
+    pub host_online: Option<bool>,
+    /// The node is connected and waits for the primary host before it sends its births.
+    pub awaiting_host: bool,
     /// `bdSeq` of the current connection.
     pub bd_seq: u64,
     /// The queue.
@@ -154,6 +173,9 @@ pub enum SinkError {
     /// A birth could not be built.
     #[error(transparent)]
     Session(#[from] SessionError),
+    /// The primary host id cannot be used in a topic.
+    #[error(transparent)]
+    Topic(#[from] crate::topic::IdError),
 }
 
 /// Token bucket for historical records.
@@ -211,6 +233,10 @@ struct State<P: Publisher, Q: Queue> {
     /// Ids from here on are live, below are historical. `u64::MAX` while the broker is unreachable.
     live_from: u64,
     bucket: Bucket,
+    /// What the primary host last announced on this connection.
+    host_online: Option<bool>,
+    host_ts: Option<u64>,
+    last_rebirth: Option<Instant>,
 }
 
 fn unix_ms() -> u64 {
@@ -322,13 +348,146 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         }
         self.bucket = Bucket::new(self.setup.delivery.replay_max_msgs_per_s);
         self.session.begin_connection(bd_seq);
+        // The retained STATE of the host arrives again after the subscription.
+        self.host_online = None;
+        self.host_ts = None;
+        self.last_rebirth = None;
         self.status.send_modify(|s| {
             s.connected = true;
             s.connects += 1;
             s.bd_seq = bd_seq;
             s.last_error = None;
+            s.host_online = None;
         });
+        let qos = 1;
+        self.publisher
+            .subscribe(&self.setup.topics.node_topic(MessageType::NCmd), qos)
+            .await?;
+        self.publisher
+            .subscribe(&self.setup.topics.device_command_filter(), qos)
+            .await?;
+        if let Some(host) = &self.setup.primary_host_id {
+            self.publisher.subscribe(&state_topic(host)?, qos).await?;
+        }
+        self.try_birth().await
+    }
+
+    /// Whether the node may send its births: no host configured, or the host is online.
+    fn host_gate_open(&self) -> bool {
+        self.setup.primary_host_id.is_none() || self.host_online == Some(true)
+    }
+
+    /// Sends the births if the node is connected, not yet born and the host (if any) is online.
+    async fn try_birth(&mut self) -> Result<(), SinkError> {
+        if !self.connected || self.session.is_born() {
+            return Ok(());
+        }
+        let waiting = !self.host_gate_open();
+        self.status.send_modify(|s| s.awaiting_host = waiting);
+        if waiting {
+            return Ok(());
+        }
         self.birth().await
+    }
+
+    /// A message arrived on one of the subscriptions.
+    async fn on_message(&mut self, topic: &str, payload: &[u8]) -> Result<(), SinkError> {
+        match self
+            .setup
+            .topics
+            .classify(topic, self.setup.primary_host_id.as_deref())
+        {
+            Incoming::NodeCommand => self.on_node_command(payload).await,
+            Incoming::DeviceCommand => {
+                // Southbound is read-only: a device command is counted and dropped (FR-S07).
+                warn!(
+                    topic,
+                    "ignored a Sparkplug device command (read-only gateway)"
+                );
+                self.status.send_modify(|s| s.ignored_commands += 1);
+                Ok(())
+            }
+            Incoming::HostState => self.on_host_state(payload).await,
+            Incoming::Other => Ok(()),
+        }
+    }
+
+    /// The one command the node accepts is `Node Control/Rebirth` = true. Everything else is
+    /// counted and dropped; no value of the command is logged or acted on (FR-S07).
+    async fn on_node_command(&mut self, payload: &[u8]) -> Result<(), SinkError> {
+        let Ok(command) = Payload::from_bytes(payload) else {
+            warn!("ignored an NCMD that does not decode");
+            self.status.send_modify(|s| s.ignored_commands += 1);
+            return Ok(());
+        };
+        let mut rebirth = false;
+        let mut ignored = 0_u64;
+        for m in &command.metrics {
+            let wants = m.name.as_deref() == Some(REBIRTH)
+                && m.value == Some(metric::Value::BooleanValue(true));
+            if wants {
+                rebirth = true;
+            } else {
+                ignored += 1;
+                let name: String = m.name.as_deref().unwrap_or("").chars().take(64).collect();
+                warn!(metric = %name.escape_debug(), "ignored an NCMD metric (only Node Control/Rebirth is accepted)");
+            }
+        }
+        if ignored > 0 {
+            self.status.send_modify(|s| s.ignored_commands += ignored);
+        }
+        if rebirth {
+            self.rebirth().await?;
+        }
+        Ok(())
+    }
+
+    async fn rebirth(&mut self) -> Result<(), SinkError> {
+        if !self.session.is_born() {
+            self.status.send_modify(|s| s.rebirths_not_ready += 1);
+            return Ok(());
+        }
+        let now = Instant::now();
+        if let Some(last) = self.last_rebirth
+            && now.duration_since(last) < self.setup.rebirth_min_interval
+        {
+            self.status.send_modify(|s| s.rebirths_rate_limited += 1);
+            return Ok(());
+        }
+        self.last_rebirth = Some(now);
+        self.status.send_modify(|s| s.rebirths_accepted += 1);
+        self.birth().await
+    }
+
+    async fn on_host_state(&mut self, payload: &[u8]) -> Result<(), SinkError> {
+        let Some(state) = parse_host_state(payload) else {
+            warn!("ignored a primary host STATE that does not parse");
+            return Ok(());
+        };
+        // An older announcement than the one already seen is a late delivery.
+        if let (Some(new), Some(seen)) = (state.timestamp, self.host_ts)
+            && new < seen
+        {
+            return Ok(());
+        }
+        if state.timestamp.is_some() {
+            self.host_ts = state.timestamp;
+        }
+        self.host_online = Some(state.online);
+        self.status
+            .send_modify(|s| s.host_online = Some(state.online));
+        if state.online {
+            return self.try_birth().await;
+        }
+        if self.session.is_born() {
+            // The host is gone: say so, leave, and start a new session when it is back. Data
+            // stays in the queue meanwhile.
+            self.send(self.session.ndeath()).await?;
+            // Nothing may follow the NDEATH on this connection.
+            self.session.reset();
+            let _ = self.publisher.disconnect().await;
+        }
+        Ok(())
     }
 
     /// NBIRTH and every DBIRTH, in that order, before any data.
@@ -572,6 +731,9 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         // Records of this run before the first connect are the first attempt, not history.
         // Whatever the queue held when it was opened is history (its epoch differs).
         live_from: stats.next_id,
+        host_online: None,
+        host_ts: None,
+        last_rebirth: None,
     };
     state
         .status
@@ -601,7 +763,11 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                         state.on_ack(token, true)?;
                         throttled = state.deliver().await?.map(|w| Instant::now() + w);
                     }
-                    Some((LinkEvent::Message { .. } | LinkEvent::Other, _)) => {}
+                    Some((LinkEvent::Message { topic, payload }, _)) => {
+                        state.on_message(&topic, &payload).await?;
+                        throttled = state.deliver().await?.map(|w| Instant::now() + w);
+                    }
+                    Some((LinkEvent::Other, _)) => {}
                     None => return Ok(()),
                 },
                 () = sleep_or_pending(throttled), if throttled.is_some() => {
