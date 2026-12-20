@@ -27,7 +27,9 @@ connections:
 YAML
 chmod 0644 "$dir/heptgon.yaml"
 
-docker run -d --name "$NAME" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+# DOCKER_RUN_ARGS="--network host" lets a CI runner reach a broker bound to its loopback.
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" ${DOCKER_RUN_ARGS:-} --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   -v "$dir/heptgon.yaml:/etc/heptgon/heptgon.yaml:ro" "$IMAGE" >/dev/null
 
 echo "uid: $(docker exec "$NAME" id -u)"
