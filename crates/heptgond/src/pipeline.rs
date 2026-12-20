@@ -191,6 +191,9 @@ fn build_opcua(
         private_key,
         trusted_certificates,
         timeout: conn.schedule.timeout,
+        sampling_ms: u.sampling_ms,
+        publishing_ms: u.publishing_ms,
+        queue_size: u.queue_size,
     };
     OpcUaConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use heptgon_connector_opcua::{Auth, Mode, OpcUaConnector, OpcUaOptions, Policy, Secret};
 use heptgon_connector_sdk::conformance::{check_basic, check_outage_cycle};
+use heptgon_connector_sdk::push::{Subscription, Update};
 use heptgon_connector_sdk::{Connector, ConnectorError, PointSpec, Settings};
 use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
 use heptgon_core::quality::{Quality, QualityReason};
@@ -61,6 +62,9 @@ fn plain(host: &str, port: u16) -> OpcUaOptions {
         private_key: None,
         trusted_certificates: Vec::new(),
         timeout: Duration::from_secs(5),
+        sampling_ms: 100,
+        publishing_ms: 100,
+        queue_size: 4,
     }
 }
 
@@ -78,6 +82,9 @@ fn secure(host: &str, mode: Mode, client: &str, trusted: &str, uri: &str) -> Opc
         )),
         trusted_certificates: vec![std::fs::read(c.join(format!("{trusted}.pem"))).unwrap()],
         timeout: Duration::from_secs(5),
+        sampling_ms: 100,
+        publishing_ms: 100,
+        queue_size: 4,
     }
 }
 
@@ -331,6 +338,82 @@ async fn conformance_outage_cycle_through_a_cut_proxy() {
     )
     .await
     .unwrap();
+}
+
+async fn next(sub: &mut Subscription, wait: Duration) -> Update {
+    tokio::time::timeout(wait, sub.recv())
+        .await
+        .expect("an update within the wait")
+}
+
+#[tokio::test]
+async fn monitored_items_push_the_first_value_and_every_change() {
+    let Some(h) = host() else { return };
+    let pts = vec![
+        spec("fixed", "ns=2;s=Fixed", DataType::Float32),
+        spec("counter", "ns=2;s=Counter", DataType::Int32),
+        spec("missing", "ns=2;s=Nope", DataType::Int32),
+    ];
+    let mut c = OpcUaConnector::new(plain(&h, 14840), &pts).unwrap();
+    assert!(c.capabilities().subscribe);
+    c.connect().await.unwrap();
+    let mut sub = c.subscribe(&pts).await.unwrap();
+    let (mut fixed, mut missing, mut counts) = (None, None, Vec::new());
+    while fixed.is_none() || missing.is_none() || counts.len() < 3 {
+        match next(&mut sub, Duration::from_secs(10)).await {
+            Update::Change { index: 0, reading } => fixed = Some(reading),
+            Update::Change { index: 1, reading } => {
+                if let Some(Value::I32(n)) = reading.value {
+                    counts.push(n);
+                }
+            }
+            Update::Change { index: 2, reading } => missing = Some(reading),
+            other => unreachable!("unexpected update {other:?}"),
+        }
+    }
+    assert_eq!(fixed.unwrap().value, Some(Value::F32(3.5)));
+    let missing = missing.unwrap();
+    assert_eq!(missing.value, None);
+    assert_ne!(missing.quality, Quality::Good);
+    assert!(
+        counts.windows(2).all(|w| w[0] < w[1]),
+        "changes arrive in order: {counts:?}"
+    );
+    c.disconnect().await;
+}
+
+#[tokio::test]
+async fn losing_the_session_ends_the_subscription_and_a_new_connect_resumes() {
+    let Some(h) = host() else { return };
+    let mut proxy = Proxy::start((h.clone(), 14840));
+    let pts = vec![spec("counter", "ns=2;s=Counter", DataType::Int32)];
+    let mut c = OpcUaConnector::new(plain("127.0.0.1", proxy.port), &pts).unwrap();
+    c.connect().await.unwrap();
+    let mut sub = c.subscribe(&pts).await.unwrap();
+    assert!(matches!(
+        next(&mut sub, Duration::from_secs(10)).await,
+        Update::Change { .. }
+    ));
+    proxy.cut();
+    let closed = loop {
+        match next(&mut sub, Duration::from_secs(30)).await {
+            Update::Closed(e) => break e,
+            Update::Change { .. } => {}
+        }
+    };
+    assert!(matches!(closed, ConnectorError::Connect(_)), "{closed:?}");
+    assert!(
+        c.read(&pts).await.is_err(),
+        "reads fail while the session is gone"
+    );
+    proxy.listen();
+    c.connect().await.unwrap();
+    let mut sub = c.subscribe(&pts).await.unwrap();
+    assert!(matches!(
+        next(&mut sub, Duration::from_secs(10)).await,
+        Update::Change { .. }
+    ));
+    c.disconnect().await;
 }
 
 #[test]
