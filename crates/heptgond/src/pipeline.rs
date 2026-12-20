@@ -2,10 +2,13 @@
 //!
 //! Looks up the point's declared type, converts the value exactly or marks the sample bad,
 //! downgrades non-finite floats, and assigns the daemon epoch and per-point sequence number.
-//! Scaling, deadband and stale detection are Phase 2.
+//! Transforms (scale, bit, deadband, heartbeat, stale) are in [`crate::transform`].
+
+use std::collections::HashMap;
+use std::time::Instant;
 
 use heptgon_config::Config;
-use heptgon_config::model::ConnectorKind;
+use heptgon_config::model::{ConnectorKind, TransformSettings};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -17,62 +20,79 @@ use heptgon_core::time::UtcTime;
 use heptgon_core::value::DataType;
 use thiserror::Error;
 
+use crate::transform::PointTransform;
+
 /// A connection ready to be supervised.
 #[derive(Debug)]
 pub(crate) struct ConnectionPlan {
     pub(crate) id: Segment,
-    /// Index of this connection's first point in the daemon-wide point numbering.
-    pub(crate) offset: usize,
     pub(crate) specs: Vec<PointSpec>,
+    /// Transforms of each point, in the order of `specs`.
+    pub(crate) transforms: Vec<TransformSettings>,
     pub(crate) connector: SimConnector,
+    /// Scheduling of this connection (FR-C03).
+    pub(crate) schedule: heptgon_config::model::ScheduleSettings,
+    /// The connection's default polling interval, the default start jitter window.
+    pub(crate) interval: std::time::Duration,
+}
+
+/// The point specs of a connection, in config order.
+pub(crate) fn point_specs(conn: &heptgon_config::model::ConnectionConfig) -> Vec<PointSpec> {
+    conn.points
+        .iter()
+        .map(|p| PointSpec {
+            id: conn.point_id(p),
+            address: p.address.clone(),
+            data_type: p.data_type.clone(),
+            interval: p.interval,
+        })
+        .collect()
+}
+
+/// Builds the connector of one connection for `specs`.
+pub(crate) fn build_connector(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SimConnector, ConnectorError> {
+    match conn.connector {
+        ConnectorKind::Sim => {
+            let s = conn.sim;
+            let options = SimOptions {
+                seed: s.seed,
+                source_timestamps: s.source_timestamps,
+                disconnect: s.disconnect.map(|w| Window {
+                    every: w.every,
+                    duration: w.duration,
+                }),
+                read_timeout: s.read_timeout.map(|w| Window {
+                    every: w.every,
+                    duration: w.duration,
+                }),
+            };
+            SimConnector::new(options, specs).map_err(|e| match e {
+                ConnectorError::Config(m) => {
+                    ConnectorError::Config(format!("connection '{}': {m}", conn.id))
+                }
+                other => other,
+            })
+        }
+    }
 }
 
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
-    let mut offset = 0;
     for conn in &config.connections {
-        let specs: Vec<PointSpec> = conn
-            .points
-            .iter()
-            .map(|p| PointSpec {
-                id: conn.point_id(p),
-                address: p.address.clone(),
-                data_type: p.data_type.clone(),
-                interval: p.interval,
-            })
-            .collect();
-        let connector = match conn.connector {
-            ConnectorKind::Sim => {
-                let s = conn.sim;
-                let options = SimOptions {
-                    seed: s.seed,
-                    source_timestamps: s.source_timestamps,
-                    disconnect: s.disconnect.map(|w| Window {
-                        every: w.every,
-                        duration: w.duration,
-                    }),
-                    read_timeout: s.read_timeout.map(|w| Window {
-                        every: w.every,
-                        duration: w.duration,
-                    }),
-                };
-                SimConnector::new(options, &specs).map_err(|e| match e {
-                    ConnectorError::Config(m) => {
-                        ConnectorError::Config(format!("connection '{}': {m}", conn.id))
-                    }
-                    other => other,
-                })?
-            }
-        };
-        let n = specs.len();
+        let specs = point_specs(conn);
+        let connector = build_connector(conn, &specs)?;
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
-            offset,
             specs,
+            transforms: conn.points.iter().map(|p| p.transform).collect(),
             connector,
+            schedule: conn.schedule,
+            interval: conn.interval,
         });
-        offset += n;
     }
     Ok(plans)
 }
@@ -95,46 +115,108 @@ struct PointInfo {
     address: String,
     connection: Segment,
     data_type: DataType,
+    transform: PointTransform,
 }
 
 /// Turns readings into samples. One per daemon: the epoch is per daemon (ADR-0007).
 #[derive(Debug)]
 pub(crate) struct Mapper {
     points: Vec<PointInfo>,
+    slots: HashMap<PointId, usize>,
     sequencer: Sequencer,
+    /// Connections whose source is up, for heartbeat and stale handling.
+    online: HashMap<Segment, bool>,
 }
 
 impl Mapper {
     pub(crate) fn new(plan: &[ConnectionPlan]) -> Result<Self, MapError> {
-        let points: Vec<PointInfo> = plan
+        let mut mapper = Self {
+            points: Vec::new(),
+            slots: HashMap::new(),
+            sequencer: Sequencer::new(0)?,
+            online: HashMap::new(),
+        };
+        for c in plan {
+            mapper.register(c);
+        }
+        Ok(mapper)
+    }
+
+    /// Gives every point of `plan` a slot and returns the slots in point order. A point that
+    /// already has one keeps it, and with it its `seq` counter (ADR-0011); its transform state
+    /// and settings are replaced.
+    pub(crate) fn register(&mut self, plan: &ConnectionPlan) -> Vec<usize> {
+        plan.specs
             .iter()
-            .flat_map(|c| {
-                c.specs.iter().map(|s| PointInfo {
+            .zip(&plan.transforms)
+            .map(|(s, t)| {
+                let info = PointInfo {
                     id: s.id.clone(),
                     address: s.address.clone(),
-                    connection: c.id.clone(),
+                    connection: plan.id.clone(),
                     data_type: s.data_type.clone(),
-                })
+                    transform: PointTransform::new(*t),
+                };
+                if let Some(&slot) = self.slots.get(&s.id) {
+                    self.points[slot] = info;
+                    slot
+                } else {
+                    let slot = self.sequencer.add_point();
+                    self.points.push(info);
+                    self.slots.insert(s.id.clone(), slot);
+                    slot
+                }
             })
-            .collect();
-        let sequencer = Sequencer::new(points.len())?;
-        Ok(Self { points, sequencer })
+            .collect()
     }
 
     pub(crate) fn sequencer(&self) -> &Sequencer {
         &self.sequencer
     }
 
-    /// Maps one reading. `index` is the daemon-wide point number.
+    /// Records that a connection's source is up or down. Coming up restarts the stale clock.
+    pub(crate) fn set_online(&mut self, connection: &Segment, online: bool, now: Instant) {
+        self.online.insert(connection.clone(), online);
+        if online {
+            for p in self
+                .points
+                .iter_mut()
+                .filter(|p| &p.connection == connection)
+            {
+                p.transform.reset_input(now);
+            }
+        }
+    }
+
+    /// Heartbeat and stale samples that are due at `now`.
+    pub(crate) fn tick(&mut self, now: Instant, edge_ts: UtcTime) -> Result<Vec<Sample>, MapError> {
+        let mut due = Vec::new();
+        for (index, p) in self.points.iter_mut().enumerate() {
+            if !p.transform.needs_ticks() {
+                continue;
+            }
+            let online = self.online.get(&p.connection).copied().unwrap_or(false);
+            if let Some(s) = p.transform.tick(now, online) {
+                due.push((index, s));
+            }
+        }
+        due.into_iter()
+            .map(|(index, s)| self.build(index, s.value, s.quality, s.reason, None, edge_ts))
+            .collect()
+    }
+
+    /// Maps one reading. `index` is the daemon-wide point number. Returns `None` when a
+    /// transform suppressed the sample (it does not consume a `seq`).
     pub(crate) fn map(
         &mut self,
         index: usize,
         reading: Reading,
         edge_ts: UtcTime,
-    ) -> Result<Sample, MapError> {
+        now: Instant,
+    ) -> Result<Option<Sample>, MapError> {
         let info = self
             .points
-            .get(index)
+            .get_mut(index)
             .ok_or(MapError::UnknownPoint(index))?;
         let Reading {
             value,
@@ -146,11 +228,14 @@ impl Mapper {
         let mut value = match value {
             // A bad reading must not carry a value (FR-C05).
             Some(_) if quality == Quality::Bad => None,
-            Some(v) => match v.coerce(&info.data_type) {
+            Some(v) => match info.transform.pre(v).map_err(Some).and_then(|v| {
+                v.coerce(&info.data_type)
+                    .map_err(|e| Some(e.quality_reason()))
+            }) {
                 Ok(converted) => Some(converted),
-                Err(e) => {
+                Err(why) => {
                     quality = Quality::Bad;
-                    reason = Some(e.quality_reason());
+                    reason = why;
                     None
                 }
             },
@@ -174,7 +259,22 @@ impl Mapper {
         if quality == Quality::Bad {
             value = None;
         }
+        if !info.transform.admit(value.as_ref(), quality, now) {
+            return Ok(None);
+        }
+        self.build(index, value, quality, reason, source_ts, edge_ts)
+            .map(Some)
+    }
 
+    fn build(
+        &mut self,
+        index: usize,
+        value: Option<heptgon_core::value::Value>,
+        quality: Quality,
+        reason: Option<QualityReason>,
+        source_ts: Option<UtcTime>,
+        edge_ts: UtcTime,
+    ) -> Result<Sample, MapError> {
         let assigned = self.sequencer.next(index)?;
         let info = self
             .points
@@ -203,9 +303,20 @@ mod tests {
 
     use super::*;
 
+    /// Maps with the current time and expects a sample (no transforms in these tests).
+    trait Map1 {
+        fn map1(&mut self, i: usize, r: Reading, ts: UtcTime) -> Result<Sample, MapError>;
+    }
+    impl Map1 for Mapper {
+        fn map1(&mut self, i: usize, r: Reading, ts: UtcTime) -> Result<Sample, MapError> {
+            self.map(i, r, ts, Instant::now())
+                .map(|s| s.expect("no transform configured"))
+        }
+    }
+
     const YAML: &str = "\
 node: { id: n1, enterprise: e, site: s }
-sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost' }]
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: { overflow: drop_oldest } }]
 connections:
   - id: c1
     connector: sim
@@ -231,14 +342,20 @@ connections:
     }
 
     #[test]
-    fn plan_numbers_points_across_connections() {
-        let (_, plan) = mapper();
-        assert_eq!(
-            plan.iter()
-                .map(|p| (p.offset, p.specs.len()))
-                .collect::<Vec<_>>(),
-            [(0, 2), (2, 1)]
-        );
+    fn points_get_slots_across_connections_and_keep_them_when_registered_again() {
+        let (mut m, plan) = mapper();
+        let slots: Vec<Vec<usize>> = plan.iter().map(|p| m.register(p)).collect();
+        assert_eq!(slots, [vec![0, 1], vec![2]]);
+        // A point that exists keeps its slot, so its seq continues (ADR-0011).
+        let s = m
+            .map1(1, Reading::good(Value::I64(1), None), now())
+            .unwrap();
+        assert_eq!(s.seq().get(), 1);
+        assert_eq!(m.register(&plan[0]), [0, 1]);
+        let s = m
+            .map1(1, Reading::good(Value::I64(2), None), now())
+            .unwrap();
+        assert_eq!(s.seq().get(), 2);
     }
 
     #[test]
@@ -254,15 +371,19 @@ connections:
     #[test]
     fn good_reading_is_converted_and_numbered() {
         let (mut m, _) = mapper();
-        let s = m.map(1, Reading::good(Value::I64(7), None), now()).unwrap();
+        let s = m
+            .map1(1, Reading::good(Value::I64(7), None), now())
+            .unwrap();
         assert_eq!(s.value(), Some(&Value::I16(7)));
         assert_eq!(s.quality(), Quality::Good);
         assert_eq!(s.seq().get(), 1);
         assert_eq!(s.epoch(), m.sequencer().epoch());
-        let s2 = m.map(1, Reading::good(Value::I64(8), None), now()).unwrap();
+        let s2 = m
+            .map1(1, Reading::good(Value::I64(8), None), now())
+            .unwrap();
         assert_eq!(s2.seq().get(), 2);
         let other = m
-            .map(0, Reading::good(Value::F64(1.5), None), now())
+            .map1(0, Reading::good(Value::F64(1.5), None), now())
             .unwrap();
         assert_eq!(other.seq().get(), 1, "each point has its own counter");
     }
@@ -271,12 +392,12 @@ connections:
     fn inexact_conversion_becomes_bad_type_mismatch() {
         let (mut m, _) = mapper();
         let s = m
-            .map(1, Reading::good(Value::I64(70_000), None), now())
+            .map1(1, Reading::good(Value::I64(70_000), None), now())
             .unwrap();
         assert_eq!((s.quality(), s.value()), (Quality::Bad, None));
         assert!(s.quality_reason().is_some());
         let s = m
-            .map(1, Reading::good(Value::String("x".into()), None), now())
+            .map1(1, Reading::good(Value::String("x".into()), None), now())
             .unwrap();
         assert_eq!(s.quality(), Quality::Bad);
     }
@@ -285,7 +406,7 @@ connections:
     fn nan_is_downgraded_to_uncertain_non_finite() {
         let (mut m, _) = mapper();
         let s = m
-            .map(0, Reading::good(Value::F64(f64::NAN), None), now())
+            .map1(0, Reading::good(Value::F64(f64::NAN), None), now())
             .unwrap();
         assert_eq!(
             (s.quality(), s.quality_reason()),
@@ -303,7 +424,7 @@ connections:
             reason: Some(QualityReason::CommFailure),
             source_ts: None,
         };
-        let s = m.map(0, sneaky, now()).unwrap();
+        let s = m.map1(0, sneaky, now()).unwrap();
         assert_eq!((s.quality(), s.value()), (Quality::Bad, None));
         let empty_good = Reading {
             value: None,
@@ -311,7 +432,7 @@ connections:
             reason: None,
             source_ts: None,
         };
-        let s = m.map(0, empty_good, now()).unwrap();
+        let s = m.map1(0, empty_good, now()).unwrap();
         assert_eq!(
             (s.quality(), s.quality_reason()),
             (Quality::Bad, Some(QualityReason::Unknown))
@@ -322,7 +443,7 @@ connections:
             reason: None,
             source_ts: None,
         };
-        let s = m.map(0, no_reason, now()).unwrap();
+        let s = m.map1(0, no_reason, now()).unwrap();
         assert_eq!(s.quality_reason(), Some(QualityReason::Unknown));
     }
 
@@ -331,7 +452,7 @@ connections:
         let (mut m, _) = mapper();
         let t = UtcTime::from_unix_nanos(1_600_000_000_000_000_000).unwrap();
         let s = m
-            .map(0, Reading::good(Value::F64(1.0), Some(t)), now())
+            .map1(0, Reading::good(Value::F64(1.0), Some(t)), now())
             .unwrap();
         assert_eq!(s.source_ts(), Some(t));
         assert_eq!(s.ts(), t);
@@ -341,8 +462,122 @@ connections:
     fn unknown_point_is_an_error() {
         let (mut m, _) = mapper();
         assert!(matches!(
-            m.map(9, Reading::bad(QualityReason::Timeout), now()),
+            m.map1(9, Reading::bad(QualityReason::Timeout), now()),
             Err(MapError::UnknownPoint(9))
         ));
+    }
+
+    const TRANSFORMS: &str = "\
+node: { id: n1, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c1
+    connector: sim
+    asset: a1
+    points:
+      - { path: t, address: sine, type: float64, scale: { factor: 0.1, offset: 0 }, deadband: { abs: 1 }, heartbeat_s: 60, stale_after_s: 30 }
+      - { path: flag, address: counter, type: bool, bit: 2 }
+      - { path: whole, address: counter, type: int32, scale: { factor: 10, offset: 0 } }
+";
+
+    fn transformed() -> Mapper {
+        let config = Config::parse(TRANSFORMS).unwrap();
+        let plan = build_plan(&config).unwrap();
+        Mapper::new(&plan).unwrap()
+    }
+
+    #[test]
+    fn scaled_values_are_deadbanded_and_a_suppressed_sample_takes_no_seq() {
+        let mut m = transformed();
+        let n = Instant::now();
+        let put =
+            |m: &mut Mapper, raw: i64| m.map(0, Reading::good(Value::I64(raw), None), now(), n);
+        assert_eq!(
+            put(&mut m, 100).unwrap().unwrap().value(),
+            Some(&Value::F64(10.0))
+        );
+        assert!(
+            put(&mut m, 105).unwrap().is_none(),
+            "10.5 is inside the band"
+        );
+        assert!(put(&mut m, 106).unwrap().is_none());
+        let s = put(&mut m, 120).unwrap().unwrap();
+        assert_eq!(
+            (s.value(), s.seq().get()),
+            (Some(&Value::F64(12.0)), 2),
+            "no gap in seq"
+        );
+    }
+
+    #[test]
+    fn bit_extraction_gives_a_bool_and_a_bad_source_stays_bad() {
+        let mut m = transformed();
+        let n = Instant::now();
+        let s = m
+            .map(1, Reading::good(Value::I64(4), None), now(), n)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.value(), Some(&Value::Bool(true)));
+        let s = m
+            .map(1, Reading::good(Value::String("x".into()), None), now(), n)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.quality(), Quality::Bad);
+        let bad = m
+            .map(0, Reading::bad(QualityReason::Timeout), now(), n)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bad.quality(),
+            Quality::Bad,
+            "a bad input is never scaled into good"
+        );
+    }
+
+    #[test]
+    fn a_scaled_value_that_does_not_fit_the_declared_type_is_bad() {
+        let mut m = transformed();
+        let n = Instant::now();
+        let ok = m
+            .map(2, Reading::good(Value::I64(3), None), now(), n)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok.value(), Some(&Value::I32(30)));
+        let big = m
+            .map(2, Reading::good(Value::I64(1 << 40), None), now(), n)
+            .unwrap()
+            .unwrap();
+        assert_eq!(big.quality(), Quality::Bad);
+    }
+
+    #[test]
+    fn heartbeat_and_stale_come_from_ticks_while_the_connection_is_online() {
+        let mut m = transformed();
+        let seg = Segment::new("c1").unwrap();
+        let n = Instant::now();
+        m.set_online(&seg, true, n);
+        m.map(0, Reading::good(Value::I64(100), None), now(), n)
+            .unwrap()
+            .unwrap();
+        assert!(
+            m.tick(n + std::time::Duration::from_secs(10), now())
+                .unwrap()
+                .is_empty()
+        );
+        let late = m
+            .tick(n + std::time::Duration::from_secs(31), now())
+            .unwrap();
+        assert_eq!(late.len(), 1);
+        assert_eq!(
+            (late[0].quality(), late[0].quality_reason()),
+            (Quality::Uncertain, Some(QualityReason::Stale))
+        );
+        assert_eq!(late[0].seq().get(), 2);
+        m.set_online(&seg, false, n);
+        assert!(
+            m.tick(n + std::time::Duration::from_secs(500), now())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

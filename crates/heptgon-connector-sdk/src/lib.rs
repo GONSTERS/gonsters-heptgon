@@ -15,4 +15,4 @@ pub use connector::{
     BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
 };
 pub use state::{ConnectionState, StateChange};
-pub use supervisor::{Event, PointReading, Settings, supervise};
+pub use supervisor::{Event, PointReading, ReadMetrics, Settings, supervise};

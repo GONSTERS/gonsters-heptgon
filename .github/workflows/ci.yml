@@ -83,8 +83,45 @@ jobs:
           $RUN target/${{ matrix.target }}/debug/heptgond --version
           $RUN target/${{ matrix.target }}/debug/heptgonctl --version
 
+  chaos:
+    name: chaos (broker outage, kill -9, overflow, disk full, reload, slow broker)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: chaos
+      - name: Start Mosquitto test broker (plain 11883)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mosquitto-clients
+          testenv/compose/gen-certs.sh
+          docker compose -f testenv/compose/docker-compose.yml up -d --wait
+      - name: Mount a 1 MiB filesystem for the disk-full test
+        run: |
+          sudo mkdir -p /mnt/heptgon-small
+          sudo mount -t tmpfs -o size=1m,uid="$(id -u)",gid="$(id -g)" tmpfs /mnt/heptgon-small
+      - run: cargo build -p heptgond --tests --locked
+      # Repeated on purpose: a chaos test that fails once in five runs is a bug (plan section 7).
+      - name: Chaos tests, 5 runs
+        env:
+          HEPTGON_REQUIRE_BROKER: "1"
+          HEPTGON_REQUIRE_SMALL_FS: "1"
+          HEPTGON_CHAOS_SMALL_FS: /mnt/heptgon-small
+        run: |
+          for i in 1 2 3 4 5; do
+            echo "::group::run $i"
+            cargo test -p heptgond --test chaos --locked
+            echo "::endgroup::"
+          done
+      - name: Stop test broker
+        if: always()
+        run: docker compose -f testenv/compose/docker-compose.yml down
+
   coverage:
-    name: coverage (core and config >= 80%, NFR-07)
+    name: coverage (core, config and buffer >= 80%, NFR-07)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,7 +136,11 @@ jobs:
       - name: Gate - heptgon-core and heptgon-config line coverage >= 80%
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(connector|buffer|sink|api)|heptgond|heptgonctl|connectors))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(connector|buffer|sink|api|obs)|heptgond|heptgonctl|connectors))'
+      - name: Gate - heptgon-buffer line coverage >= 80% (FR-R01, NFR-04)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(core|config|connector|sink|api|obs)|heptgond|heptgonctl|connectors))'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lcov

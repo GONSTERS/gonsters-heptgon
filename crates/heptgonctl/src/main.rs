@@ -1,6 +1,7 @@
 //! `heptgonctl`: the Heptgon command-line management tool.
 //!
-//! Phase 1: `validate` and `schema` (FR-M01). `status` follows with the API (FR-M04).
+//! `validate` and `schema` work offline (FR-M01). The other commands call the daemon's local
+//! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `reload` and `config`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -33,19 +34,59 @@ enum Command {
     Schema,
     /// Ask the running daemon for its status. Exit 0 if ok, 3 if degraded, 1 if unreachable.
     Status {
-        /// Config file of the daemon: gives the API address and the token file.
-        #[arg(short, long, value_name = "FILE")]
-        config: Option<PathBuf>,
-        /// API address (loopback only). Default 127.0.0.1:8080.
-        #[arg(long)]
-        addr: Option<SocketAddr>,
-        /// File that holds the API token.
-        #[arg(long, value_name = "FILE")]
-        token_file: Option<PathBuf>,
-        /// Print the raw JSON answer.
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        api: Api,
     },
+    /// List the connections of the running daemon, or show one.
+    Connections {
+        /// Connection id. Without it all connections are listed.
+        id: Option<String>,
+        #[command(flatten)]
+        api: Api,
+    },
+    /// List the sinks of the running daemon, or show one (with its queue).
+    Sinks {
+        /// Sink id. Without it all sinks are listed.
+        id: Option<String>,
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Read points of a connection once, read-only. Nothing is published. Exit 3 if a point is not good.
+    TestRead {
+        /// Connection id.
+        id: String,
+        /// Point paths. Without them the first 50 points are read.
+        points: Vec<String>,
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Make the running daemon re-read its config file. Exit 2 if the file is invalid, 1 if refused.
+    Reload {
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Show the config the daemon runs with. Secrets appear as references, never as values.
+    Config {
+        #[command(flatten)]
+        api: Api,
+    },
+}
+
+/// How to reach the daemon's API.
+#[derive(Debug, clap::Args)]
+struct Api {
+    /// Config file of the daemon: gives the API address and the token file.
+    #[arg(short, long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// API address (loopback only). Default 127.0.0.1:8080.
+    #[arg(long)]
+    addr: Option<SocketAddr>,
+    /// File that holds the API token.
+    #[arg(long, value_name = "FILE")]
+    token_file: Option<PathBuf>,
+    /// Print the raw JSON answer.
+    #[arg(long)]
+    json: bool,
 }
 
 /// Exit code for an invalid configuration.
@@ -53,21 +94,34 @@ const EXIT_CONFIG: u8 = 2;
 /// Exit code when the daemon answers but is not healthy.
 const EXIT_DEGRADED: u8 = 3;
 
-/// One blocking `GET` over plain HTTP. Only loopback is allowed, because the token travels in
-/// the clear (TLS for the API is Phase 2).
-fn http_get(addr: SocketAddr, path: &str, token: &str) -> Result<(u16, String), String> {
+/// One blocking request over plain HTTP. Only loopback is allowed, because the token travels in
+/// the clear (TLS for the API is Phase 4).
+fn http_call(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
     if !addr.ip().is_loopback() {
         return Err(format!(
             "{addr} is not a loopback address; the token is never sent over the network"
         ));
     }
-    let timeout = Duration::from_secs(5);
+    let timeout = Duration::from_secs(10);
     let mut stream = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|e| format!("cannot reach the daemon at {addr}: {}", e.kind()))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
+    let payload = body.map_or(String::new(), |b| {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        )
+    });
     let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n{payload}Connection: close\r\n\r\n{}",
+        body.unwrap_or_default()
     );
     stream
         .write_all(request.as_bytes())
@@ -104,70 +158,26 @@ fn render_status(report: &serde_json::Value, out: &mut dyn Write) {
         text(report, "status"),
     );
     let _ = writeln!(out, "connections:");
-    for c in report
-        .get("connections")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let code = c
-            .get("error_code")
-            .and_then(|v| v.as_str())
-            .map_or(String::new(), |e| format!("  error {e}"));
-        let _ = writeln!(
-            out,
-            "  {:<16} {:<12} since {}  points {}{code}",
-            text(c, "id"),
-            text(c, "state"),
-            text(c, "since"),
-            c.get("points")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-        );
+    for c in items(
+        report
+            .get("connections")
+            .unwrap_or(&serde_json::Value::Null),
+    ) {
+        render_connection(c, out);
     }
     let _ = writeln!(out, "sinks:");
-    for s in report
-        .get("sinks")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let up = s
-            .get("connected")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let err = s
-            .get("last_error")
-            .and_then(|v| v.as_str())
-            .map_or(String::new(), |e| format!("  last error: {e}"));
-        let _ = writeln!(
-            out,
-            "  {:<16} {:<12} connects {}  published {}{err}",
-            text(s, "id"),
-            if up { "connected" } else { "disconnected" },
-            s.get("connects")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-            s.get("published")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-        );
+    for s in items(report.get("sinks").unwrap_or(&serde_json::Value::Null)) {
+        render_sink(s, out);
     }
 }
 
-fn status(
-    config: Option<&PathBuf>,
-    addr: Option<SocketAddr>,
-    token_file: Option<&PathBuf>,
-    json: bool,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> u8 {
+/// Where and how to call the daemon, resolved from the options and the config file.
+fn resolve(api: &Api, err: &mut dyn Write) -> Result<(SocketAddr, String), u8> {
     let (mut bind, mut token_path) = (
         SocketAddr::from(([127, 0, 0, 1], 8080)),
         PathBuf::from("heptgon-api-token"),
     );
-    if let Some(file) = config {
+    if let Some(file) = &api.config {
         match Config::load(file) {
             Ok(c) => {
                 bind = c.node.api.bind;
@@ -175,14 +185,14 @@ fn status(
             }
             Err(e) => {
                 let _ = writeln!(err, "{e}");
-                return EXIT_CONFIG;
+                return Err(EXIT_CONFIG);
             }
         }
     }
-    let bind = addr.unwrap_or(bind);
-    let token_path = token_file.cloned().unwrap_or(token_path);
-    let token = match std::fs::read_to_string(&token_path) {
-        Ok(t) => t.trim().to_owned(),
+    let bind = api.addr.unwrap_or(bind);
+    let token_path = api.token_file.clone().unwrap_or(token_path);
+    match std::fs::read_to_string(&token_path) {
+        Ok(t) => Ok((bind, t.trim().to_owned())),
         Err(e) => {
             let _ = writeln!(
                 err,
@@ -190,48 +200,281 @@ fn status(
                 token_path.display(),
                 e.kind()
             );
-            return 1;
+            Err(1)
         }
-    };
-    let (code, body) = match http_get(bind, "/v1/status", &token) {
+    }
+}
+
+/// An answer of the daemon: the HTTP code, the raw body and the parsed JSON.
+struct Answer {
+    code: u16,
+    body: String,
+    json: serde_json::Value,
+}
+
+/// Calls the API. A non-2xx answer is printed as an error and returned as `Err(exit code)`,
+/// except for the codes in `pass`, which come back as `Ok` for the caller to handle.
+fn call(
+    api: &Api,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    pass: &[u16],
+    err: &mut dyn Write,
+) -> Result<Answer, u8> {
+    let (addr, token) = resolve(api, err)?;
+    let (code, body) = match http_call(addr, method, path, &token, body) {
         Ok(r) => r,
         Err(e) => {
             let _ = writeln!(err, "{e}");
-            return 1;
+            return Err(1);
         }
     };
-    if code != 200 {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
         let _ = writeln!(
             err,
-            "the daemon answered HTTP {code}{}",
-            if code == 401 { " (wrong token?)" } else { "" }
+            "the daemon sent an answer that is not JSON (HTTP {code})"
         );
-        return 1;
-    }
-    let Ok(report) = serde_json::from_str::<serde_json::Value>(&body) else {
-        let _ = writeln!(err, "the daemon sent an answer that is not JSON");
-        return 1;
+        return Err(1);
     };
-    if json {
-        let _ = writeln!(out, "{body}");
-    } else {
-        render_status(&report, out);
+    if !(200..300).contains(&code) && !pass.contains(&code) {
+        let what = match json.get("error").and_then(serde_json::Value::as_str) {
+            Some(e) => format!(": {e}"),
+            None => String::new(),
+        };
+        let hint = if code == 401 { " (wrong token?)" } else { "" };
+        let _ = writeln!(err, "the daemon answered HTTP {code}{hint}{what}");
+        return Err(1);
     }
-    if text(&report, "status") == "ok" {
+    Ok(Answer { code, body, json })
+}
+
+fn items(v: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    v.as_array().into_iter().flatten()
+}
+
+fn number(v: &serde_json::Value, key: &str) -> u64 {
+    v.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0)
+}
+
+fn render_connection(c: &serde_json::Value, out: &mut dyn Write) {
+    let code = c
+        .get("error_code")
+        .and_then(|v| v.as_str())
+        .map_or(String::new(), |e| format!("  error {e}"));
+    let _ = writeln!(
+        out,
+        "  {:<16} {:<12} since {}  points {}  reads {}{code}",
+        text(c, "id"),
+        text(c, "state"),
+        text(c, "since"),
+        number(c, "points"),
+        number(c, "reads"),
+    );
+    if let Some(errors) = c.get("read_errors").and_then(|v| v.as_object()) {
+        for (code, n) in errors {
+            let _ = writeln!(out, "      read errors {code}: {n}");
+        }
+    }
+}
+
+fn render_sink(s: &serde_json::Value, out: &mut dyn Write) {
+    let up = s
+        .get("connected")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let err = s
+        .get("last_error")
+        .and_then(|v| v.as_str())
+        .map_or(String::new(), |e| format!("  last error: {e}"));
+    let _ = writeln!(
+        out,
+        "  {:<16} {:<12} connects {}  published {}  acked {}{err}",
+        text(s, "id"),
+        if up { "connected" } else { "disconnected" },
+        number(s, "connects"),
+        number(s, "published"),
+        number(s, "acked"),
+    );
+    if let Some(q) = s.get("queue") {
+        let age = q
+            .get("oldest_age_ms")
+            .and_then(serde_json::Value::as_u64)
+            .map_or("-".to_owned(), |ms| format!("{ms} ms"));
+        let _ = writeln!(
+            out,
+            "      queue depth {}  bytes {}  oldest {age}  replaying {}  corrupt {}",
+            number(q, "depth"),
+            number(q, "bytes"),
+            q.get("replaying")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            number(q, "corrupt_records"),
+        );
+        if let Some(dropped) = q.get("dropped").and_then(|v| v.as_object()) {
+            for (reason, n) in dropped.iter().filter(|(_, n)| n.as_u64() != Some(0)) {
+                let _ = writeln!(out, "      dropped {reason}: {n}");
+            }
+        }
+    }
+}
+
+fn status(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match call(api, "GET", "/v1/status", None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", a.body);
+    } else {
+        render_status(&a.json, out);
+    }
+    if text(&a.json, "status") == "ok" {
         0
     } else {
         EXIT_DEGRADED
     }
 }
 
+/// `connections` and `sinks`: one or all.
+fn list(api: &Api, kind: &str, id: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let path = id.map_or(format!("/v1/{kind}"), |i| format!("/v1/{kind}/{i}"));
+    let a = match call(api, "GET", &path, None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", a.body);
+        return 0;
+    }
+    let one = std::slice::from_ref(&a.json);
+    let rows: Vec<&serde_json::Value> = if a.json.is_array() {
+        items(&a.json).collect()
+    } else {
+        one.iter().collect()
+    };
+    let _ = writeln!(out, "{kind}:");
+    for r in rows {
+        if kind == "connections" {
+            render_connection(r, out);
+        } else {
+            render_sink(r, out);
+        }
+    }
+    0
+}
+
+fn test_read(
+    api: &Api,
+    id: &str,
+    points: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let body = serde_json::json!({ "points": points }).to_string();
+    let a = match call(
+        api,
+        "POST",
+        &format!("/v1/connections/{id}/test-read"),
+        Some(&body),
+        &[],
+        err,
+    ) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", a.body);
+    }
+    let mut all_good = true;
+    for r in items(a.json.get("results").unwrap_or(&serde_json::Value::Null)) {
+        let good = text(r, "quality") == "good";
+        all_good &= good;
+        if !api.json {
+            let value = r
+                .get("value")
+                .map_or("-".to_owned(), serde_json::Value::to_string);
+            let reason = r
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map_or(String::new(), |x| format!("  ({x})"));
+            let _ = writeln!(
+                out,
+                "  {:<24} {:<10} {value}{reason}",
+                text(r, "point"),
+                text(r, "quality"),
+            );
+        }
+    }
+    if all_good { 0 } else { EXIT_DEGRADED }
+}
+
+fn reload(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    // 422 carries the diagnostics of the file, so it is handled here.
+    let a = match call(api, "POST", "/v1/reload", None, &[422], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", a.body);
+    }
+    if a.code == 422 {
+        if !api.json {
+            let _ = writeln!(
+                err,
+                "the config file is invalid, the old config keeps running: {}",
+                text(&a.json, "error")
+            );
+            for d in items(
+                a.json
+                    .get("diagnostics")
+                    .unwrap_or(&serde_json::Value::Null),
+            ) {
+                let _ = writeln!(err, "  {}: {}", text(d, "path"), text(d, "message"));
+            }
+        }
+        return EXIT_CONFIG;
+    }
+    if !api.json {
+        let _ = writeln!(out, "reload: {}", text(&a.json, "result"));
+        for (label, key) in [
+            ("added", "added"),
+            ("removed", "removed"),
+            ("restarted", "restarted"),
+        ] {
+            let ids: Vec<&str> = items(a.json.get(key).unwrap_or(&serde_json::Value::Null))
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            if !ids.is_empty() {
+                let _ = writeln!(out, "  {label}: {}", ids.join(", "));
+            }
+        }
+    }
+    0
+}
+
+fn show_config(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match call(api, "GET", "/v1/config", None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let text = if api.json {
+        a.body
+    } else {
+        serde_json::to_string_pretty(&a.json).unwrap_or(a.body)
+    };
+    let _ = writeln!(out, "{text}");
+    0
+}
+
 fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match &cli.command {
-        Command::Status {
-            config,
-            addr,
-            token_file,
-            json,
-        } => status(config.as_ref(), *addr, token_file.as_ref(), *json, out, err),
+        Command::Status { api } => status(api, out, err),
+        Command::Connections { id, api } => list(api, "connections", id.as_deref(), out, err),
+        Command::Sinks { id, api } => list(api, "sinks", id.as_deref(), out, err),
+        Command::TestRead { id, points, api } => test_read(api, id, points, out, err),
+        Command::Reload { api } => reload(api, out, err),
+        Command::Config { api } => show_config(api, out, err),
         Command::Schema => {
             let _ = out.write_all(heptgon_config::json_schema().as_bytes());
             0
@@ -492,6 +735,114 @@ mod tests {
         assert_eq!(code, 1);
         assert!(err.contains("not a loopback address"), "{err}");
         std::fs::remove_file(token).unwrap();
+    }
+
+    /// Runs `args` against a fake daemon that answers once; returns exit code, out, err, request.
+    fn against(status: &str, body: &str, args: &[&str]) -> (u8, String, String, String) {
+        let (addr, daemon) = fake_daemon(status, body);
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let token = token_file(&format!("a{}", N.fetch_add(1, Ordering::Relaxed)), "tok");
+        let mut full = vec!["heptgonctl"];
+        full.extend_from_slice(args);
+        let (a, t) = (addr.to_string(), token.to_str().unwrap().to_owned());
+        full.extend_from_slice(&["--addr", &a, "--token-file", &t]);
+        let (code, out, err) = exec(&full);
+        let request = daemon.join().unwrap();
+        std::fs::remove_file(token).unwrap();
+        (code, out, err, request)
+    }
+
+    #[test]
+    fn connections_and_sinks_list_and_show_one() {
+        let conns = r#"[{"id":"sim01","state":"online","since":"t","error_code":null,"points":4,"reads":9,"read_errors":{"timeout":2},"samples":{}}]"#;
+        let (code, out, _, req) = against("200 OK", conns, &["connections"]);
+        assert_eq!(code, 0);
+        assert!(req.starts_with("GET /v1/connections HTTP/1.1"), "{req}");
+        assert!(out.contains("sim01") && out.contains("reads 9"), "{out}");
+        assert!(out.contains("read errors timeout: 2"), "{out}");
+
+        let sink = r#"{"id":"json-uns","connected":false,"connects":3,"published":7,"acked":5,"rejected":0,"last_error":"refused","queue":{"depth":12,"bytes":3400,"oldest_age_ms":1500,"dropped":{"size":4,"age":0},"corrupt_records":0,"replaying":true}}"#;
+        let (code, out, _, req) = against("200 OK", sink, &["sinks", "json-uns"]);
+        assert_eq!(code, 0);
+        assert!(req.starts_with("GET /v1/sinks/json-uns HTTP/1.1"), "{req}");
+        assert!(
+            out.contains("disconnected") && out.contains("last error: refused"),
+            "{out}"
+        );
+        assert!(
+            out.contains("queue depth 12") && out.contains("replaying true"),
+            "{out}"
+        );
+        assert!(
+            out.contains("dropped size: 4") && !out.contains("dropped age"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_missing_connection_is_an_error_with_the_daemons_text() {
+        let (code, _, err, _) = against(
+            "404 Not Found",
+            r#"{"error":"no connection 'x'","code":"not_found"}"#,
+            &["connections", "x"],
+        );
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("HTTP 404") && err.contains("no connection 'x'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_read_posts_the_points_and_exits_3_when_one_is_not_good() {
+        let body = r#"{"connection":"sim01","results":[{"point":"speed","quality":"good","value":4.5},{"point":"bad","quality":"bad","reason":"timeout"}]}"#;
+        let (code, out, _, req) = against("200 OK", body, &["test-read", "sim01", "speed", "bad"]);
+        assert_eq!(code, 3);
+        assert!(
+            req.starts_with("POST /v1/connections/sim01/test-read HTTP/1.1"),
+            "{req}"
+        );
+        assert!(req.ends_with(r#"{"points":["speed","bad"]}"#), "{req}");
+        assert!(out.contains("speed") && out.contains("4.5"), "{out}");
+        assert!(out.contains("(timeout)"), "{out}");
+        let good =
+            r#"{"connection":"sim01","results":[{"point":"speed","quality":"good","value":1}]}"#;
+        assert_eq!(against("200 OK", good, &["test-read", "sim01"]).0, 0);
+    }
+
+    #[test]
+    fn reload_reports_the_result_and_the_diagnostics_of_an_invalid_file() {
+        let ok = r#"{"result":"applied","added":["connection:b"],"removed":[],"restarted":["sink:s"],"unchanged":[]}"#;
+        let (code, out, _, req) = against("200 OK", ok, &["reload"]);
+        assert_eq!(code, 0);
+        assert!(req.starts_with("POST /v1/reload HTTP/1.1"), "{req}");
+        assert!(
+            out.contains("reload: applied") && out.contains("added: connection:b"),
+            "{out}"
+        );
+        assert!(out.contains("restarted: sink:s"), "{out}");
+
+        let bad = r#"{"error":"invalid config","code":"reload_invalid","diagnostics":[{"path":"sinks[0].qos","message":"must be 0, 1 or 2"}]}"#;
+        let (code, _, err, _) = against("422 Unprocessable Entity", bad, &["reload"]);
+        assert_eq!(code, 2);
+        assert!(
+            err.contains("old config keeps running") && err.contains("sinks[0].qos"),
+            "{err}"
+        );
+
+        let refused = r#"{"error":"node.id cannot change","code":"reload_refused"}"#;
+        let (code, _, err, _) = against("409 Conflict", refused, &["reload"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("node.id cannot change"), "{err}");
+    }
+
+    #[test]
+    fn config_prints_the_effective_config() {
+        let (code, out, _, req) = against("200 OK", r#"{"node":{"id":"edge-01"}}"#, &["config"]);
+        assert_eq!(code, 0);
+        assert!(req.starts_with("GET /v1/config HTTP/1.1"), "{req}");
+        assert!(out.contains("\"id\": \"edge-01\""), "{out}");
     }
 
     #[test]

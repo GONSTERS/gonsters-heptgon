@@ -17,6 +17,14 @@ sinks:
     qos: 1
     username: heptgon
     password: ${env:BROKER_PASSWORD}
+    queue:
+      overflow: drop_oldest
+      max_bytes: 128MiB
+      max_age_s: 3600
+      fsync: interval
+      fsync_interval_ms: 500
+      inflight: 16
+      replay_max_msgs_per_s: 200
 connections:
   - id: sim01
     connector: sim
@@ -42,14 +50,14 @@ fn with(replace: &str, by: &str) -> String {
 fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
-        "configuration: 1 problem\n  - connections[0].points[1].adress (line 21, column 26): \
-         unknown field `adress`, expected one of `path`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`"
+        "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
+         unknown field `adress`, expected one of `path`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
         "configuration: 2 problems\n  \
          - sinks[0].qos (line 11, column 10): qos 9 is not valid; expected 0 or 1 (ADR-0005)\n  \
-         - connections[0].points[1].type (line 21, column 49): unknown type 'int33'"
+         - connections[0].points[1].type (line 29, column 49): unknown type 'int33'"
     );
 }
 
@@ -86,7 +94,7 @@ fn typo_reports_path_line_column_and_cause() {
         e.contains("unknown field `adress`") || e.contains("unknown field 'adress'"),
         "{e}"
     );
-    assert!(e.contains("line 21"), "{e}");
+    assert!(e.contains("line 29"), "{e}");
 }
 
 #[test]
@@ -167,7 +175,7 @@ fn duplicate_ids_are_reported_together() {
 
     let two_sinks = with(
         "connections:",
-        "  - id: json-uns\n    type: mqtt-json\n    url: mqtt://b\nconnections:",
+        "  - id: json-uns\n    type: mqtt-json\n    url: mqtt://b\n    queue: { overflow: drop_oldest }\nconnections:",
     );
     assert!(err(&two_sinks).contains("duplicate sink id 'json-uns'"));
 }
@@ -394,4 +402,175 @@ fn ca_file_needs_tls() {
         c.sinks[0].ca_file.as_deref().unwrap().to_str(),
         Some("/etc/ca.pem")
     );
+}
+
+fn sink_with(queue: &str) -> String {
+    with(
+        "    qos: 1\n",
+        &format!("    qos: 1\n    queue: {queue}\n"),
+    )
+    .replace(
+        "    queue:\n      overflow: drop_oldest\n      max_bytes: 128MiB\n      max_age_s: 3600\n      fsync: interval\n      fsync_interval_ms: 500\n      inflight: 16\n      replay_max_msgs_per_s: 200\n",
+        "",
+    )
+}
+
+#[test]
+fn queue_settings_are_read_with_their_units() {
+    use heptgon_config::model::{FsyncPolicy, OverflowPolicy};
+    let c = Config::parse(GOOD).unwrap();
+    let q = &c.sinks[0].queue;
+    assert_eq!(q.max_bytes, 128 * 1024 * 1024);
+    assert_eq!(q.max_age.as_secs(), 3600);
+    assert_eq!(q.overflow, OverflowPolicy::DropOldest);
+    assert_eq!(
+        q.fsync,
+        FsyncPolicy::Interval(std::time::Duration::from_millis(500))
+    );
+    assert_eq!((q.inflight, q.replay_max_msgs_per_s), (16, 200));
+}
+
+#[test]
+fn queue_defaults_follow_the_plan() {
+    use heptgon_config::model::FsyncPolicy;
+    let c = Config::parse(&sink_with("{ overflow: drop_newest }")).unwrap();
+    let q = &c.sinks[0].queue;
+    assert_eq!(q.max_bytes, 256 * 1024 * 1024);
+    assert_eq!(q.max_age.as_secs(), 24 * 3600);
+    assert_eq!(
+        q.fsync,
+        FsyncPolicy::Interval(std::time::Duration::from_millis(1000))
+    );
+    assert_eq!((q.inflight, q.replay_max_msgs_per_s), (32, 1000));
+}
+
+#[test]
+fn the_overflow_policy_must_be_chosen() {
+    let none = with(
+        "    queue:\n      overflow: drop_oldest\n      max_bytes: 128MiB\n      max_age_s: 3600\n      fsync: interval\n      fsync_interval_ms: 500\n      inflight: 16\n      replay_max_msgs_per_s: 200\n",
+        "",
+    );
+    assert!(
+        err(&none).contains("sinks[0].queue: queue is required"),
+        "{}",
+        err(&none)
+    );
+    let e = err(&sink_with("{ max_bytes: 1MiB }"));
+    assert!(
+        e.contains("sinks[0].queue.overflow") && e.contains("required"),
+        "{e}"
+    );
+    let e = err(&sink_with("{ overflow: block }"));
+    assert!(e.contains("unknown overflow policy 'block'"), "{e}");
+}
+
+#[test]
+fn queue_limits_are_checked() {
+    for (q, needle) in [
+        ("{ overflow: drop_oldest, max_bytes: 1KiB }", "too small"),
+        (
+            "{ overflow: drop_oldest, max_bytes: lots }",
+            "cannot read size",
+        ),
+        ("{ overflow: drop_oldest, max_age_s: 0 }", "max_age_s 0"),
+        (
+            "{ overflow: drop_oldest, fsync: sometimes }",
+            "unknown fsync policy",
+        ),
+        (
+            "{ overflow: drop_oldest, fsync: always, fsync_interval_ms: 50 }",
+            "only applies",
+        ),
+        ("{ overflow: drop_oldest, inflight: 0 }", "inflight 0"),
+        (
+            "{ overflow: drop_oldest, replay_max_msgs_per_s: 5000000 }",
+            "replay_max_msgs_per_s",
+        ),
+    ] {
+        let e = err(&sink_with(q));
+        assert!(e.contains(needle), "{q}: {e}");
+    }
+}
+
+#[test]
+fn scheduler_fields_are_read_and_checked() {
+    let ok = with(
+        "    interval_ms: 500\n",
+        "    interval_ms: 500\n    timeout_ms: 750\n    max_inflight: 4\n    max_reads_per_s: 20\n    max_batch: 50\n    start_jitter_ms: 300\n",
+    );
+    let c = Config::parse(&ok).unwrap();
+    let s = c.connections[0].schedule;
+    assert_eq!(s.timeout.as_millis(), 750);
+    assert_eq!(
+        (s.max_inflight, s.max_reads_per_s, s.max_batch),
+        (4, Some(20), 50)
+    );
+    assert_eq!(s.start_jitter.unwrap().as_millis(), 300);
+    let d = Config::parse(GOOD).unwrap().connections[0].schedule;
+    assert_eq!(
+        (d.max_inflight, d.max_reads_per_s, d.start_jitter),
+        (1, None, None)
+    );
+
+    let bad = with(
+        "    interval_ms: 500\n",
+        "    interval_ms: 500\n    timeout_ms: 1\n    max_inflight: 0\n    max_reads_per_s: 0\n    max_batch: 0\n",
+    );
+    let e = err(&bad);
+    for f in [
+        "timeout_ms 1",
+        "max_inflight 0",
+        "max_reads_per_s 0",
+        "max_batch 0",
+    ] {
+        assert!(e.contains(f), "{f}: {e}");
+    }
+}
+
+#[test]
+fn transforms_are_read_and_checked() {
+    use heptgon_config::model::Deadband;
+    let ok = with(
+        "{ path: spindle/speed, address: 'sine:period=10', type: float64, unit: rpm }",
+        "{ path: spindle/speed, address: 'sine:period=10', type: float64, scale: { factor: 0.1, offset: -5 }, deadband: { percent: 2 }, heartbeat_s: 60, stale_after_s: 10 }",
+    )
+    .replace(
+        "{ path: counter, address: 'ramp', type: int32, interval_ms: 2000 }",
+        "{ path: counter, address: 'ramp', type: bool, bit: 3 }",
+    );
+    let c = Config::parse(&ok).unwrap();
+    let t = c.connections[0].points[0].transform;
+    assert_eq!(t.scale.unwrap().factor, 0.1);
+    assert_eq!(t.deadband, Some(Deadband::Percent(2.0)));
+    assert_eq!(t.heartbeat.unwrap().as_secs(), 60);
+    assert_eq!(t.stale_after.unwrap().as_secs(), 10);
+    assert_eq!(c.connections[0].points[1].transform.bit, Some(3));
+
+    for (point, needle) in [
+        (
+            "type: string, scale: { factor: 2 }",
+            "scale needs a numeric type",
+        ),
+        ("type: float64, scale: { factor: 0 }", "not zero"),
+        (
+            "type: float64, deadband: { abs: 1, percent: 1 }",
+            "either abs or percent",
+        ),
+        ("type: float64, deadband: {}", "set abs"),
+        ("type: float64, deadband: { percent: 150 }", "percent"),
+        ("type: float64, heartbeat_s: 0", "heartbeat_s 0"),
+        ("type: int32, bit: 3", "declare type: bool"),
+        ("type: bool, bit: 99", "bit 99"),
+        (
+            "type: bool, bit: 1, scale: { factor: 2 }",
+            "cannot be combined",
+        ),
+    ] {
+        let yaml = with(
+            "{ path: counter, address: 'ramp', type: int32, interval_ms: 2000 }",
+            &format!("{{ path: counter, address: 'ramp', {point} }}"),
+        );
+        let e = err(&yaml);
+        assert!(e.contains(needle), "{point}: {e}");
+    }
 }

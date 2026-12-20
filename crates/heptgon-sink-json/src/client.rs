@@ -5,9 +5,10 @@
 //! sink lifecycle (and later the Sparkplug sink) does not care which one is in use. The
 //! rumqttc client sits only in this module and can be replaced without touching the rest.
 
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rumqttc::{TlsConfiguration, Transport};
@@ -98,7 +99,19 @@ pub enum LinkEvent {
         /// A short reason for the log. It never contains credentials.
         reason: String,
     },
-    /// Anything else (acknowledgements, pings).
+    /// The broker acknowledged a message published with [`Publisher::publish_tracked`]
+    /// (PUBACK for QoS 1, or the message was handed to the socket for QoS 0).
+    Delivered {
+        /// The token given at publish time.
+        token: u64,
+    },
+    /// The broker refused a tracked message (MQTT 5 PUBACK with a failure reason code, for
+    /// example "not authorized"). Retrying will not help.
+    Rejected {
+        /// The token given at publish time.
+        token: u64,
+    },
+    /// Anything else (pings, other acknowledgements).
     Other,
 }
 
@@ -110,6 +123,22 @@ pub trait Publisher: Clone + Send + Sync + 'static {
     /// # Errors
     /// Returns [`LinkError::Closed`] once the client has shut down.
     fn publish(&self, message: &Message) -> impl Future<Output = Result<(), LinkError>> + Send;
+
+    /// Like [`publish`](Self::publish), and the event stream later reports
+    /// [`LinkEvent::Delivered`] or [`LinkEvent::Rejected`] with `token`. Nothing is reported
+    /// if the connection drops first: the caller must resend after the next
+    /// [`LinkEvent::Connected`]. The default ignores the token (for test doubles).
+    ///
+    /// # Errors
+    /// Returns [`LinkError::Closed`] once the client has shut down.
+    fn publish_tracked(
+        &self,
+        message: &Message,
+        token: u64,
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
+        let _ = token;
+        self.publish(message)
+    }
 
     /// Sends a clean DISCONNECT, so the broker does not publish the will.
     ///
@@ -125,21 +154,107 @@ pub trait Events: Send + 'static {
     fn next(&mut self) -> impl Future<Output = LinkEvent> + Send;
 }
 
-/// The real client.
+/// Matches broker acknowledgements to the tokens given at publish time.
+///
+/// Requests reach the broker in the order they were handed to the client, and the client
+/// reports each one when it sends it (`Outgoing::Publish`) and again when the broker
+/// acknowledges it. So a queue of tokens in publish order is enough. This is only sound if
+/// no request survives from before a (re)connect: `RumqttEvents` throws them away and calls
+/// [`Tracker::reset`] when a new session starts.
+#[derive(Debug, Default)]
+pub(crate) struct Tracker {
+    next_seq: u64,
+    /// Publishes handed to the client and not yet sent: `(seq, token)`.
+    queued: VecDeque<(u64, Option<u64>)>,
+    /// QoS 1 publishes sent and not yet acknowledged, by packet id.
+    inflight: HashMap<u16, Option<u64>>,
+}
+
+impl Tracker {
+    /// Record a publish about to be handed to the client. Returns its sequence number.
+    pub(crate) fn push(&mut self, token: Option<u64>) -> u64 {
+        self.next_seq += 1;
+        self.queued.push_back((self.next_seq, token));
+        self.next_seq
+    }
+
+    /// The hand-over failed or was cancelled: nothing was queued in the client.
+    pub(crate) fn cancel(&mut self, seq: u64) {
+        self.queued.retain(|(s, _)| *s != seq);
+    }
+
+    /// The client sent the oldest queued publish. QoS 0 (`pkid == 0`) is done at once.
+    pub(crate) fn sent(&mut self, pkid: u16) -> Option<LinkEvent> {
+        let (_, token) = self.queued.pop_front()?;
+        if pkid == 0 {
+            return token.map(|token| LinkEvent::Delivered { token });
+        }
+        self.inflight.insert(pkid, token);
+        None
+    }
+
+    /// The broker acknowledged packet `pkid`.
+    pub(crate) fn acked(&mut self, pkid: u16, accepted: bool) -> Option<LinkEvent> {
+        let token = self.inflight.remove(&pkid)??;
+        Some(if accepted {
+            LinkEvent::Delivered { token }
+        } else {
+            LinkEvent::Rejected { token }
+        })
+    }
+
+    /// A session ended or a new one started: nothing in flight can be acknowledged any more.
+    pub(crate) fn reset(&mut self) {
+        self.queued.clear();
+        self.inflight.clear();
+    }
+}
+
+fn lock(t: &Mutex<Tracker>) -> MutexGuard<'_, Tracker> {
+    t.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Removes the tracker entry again if the hand-over did not complete.
+struct Undo<'a> {
+    tracker: &'a Mutex<Tracker>,
+    seq: u64,
+    armed: bool,
+}
+
+impl Drop for Undo<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(self.tracker).cancel(self.seq);
+        }
+    }
+}
+
 #[derive(Clone)]
-pub enum RumqttPublisher {
-    /// MQTT 3.1.1.
+enum ClientKind {
     V4(rumqttc::AsyncClient),
-    /// MQTT 5.
     V5(rumqttc::v5::AsyncClient),
 }
 
+/// The real client.
+#[derive(Clone)]
+pub struct RumqttPublisher {
+    client: ClientKind,
+    tracker: Arc<Mutex<Tracker>>,
+}
+
+enum LoopKind {
+    V4(Box<rumqttc::EventLoop>),
+    V5(Box<rumqttc::v5::EventLoop>),
+}
+
 /// The real event loop.
-pub enum RumqttEvents {
-    /// MQTT 3.1.1.
-    V4(Box<rumqttc::EventLoop>, Retry),
-    /// MQTT 5.
-    V5(Box<rumqttc::v5::EventLoop>, Retry),
+pub struct RumqttEvents {
+    inner: LoopKind,
+    retry: Retry,
+    /// Reconnect delay still to wait before the next attempt. It is paid at the start of the
+    /// next call, so a disconnect is reported at once.
+    owed: Option<Duration>,
+    tracker: Arc<Mutex<Tracker>>,
 }
 
 /// Reconnect delay: 1 s, doubling to 30 s, reset on a successful connection.
@@ -225,6 +340,22 @@ fn json_publish_properties() -> rumqttc::v5::mqttbytes::v5::PublishProperties {
     }
 }
 
+fn pair(client: ClientKind, inner: LoopKind) -> (RumqttPublisher, RumqttEvents) {
+    let tracker = Arc::new(Mutex::new(Tracker::default()));
+    (
+        RumqttPublisher {
+            client,
+            tracker: Arc::clone(&tracker),
+        },
+        RumqttEvents {
+            inner,
+            retry: Retry::default(),
+            owed: None,
+            tracker,
+        },
+    )
+}
+
 /// Creates the client for `settings`. Nothing connects until [`Events::next`] is polled.
 ///
 /// # Errors
@@ -257,9 +388,9 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                 settings.will.retain,
             ));
             let (client, event_loop) = rumqttc::AsyncClient::new(o, queue);
-            Ok((
-                RumqttPublisher::V4(client),
-                RumqttEvents::V4(Box::new(event_loop), Retry::default()),
+            Ok(pair(
+                ClientKind::V4(client),
+                LoopKind::V4(Box::new(event_loop)),
             ))
         }
         Version::V5 => {
@@ -292,22 +423,30 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                 }),
             ));
             let (client, event_loop) = rumqttc::v5::AsyncClient::new(o, queue);
-            Ok((
-                RumqttPublisher::V5(client),
-                RumqttEvents::V5(Box::new(event_loop), Retry::default()),
+            Ok(pair(
+                ClientKind::V5(client),
+                LoopKind::V5(Box::new(event_loop)),
             ))
         }
     }
 }
 
-impl Publisher for RumqttPublisher {
-    async fn publish(&self, m: &Message) -> Result<(), LinkError> {
-        match self {
-            Self::V4(c) => c
+impl RumqttPublisher {
+    async fn send(&self, m: &Message, token: Option<u64>) -> Result<(), LinkError> {
+        // Record the publish before the client can possibly send it, and undo that if the
+        // hand-over fails or this future is dropped half way.
+        let seq = lock(&self.tracker).push(token);
+        let mut undo = Undo {
+            tracker: &self.tracker,
+            seq,
+            armed: true,
+        };
+        let result = match &self.client {
+            ClientKind::V4(c) => c
                 .publish(&m.topic, qos4(m.qos), m.retain, m.payload.clone())
                 .await
                 .map_err(|_| LinkError::Closed),
-            Self::V5(c) => c
+            ClientKind::V5(c) => c
                 .publish_with_properties(
                     &m.topic,
                     qos5(m.qos),
@@ -317,54 +456,103 @@ impl Publisher for RumqttPublisher {
                 )
                 .await
                 .map_err(|_| LinkError::Closed),
-        }
+        };
+        undo.armed = result.is_err();
+        result
+    }
+}
+
+impl Publisher for RumqttPublisher {
+    async fn publish(&self, m: &Message) -> Result<(), LinkError> {
+        self.send(m, None).await
+    }
+
+    async fn publish_tracked(&self, m: &Message, token: u64) -> Result<(), LinkError> {
+        self.send(m, Some(token)).await
     }
 
     async fn disconnect(&self) -> Result<(), LinkError> {
-        match self {
-            Self::V4(c) => c.disconnect().await.map_err(|_| LinkError::Closed),
-            Self::V5(c) => c.disconnect().await.map_err(|_| LinkError::Closed),
+        match &self.client {
+            ClientKind::V4(c) => c.disconnect().await.map_err(|_| LinkError::Closed),
+            ClientKind::V5(c) => c.disconnect().await.map_err(|_| LinkError::Closed),
         }
     }
 }
 
 impl Events for RumqttEvents {
     async fn next(&mut self) -> LinkEvent {
-        match self {
-            Self::V4(el, retry) => {
-                use rumqttc::{Event, Packet};
+        if let Some(delay) = self.owed.take() {
+            tokio::time::sleep(delay).await;
+        }
+        let Self {
+            inner,
+            retry,
+            owed,
+            tracker,
+        } = self;
+        match inner {
+            LoopKind::V4(el) => {
+                use rumqttc::{Event, Outgoing, Packet};
                 match el.poll().await {
                     Ok(Event::Incoming(Packet::ConnAck(ack))) => {
                         retry.failures = 0;
+                        // New session: whatever was queued before it is never sent.
+                        el.discard_queued();
+                        lock(tracker).reset();
                         LinkEvent::Connected {
                             session_present: ack.session_present,
                         }
                     }
+                    Ok(Event::Outgoing(Outgoing::Publish(pkid))) => {
+                        lock(tracker).sent(pkid).unwrap_or(LinkEvent::Other)
+                    }
+                    Ok(Event::Incoming(Packet::PubAck(ack))) => lock(tracker)
+                        .acked(ack.pkid, true)
+                        .unwrap_or(LinkEvent::Other),
                     Ok(_) => LinkEvent::Other,
                     Err(e) => {
-                        let reason = e.to_string();
-                        tokio::time::sleep(retry.delay()).await;
+                        lock(tracker).reset();
+                        *owed = Some(retry.delay());
                         retry.failures = retry.failures.saturating_add(1);
-                        LinkEvent::Disconnected { reason }
+                        LinkEvent::Disconnected {
+                            reason: e.to_string(),
+                        }
                     }
                 }
             }
-            Self::V5(el, retry) => {
+            LoopKind::V5(el) => {
+                use rumqttc::Outgoing;
                 use rumqttc::v5::Event;
-                use rumqttc::v5::mqttbytes::v5::Packet;
+                use rumqttc::v5::mqttbytes::v5::{Packet, PubAckReason};
                 match el.poll().await {
                     Ok(Event::Incoming(Packet::ConnAck(ack))) => {
                         retry.failures = 0;
+                        el.discard_queued();
+                        lock(tracker).reset();
                         LinkEvent::Connected {
                             session_present: ack.session_present,
                         }
                     }
+                    Ok(Event::Outgoing(Outgoing::Publish(pkid))) => {
+                        lock(tracker).sent(pkid).unwrap_or(LinkEvent::Other)
+                    }
+                    Ok(Event::Incoming(Packet::PubAck(ack))) => {
+                        let ok = matches!(
+                            ack.reason,
+                            PubAckReason::Success | PubAckReason::NoMatchingSubscribers
+                        );
+                        lock(tracker)
+                            .acked(ack.pkid, ok)
+                            .unwrap_or(LinkEvent::Other)
+                    }
                     Ok(_) => LinkEvent::Other,
                     Err(e) => {
-                        let reason = e.to_string();
-                        tokio::time::sleep(retry.delay()).await;
+                        lock(tracker).reset();
+                        *owed = Some(retry.delay());
                         retry.failures = retry.failures.saturating_add(1);
-                        LinkEvent::Disconnected { reason }
+                        LinkEvent::Disconnected {
+                            reason: e.to_string(),
+                        }
                     }
                 }
             }
@@ -385,6 +573,58 @@ mod tests {
             r.failures += 1;
         }
         assert_eq!(seen, [1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    fn token(e: Option<LinkEvent>) -> Option<(bool, u64)> {
+        match e? {
+            LinkEvent::Delivered { token } => Some((true, token)),
+            LinkEvent::Rejected { token } => Some((false, token)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn tracker_matches_acks_to_tokens_in_publish_order() {
+        let mut t = Tracker::default();
+        t.push(Some(10));
+        t.push(None); // status message, not a queue record
+        t.push(Some(11));
+        assert!(t.sent(1).is_none());
+        assert!(t.sent(2).is_none());
+        assert!(t.sent(3).is_none());
+        // The broker may acknowledge out of order.
+        assert_eq!(token(t.acked(3, true)), Some((true, 11)));
+        assert_eq!(token(t.acked(1, true)), Some((true, 10)));
+        assert_eq!(t.acked(2, true), None, "untracked message reports nothing");
+        assert_eq!(t.acked(9, true), None, "unknown packet id");
+    }
+
+    #[test]
+    fn tracker_reports_qos0_when_sent_and_rejections_when_refused() {
+        let mut t = Tracker::default();
+        t.push(Some(1));
+        assert_eq!(token(t.sent(0)), Some((true, 1)));
+        t.push(Some(2));
+        assert!(t.sent(7).is_none());
+        assert_eq!(token(t.acked(7, false)), Some((false, 2)));
+    }
+
+    #[test]
+    fn tracker_forgets_everything_on_reset_and_cancel_removes_one_entry() {
+        let mut t = Tracker::default();
+        let a = t.push(Some(1));
+        t.push(Some(2));
+        t.cancel(a);
+        assert!(
+            t.sent(0)
+                .is_some_and(|e| e == LinkEvent::Delivered { token: 2 })
+        );
+        t.push(Some(3));
+        t.sent(5);
+        t.push(Some(4));
+        t.reset();
+        assert_eq!(t.acked(5, true), None);
+        assert_eq!(t.sent(0), None, "nothing queued after a reset");
     }
 
     #[test]

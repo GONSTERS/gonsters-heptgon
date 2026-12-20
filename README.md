@@ -8,8 +8,11 @@ MQTT and future connectors), normalises it into a canonical model, maps it into 
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
-> **Status: pre-alpha (Phase 0, foundation).** Nothing here is usable yet.
-> See [`docs/plans/`](docs/plans/) for the current phase.
+> **Status: pre-alpha (Phase 2, reliability and management).** The simulator source and the
+> JSON UNS sink work end to end, with a durable per-sink queue, replay after outages, hot
+> reload, a local REST API and `heptgonctl`. Real connectors and Sparkplug B are later phases.
+> See [`docs/plans/`](docs/plans/) for the current phase, [`docs/quickstart.md`](docs/quickstart.md)
+> to run it and [`docs/operations.md`](docs/operations.md) to operate it.
 
 ## Scope
 

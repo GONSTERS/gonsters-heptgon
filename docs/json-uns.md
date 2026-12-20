@@ -41,9 +41,18 @@ Subscribe to `{ent}/{site}/+/+/+/data/#` style filters for the levels you use, o
 - **After a broker reconnect the sink republishes the latest sample of every point as
   retained state. That message repeats the same `ep` and `seq` as one already sent.**
   Deduplicate on `(topic, ep, seq)`. A gap in `seq` within one `ep` means samples were lost
-  before delivery (Phase 1 has no durable queue yet; that arrives in Phase 2).
-- `replay:true` marks historical delivery. Replayed samples are never retained and never
-  overwrite newer retained state. Phase 1 always sends `replay:false`.
+  before delivery: the sink's queue overflowed or was damaged (the daemon counts that, see
+  [operations.md](operations.md)).
+- `replay:true` marks historical delivery: a sample that was created while the broker link was
+  down, or that was queued by an earlier `ep` and delivered after a restart. Replayed samples are
+  never retained and never overwrite newer retained state. They carry their original `ts` and
+  `ets`, and arrive in per-point order, before the live samples that came later.
+  After a backlog the newest replayed value of each point is published once more as retained
+  state, unless a live sample did that already.
+- Delivery is **at least once**. After a link loss or a crash, a few samples that the broker
+  may already have are sent again, as replay. Deduplicate on `(topic, ep, seq)`.
+- A consumer that only wants the present can ignore messages with `replay:true`. A consumer
+  that builds history needs them.
 
 ## Metadata
 

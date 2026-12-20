@@ -65,6 +65,33 @@
           "default": null,
           "minimum": 0
         },
+        "max_batch": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "max_inflight": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "max_reads_per_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
         "points": {
           "type": "array",
           "items": {
@@ -80,6 +107,24 @@
               "type": "null"
             }
           ]
+        },
+        "start_jitter_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -88,6 +133,28 @@
         "connector",
         "asset"
       ]
+    },
+    "RawDeadband": {
+      "type": "object",
+      "properties": {
+        "abs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        }
+      },
+      "additionalProperties": false
     },
     "RawNode": {
       "type": "object",
@@ -135,12 +202,41 @@
         "address": {
           "type": "string"
         },
+        "bit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "deadband": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawDeadband"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "description": {
           "type": [
             "string",
             "null"
           ],
           "default": null
+        },
+        "heartbeat_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
         },
         "interval_ms": {
           "type": [
@@ -164,6 +260,25 @@
             }
           ]
         },
+        "scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stale_after_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
         "type": {
           "type": "string"
         },
@@ -182,6 +297,76 @@
         "type"
       ]
     },
+    "RawQueue": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "fsync": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "fsync_interval_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "inflight": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "max_age_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "max_bytes": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "overflow": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "replay_max_msgs_per_s": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "RawRange": {
       "type": "object",
       "properties": {
@@ -194,6 +379,28 @@
           "default": null
         },
         "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawScale": {
+      "type": "object",
+      "properties": {
+        "factor": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "offset": {
           "type": [
             "number",
             "null"
@@ -321,6 +528,17 @@
           "default": null,
           "maximum": 255,
           "minimum": 0
+        },
+        "queue": {
+          "description": "Required: the overflow policy must be chosen, there is no silent default (Q-P2-2).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawQueue"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "retain": {
           "type": [

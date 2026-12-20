@@ -40,14 +40,15 @@ Delivery is at-least-once (FR-R02), so duplicates are expected and must be toler
    drop duplicates by `(ep, seq)`.
 4. **Per-point order is preserved.** Within a point, replayed samples are published oldest
    first. Samples of different points may interleave.
-5. **Retained state is refreshed after recovery.** When a point's backlog has been delivered,
-   the sink publishes that point's **newest sample once more as retained, with
-   `replay: false`**. This is the current state, and it repairs the retained message that
-   still holds the pre-outage value. The newest backlog sample is therefore delivered twice
-   (once as history, once as state); consumers dedupe by `(ep, seq)`. New live samples that
-   arrive during the drain are published retained and live as usual. A drain never publishes
-   an older retained message after a newer live one: the refresh is skipped for a point
-   whose live sample already went out after the backlog's newest.
+5. **Retained state is refreshed after recovery.** When the delivery head moves from replay
+   records to live records of a point (or the queue empties), the sink publishes **the newest
+   delivered sample of each point whose last delivery was a replay record** once more as
+   retained, with `replay: false`. This is the current state, and it repairs the retained
+   message that still holds the pre-outage value. That sample is therefore delivered twice
+   (once as history, once as state); consumers dedupe by `(ep, seq)`. Points whose newest
+   delivery was already live get no refresh. (Reworded 2026-12-20 by ADR-0010 section 5.)
+   Live samples that arrive during a drain wait in the same FIFO behind the backlog, so per-point
+   order is strict (ADR-0010); they are published retained when their turn comes.
 6. **Bad quality is retained like any live sample.** A `comm_failure` state is current state, and
    it must reach new subscribers.
 7. **On every reconnect to the broker** the sink republishes the latest known sample of each
