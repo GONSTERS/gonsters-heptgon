@@ -10,6 +10,10 @@ use std::time::Instant;
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
+use heptgon_connector_mqtt::{
+    MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
+    Version::{V5 as MqttVersion5, V311 as MqttVersion311},
+};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -53,6 +57,7 @@ pub(crate) fn point_specs(conn: &heptgon_config::model::ConnectionConfig) -> Vec
 
 /// Builds the connector of one connection for `specs`.
 pub(crate) fn build_connector(
+    node: &heptgon_config::model::NodeConfig,
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
 ) -> Result<AnyConnector, ConnectorError> {
@@ -81,6 +86,7 @@ pub(crate) fn build_connector(
                 })
         }
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
+        ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
         other => Err(ConnectorError::Unsupported(format!(
             "connection '{}': connector '{}' is not available in this build yet",
             conn.id,
@@ -140,12 +146,76 @@ fn build_modbus(
     })
 }
 
+fn build_mqtt(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<MqttIngestConnector, ConnectorError> {
+    use heptgon_config::model::MqttVersion;
+    let m = conn.mqtt.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing mqtt settings", conn.id))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // A password that cannot be resolved stops the start; the error never contains the secret.
+    let password = match &m.password {
+        None => None,
+        Some(reference) => Some(MqttPassword::new(
+            reference
+                .resolve()
+                .map_err(|e| fail("password", e.to_string()))?
+                .expose()
+                .to_owned(),
+        )),
+    };
+    let tls = if m.url.tls {
+        let ca_pem = match &m.ca_file {
+            None => None,
+            Some(path) => Some(std::fs::read(path).map_err(|e| {
+                fail(
+                    "ca_file",
+                    format!("cannot read '{}': {}", path.display(), e.kind()),
+                )
+            })?),
+        };
+        Some(MqttTls { ca_pem })
+    } else {
+        None
+    };
+    let options = MqttIngestOptions {
+        host: m.url.host.clone(),
+        port: m.url.port,
+        version: match m.mqtt_version {
+            MqttVersion::V311 => MqttVersion311,
+            MqttVersion::V5 => MqttVersion5,
+        },
+        tls,
+        qos: m.qos,
+        client_id: m
+            .client_id
+            .clone()
+            .unwrap_or_else(|| format!("heptgon-{}-{}-ingest", node.id, conn.id)),
+        username: m.username.clone(),
+        password,
+        own_namespaces: vec![node.enterprise.to_string(), "spBv1.0".to_owned()],
+        allow_own_namespace: m.allow_own_namespace,
+        timeout: std::time::Duration::from_secs(5),
+    };
+    MqttIngestConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
     for conn in &config.connections {
         let specs = point_specs(conn);
-        let connector = build_connector(conn, &specs)?;
+        let connector = build_connector(&config.node, conn, &specs)?;
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
             specs,

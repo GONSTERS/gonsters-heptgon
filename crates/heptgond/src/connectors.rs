@@ -5,6 +5,7 @@
 //! variant here and one arm in `pipeline::build_connector`.
 
 use heptgon_connector_modbus::ModbusConnector;
+use heptgon_connector_mqtt::MqttIngestConnector;
 use heptgon_connector_sdk::push::Subscription;
 use heptgon_connector_sdk::{
     BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
@@ -16,6 +17,7 @@ use heptgon_connector_sim::SimConnector;
 pub(crate) enum AnyConnector {
     Sim(SimConnector),
     Modbus(ModbusConnector),
+    Mqtt(MqttIngestConnector),
 }
 
 /// Calls `$method` on whichever connector `$self` holds.
@@ -24,6 +26,7 @@ macro_rules! delegate {
         match $self {
             AnyConnector::Sim($c) => $call,
             AnyConnector::Modbus($c) => $call,
+            AnyConnector::Mqtt($c) => $call,
         }
     };
 }
