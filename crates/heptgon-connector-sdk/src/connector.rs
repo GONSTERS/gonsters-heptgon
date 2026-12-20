@@ -154,8 +154,10 @@ pub enum Health {
 
 /// A source of values. Implementations only read: the trait has no write method (FR-M07).
 ///
-/// The supervisor owns the connector and calls it from one task, so methods take `&mut self`.
-pub trait Connector: Send + 'static {
+/// `connect` and `disconnect` take `&mut self` and run while no read is in flight. `read` takes
+/// `&self` because the scheduler may run several reads of one connection at once
+/// (`max_inflight`); keep mutable state behind a lock or an atomic.
+pub trait Connector: Send + Sync + 'static {
     /// What this connector can do.
     fn capabilities(&self) -> Capabilities;
 
@@ -175,7 +177,7 @@ pub trait Connector: Send + 'static {
     /// # Errors
     /// Returns an error if the call as a whole failed.
     fn read(
-        &mut self,
+        &self,
         points: &[PointSpec],
     ) -> impl Future<Output = Result<Vec<Reading>, ConnectorError>> + Send;
 

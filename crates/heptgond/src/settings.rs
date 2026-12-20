@@ -179,3 +179,20 @@ pub(crate) fn queue_fsync(sink: &SinkConfig) -> heptgon_buffer::Fsync {
         FsyncPolicy::Never => heptgon_buffer::Fsync::Never,
     }
 }
+
+/// Supervisor settings of one connection: the daemon-wide timing plus its scheduler config.
+pub(crate) fn connection_settings(
+    base: &heptgon_connector_sdk::Settings,
+    schedule: &heptgon_config::model::ScheduleSettings,
+    interval: Duration,
+) -> heptgon_connector_sdk::Settings {
+    heptgon_connector_sdk::Settings {
+        read_timeout: schedule.timeout,
+        max_inflight: usize::try_from(schedule.max_inflight).unwrap_or(1),
+        max_reads_per_s: schedule.max_reads_per_s,
+        max_batch: usize::try_from(schedule.max_batch).unwrap_or(1),
+        // Without a setting, first reads are spread over the polling interval.
+        start_jitter: Some(schedule.start_jitter.unwrap_or(interval)),
+        ..base.clone()
+    }
+}
