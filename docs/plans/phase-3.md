@@ -173,9 +173,9 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 13. ✅ `feat(s7): connection, PDU negotiation, DB/M/I/Q reads, block planner, conformance`
 14. ✅ `feat(api): browse route for connectors that support it`
 15. ✅ `test(e2e): every connector through heptgond to JSON UNS and Sparkplug B, server restart, broker outage`
-16. `test(chaos): connector fault injection repeated 20x, read-only proofs, secrets in logs, resource sampling`
-17. `ci: connector test servers in the broker jobs, per-crate coverage gates`
-18. `docs: one page per connector with simulator gaps, quick start and config reference, CLAUDE.md and README`
+16. ✅ `test(chaos): connector fault injection repeated 20x, read-only proofs, secrets in logs, resource sampling`
+17. ✅ `ci: connector test servers in the broker jobs, per-crate coverage gates`
+18. ✅ `docs: one page per connector with simulator gaps, quick start and config reference, CLAUDE.md and README`
 
 Then: green CI on the final commit, message log under `docs/testing/phase-3/`, STOP GATE 3 report, mark the PR ready,
 **wait for approval**. No Phase 4 work before that.
