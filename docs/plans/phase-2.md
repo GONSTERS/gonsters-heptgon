@@ -234,7 +234,7 @@ any write or control path, any UI.
 14. ✅ `feat(api): readyz, connections, sinks, config, test-read, reload endpoints, audit events (FR-M04, FR-M05)`
 15. ✅ `feat(heptgond): hot reload with atomic validation, selective restart and rollback (FR-M03)`
 16. ✅ `feat(ctl): connections, sinks, test-read, reload, config commands (FR-M04)`
-17. `test(chaos): fault proxy and broker-outage, kill and mid-replay recovery tests`
+17. ✅ `test(chaos): fault proxy and broker-outage, kill and mid-replay recovery tests`
 18. `test(chaos): overflow, disk full, corruption, reload under load, slow broker`
 19. `ci: chaos job on x86_64, coverage gate extended to heptgon-buffer`
 20. `docs: operations guide (queue sizing, durability, metrics, reload), update CLAUDE.md and README`
