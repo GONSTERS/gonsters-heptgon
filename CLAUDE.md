@@ -4,7 +4,7 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 3: real connectors** (planning). Branch `phase-3/connectors`, plan `docs/plans/phase-3.md`. Do not write Phase 3 code until the plan is approved. Phases 0 (PR #1), 1 (PR #2), 2 (PR #3) and 2.5 (PR #4, STOP GATE 2.5 approved 2026-12-20) are merged.
+**Phase 3: real connectors** (plan approved 2026-12-20, in progress). Branch `phase-3/connectors`, plan `docs/plans/phase-3.md`. STOP GATE 3 at the end; no Phase 4 before it. Phases 0 (PR #1), 1 (PR #2), 2 (PR #3) and 2.5 (PR #4, STOP GATE 2.5 approved 2026-12-20) are merged.
 `main` is protected (required checks, PR only); merge via PR with green CI. The repository is public.
 
 ## Source of truth
