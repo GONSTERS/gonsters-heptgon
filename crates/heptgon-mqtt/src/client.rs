@@ -2,7 +2,7 @@
 //!
 //! [`Publisher`] sends messages and [`Events`] reports connection events and drives the
 //! reconnect loop. Both MQTT 3.1.1 and MQTT 5 are supported, with the same behaviour, so the
-//! sink lifecycle (and later the Sparkplug sink) does not care which one is in use. The
+//! sink lifecycles (JSON UNS and Sparkplug B) do not care which one is in use. The
 //! rumqttc client sits only in this module and can be replaced without touching the rest.
 
 use std::collections::{HashMap, VecDeque};

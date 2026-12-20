@@ -18,9 +18,7 @@ heptgon-buffer.workspace = true
 heptgon-obs.workspace = true
 heptgon-connector-sdk.workspace = true
 heptgon-core.workspace = true
-rumqttc.workspace = true
-rustls.workspace = true
-rustls-native-certs.workspace = true
+heptgon-mqtt.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 serde.workspace = true
 serde_json.workspace = true
