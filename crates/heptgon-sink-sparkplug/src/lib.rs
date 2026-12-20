@@ -1,8 +1,11 @@
 //! Sparkplug B v3.0 MQTT sink: birth/death lifecycle, bdSeq, sequence, aliases and rebirth.
 //!
-//! Requirements: FR-S01..FR-S07 (see `docs/PRD.md`).
+//! Requirements: FR-S01..FR-S07 (see `docs/PRD.md`). Decisions: ADR-0013, ADR-0014.
 //!
-//! **Status:** Phase 0 stub. No behaviour is implemented yet.
+//! Modules: [`proto`] (payload messages), [`mapping`] (canonical sample to metric).
+
+pub mod mapping;
+pub mod proto;
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
