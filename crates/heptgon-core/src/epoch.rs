@@ -178,6 +178,13 @@ impl Sequencer {
         self
     }
 
+    /// Adds a point (counter at 0) and returns its index. Used when a reload adds points; the
+    /// epoch is kept, so existing points continue their numbering (ADR-0011).
+    pub fn add_point(&mut self) -> usize {
+        self.counters.push(0);
+        self.counters.len() - 1
+    }
+
     /// The current epoch.
     #[must_use]
     pub fn epoch(&self) -> Epoch {

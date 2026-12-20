@@ -103,6 +103,21 @@ pub enum Input {
     Sample(Sample),
     /// A connection changed state.
     Connection(StateChange),
+    /// The set of points or connections changed (hot reload, ADR-0011).
+    Update(Update),
+}
+
+/// A change of the point and connection lists of a running sink.
+#[derive(Debug, Clone, Default)]
+pub struct Update {
+    /// Points added or changed. Their `meta` is published again (retained).
+    pub points: Vec<PointMeta>,
+    /// Points removed. Old retained messages stay on the broker.
+    pub removed_points: Vec<PointId>,
+    /// Connections added or changed (asset mapping for events).
+    pub connections: Vec<ConnectionInfo>,
+    /// Connections removed.
+    pub removed_connections: Vec<Segment>,
 }
 
 /// The queue, for the status API and metrics.
@@ -375,10 +390,45 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(())
     }
 
+    async fn apply_update(&mut self, update: Update) -> Result<(), SinkError> {
+        for id in &update.removed_points {
+            self.setup.points.retain(|p| &p.id != id);
+            // The point is gone: nothing of it is republished on a reconnect.
+            self.latest.remove(id);
+        }
+        for meta in update.points {
+            match self.setup.points.iter_mut().find(|p| p.id == meta.id) {
+                Some(slot) => *slot = meta.clone(),
+                None => self.setup.points.push(meta.clone()),
+            }
+            if self.connected {
+                let m = meta_message(
+                    &self.setup.ns,
+                    &self.setup.node.node,
+                    &meta,
+                    &self.setup.options,
+                )?;
+                self.send(m).await?;
+            }
+        }
+        for id in &update.removed_connections {
+            self.setup.connections.retain(|c| &c.id != id);
+            self.connections.remove(id);
+        }
+        for info in update.connections {
+            match self.setup.connections.iter_mut().find(|c| c.id == info.id) {
+                Some(slot) => *slot = info,
+                None => self.setup.connections.push(info),
+            }
+        }
+        Ok(())
+    }
+
     async fn handle(&mut self, input: Input) -> Result<(), SinkError> {
         match input {
             Input::Sample(sample) => self.append(sample),
             Input::Connection(change) => self.connection_change(change).await,
+            Input::Update(update) => self.apply_update(update).await,
         }
     }
 
