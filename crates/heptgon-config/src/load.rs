@@ -16,10 +16,11 @@ use crate::model::FaultWindow;
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
-    DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS,
-    Deadband, FsyncPolicy, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion,
-    NodeConfig, OverflowPolicy, PointConfig, QueueSettings, Range, Scale, ScheduleSettings,
-    SimSettings, SinkConfig, SinkKind, TransformSettings,
+    DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REBIRTH_MIN_INTERVAL_S,
+    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, MAX_INTERVAL_MS,
+    MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy, PointConfig,
+    QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
+    SparkplugSettings, TransformSettings,
 };
 use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink};
 use crate::secret::SecretRef;
@@ -157,7 +158,7 @@ fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
         .sinks
         .iter()
         .enumerate()
-        .map(|(i, s)| validate_sink(i, s, &mut sink_ids, &mut problems))
+        .map(|(i, s)| validate_sink(i, s, node.as_ref(), &mut sink_ids, &mut problems))
         .collect();
 
     let mut connection_ids = HashSet::new();
@@ -178,6 +179,8 @@ fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
         })
         .collect();
 
+    check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
+
     if let (true, Some(node)) = (problems.0.is_empty(), node) {
         Ok(Config {
             node,
@@ -189,6 +192,64 @@ fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
             file: None,
             diagnostics: problems.0,
         })
+    }
+}
+
+/// Sparkplug needs one device id per asset (`/` becomes `.`) and one node identity per broker.
+fn check_sparkplug_identities(
+    sinks: &[Option<SinkConfig>],
+    raw_connections: &[RawConnection],
+    connections: &[Option<ConnectionConfig>],
+    problems: &mut Problems,
+) {
+    let sparkplug: Vec<&SinkConfig> = sinks
+        .iter()
+        .flatten()
+        .filter(|s| s.sparkplug.is_some())
+        .collect();
+    if sparkplug.is_empty() {
+        return;
+    }
+    let mut ids: HashMap<String, String> = HashMap::new();
+    for (i, c) in connections.iter().enumerate() {
+        let (Some(c), Some(raw)) = (c, raw_connections.get(i)) else {
+            continue;
+        };
+        let asset = c.asset.to_string();
+        let device = asset.replace('/', ".");
+        match ids.get(&device) {
+            Some(first) if *first != asset => problems.add(
+                format!("connections[{i}].asset"),
+                Some(&raw.asset),
+                format!(
+                    "assets '{first}' and '{asset}' both become Sparkplug device id '{device}'"
+                ),
+            ),
+            Some(_) => {}
+            None => {
+                ids.insert(device, asset);
+            }
+        }
+    }
+    let mut nodes: HashSet<(String, u16, String, String)> = HashSet::new();
+    for s in &sparkplug {
+        let Some(sp) = &s.sparkplug else { continue };
+        let key = (
+            s.url.host.clone(),
+            s.url.port,
+            sp.group_id.clone(),
+            sp.edge_node_id.clone(),
+        );
+        if !nodes.insert(key) {
+            problems.add::<()>(
+                format!("sinks[{}]", s.id),
+                None,
+                format!(
+                    "another Sparkplug sink uses the same broker, group_id '{}' and edge_node_id '{}'",
+                    sp.group_id, sp.edge_node_id
+                ),
+            );
+        }
     }
 }
 
@@ -296,6 +357,7 @@ fn validate_api(raw: &RawNode, problems: &mut Problems) -> Option<ApiConfig> {
 fn validate_sink(
     index: usize,
     raw: &RawSink,
+    node: Option<&NodeConfig>,
     seen: &mut HashSet<String>,
     problems: &mut Problems,
 ) -> Option<SinkConfig> {
@@ -316,11 +378,12 @@ fn validate_sink(
 
     let kind = match raw.kind.value.as_str() {
         "mqtt-json" => Some(SinkKind::MqttJson),
+        "mqtt-sparkplug" => Some(SinkKind::MqttSparkplug),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
-                format!("unknown sink type '{other}'; expected mqtt-json"),
+                format!("unknown sink type '{other}'; expected mqtt-json or mqtt-sparkplug"),
             );
             None
         }
@@ -418,6 +481,56 @@ fn validate_sink(
         }
     };
 
+    let sparkplug = match kind {
+        Some(SinkKind::MqttSparkplug) => {
+            let before = problems.0.len();
+            // Keys of the JSON UNS sink mean nothing here; say so instead of ignoring them.
+            for (key, set) in [
+                ("retain", raw.retain.is_some()),
+                ("heartbeat_s", raw.heartbeat_s.is_some()),
+                (
+                    "include_source_mapping",
+                    raw.include_source_mapping.is_some(),
+                ),
+            ] {
+                if set {
+                    problems.add::<()>(
+                        format!("{base}.{key}"),
+                        None,
+                        format!("{key} is only valid for type mqtt-json"),
+                    );
+                }
+            }
+            let s = validate_sparkplug(&base, raw, node, problems);
+            if problems.0.len() > before { None } else { s }
+        }
+        Some(SinkKind::MqttJson) => {
+            for (key, set) in [
+                ("group_id", raw.group_id.is_some()),
+                ("edge_node_id", raw.edge_node_id.is_some()),
+                ("primary_host_id", raw.primary_host_id.is_some()),
+                (
+                    "rebirth_min_interval_s",
+                    raw.rebirth_min_interval_s.is_some(),
+                ),
+            ] {
+                if set {
+                    problems.add::<()>(
+                        format!("{base}.{key}"),
+                        None,
+                        format!("{key} is only valid for type mqtt-sparkplug"),
+                    );
+                    ok = false;
+                }
+            }
+            None
+        }
+        None => None,
+    };
+    if kind == Some(SinkKind::MqttSparkplug) && sparkplug.is_none() {
+        ok = false;
+    }
+
     let queue = match raw.queue.as_ref() {
         Some(q) => validate_queue(&format!("{base}.queue"), q, problems),
         None => {
@@ -447,6 +560,62 @@ fn validate_sink(
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
         queue: queue?,
+        sparkplug,
+    })
+}
+
+/// A Sparkplug topic level: not empty, at most 128 bytes, none of `/`, `+`, `#`, NUL.
+fn check_level(path: String, value: &Spanned<String>, problems: &mut Problems) -> Option<String> {
+    let v = &value.value;
+    if v.is_empty() || v.len() > 128 || v.contains(['/', '+', '#', '\0']) {
+        problems.add(
+            path,
+            Some(value),
+            "must be 1 to 128 bytes without '/', '+', '#' or NUL (it becomes a topic level)",
+        );
+        return None;
+    }
+    Some(v.clone())
+}
+
+fn validate_sparkplug(
+    base: &str,
+    raw: &RawSink,
+    node: Option<&NodeConfig>,
+    problems: &mut Problems,
+) -> Option<SparkplugSettings> {
+    let group_id = match &raw.group_id {
+        Some(g) => check_level(format!("{base}.group_id"), g, problems),
+        None => node.map(|n| format!("{}-{}", n.enterprise, n.site)),
+    };
+    let edge_node_id = match &raw.edge_node_id {
+        Some(e) => check_level(format!("{base}.edge_node_id"), e, problems),
+        None => node.map(|n| n.id.as_str().to_owned()),
+    };
+    let primary_host_id = match &raw.primary_host_id {
+        Some(h) => Some(check_level(format!("{base}.primary_host_id"), h, problems)?),
+        None => None,
+    };
+    let rebirth = match raw.rebirth_min_interval_s.as_ref() {
+        None => Some(DEFAULT_REBIRTH_MIN_INTERVAL_S),
+        Some(r) if (1..=3600).contains(&r.value) => Some(r.value),
+        Some(r) => {
+            problems.add(
+                format!("{base}.rebirth_min_interval_s"),
+                Some(r),
+                format!(
+                    "rebirth_min_interval_s {} is out of range; expected 1 to 3600",
+                    r.value
+                ),
+            );
+            None
+        }
+    };
+    Some(SparkplugSettings {
+        group_id: group_id?,
+        edge_node_id: edge_node_id?,
+        primary_host_id,
+        rebirth_min_interval: Duration::from_secs(u64::from(rebirth?)),
     })
 }
 

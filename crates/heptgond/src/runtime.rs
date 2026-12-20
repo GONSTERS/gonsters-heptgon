@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use heptgon_api::{ApiError, ReloadResult};
 use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectionConfig, SinkConfig};
+use heptgon_config::model::{ConnectionConfig, SinkConfig, SinkKind};
 use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
 use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
@@ -145,6 +145,15 @@ where
         sink: &SinkConfig,
         channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
     ) -> Result<(), RunError> {
+        if sink.kind != SinkKind::MqttJson {
+            // Until the Sparkplug sink is wired in (Phase 2.5 task 10) refuse it, instead of
+            // publishing JSON to a broker that expects Sparkplug.
+            return Err(StartError::Other(format!(
+                "sink '{}': type mqtt-sparkplug is not started by this build yet",
+                sink.id
+            ))
+            .into());
+        }
         let node = node_info(config, sink, self.epoch, self.started);
         let link = link_settings(config, sink, &node)?;
         let (publisher, events) = (self.connect)(&link)
