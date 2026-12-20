@@ -187,7 +187,7 @@ packaging (Phase 4), and the reference-hardware benchmark (Phase 4).
 11. ✅ `test(sparkplug): lifecycle tests with a scripted broker`
 12. ✅ `test(e2e): decoder and host simulator against Mosquitto, dual sink isolation`
 13. ✅ `test(chaos): outage, kill -9, overflow, full disk and reload under load for Sparkplug`
-14. `ci: Sparkplug decoder in the broker jobs, coverage gate for heptgon-sink-sparkplug`
+14. ✅ `ci: Sparkplug decoder in the broker jobs, coverage gate for heptgon-sink-sparkplug`
 15. `docs: sparkplug consumer guide and mapping table, operations guide, update CLAUDE.md and README`
 
 Then: green CI on the final commit, message log, STOP GATE 2.5 report, mark the PR ready,

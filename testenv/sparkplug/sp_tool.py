@@ -160,7 +160,7 @@ class Run:
             return 1 if self.v.violations else 0
 
 
-def replay(path: str) -> int:
+def replay(path: str, show: bool = False) -> int:
     """Checks a capture file with the same validator, without a broker."""
     v = Validator()
     count = 0
@@ -176,6 +176,8 @@ def replay(path: str) -> int:
                 continue
             v.feed(topic, p)
             count += 1
+            if show:
+                print(json.dumps({"topic": topic, **payload_json(p)}), flush=True)
     print(json.dumps({"summary": {"messages": count, "types": v.counts}, "violations": v.violations}), flush=True)
     return 1 if v.violations else 0
 
@@ -192,10 +194,11 @@ def main(argv=None) -> int:
     ap.add_argument("--send-dcmd", action="store_true")
     ap.add_argument("--send-bad-ncmd", action="store_true")
     ap.add_argument("--offline-after", type=float, default=None)
+    ap.add_argument("--print", action="store_true", help="replay: print every decoded message as a JSON line")
     ap.add_argument("--file", help="replay: lines of 'topic|hex payload' (mosquitto_sub -F '%%t|%%x')")
     args = ap.parse_args(argv)
     if args.cmd == "replay":
-        return replay(args.file)
+        return replay(args.file, args.print)
     return Run(args).run()
 
 
