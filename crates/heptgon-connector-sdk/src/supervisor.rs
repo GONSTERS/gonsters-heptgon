@@ -53,6 +53,8 @@ pub struct ReadMetrics {
     pub errors: heptgon_obs::Counters,
     /// Duration of read calls.
     pub latency: heptgon_obs::Histogram,
+    /// Pushed values replaced before they were read (ADR-0015).
+    pub replaced: heptgon_obs::Counter,
 }
 
 impl Default for Settings {
@@ -341,7 +343,51 @@ async fn run_online<C: Connector + Sync>(
         shutdown_requested(shutdown).await;
         return Exit::Shutdown;
     }
+    if connector.capabilities().subscribe {
+        return run_subscribed(connector, points, settings, ctx, shutdown).await;
+    }
     schedule(connector, points, settings, ctx, shutdown).await
+}
+
+/// A pushing connector: the connector sends changes, the supervisor forwards them and ends the
+/// online period when the subscription ends (ADR-0015).
+async fn run_subscribed<C: Connector + Sync>(
+    connector: &Arc<C>,
+    points: &[PointSpec],
+    settings: &Settings,
+    ctx: &mut Ctx<'_>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Exit {
+    let started = tokio::select! {
+        () = shutdown_requested(shutdown) => return Exit::Shutdown,
+        r = tokio::time::timeout(settings.connect_timeout, connector.subscribe(points)) => r,
+    };
+    let mut sub = match started {
+        Ok(Ok(sub)) => sub,
+        Ok(Err(e)) => return Exit::Failed(e),
+        Err(_) => return Exit::Failed(ConnectorError::Timeout("subscribe".into())),
+    };
+    let mut counted = 0_u64;
+    loop {
+        let update = tokio::select! {
+            () = shutdown_requested(shutdown) => return Exit::Shutdown,
+            u = sub.recv() => u,
+        };
+        if let Some(m) = &settings.metrics {
+            let total = sub.replaced();
+            m.replaced.add(total.saturating_sub(counted));
+            counted = total;
+        }
+        match update {
+            crate::push::Update::Change { index, reading } => {
+                ctx.all_bad = false;
+                if !ctx.emit(index, reading).await {
+                    return Exit::Shutdown;
+                }
+            }
+            crate::push::Update::Closed(e) => return Exit::Failed(e),
+        }
+    }
 }
 
 async fn schedule<C: Connector + Sync>(
