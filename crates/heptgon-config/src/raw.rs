@@ -267,9 +267,9 @@ pub(crate) struct RawOpcUa {
     pub(crate) client_certificate: Option<String>,
     #[serde(default)]
     pub(crate) private_key: Option<String>,
-    /// `${env:NAME}` or `${file:/path}`.
+    /// URI of this client; the client certificate must contain it (default `urn:heptgon:client`).
     #[serde(default)]
-    pub(crate) private_key_passphrase: Option<String>,
+    pub(crate) application_uri: Option<String>,
     /// Sampling interval of monitored items (default 1000).
     #[serde(default)]
     pub(crate) sampling_ms: Option<u32>,

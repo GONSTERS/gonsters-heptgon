@@ -527,11 +527,6 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         ok = false;
     }
     let password = secret(raw.password.as_ref(), format!("{b}.password"), problems);
-    let passphrase = secret(
-        raw.private_key_passphrase.as_ref(),
-        format!("{b}.private_key_passphrase"),
-        problems,
-    );
     let auth = match raw.auth.as_deref() {
         None | Some("anonymous") => {
             if raw.username.is_some() || raw.password.is_some() {
@@ -607,6 +602,18 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         );
         ok = false;
     }
+    let application_uri = raw
+        .application_uri
+        .clone()
+        .unwrap_or_else(|| "urn:heptgon:client".to_owned());
+    if application_uri.is_empty() || application_uri.len() > 255 || !application_uri.contains(':') {
+        add(
+            problems,
+            format!("{b}.application_uri"),
+            "expected a URI such as urn:heptgon:client (at most 255 characters)",
+        );
+        ok = false;
+    }
     let settings = OpcUaSettings {
         endpoint: endpoint?.to_owned(),
         security_policy: policy?,
@@ -615,7 +622,7 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         trust_store: raw.trust_store.as_ref().map(PathBuf::from),
         client_certificate: raw.client_certificate.as_ref().map(PathBuf::from),
         private_key: raw.private_key.as_ref().map(PathBuf::from),
-        private_key_passphrase: passphrase?,
+        application_uri,
         sampling_ms: raw.sampling_ms.unwrap_or(1000),
         publishing_ms: raw.publishing_ms.unwrap_or(1000),
         queue_size,

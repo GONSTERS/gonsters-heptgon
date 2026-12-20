@@ -1,0 +1,117 @@
+//! OPC UA values and status codes to readings.
+
+use heptgon_connector_sdk::{ConnectorError, Reading};
+use heptgon_core::quality::{Quality, QualityReason};
+use heptgon_core::time::UtcTime;
+use heptgon_core::value::{ArrayValue, DataType, Value};
+use opcua::types::{DataValue, StatusCode, Variant};
+
+/// The value of a variant, in the type the source gave. The pipeline converts it exactly to the
+/// point's declared type or marks the sample bad (FR-D01); nothing is converted here.
+pub(crate) fn value(v: &Variant) -> Option<Value> {
+    Some(match v {
+        Variant::Boolean(b) => Value::Bool(*b),
+        Variant::SByte(n) => Value::I8(*n),
+        Variant::Byte(n) => Value::U8(*n),
+        Variant::Int16(n) => Value::I16(*n),
+        Variant::UInt16(n) => Value::U16(*n),
+        Variant::Int32(n) => Value::I32(*n),
+        Variant::UInt32(n) => Value::U32(*n),
+        Variant::Int64(n) => Value::I64(*n),
+        Variant::UInt64(n) => Value::U64(*n),
+        Variant::Float(n) => Value::F32(*n),
+        Variant::Double(n) => Value::F64(*n),
+        Variant::String(s) => Value::String(s.value().clone().unwrap_or_default()),
+        Variant::ByteString(b) => Value::Bytes(b.value.clone().unwrap_or_default()),
+        Variant::Array(a) => {
+            let items: Option<Vec<Value>> = a.values.iter().map(value).collect();
+            let items = items?;
+            let element = match items.first()? {
+                Value::Bool(_) => DataType::Bool,
+                Value::I8(_) => DataType::Int8,
+                Value::U8(_) => DataType::UInt8,
+                Value::I16(_) => DataType::Int16,
+                Value::U16(_) => DataType::UInt16,
+                Value::I32(_) => DataType::Int32,
+                Value::U32(_) => DataType::UInt32,
+                Value::I64(_) => DataType::Int64,
+                Value::U64(_) => DataType::UInt64,
+                Value::F32(_) => DataType::Float32,
+                Value::F64(_) => DataType::Float64,
+                Value::String(_) => DataType::String,
+                _ => return None,
+            };
+            Value::Array(ArrayValue::new(element, items).ok()?)
+        }
+        _ => return None,
+    })
+}
+
+/// The source timestamp of a data value, if it has a valid one.
+pub(crate) fn source_time(dv: &DataValue) -> Option<UtcTime> {
+    let nanos = dv.source_timestamp?.as_chrono().timestamp_nanos_opt()?;
+    UtcTime::from_unix_nanos(i128::from(nanos)).ok()
+}
+
+/// Status severity to quality (FR-C05). Good, uncertain and bad follow the two severity bits of
+/// the status code. The reason says the source reported it; the exact code is not published
+/// (free text never goes to topics, ADR-0005). A wrong node id is a configuration problem.
+pub(crate) fn reading(dv: &DataValue) -> Reading {
+    let status = dv.status.unwrap_or(StatusCode::Good);
+    let value = dv.value.as_ref().and_then(value);
+    if status.is_good() {
+        return match (dv.value.is_some(), value) {
+            (true, Some(v)) => Reading::good(v, source_time(dv)),
+            // Good status but a value we cannot represent (a structure, a matrix, ...).
+            _ => Reading::bad(QualityReason::TypeMismatch),
+        };
+    }
+    let reason = if status == StatusCode::BadNodeIdUnknown
+        || status == StatusCode::BadNodeIdInvalid
+        || status == StatusCode::BadAttributeIdInvalid
+    {
+        QualityReason::ConfigError
+    } else {
+        QualityReason::SourceReported
+    };
+    if status.is_uncertain()
+        && let Some(v) = value
+    {
+        return Reading {
+            value: Some(v),
+            quality: Quality::Uncertain,
+            reason: Some(reason),
+            source_ts: source_time(dv),
+        };
+    }
+    Reading::bad(reason)
+}
+
+/// A failed service call to a connector error.
+pub(crate) fn error(status: StatusCode, what: &str) -> ConnectorError {
+    let name = status.to_string();
+    let text = format!("{what}: {name}");
+    if status == StatusCode::BadTimeout || status == StatusCode::BadRequestTimeout {
+        ConnectorError::Timeout(text)
+    } else if status == StatusCode::BadNodeIdUnknown || status == StatusCode::BadNodeIdInvalid {
+        ConnectorError::Config(text)
+    } else if name.contains("Certificate")
+        || name.contains("Identity")
+        || name.contains("Security")
+        || name.contains("Connection")
+        || name.contains("Session")
+        || name.contains("SecureChannel")
+        || status == StatusCode::BadNotConnected
+        || status == StatusCode::BadServerNotConnected
+        || status == StatusCode::BadCommunicationError
+        || status == StatusCode::BadNoCommunication
+        || status == StatusCode::BadServerHalted
+        || status == StatusCode::BadUserAccessDenied
+    {
+        // Retried with backoff: the operator can fix certificates or credentials on the server
+        // without restarting Heptgon.
+        ConnectorError::Connect(text)
+    } else {
+        ConnectorError::Protocol(text)
+    }
+}
