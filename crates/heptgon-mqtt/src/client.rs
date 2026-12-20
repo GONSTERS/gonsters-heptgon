@@ -79,7 +79,8 @@ pub struct LinkSettings {
     pub tls: Option<TlsSettings>,
     /// Keep-alive interval.
     pub keep_alive: Duration,
-    /// The Last Will, registered at connect.
+    /// The Last Will, registered at connect. An empty topic means no will (a subscribe-only
+    /// client has nothing to announce).
     pub will: Message,
     /// What the payloads are.
     pub payload_kind: PayloadKind,
@@ -464,7 +465,9 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                     .unwrap_or_default();
                 o.set_credentials(user, pass);
             }
-            o.set_last_will(v4_will(&settings.will));
+            if !settings.will.topic.is_empty() {
+                o.set_last_will(v4_will(&settings.will));
+            }
             let (client, event_loop) = rumqttc::AsyncClient::new(o, queue);
             Ok(pair(
                 ClientKind::V4(client),
@@ -486,7 +489,9 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                     .unwrap_or_default();
                 o.set_credentials(user, pass);
             }
-            o.set_last_will(v5_will(&settings.will, settings.payload_kind));
+            if !settings.will.topic.is_empty() {
+                o.set_last_will(v5_will(&settings.will, settings.payload_kind));
+            }
             let (client, event_loop) = rumqttc::v5::AsyncClient::new(o, queue);
             Ok(pair(
                 ClientKind::V5(client),

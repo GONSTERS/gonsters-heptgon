@@ -185,7 +185,11 @@ fn to_test_reading(point: String, reading: Reading) -> TestReading {
     }
 }
 
-async fn read_once(conn: &ConnectionConfig, points: &[String]) -> Result<TestReadResult, ApiError> {
+async fn read_once(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &ConnectionConfig,
+    points: &[String],
+) -> Result<TestReadResult, ApiError> {
     let all = point_specs(conn);
     let selected: Vec<usize> = if points.is_empty() {
         (0..all.len().min(MAX_TEST_READ_POINTS)).collect()
@@ -209,8 +213,8 @@ async fn read_once(conn: &ConnectionConfig, points: &[String]) -> Result<TestRea
     };
     let specs: Vec<_> = selected.iter().map(|&i| all[i].clone()).collect();
     // A fresh instance: the running connector is not touched.
-    let mut connector =
-        build_connector(conn, &specs).map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+    let mut connector = build_connector(node, conn, &specs)
+        .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
     let timeout = conn.schedule.timeout;
     let source_error = |what: &str| ApiError::new(502, "source_error", format!("{what} failed"));
     tokio::time::timeout(timeout, connector.connect())
@@ -309,7 +313,7 @@ impl StatusSource for Backend {
             }
             last.insert(connection.to_owned(), now);
         }
-        read_once(conn, &points).await
+        read_once(&config.node, conn, &points).await
     }
 
     async fn reload(&self, actor: &str) -> Result<ReloadResult, ApiError> {

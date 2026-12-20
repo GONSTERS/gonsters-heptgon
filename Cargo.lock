@@ -686,6 +686,14 @@ dependencies = [
 [[package]]
 name = "heptgon-connector-mqtt"
 version = "0.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "heptgon-mqtt",
+ "proptest",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "heptgon-connector-opcua"
@@ -792,6 +800,7 @@ dependencies = [
  "heptgon-buffer",
  "heptgon-config",
  "heptgon-connector-modbus",
+ "heptgon-connector-mqtt",
  "heptgon-connector-sdk",
  "heptgon-connector-sim",
  "heptgon-core",
