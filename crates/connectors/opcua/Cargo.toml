@@ -11,3 +11,13 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+# ADR-0017: client crates only, minor version pinned. MPL-2.0 exception in deny.toml.
+async-opcua = { version = "~0.20", default-features = false, features = ["client"] }
+tokio = { workspace = true, features = ["time", "sync", "rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "time"] }

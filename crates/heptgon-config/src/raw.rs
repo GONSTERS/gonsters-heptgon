@@ -151,8 +151,153 @@ pub(crate) struct RawConnection {
     pub(crate) start_jitter_ms: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) sim: Option<RawSim>,
+    /// `modbus` connections only (ADR-0016).
+    #[serde(default)]
+    pub(crate) modbus: Option<RawModbus>,
+    /// `mqtt` connections only.
+    #[serde(default)]
+    pub(crate) mqtt: Option<RawMqttIngest>,
+    /// `opcua` connections only.
+    #[serde(default)]
+    pub(crate) opcua: Option<RawOpcUa>,
+    /// `s7` connections only.
+    #[serde(default)]
+    pub(crate) s7: Option<RawS7>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
+}
+
+/// Modbus TCP or RTU. `byte_order`, `word_order` and `address_base` have no default on purpose.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawModbus {
+    /// `tcp` or `rtu`.
+    pub(crate) transport: Option<String>,
+    /// TCP: host name or address.
+    #[serde(default)]
+    pub(crate) host: Option<String>,
+    /// TCP: port (default 502).
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// RTU: serial device, for example `/dev/ttyUSB0`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// RTU: baud rate (default 19200).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// RTU: `none`, `even` or `odd` (default `even`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// RTU: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
+    /// Slave address 0 to 247 (default 1).
+    #[serde(default)]
+    pub(crate) unit_id: Option<u8>,
+    /// Bytes inside a 16 bit register: `big` or `little`. Required.
+    #[serde(default)]
+    pub(crate) byte_order: Option<String>,
+    /// Registers inside a 32 or 64 bit value: `big` (high word first) or `little`. Required.
+    #[serde(default)]
+    pub(crate) word_order: Option<String>,
+    /// Whether address 1 in the device manual is wire address 0 or 1: `0` or `1`. Required.
+    #[serde(default)]
+    pub(crate) address_base: Option<u8>,
+    /// Most registers in one request, 1 to 125 (default 125).
+    #[serde(default)]
+    pub(crate) max_registers_per_read: Option<u16>,
+    /// Most coils in one request, 1 to 2000 (default 2000).
+    #[serde(default)]
+    pub(crate) max_coils_per_read: Option<u16>,
+    /// Registers between two points that are still read in one request (default 0).
+    #[serde(default)]
+    pub(crate) max_gap: Option<u16>,
+}
+
+/// MQTT ingest. The topics to subscribe to come from the point addresses.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMqttIngest {
+    /// `mqtt://host:1883` or `mqtts://host:8883`.
+    pub(crate) url: Option<String>,
+    /// `3.1.1` or `5` (default `3.1.1`).
+    #[serde(default)]
+    pub(crate) mqtt_version: Option<String>,
+    /// 0 or 1 (default 1).
+    #[serde(default)]
+    pub(crate) qos: Option<u8>,
+    #[serde(default)]
+    pub(crate) client_id: Option<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// `${env:NAME}` or `${file:/path}`.
+    #[serde(default)]
+    pub(crate) password: Option<String>,
+    #[serde(default)]
+    pub(crate) ca_file: Option<String>,
+    /// Allow topics in the namespace of Heptgon's own sinks (loop risk). Default false.
+    #[serde(default)]
+    pub(crate) allow_own_namespace: Option<bool>,
+}
+
+/// OPC UA client.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOpcUa {
+    /// `opc.tcp://host:4840/path`.
+    pub(crate) endpoint: Option<String>,
+    /// `none`, `basic256sha256`, `aes128sha256rsaoaep` or `aes256sha256rsapss` (default `none`).
+    #[serde(default)]
+    pub(crate) security_policy: Option<String>,
+    /// `none`, `sign` or `sign_and_encrypt` (default `none`).
+    #[serde(default)]
+    pub(crate) security_mode: Option<String>,
+    /// `anonymous`, `user` or `certificate` (default `anonymous`).
+    #[serde(default)]
+    pub(crate) auth: Option<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// `${env:NAME}` or `${file:/path}`.
+    #[serde(default)]
+    pub(crate) password: Option<String>,
+    /// Directory of trusted server certificates.
+    #[serde(default)]
+    pub(crate) trust_store: Option<String>,
+    #[serde(default)]
+    pub(crate) client_certificate: Option<String>,
+    #[serde(default)]
+    pub(crate) private_key: Option<String>,
+    /// URI of this client; the client certificate must contain it (default `urn:heptgon:client`).
+    #[serde(default)]
+    pub(crate) application_uri: Option<String>,
+    /// Sampling interval of monitored items (default 1000).
+    #[serde(default)]
+    pub(crate) sampling_ms: Option<u32>,
+    /// Publishing interval of the subscription (default 1000).
+    #[serde(default)]
+    pub(crate) publishing_ms: Option<u32>,
+    /// Queue size of each monitored item (default 1).
+    #[serde(default)]
+    pub(crate) queue_size: Option<u32>,
+}
+
+/// Siemens S7 over ISO-on-TCP.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawS7 {
+    pub(crate) host: Option<String>,
+    /// Default 102.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Default 0.
+    #[serde(default)]
+    pub(crate) rack: Option<u8>,
+    /// Default 1.
+    #[serde(default)]
+    pub(crate) slot: Option<u8>,
+    /// Requested PDU size, 240 to 960 (default 480).
+    #[serde(default)]
+    pub(crate) pdu_size: Option<u16>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

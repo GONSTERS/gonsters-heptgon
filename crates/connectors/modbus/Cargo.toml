@@ -11,3 +11,14 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+rustix = { version = "1", default-features = false, features = ["std", "termios", "fs"] }
+tokio = { workspace = true, features = ["net", "time", "io-util", "sync"] }
+
+[dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "termios", "fs", "pty"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "io-util"] }

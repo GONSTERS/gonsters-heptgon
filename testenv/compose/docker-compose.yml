@@ -27,3 +27,39 @@ services:
     image: heptgon-sparkplug-tools:local
     depends_on:
       - mosquitto
+
+  # Phase 3 protocol test servers (profile "sims"). Test tooling only, never shipped. Ports are
+  # published on localhost only. Certificates for opcua: testenv/simulators/gen-opcua-certs.sh
+  #   docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --build
+  modbus-sim:
+    profiles: ["sims"]
+    build: ../simulators/modbus
+    image: heptgon-modbus-sim:local
+    ports:
+      - "127.0.0.1:15020:5020"
+
+  s7-sim:
+    profiles: ["sims"]
+    build: ../simulators/s7
+    image: heptgon-s7-sim:local
+    command: ["--port", "1102"]
+    ports:
+      - "127.0.0.1:11102:1102"
+
+  opcua-sim:
+    profiles: ["sims"]
+    build: ../simulators/opcua
+    image: heptgon-opcua-sim:local
+    volumes:
+      - ../simulators/certs:/certs:ro
+    ports:
+      - "127.0.0.1:14840:4840" # anonymous, no security
+      - "127.0.0.1:14841:4841" # Basic256Sha256, trusted clients only
+
+  mqtt-publisher:
+    profiles: ["sims"]
+    build: ../simulators/mqtt-publisher
+    image: heptgon-mqtt-publisher:local
+    command: ["--host", "mosquitto", "--interval", "1", "--retain"]
+    depends_on:
+      - mosquitto

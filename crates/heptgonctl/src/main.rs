@@ -1,7 +1,7 @@
 //! `heptgonctl`: the Heptgon command-line management tool.
 //!
 //! `validate` and `schema` work offline (FR-M01). The other commands call the daemon's local
-//! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `reload` and `config`.
+//! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -57,6 +57,13 @@ enum Command {
         id: String,
         /// Point paths. Without them the first 50 points are read.
         points: Vec<String>,
+        #[command(flatten)]
+        api: Api,
+    },
+    /// List the variables of a connection's source (OPC UA), read-only. Exit 1 if the connector cannot browse.
+    Browse {
+        /// Connection id.
+        id: String,
         #[command(flatten)]
         api: Api,
     },
@@ -433,6 +440,35 @@ fn test_read(
     if all_good { 0 } else { EXIT_DEGRADED }
 }
 
+fn browse(api: &Api, id: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match call(
+        api,
+        "GET",
+        &format!("/v1/connections/{id}/browse"),
+        None,
+        &[],
+        err,
+    ) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", a.body);
+        return 0;
+    }
+    for n in items(a.json.get("nodes").unwrap_or(&serde_json::Value::Null)) {
+        let ty = n.get("data_type").and_then(|v| v.as_str()).unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "  {:<32} {:<10} {}",
+            text(n, "address"),
+            ty,
+            text(n, "name")
+        );
+    }
+    0
+}
+
 fn reload(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // 422 carries the diagnostics of the file, so it is handled here.
     let a = match call(api, "POST", "/v1/reload", None, &[422], err) {
@@ -497,6 +533,7 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::Connections { id, api } => list(api, "connections", id.as_deref(), out, err),
         Command::Sinks { id, api } => list(api, "sinks", id.as_deref(), out, err),
         Command::TestRead { id, points, api } => test_read(api, id, points, out, err),
+        Command::Browse { id, api } => browse(api, id, out, err),
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
         Command::Schema => {
@@ -833,6 +870,25 @@ mod tests {
         let good =
             r#"{"connection":"sim01","results":[{"point":"speed","quality":"good","value":1}]}"#;
         assert_eq!(against("200 OK", good, &["test-read", "sim01"]).0, 0);
+    }
+
+    #[test]
+    fn browse_lists_the_nodes_and_a_501_is_an_error_with_the_daemons_text() {
+        let body = r#"{"connection":"ua","nodes":[{"address":"ns=2;s=Temp","name":"Temp","data_type":null}]}"#;
+        let (code, out, _, req) = against("200 OK", body, &["browse", "ua"]);
+        assert_eq!(code, 0);
+        assert!(
+            req.starts_with("GET /v1/connections/ua/browse HTTP/1.1"),
+            "{req}"
+        );
+        assert!(out.contains("ns=2;s=Temp") && out.contains("Temp"), "{out}");
+        let (code, _, err, _) = against(
+            "501 Not Implemented",
+            r#"{"error":"the modbus connector cannot browse","code":"not_supported"}"#,
+            &["browse", "m"],
+        );
+        assert_eq!(code, 1);
+        assert!(err.contains("cannot browse"), "{err}");
     }
 
     #[test]

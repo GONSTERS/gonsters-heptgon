@@ -181,6 +181,22 @@ pub trait Connector: Send + Sync + 'static {
         points: &[PointSpec],
     ) -> impl Future<Output = Result<Vec<Reading>, ConnectorError>> + Send;
 
+    /// Starts a subscription for `points` (FR-C04, ADR-0015). Only called when
+    /// `capabilities().subscribe` is `true`; the supervisor then uses it instead of polling.
+    /// `PointSpec.interval` is a sampling hint. The first value of every point should follow the
+    /// subscription, and the connector ends the stream with [`crate::push::PushSender::close`] when
+    /// the source is lost.
+    ///
+    /// # Errors
+    /// The default returns [`ConnectorError::Unsupported`].
+    fn subscribe(
+        &self,
+        points: &[PointSpec],
+    ) -> impl Future<Output = Result<crate::push::Subscription, ConnectorError>> + Send {
+        let _ = points;
+        async { Err(ConnectorError::Unsupported("subscribe".into())) }
+    }
+
     /// Lists nodes of the source. Optional.
     ///
     /// # Errors

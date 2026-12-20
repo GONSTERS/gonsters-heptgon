@@ -28,7 +28,16 @@ allow = [
     "CC0-1.0",
     "BSL-1.0",
 ]
-exceptions = []
+# ADR-0017: the OPC UA client library is MPL-2.0. Used unmodified from crates.io; only these crates.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "async-opcua" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-client" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-core" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-crypto" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-macros" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-nodes" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-types" },
+]
 
 [licenses.private]
 ignore = true

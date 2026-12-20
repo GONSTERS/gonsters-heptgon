@@ -84,6 +84,7 @@ What to alert on:
 | `rate(heptgon_queue_dropped_total[5m]) > 0` | `queue_dropped_total{reason}` | data was dropped |
 | `heptgon_connection_state{state="online"} == 0` | `connection_state` | source unreachable |
 | `rate(heptgon_connection_read_errors_total[5m])` | `connection_read_errors_total{code}` | source errors by stable code |
+| `heptgon_connection_replaced_total` | `connection_replaced_total` | pushed values replaced by a newer one before they were read (subscription connectors, ADR-0015) |
 | `heptgon_process_resident_memory_bytes` growing | `process_resident_memory_bytes` | memory is bounded by design, growth is a bug |
 
 `GET /readyz` is true when the config loaded, the queues work and the sinks run. It stays true
@@ -159,3 +160,33 @@ HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos_sparkplug
 
 The end-to-end tests with the independent decoder run from the host with
 `testenv/sparkplug/run-e2e.sh` (see `testenv/sparkplug/README.md`).
+
+## Connectors in operation
+
+- **A source is down.** Every point of that connection is published with quality `bad`, no value and
+  a reason (`comm_failure` or `timeout`). The connection state in `heptgonctl connections` goes
+  `degraded` or `retrying` and back to `online`; reconnects use exponential backoff. When the source is
+  back, values are `good` again.
+- **A configuration error is permanent.** A wrong address, a point that does not fit the PDU, a
+  missing certificate: the connection goes to `stopped` with the error code and is not retried until
+  the config is reloaded. The message names the connection and the problem, never a secret.
+- **Check before you trust.** `heptgonctl test-read <connection>` reads once through a temporary
+  connection and publishes nothing; `heptgonctl browse <connection>` lists OPC UA variables. Both
+  are rate limited to one call per second per connection.
+- **Secrets.** Passwords are `${env:NAME}` or `${file:/path}` references. Private keys and
+  certificates are files read at start. None of them is logged or shown by the API.
+- **Read-only.** There is no write path. If you need to be sure on the wire, point the connector at
+  a test server that logs requests (`testenv/check-no-writes.sh`).
+
+### Connector chaos tests
+
+They need the broker and the test servers (see [testenv/simulators/README.md](../testenv/simulators/README.md)):
+
+```
+HEPTGON_REQUIRE_BROKER=1 HEPTGON_REQUIRE_SIMS=1 HEPTGON_TEST_MQTT_HOST=host.docker.internal \
+  HEPTGON_TEST_MODBUS=host.docker.internal:15020 HEPTGON_TEST_OPCUA=host.docker.internal \
+  HEPTGON_TEST_S7=host.docker.internal:11102 cargo test -p heptgond --test chaos_connectors
+```
+
+For each connector: a broker outage is replayed without a gap in `seq`; the server link is cut and
+restored 20 times with bad then good values every time; secrets stay out of the log and the API.

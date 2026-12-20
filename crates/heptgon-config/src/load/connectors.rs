@@ -1,0 +1,686 @@
+//! Validation of the per-connector option blocks of a connection (ADR-0016).
+//!
+//! A connection may carry exactly the block of its own connector. Everything a typo could hide is
+//! an error: a block of another connector, a missing required block, an unknown key (the parser
+//! rejects those), a value out of range.
+
+use std::path::PathBuf;
+
+use crate::model::{
+    ConnectorKind, Endian, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
+    OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
+};
+use crate::raw::{RawConnection, RawModbus, RawMqttIngest, RawOpcUa, RawS7};
+use crate::secret::SecretRef;
+
+use super::{Problems, parse_url};
+
+/// The block that belongs to the connector, validated.
+#[derive(Debug, Default)]
+pub(super) struct Blocks {
+    pub(super) modbus: Option<ModbusSettings>,
+    pub(super) mqtt: Option<MqttIngestSettings>,
+    pub(super) opcua: Option<OpcUaSettings>,
+    pub(super) s7: Option<S7Settings>,
+}
+
+fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
+    problems.add::<()>(path, None, message);
+}
+
+/// Returns `None` if something is wrong (the problems are recorded).
+pub(super) fn validate(
+    base: &str,
+    raw: &RawConnection,
+    kind: ConnectorKind,
+    problems: &mut Problems,
+) -> Option<Blocks> {
+    let mut ok = true;
+    let present = [
+        (ConnectorKind::Sim, raw.sim.is_some()),
+        (ConnectorKind::Modbus, raw.modbus.is_some()),
+        (ConnectorKind::Mqtt, raw.mqtt.is_some()),
+        (ConnectorKind::OpcUa, raw.opcua.is_some()),
+        (ConnectorKind::S7, raw.s7.is_some()),
+    ];
+    for (k, here) in present {
+        if here && k != kind {
+            add(
+                problems,
+                format!("{base}.{}", k.as_str()),
+                format!(
+                    "this block belongs to connector '{}', but the connection uses '{}'",
+                    k.as_str(),
+                    kind.as_str()
+                ),
+            );
+            ok = false;
+        }
+    }
+    let mut out = Blocks::default();
+    match kind {
+        ConnectorKind::Sim => {}
+        ConnectorKind::Modbus => out.modbus = modbus(base, raw.modbus.as_ref(), problems),
+        ConnectorKind::Mqtt => out.mqtt = mqtt(base, raw, problems),
+        ConnectorKind::OpcUa => out.opcua = opcua(base, raw.opcua.as_ref(), problems),
+        ConnectorKind::S7 => out.s7 = s7(base, raw.s7.as_ref(), problems),
+    }
+    let have = match kind {
+        ConnectorKind::Sim => true,
+        ConnectorKind::Modbus => out.modbus.is_some(),
+        ConnectorKind::Mqtt => out.mqtt.is_some(),
+        ConnectorKind::OpcUa => out.opcua.is_some(),
+        ConnectorKind::S7 => out.s7.is_some(),
+    };
+    (ok && have).then_some(out)
+}
+
+fn missing_block(base: &str, kind: &str, problems: &mut Problems) {
+    add(
+        problems,
+        format!("{base}.{kind}"),
+        format!("connector '{kind}' needs a '{kind}:' block with its settings"),
+    );
+}
+
+fn required<'a>(
+    value: Option<&'a String>,
+    path: String,
+    what: &str,
+    problems: &mut Problems,
+) -> Option<&'a str> {
+    match value {
+        Some(v) if !v.is_empty() => Some(v.as_str()),
+        _ => {
+            add(problems, path, format!("{what} is required"));
+            None
+        }
+    }
+}
+
+fn host_ok(host: &str) -> bool {
+    !host.is_empty()
+        && (host.parse::<std::net::IpAddr>().is_ok()
+            || host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+}
+
+fn endian(value: Option<&String>, path: String, problems: &mut Problems) -> Option<Endian> {
+    match value.map(String::as_str) {
+        Some("big") => Some(Endian::Big),
+        Some("little") => Some(Endian::Little),
+        Some(other) => {
+            add(
+                problems,
+                path,
+                format!("'{other}' is not valid; expected big or little"),
+            );
+            None
+        }
+        None => {
+            add(
+                problems,
+                path,
+                "is required (big or little): there is no safe default",
+            );
+            None
+        }
+    }
+}
+
+fn modbus(base: &str, raw: Option<&RawModbus>, problems: &mut Problems) -> Option<ModbusSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "modbus", problems);
+        return None;
+    };
+    let b = format!("{base}.modbus");
+    let mut ok = true;
+    let transport = match raw.transport.as_deref() {
+        Some("tcp") => {
+            if raw.device.is_some()
+                || raw.baud.is_some()
+                || raw.parity.is_some()
+                || raw.stop_bits.is_some()
+            {
+                add(
+                    problems,
+                    format!("{b}.transport"),
+                    "device, baud, parity and stop_bits belong to transport rtu",
+                );
+                ok = false;
+            }
+            match required(raw.host.as_ref(), format!("{b}.host"), "host", problems) {
+                Some(h) if host_ok(h) => Some(ModbusTransport::Tcp {
+                    host: h.to_owned(),
+                    port: raw.port.unwrap_or(502),
+                }),
+                Some(h) => {
+                    add(
+                        problems,
+                        format!("{b}.host"),
+                        format!("'{h}' is not a valid host name"),
+                    );
+                    None
+                }
+                None => None,
+            }
+        }
+        Some("rtu") => {
+            if raw.host.is_some() || raw.port.is_some() {
+                add(
+                    problems,
+                    format!("{b}.transport"),
+                    "host and port belong to transport tcp",
+                );
+                ok = false;
+            }
+            let device = required(
+                raw.device.as_ref(),
+                format!("{b}.device"),
+                "device",
+                problems,
+            );
+            let parity = match raw.parity.as_deref() {
+                None | Some("even") => Some(Parity::Even),
+                Some("none") => Some(Parity::None),
+                Some("odd") => Some(Parity::Odd),
+                Some(o) => {
+                    add(
+                        problems,
+                        format!("{b}.parity"),
+                        format!("'{o}' is not valid; expected none, even or odd"),
+                    );
+                    None
+                }
+            };
+            let stop_bits = match raw.stop_bits {
+                None => Some(1),
+                Some(s @ (1 | 2)) => Some(s),
+                Some(s) => {
+                    add(
+                        problems,
+                        format!("{b}.stop_bits"),
+                        format!("{s} is not valid; expected 1 or 2"),
+                    );
+                    None
+                }
+            };
+            let baud = raw.baud.unwrap_or(19_200);
+            if !(300..=3_000_000).contains(&baud) {
+                add(
+                    problems,
+                    format!("{b}.baud"),
+                    format!("{baud} is out of range 300 to 3000000"),
+                );
+                ok = false;
+            }
+            match (device, parity, stop_bits) {
+                (Some(d), Some(parity), Some(stop_bits)) if d.starts_with('/') => {
+                    Some(ModbusTransport::Rtu {
+                        device: d.to_owned(),
+                        baud,
+                        parity,
+                        stop_bits,
+                    })
+                }
+                (Some(_), ..) => {
+                    add(
+                        problems,
+                        format!("{b}.device"),
+                        "must be an absolute path such as /dev/ttyUSB0",
+                    );
+                    None
+                }
+                _ => None,
+            }
+        }
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.transport"),
+                format!("'{o}' is not valid; expected tcp or rtu"),
+            );
+            None
+        }
+        None => {
+            add(
+                problems,
+                format!("{b}.transport"),
+                "transport is required (tcp or rtu)",
+            );
+            None
+        }
+    };
+    let byte_order = endian(raw.byte_order.as_ref(), format!("{b}.byte_order"), problems);
+    let word_order = endian(raw.word_order.as_ref(), format!("{b}.word_order"), problems);
+    let address_base = match raw.address_base {
+        Some(v @ (0 | 1)) => Some(v),
+        Some(v) => {
+            add(
+                problems,
+                format!("{b}.address_base"),
+                format!("{v} is not valid; expected 0 or 1"),
+            );
+            None
+        }
+        None => {
+            add(
+                problems,
+                format!("{b}.address_base"),
+                "is required (0 or 1): manuals differ, there is no safe default",
+            );
+            None
+        }
+    };
+    let unit_id = raw.unit_id.unwrap_or(1);
+    if unit_id > 247 {
+        add(
+            problems,
+            format!("{b}.unit_id"),
+            format!("{unit_id} is out of range 0 to 247"),
+        );
+        ok = false;
+    }
+    let regs = raw.max_registers_per_read.unwrap_or(125);
+    if !(1..=125).contains(&regs) {
+        add(
+            problems,
+            format!("{b}.max_registers_per_read"),
+            format!("{regs} is out of range 1 to 125"),
+        );
+        ok = false;
+    }
+    let coils = raw.max_coils_per_read.unwrap_or(2000);
+    if !(1..=2000).contains(&coils) {
+        add(
+            problems,
+            format!("{b}.max_coils_per_read"),
+            format!("{coils} is out of range 1 to 2000"),
+        );
+        ok = false;
+    }
+    let gap = raw.max_gap.unwrap_or(0);
+    if gap > 124 {
+        add(
+            problems,
+            format!("{b}.max_gap"),
+            format!("{gap} is out of range 0 to 124"),
+        );
+        ok = false;
+    }
+    let settings = ModbusSettings {
+        transport: transport?,
+        unit_id,
+        byte_order: byte_order?,
+        word_order: word_order?,
+        address_base: address_base?,
+        max_registers_per_read: regs,
+        max_coils_per_read: coils,
+        max_gap: gap,
+    };
+    ok.then_some(settings)
+}
+
+fn secret(
+    value: Option<&String>,
+    path: String,
+    problems: &mut Problems,
+) -> Option<Option<SecretRef>> {
+    match value {
+        None => Some(None),
+        Some(v) => match SecretRef::parse(v) {
+            Ok(r) => Some(Some(r)),
+            Err(e) => {
+                // The text may be a secret typed in plain: do not repeat it.
+                add(problems, path, e.to_string());
+                None
+            }
+        },
+    }
+}
+
+/// Splits an MQTT point address `topic[|/json/pointer]`.
+#[must_use]
+pub(crate) fn split_mqtt_address(address: &str) -> (&str, Option<&str>) {
+    match address.split_once('|') {
+        Some((t, p)) => (t, Some(p)),
+        None => (address, None),
+    }
+}
+
+/// `true` if `filter` is a valid MQTT topic filter.
+fn topic_filter_ok(filter: &str) -> bool {
+    if filter.is_empty() || filter.len() > 65_535 || filter.contains('\0') {
+        return false;
+    }
+    let levels: Vec<&str> = filter.split('/').collect();
+    levels.iter().enumerate().all(|(i, l)| match *l {
+        "#" => i + 1 == levels.len(),
+        "+" => true,
+        other => !other.contains(['#', '+']),
+    })
+}
+
+fn mqtt(base: &str, raw: &RawConnection, problems: &mut Problems) -> Option<MqttIngestSettings> {
+    let Some(m) = raw.mqtt.as_ref() else {
+        missing_block(base, "mqtt", problems);
+        return None;
+    };
+    mqtt_block(base, m, raw, problems)
+}
+
+fn mqtt_block(
+    base: &str,
+    m: &RawMqttIngest,
+    raw: &RawConnection,
+    problems: &mut Problems,
+) -> Option<MqttIngestSettings> {
+    let b = format!("{base}.mqtt");
+    let mut ok = true;
+    let url = match required(m.url.as_ref(), format!("{b}.url"), "url", problems) {
+        Some(u) => match parse_url(u) {
+            Ok(u) => Some(u),
+            Err(e) => {
+                add(problems, format!("{b}.url"), e);
+                None
+            }
+        },
+        None => None,
+    };
+    let version = match m.mqtt_version.as_deref() {
+        None | Some("3.1.1") => Some(MqttVersion::V311),
+        Some("5") => Some(MqttVersion::V5),
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.mqtt_version"),
+                format!("unsupported MQTT version '{o}'; expected 3.1.1 or 5"),
+            );
+            None
+        }
+    };
+    let qos = m.qos.unwrap_or(1);
+    if qos > 1 {
+        add(
+            problems,
+            format!("{b}.qos"),
+            format!("qos {qos} is not valid; expected 0 or 1"),
+        );
+        ok = false;
+    }
+    let password = secret(m.password.as_ref(), format!("{b}.password"), problems);
+    if m.password.is_some() && m.username.is_none() {
+        add(
+            problems,
+            format!("{b}.username"),
+            "password is set but username is missing",
+        );
+        ok = false;
+    }
+    if m.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+        add(
+            problems,
+            format!("{b}.ca_file"),
+            "ca_file needs an mqtts:// URL",
+        );
+        ok = false;
+    }
+    let mut topics: Vec<String> = Vec::new();
+    for (i, p) in raw.points.iter().enumerate() {
+        let (topic, pointer) = split_mqtt_address(&p.address.value);
+        if !topic_filter_ok(topic) {
+            add(
+                problems,
+                format!("{base}.points[{i}].address"),
+                format!("'{topic}' is not a valid MQTT topic filter"),
+            );
+            ok = false;
+        } else if !topics.iter().any(|t| t == topic) {
+            topics.push(topic.to_owned());
+        }
+        if let Some(ptr) = pointer
+            && !(ptr.is_empty() || ptr.starts_with('/'))
+        {
+            add(
+                problems,
+                format!("{base}.points[{i}].address"),
+                "the part after '|' must be a JSON pointer such as /temperature",
+            );
+            ok = false;
+        }
+    }
+    let settings = MqttIngestSettings {
+        url: url?,
+        mqtt_version: version?,
+        qos,
+        client_id: m.client_id.clone(),
+        username: m.username.clone(),
+        password: password?,
+        ca_file: m.ca_file.as_ref().map(PathBuf::from),
+        topics,
+        allow_own_namespace: m.allow_own_namespace.unwrap_or(false),
+    };
+    ok.then_some(settings)
+}
+
+fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<OpcUaSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "opcua", problems);
+        return None;
+    };
+    let b = format!("{base}.opcua");
+    let mut ok = true;
+    let endpoint = required(
+        raw.endpoint.as_ref(),
+        format!("{b}.endpoint"),
+        "endpoint",
+        problems,
+    );
+    if let Some(e) = endpoint
+        && !(e.starts_with("opc.tcp://") && e.len() > "opc.tcp://".len())
+    {
+        add(
+            problems,
+            format!("{b}.endpoint"),
+            "expected a URL like opc.tcp://host:4840/path",
+        );
+        ok = false;
+    }
+    let policy = match raw.security_policy.as_deref() {
+        None | Some("none") => Some(OpcUaPolicy::None),
+        Some("basic256sha256") => Some(OpcUaPolicy::Basic256Sha256),
+        Some("aes128sha256rsaoaep") => Some(OpcUaPolicy::Aes128Sha256RsaOaep),
+        Some("aes256sha256rsapss") => Some(OpcUaPolicy::Aes256Sha256RsaPss),
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.security_policy"),
+                format!(
+                    "'{o}' is not valid; expected none, basic256sha256, aes128sha256rsaoaep or aes256sha256rsapss"
+                ),
+            );
+            None
+        }
+    };
+    let mode = match raw.security_mode.as_deref() {
+        None | Some("none") => Some(OpcUaMode::None),
+        Some("sign") => Some(OpcUaMode::Sign),
+        Some("sign_and_encrypt") => Some(OpcUaMode::SignAndEncrypt),
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.security_mode"),
+                format!("'{o}' is not valid; expected none, sign or sign_and_encrypt"),
+            );
+            None
+        }
+    };
+    if let (Some(p), Some(m)) = (policy, mode)
+        && (p == OpcUaPolicy::None) != (m == OpcUaMode::None)
+    {
+        add(
+            problems,
+            format!("{b}.security_mode"),
+            "security_policy none and security_mode none go together; a secure mode needs a policy",
+        );
+        ok = false;
+    }
+    let password = secret(raw.password.as_ref(), format!("{b}.password"), problems);
+    let auth = match raw.auth.as_deref() {
+        None | Some("anonymous") => {
+            if raw.username.is_some() || raw.password.is_some() {
+                add(
+                    problems,
+                    format!("{b}.auth"),
+                    "username and password need auth: user",
+                );
+                ok = false;
+            }
+            Some(OpcUaAuth::Anonymous)
+        }
+        Some("user") => match (raw.username.as_ref(), password.clone().flatten()) {
+            (Some(u), Some(p)) if !u.is_empty() => Some(OpcUaAuth::User {
+                username: u.clone(),
+                password: p,
+            }),
+            _ => {
+                add(
+                    problems,
+                    format!("{b}.auth"),
+                    "auth user needs username and password: ${env:NAME}",
+                );
+                None
+            }
+        },
+        Some("certificate") => Some(OpcUaAuth::Certificate),
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.auth"),
+                format!("'{o}' is not valid; expected anonymous, user or certificate"),
+            );
+            None
+        }
+    };
+    let secure = mode.is_some_and(|m| m != OpcUaMode::None) || auth == Some(OpcUaAuth::Certificate);
+    if secure {
+        for (name, set) in [
+            ("client_certificate", raw.client_certificate.is_some()),
+            ("private_key", raw.private_key.is_some()),
+            ("trust_store", raw.trust_store.is_some()),
+        ] {
+            if !set {
+                add(
+                    problems,
+                    format!("{b}.{name}"),
+                    format!("{name} is required for a secure channel or certificate login"),
+                );
+                ok = false;
+            }
+        }
+    }
+    for (name, v) in [
+        ("sampling_ms", raw.sampling_ms.unwrap_or(1000)),
+        ("publishing_ms", raw.publishing_ms.unwrap_or(1000)),
+    ] {
+        if !(10..=3_600_000).contains(&v) {
+            add(
+                problems,
+                format!("{b}.{name}"),
+                format!("{v} is out of range 10 to 3600000"),
+            );
+            ok = false;
+        }
+    }
+    let queue_size = raw.queue_size.unwrap_or(1);
+    if !(1..=1000).contains(&queue_size) {
+        add(
+            problems,
+            format!("{b}.queue_size"),
+            format!("{queue_size} is out of range 1 to 1000"),
+        );
+        ok = false;
+    }
+    let application_uri = raw
+        .application_uri
+        .clone()
+        .unwrap_or_else(|| "urn:heptgon:client".to_owned());
+    if application_uri.is_empty() || application_uri.len() > 255 || !application_uri.contains(':') {
+        add(
+            problems,
+            format!("{b}.application_uri"),
+            "expected a URI such as urn:heptgon:client (at most 255 characters)",
+        );
+        ok = false;
+    }
+    let settings = OpcUaSettings {
+        endpoint: endpoint?.to_owned(),
+        security_policy: policy?,
+        security_mode: mode?,
+        auth: auth?,
+        trust_store: raw.trust_store.as_ref().map(PathBuf::from),
+        client_certificate: raw.client_certificate.as_ref().map(PathBuf::from),
+        private_key: raw.private_key.as_ref().map(PathBuf::from),
+        application_uri,
+        sampling_ms: raw.sampling_ms.unwrap_or(1000),
+        publishing_ms: raw.publishing_ms.unwrap_or(1000),
+        queue_size,
+    };
+    ok.then_some(settings)
+}
+
+fn s7(base: &str, raw: Option<&RawS7>, problems: &mut Problems) -> Option<S7Settings> {
+    let Some(raw) = raw else {
+        missing_block(base, "s7", problems);
+        return None;
+    };
+    let b = format!("{base}.s7");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    let rack = raw.rack.unwrap_or(0);
+    let slot = raw.slot.unwrap_or(1);
+    if rack > 7 {
+        add(
+            problems,
+            format!("{b}.rack"),
+            format!("{rack} is out of range 0 to 7"),
+        );
+        ok = false;
+    }
+    if slot > 31 {
+        add(
+            problems,
+            format!("{b}.slot"),
+            format!("{slot} is out of range 0 to 31"),
+        );
+        ok = false;
+    }
+    let pdu = raw.pdu_size.unwrap_or(480);
+    if !(240..=960).contains(&pdu) {
+        add(
+            problems,
+            format!("{b}.pdu_size"),
+            format!("{pdu} is out of range 240 to 960"),
+        );
+        ok = false;
+    }
+    let settings = S7Settings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(102),
+        rack,
+        slot,
+        pdu_size: pdu,
+    };
+    ok.then_some(settings)
+}
