@@ -159,8 +159,8 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 ## 9. Task list (one Conventional Commit each, roughly in order)
 
 1. `docs: add phase-3 plan`
-2. `docs(adr): ADR-0015 push (subscription) API, ADR-0016 connection options in config`
-3. `feat(sdk): push subscription API, connector registry, extended conformance suite`
+2. ✅ `docs(adr): ADR-0015 push (subscription) API, ADR-0016 connection options in config`
+3. ✅ `feat(sdk): push subscription API, connector registry, extended conformance suite`
 4. `feat(config): connections[].options with per-connector validation, secrets, schema`
 5. `test(testenv): Modbus TCP and RTU simulators, OPC UA test server, S7 server, scripted MQTT publisher, test certificates script`
 6. `feat(modbus): TCP connector, block planner, types, byte order, conformance`

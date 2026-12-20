@@ -84,6 +84,7 @@ What to alert on:
 | `rate(heptgon_queue_dropped_total[5m]) > 0` | `queue_dropped_total{reason}` | data was dropped |
 | `heptgon_connection_state{state="online"} == 0` | `connection_state` | source unreachable |
 | `rate(heptgon_connection_read_errors_total[5m])` | `connection_read_errors_total{code}` | source errors by stable code |
+| `heptgon_connection_replaced_total` | `connection_replaced_total` | pushed values replaced by a newer one before they were read (subscription connectors, ADR-0015) |
 | `heptgon_process_resident_memory_bytes` growing | `process_resident_memory_bytes` | memory is bounded by design, growth is a bug |
 
 `GET /readyz` is true when the config loaded, the queues work and the sinks run. It stays true
