@@ -433,7 +433,14 @@ fn unauthorized() -> Response {
 /// Records one management event for the audit trail (a separate `audit` target, FR-M04).
 /// `actor` is the short token id, never the token. Nothing from the request body goes in.
 fn audit(actor: &str, action: &str, target: &str, result: &str) {
-    tracing::info!(target: "audit", actor = %actor, action = %action, target = %target, result = %result, "audit");
+    tracing::info!(
+        target: "audit",
+        actor = %actor,
+        action = %action,
+        target = %target,
+        result = %result,
+        "audit"
+    );
 }
 
 /// Checks the token, then runs `f`. A refused request is audited too.
