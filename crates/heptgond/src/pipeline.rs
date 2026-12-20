@@ -14,6 +14,10 @@ use heptgon_connector_mqtt::{
     MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
     Version::{V5 as MqttVersion5, V311 as MqttVersion311},
 };
+use heptgon_connector_opcua::{
+    Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
+    Secret as UaSecret,
+};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -87,12 +91,113 @@ pub(crate) fn build_connector(
         }
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
+        ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
         other => Err(ConnectorError::Unsupported(format!(
             "connection '{}': connector '{}' is not available in this build yet",
             conn.id,
             other.as_str()
         ))),
     }
+}
+
+fn build_opcua(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<OpcUaConnector, ConnectorError> {
+    use heptgon_config::model::{OpcUaAuth, OpcUaMode, OpcUaPolicy};
+    let u = conn.opcua.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing opcua settings", conn.id))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // Files are read once at start; errors name the path and the kind of failure, never the content.
+    let read = |what: &str, path: &std::path::Path| {
+        std::fs::read(path).map_err(|e| {
+            fail(
+                what,
+                format!("cannot read '{}': {}", path.display(), e.kind()),
+            )
+        })
+    };
+    let client_certificate = u
+        .client_certificate
+        .as_deref()
+        .map(|p| read("client_certificate", p))
+        .transpose()?;
+    let private_key = u
+        .private_key
+        .as_deref()
+        .map(|p| read("private_key", p).map(UaSecret::new))
+        .transpose()?;
+    let mut trusted_certificates = Vec::new();
+    if let Some(path) = &u.trust_store {
+        if path.is_dir() {
+            let mut names: Vec<_> = std::fs::read_dir(path)
+                .map_err(|e| {
+                    fail(
+                        "trust_store",
+                        format!("cannot read '{}': {}", path.display(), e.kind()),
+                    )
+                })?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| matches!(x, "pem" | "der" | "crt" | "cer"))
+                })
+                .collect();
+            names.sort();
+            for n in names {
+                trusted_certificates.push(read("trust_store", &n)?);
+            }
+        } else {
+            trusted_certificates.push(read("trust_store", path)?);
+        }
+    }
+    let auth = match &u.auth {
+        OpcUaAuth::Anonymous => UaAuth::Anonymous,
+        OpcUaAuth::Certificate => UaAuth::Certificate,
+        OpcUaAuth::User { username, password } => UaAuth::User {
+            username: username.clone(),
+            password: UaSecret::new(
+                password
+                    .resolve()
+                    .map_err(|e| fail("password", e.to_string()))?
+                    .expose()
+                    .as_bytes()
+                    .to_vec(),
+            ),
+        },
+    };
+    let options = OpcUaOptions {
+        endpoint: u.endpoint.clone(),
+        policy: match u.security_policy {
+            OpcUaPolicy::None => UaPolicy::None,
+            OpcUaPolicy::Basic256Sha256 => UaPolicy::Basic256Sha256,
+            OpcUaPolicy::Aes128Sha256RsaOaep => UaPolicy::Aes128Sha256RsaOaep,
+            OpcUaPolicy::Aes256Sha256RsaPss => UaPolicy::Aes256Sha256RsaPss,
+        },
+        mode: match u.security_mode {
+            OpcUaMode::None => UaMode::None,
+            OpcUaMode::Sign => UaMode::Sign,
+            OpcUaMode::SignAndEncrypt => UaMode::SignAndEncrypt,
+        },
+        auth,
+        application_uri: u.application_uri.clone(),
+        client_certificate,
+        private_key,
+        trusted_certificates,
+        timeout: conn.schedule.timeout,
+    };
+    OpcUaConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
 }
 
 fn build_modbus(

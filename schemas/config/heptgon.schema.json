@@ -455,6 +455,14 @@
       "description": "OPC UA client.",
       "type": "object",
       "properties": {
+        "application_uri": {
+          "description": "URI of this client; the client certificate must contain it (default `urn:heptgon:client`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "auth": {
           "description": "`anonymous`, `user` or `certificate` (default `anonymous`).",
           "type": [
@@ -486,14 +494,6 @@
           "default": null
         },
         "private_key": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "private_key_passphrase": {
-          "description": "`${env:NAME}` or `${file:/path}`.",
           "type": [
             "string",
             "null"

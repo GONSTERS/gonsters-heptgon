@@ -157,7 +157,8 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `endpoint` | required | `opc.tcp://host:port/path` |
 | `security_policy`, `security_mode` | `none`, `none` | `none` goes with `none`; otherwise `basic256sha256`, `aes128sha256rsaoaep`, `aes256sha256rsapss` with `sign` or `sign_and_encrypt` |
 | `auth` | `anonymous` | `user` needs `username` and `password` (reference); `certificate` needs the certificate files |
-| `client_certificate`, `private_key`, `private_key_passphrase`, `trust_store` | none | required for a secure mode or certificate login; passphrase is a reference |
+| `client_certificate`, `private_key`, `trust_store` | none | required for a secure mode or certificate login. Certificates may be PEM or DER; the key is an unencrypted PEM file (restrict its permissions). `trust_store` is a directory (or one file) of the server certificates you trust; a server certificate not in it is refused |
+| `application_uri` | `urn:heptgon:client` | must be in the client certificate's subject alternative names |
 | `sampling_ms`, `publishing_ms`, `queue_size` | 1000, 1000, 1 | 10 to 3600000; 1 to 1000 |
 
 **`s7`** (reads only)

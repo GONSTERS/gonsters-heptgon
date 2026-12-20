@@ -29,7 +29,7 @@ any other block is a config error naming the key. The structs live in `heptgon-c
 `heptgon-config`. The point `address` string stays the per-point part and is parsed by the connector at build time,
 so a wrong address is reported before anything starts (as now).
 
-- Secrets (`password`, `private_key_passphrase`) use the existing secret references (`env:` or `file:`) and are
+- Secrets (`password`) use the existing secret references (`env:` or `file:`) and are
   resolved at start, never stored in `Config` as text, never printed by `config` or logs.
 - File paths (trust store, certificates, keys) are checked for existence at start, not at load, so `validate`
   works on another machine.

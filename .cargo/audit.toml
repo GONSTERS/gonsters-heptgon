@@ -1,0 +1,7 @@
+# cargo-audit settings. Every ignore needs an ADR or plan reference and a review point.
+[advisories]
+ignore = [
+    # chrono is unmaintained (no vulnerability). Transitive dependency of async-opcua-types, ADR-0017.
+    # Review when async-opcua updates or at the next phase review; remove once the dependency is gone.
+    "RUSTSEC-2026-0543",
+]
