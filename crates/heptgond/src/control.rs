@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, Check, DiagnosticReport, MAX_TEST_READ_POINTS, Readiness, ReloadResult, Report,
-    StatusSource, TestReadResult, TestReading,
+    ApiError, BrowseEntry, BrowseResult, Check, DiagnosticReport, MAX_TEST_READ_POINTS, Readiness,
+    ReloadResult, Report, StatusSource, TestReadResult, TestReading,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
@@ -236,6 +236,68 @@ async fn read_once(
     })
 }
 
+impl Backend {
+    /// At most one test read or browse per second per key (they open a connection to the source).
+    fn rate_limit(&self, key: &str) -> Result<(), ApiError> {
+        let mut last = self
+            .last_test_read
+            .lock()
+            .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?;
+        let now = Instant::now();
+        if last
+            .get(key)
+            .is_some_and(|t| now.duration_since(*t) < TEST_READ_GAP)
+        {
+            return Err(ApiError::new(
+                429,
+                "rate_limited",
+                "at most one test read or browse per second per connection",
+            ));
+        }
+        last.insert(key.to_owned(), now);
+        Ok(())
+    }
+}
+
+/// Browses the source through a fresh connector: read-only, nothing is published.
+async fn browse_once(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &ConnectionConfig,
+) -> Result<BrowseResult, ApiError> {
+    let mut connector = build_connector(node, conn, &point_specs(conn))
+        .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+    if !connector.capabilities().browse {
+        return Err(ApiError::new(
+            501,
+            "not_supported",
+            format!("the {} connector cannot browse", conn.connector.as_str()),
+        ));
+    }
+    let timeout = conn.schedule.timeout;
+    let source_error = |what: &str| ApiError::new(502, "source_error", format!("{what} failed"));
+    tokio::time::timeout(timeout, connector.connect())
+        .await
+        .map_err(|_| source_error("connect"))?
+        .map_err(|_| source_error("connect"))?;
+    // A browse walks the tree level by level: allow more than one request's time.
+    let found = tokio::time::timeout(timeout * 6, connector.browse()).await;
+    connector.disconnect().await;
+    let nodes = found
+        .map_err(|_| source_error("browse"))?
+        .map_err(|_| source_error("browse"))?;
+    Ok(BrowseResult {
+        connection: conn.id.to_string(),
+        nodes: nodes
+            .into_iter()
+            .map(|n| BrowseEntry {
+                address: n.address,
+                name: n.name,
+                data_type: n.data_type.map(|t| t.to_string()),
+            })
+            .collect(),
+    })
+}
+
 impl StatusSource for Backend {
     fn report(&self) -> Report {
         self.status.report()
@@ -267,19 +329,17 @@ impl StatusSource for Backend {
             .map_or(serde_json::Value::Null, |c| config_json(&c))
     }
 
-    fn browse(&self, connection: &str) -> Result<(), ApiError> {
+    async fn browse(&self, connection: &str) -> Result<BrowseResult, ApiError> {
         let config = self
             .running()
             .ok_or_else(|| ApiError::new(500, "internal", "no config"))?;
-        if config
+        let conn = config
             .connections
             .iter()
-            .any(|c| c.id.as_str() == connection)
-        {
-            Ok(())
-        } else {
-            Err(ApiError::not_found("connection"))
-        }
+            .find(|c| c.id.as_str() == connection)
+            .ok_or_else(|| ApiError::not_found("connection"))?;
+        self.rate_limit(&format!("browse:{connection}"))?;
+        browse_once(&config.node, conn).await
     }
 
     async fn test_read(
@@ -295,24 +355,7 @@ impl StatusSource for Backend {
             .iter()
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
-        {
-            let mut last = self
-                .last_test_read
-                .lock()
-                .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?;
-            let now = Instant::now();
-            if last
-                .get(connection)
-                .is_some_and(|t| now.duration_since(*t) < TEST_READ_GAP)
-            {
-                return Err(ApiError::new(
-                    429,
-                    "rate_limited",
-                    "at most one test read per second per connection",
-                ));
-            }
-            last.insert(connection.to_owned(), now);
-        }
+        self.rate_limit(connection)?;
         read_once(&config.node, conn, &points).await
     }
 

@@ -106,12 +106,20 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
   /v1/connections/{id}/browse:
     get:
-      summary: List nodes of the source
+      summary: List the variables of the source (read-only, nothing is published)
+      description: Opens a temporary connection to the source and lists its variables. Only connectors that can browse answer (OPC UA); the others give 501. At most one request per second per connection.
       parameters: [{ $ref: "#/components/parameters/Id" }]
       responses:
+        "200":
+          description: The variables found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowseResult" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /v1/sinks:
     get:
       summary: All sinks
@@ -301,6 +309,20 @@ components:
               quality: { type: string, enum: [good, uncertain, bad] }
               reason: { type: [string, "null"] }
               value: {}
+    BrowseResult:
+      type: object
+      required: [connection, nodes]
+      properties:
+        connection: { type: string }
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [address, name]
+            properties:
+              address: { type: string, description: "Put this in a point's address." }
+              name: { type: string }
+              data_type: { type: [string, "null"] }
     ReloadResult:
       type: object
       required: [result, added, removed, restarted, unchanged]
