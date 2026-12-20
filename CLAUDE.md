@@ -4,8 +4,8 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 2: Reliability and management** (planning). Branch `phase-2/reliability`. Plan: `docs/plans/phase-2.md`. Phases 0 (PR #1) and 1 (PR #2, STOP GATE 1 approved 2026-12-19) are merged.
-Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approved.
+**Phase 2: Reliability and management** (implementation done, awaiting STOP GATE 2 review). Branch `phase-2/reliability`, draft PR #3. Plan: `docs/plans/phase-2.md` (approved 2026-12-19). Phases 0 (PR #1) and 1 (PR #2, STOP GATE 1 approved 2026-12-19) are merged.
+Next: STOP GATE 2 report and approval. Do not start Phase 2.5 before it. ADR-0009 to ADR-0012 stay "Proposed" until the PR is approved.
 `main` has no branch protection (GitHub Free + private repo); always merge via PR with green CI.
 
 ## Source of truth
@@ -39,6 +39,7 @@ Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approv
 | `crates/heptgon-sink-json` | JSON UNS sink |
 | `crates/heptgon-sink-sparkplug` | Sparkplug B sink |
 | `crates/heptgon-api` | Localhost REST management API |
+| `crates/heptgon-obs` | Counters, histograms and the Prometheus text encoder |
 | `crates/heptgond` | Daemon |
 | `crates/heptgonctl` | CLI |
 | `crates/connectors/{sim,opcua,s7,modbus,mqtt}` | Connectors (`heptgon-connector-*`) |
@@ -47,7 +48,7 @@ Next: approval of the Phase 2 plan. Do not write Phase 2 code until it is approv
 | `examples/` | Example configs (`sim-demo.yaml`) |
 | `testenv/` | Docker Compose test environment and simulators |
 | `deploy/` | systemd and container packaging (Phase 4) |
-| `docs/` | PRD, ADRs, plans, quick start, config reference, JSON UNS consumer guide, release checks |
+| `docs/` | PRD, ADRs, plans, quick start, config reference, operations guide, JSON UNS consumer guide, release checks |
 
 Dependency direction is towards `heptgon-core`; see ADR-0002.
 
@@ -68,7 +69,8 @@ just test      # cargo test --workspace
 just deny      # cargo deny check
 just audit     # cargo audit
 just ci        # all of the above
-HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e   # needs the test broker
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e    # needs the test broker
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos  # fault proxy, kill -9, overflow ... (docs/operations.md)
 heptgonctl validate --config examples/sim-demo.yaml
 ```
 
