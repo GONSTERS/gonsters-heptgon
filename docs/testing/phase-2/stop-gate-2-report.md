@@ -54,10 +54,9 @@ File: `crates/heptgond/tests/chaos.rs`, 10 tests:
 
 **Result:** the file was run 20 times in a row on the final code, 200 test runs, 0 failures
 (`docs/testing/phase-2/test-summary.txt`). Command and environment are in that file. CI runs it
-5 times per push in a separate `chaos` job on x86_64. CI on commit `828404c` (the last one
-before the final three commits) was green: lint, test x86_64 and aarch64, chaos, coverage
-(`heptgon-buffer` gate added, measured 94.95 %). **CI for the last three commits is checked
-below in section 7.**
+5 times per push in a separate `chaos` job on x86_64. CI on commit `9b90a47` (all code
+of this phase) is green: lint, test x86_64 and aarch64, chaos, coverage (`heptgon-buffer` gate
+added, measured 94.95 %), DCO, SBOM, supply chain.
 
 Local gate on the final tree: `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace
 --locked` 309 passed 0 failed, `cargo doc`, `cargo deny check`, `cargo audit --deny warnings`.
