@@ -25,11 +25,14 @@ pub fn require(var: &str) -> bool {
 }
 
 pub fn broker_up() -> bool {
-    let up = (host().as_str(), BROKER)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok());
+    // A few tries: a loaded port forward (Docker Desktop) drops a connect now and then.
+    let up = (0..3).any(|_| {
+        (host().as_str(), BROKER)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut a| a.next())
+            .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+    });
     if !up {
         assert!(
             !require("HEPTGON_REQUIRE_BROKER"),
@@ -69,12 +72,22 @@ pub fn unique(prefix: &str) -> String {
     format!("{prefix}{}x{n}x{c}", std::process::id())
 }
 
+/// A free local port that no other call in this process has handed out. Tests run in parallel:
+/// bind-then-release alone can give two tests the same port before either binds it.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static ISSUED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut issued = ISSUED.lock().unwrap();
+        if !issued.contains(&port) {
+            issued.push(port);
+            return port;
+        }
+    }
 }
 
 pub fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {

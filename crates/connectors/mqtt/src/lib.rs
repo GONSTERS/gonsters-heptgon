@@ -14,7 +14,7 @@ mod extract;
 mod topic;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -95,6 +95,9 @@ struct Router {
 #[derive(Default)]
 struct Shared {
     router: Mutex<Option<Router>>,
+    /// The broker link ended. A `subscribe` that installs its router after this must fail,
+    /// or the stream would stay open on a dead link.
+    lost: AtomicBool,
     /// Last reading per `(address, type)`, for `read`.
     cache: Mutex<HashMap<(String, DataType), Reading>>,
 }
@@ -215,6 +218,7 @@ impl Shared {
 
     /// The broker connection is gone: end the stream so the supervisor reconnects.
     fn on_lost(&self, reason: String) {
+        self.lost.store(true, Ordering::SeqCst);
         if let Some(r) = lock(&self.router).take() {
             r.tx.close(ConnectorError::Connect(reason));
         }
@@ -249,6 +253,7 @@ impl Connector for MqttIngestConnector {
 
     async fn connect(&mut self) -> Result<(), ConnectorError> {
         self.disconnect().await;
+        self.shared.lost.store(false, Ordering::SeqCst);
         let o = &self.options;
         let settings = LinkSettings {
             host: o.host.clone(),
@@ -360,6 +365,13 @@ impl Connector for MqttIngestConnector {
                 .subscribe(f, self.options.qos)
                 .await
                 .map_err(|e| ConnectorError::Connect(e.to_string()))?;
+        }
+        // The link may have ended before the router was in place: `on_lost` then found nothing to close.
+        if self.shared.lost.load(Ordering::SeqCst) {
+            *lock(&self.shared.router) = None;
+            return Err(ConnectorError::Connect(
+                "the broker connection ended".into(),
+            ));
         }
         Ok(subscription)
     }
