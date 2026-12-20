@@ -178,7 +178,7 @@ packaging (Phase 4), and the reference-hardware benchmark (Phase 4).
 2. ✅ `docs(adr): ADR-0013 shared MQTT transport and protobuf source, ADR-0014 Sparkplug lifecycle and mapping`
 3. ✅ `refactor(mqtt): move the MQTT client into heptgon-mqtt, no behaviour change (FR-S06)`
 4. ✅ `feat(sparkplug): protobuf payload types and encoding of canonical samples (FR-S01, FR-S04)`
-5. `test(testenv): independent Sparkplug decoder and host simulator`
+5. ✅ `test(testenv): independent Sparkplug decoder and host simulator`
 6. `feat(sparkplug): topics, node session state machine, bdSeq, seq, aliases, births and will (FR-S02, FR-S03)`
 7. `feat(sparkplug): queue consumption, historical replay and acknowledgement rule (FR-R01, FR-R02, FR-S05)`
 8. `feat(sparkplug): rebirth command, ignored commands, primary host state (FR-S05, FR-S07)`

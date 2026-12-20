@@ -18,3 +18,12 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+
+  # Independent Sparkplug B decoder and host simulator (Phase 2.5). Build and run on demand:
+  #   docker compose -f testenv/compose/docker-compose.yml --profile tools run --rm sparkplug-tools decode --host mosquitto
+  sparkplug-tools:
+    profiles: ["tools"]
+    build: ../sparkplug
+    image: heptgon-sparkplug-tools:local
+    depends_on:
+      - mosquitto
