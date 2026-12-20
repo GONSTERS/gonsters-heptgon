@@ -2,10 +2,16 @@
 //!
 //! Requirements: FR-S01..FR-S07 (see `docs/PRD.md`). Decisions: ADR-0013, ADR-0014.
 //!
-//! Modules: [`proto`] (payload messages), [`mapping`] (canonical sample to metric).
+//! Modules: [`proto`] (payload messages), [`mapping`] (canonical sample to metric), [`topic`]
+//! (topic names and device ids), [`session`] (node session state: `bdSeq`, `seq`, aliases, births).
 
 pub mod mapping;
 pub mod proto;
+pub mod session;
+pub mod topic;
+
+#[cfg(test)]
+mod testutil;
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");

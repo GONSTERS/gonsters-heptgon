@@ -50,6 +50,16 @@ impl fmt::Debug for Password {
     }
 }
 
+/// What the payloads are, which decides the MQTT 5 properties set on publishes and on the will.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PayloadKind {
+    /// UTF-8 JSON: payload format indicator 1 and content type `application/json` (ADR-0005).
+    #[default]
+    Json,
+    /// Opaque bytes (Sparkplug B protobuf): no format indicator, no content type.
+    Binary,
+}
+
 /// Everything needed to open a broker connection.
 #[derive(Debug, Clone)]
 pub struct LinkSettings {
@@ -71,6 +81,8 @@ pub struct LinkSettings {
     pub keep_alive: Duration,
     /// The Last Will, registered at connect.
     pub will: Message,
+    /// What the payloads are.
+    pub payload_kind: PayloadKind,
     /// Capacity of the request queue between publisher and event loop.
     pub queue: usize,
 }
@@ -84,6 +96,9 @@ pub enum LinkError {
     /// The client has shut down.
     #[error("the MQTT client is closed")]
     Closed,
+    /// This client cannot do that (a test double without subscriptions).
+    #[error("not supported by this client")]
+    Unsupported,
 }
 
 /// What the event loop reports.
@@ -110,6 +125,13 @@ pub enum LinkEvent {
     Rejected {
         /// The token given at publish time.
         token: u64,
+    },
+    /// A message arrived on a subscribed topic (see [`Publisher::subscribe`]).
+    Message {
+        /// The topic it arrived on.
+        topic: String,
+        /// The payload.
+        payload: Vec<u8>,
     },
     /// Anything else (pings, other acknowledgements).
     Other,
@@ -140,6 +162,22 @@ pub trait Publisher: Clone + Send + Sync + 'static {
         self.publish(message)
     }
 
+    /// Subscribes to `filter`. Subscriptions do not survive a reconnect (the session is
+    /// clean), so call this after every [`LinkEvent::Connected`]. Incoming messages arrive as
+    /// [`LinkEvent::Message`].
+    ///
+    /// # Errors
+    /// Returns [`LinkError::Closed`] once the client has shut down, or
+    /// [`LinkError::Unsupported`] for a client that cannot subscribe.
+    fn subscribe(
+        &self,
+        filter: &str,
+        qos: u8,
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
+        let _ = (filter, qos);
+        async { Err(LinkError::Unsupported) }
+    }
+
     /// Sends a clean DISCONNECT, so the broker does not publish the will.
     ///
     /// # Errors
@@ -152,6 +190,12 @@ pub trait Events: Send + 'static {
     /// Waits for the next event. After a [`LinkEvent::Disconnected`] this waits for the
     /// reconnect delay, then connects again. Must be polled all the time, or nothing is sent.
     fn next(&mut self) -> impl Future<Output = LinkEvent> + Send;
+
+    /// Replaces the Last Will used by the next connection attempt. Sparkplug B needs a new
+    /// `bdSeq` in the will for every connection. The default ignores the call.
+    fn set_will(&mut self, will: &Message) {
+        let _ = will;
+    }
 }
 
 /// Matches broker acknowledgements to the tokens given at publish time.
@@ -240,6 +284,7 @@ enum ClientKind {
 pub struct RumqttPublisher {
     client: ClientKind,
     tracker: Arc<Mutex<Tracker>>,
+    kind: PayloadKind,
 }
 
 enum LoopKind {
@@ -255,6 +300,7 @@ pub struct RumqttEvents {
     /// next call, so a disconnect is reported at once.
     owed: Option<Duration>,
     tracker: Arc<Mutex<Tracker>>,
+    kind: PayloadKind,
 }
 
 /// Reconnect delay: 1 s, doubling to 30 s, reset on a successful connection.
@@ -331,27 +377,64 @@ const fn qos5(qos: u8) -> rumqttc::v5::mqttbytes::QoS {
     }
 }
 
-fn json_publish_properties() -> rumqttc::v5::mqttbytes::v5::PublishProperties {
-    rumqttc::v5::mqttbytes::v5::PublishProperties {
-        // 1 = the payload is UTF-8 text (ADR-0005).
-        payload_format_indicator: Some(1),
-        content_type: Some(CONTENT_TYPE.to_owned()),
-        ..Default::default()
+fn publish_properties(kind: PayloadKind) -> rumqttc::v5::mqttbytes::v5::PublishProperties {
+    match kind {
+        PayloadKind::Json => rumqttc::v5::mqttbytes::v5::PublishProperties {
+            // 1 = the payload is UTF-8 text (ADR-0005).
+            payload_format_indicator: Some(1),
+            content_type: Some(CONTENT_TYPE.to_owned()),
+            ..Default::default()
+        },
+        PayloadKind::Binary => rumqttc::v5::mqttbytes::v5::PublishProperties::default(),
     }
 }
 
-fn pair(client: ClientKind, inner: LoopKind) -> (RumqttPublisher, RumqttEvents) {
+fn will_properties(kind: PayloadKind) -> rumqttc::v5::mqttbytes::v5::LastWillProperties {
+    let p = publish_properties(kind);
+    rumqttc::v5::mqttbytes::v5::LastWillProperties {
+        delay_interval: None,
+        payload_format_indicator: p.payload_format_indicator,
+        message_expiry_interval: None,
+        content_type: p.content_type,
+        response_topic: None,
+        correlation_data: None,
+        user_properties: Vec::new(),
+    }
+}
+
+fn v4_will(will: &Message) -> rumqttc::LastWill {
+    rumqttc::LastWill::new(
+        &will.topic,
+        will.payload.clone(),
+        qos4(will.qos),
+        will.retain,
+    )
+}
+
+fn v5_will(will: &Message, kind: PayloadKind) -> rumqttc::v5::mqttbytes::v5::LastWill {
+    rumqttc::v5::mqttbytes::v5::LastWill::new(
+        &will.topic,
+        will.payload.clone(),
+        qos5(will.qos),
+        will.retain,
+        Some(will_properties(kind)),
+    )
+}
+
+fn pair(client: ClientKind, inner: LoopKind, kind: PayloadKind) -> (RumqttPublisher, RumqttEvents) {
     let tracker = Arc::new(Mutex::new(Tracker::default()));
     (
         RumqttPublisher {
             client,
             tracker: Arc::clone(&tracker),
+            kind,
         },
         RumqttEvents {
             inner,
             retry: Retry::default(),
             owed: None,
             tracker,
+            kind,
         },
     )
 }
@@ -381,16 +464,12 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                     .unwrap_or_default();
                 o.set_credentials(user, pass);
             }
-            o.set_last_will(rumqttc::LastWill::new(
-                &settings.will.topic,
-                settings.will.payload.clone(),
-                qos4(settings.will.qos),
-                settings.will.retain,
-            ));
+            o.set_last_will(v4_will(&settings.will));
             let (client, event_loop) = rumqttc::AsyncClient::new(o, queue);
             Ok(pair(
                 ClientKind::V4(client),
                 LoopKind::V4(Box::new(event_loop)),
+                settings.payload_kind,
             ))
         }
         Version::V5 => {
@@ -407,25 +486,12 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                     .unwrap_or_default();
                 o.set_credentials(user, pass);
             }
-            o.set_last_will(rumqttc::v5::mqttbytes::v5::LastWill::new(
-                &settings.will.topic,
-                settings.will.payload.clone(),
-                qos5(settings.will.qos),
-                settings.will.retain,
-                Some(rumqttc::v5::mqttbytes::v5::LastWillProperties {
-                    delay_interval: None,
-                    payload_format_indicator: Some(1),
-                    message_expiry_interval: None,
-                    content_type: Some(CONTENT_TYPE.to_owned()),
-                    response_topic: None,
-                    correlation_data: None,
-                    user_properties: Vec::new(),
-                }),
-            ));
+            o.set_last_will(v5_will(&settings.will, settings.payload_kind));
             let (client, event_loop) = rumqttc::v5::AsyncClient::new(o, queue);
             Ok(pair(
                 ClientKind::V5(client),
                 LoopKind::V5(Box::new(event_loop)),
+                settings.payload_kind,
             ))
         }
     }
@@ -452,7 +518,7 @@ impl RumqttPublisher {
                     qos5(m.qos),
                     m.retain,
                     m.payload.clone(),
-                    json_publish_properties(),
+                    publish_properties(self.kind),
                 )
                 .await
                 .map_err(|_| LinkError::Closed),
@@ -471,6 +537,19 @@ impl Publisher for RumqttPublisher {
         self.send(m, Some(token)).await
     }
 
+    async fn subscribe(&self, filter: &str, qos: u8) -> Result<(), LinkError> {
+        match &self.client {
+            ClientKind::V4(c) => c
+                .subscribe(filter, qos4(qos))
+                .await
+                .map_err(|_| LinkError::Closed),
+            ClientKind::V5(c) => c
+                .subscribe(filter, qos5(qos))
+                .await
+                .map_err(|_| LinkError::Closed),
+        }
+    }
+
     async fn disconnect(&self) -> Result<(), LinkError> {
         match &self.client {
             ClientKind::V4(c) => c.disconnect().await.map_err(|_| LinkError::Closed),
@@ -480,6 +559,17 @@ impl Publisher for RumqttPublisher {
 }
 
 impl Events for RumqttEvents {
+    fn set_will(&mut self, will: &Message) {
+        match &mut self.inner {
+            LoopKind::V4(el) => {
+                el.mqtt_options.set_last_will(v4_will(will));
+            }
+            LoopKind::V5(el) => {
+                el.options.set_last_will(v5_will(will, self.kind));
+            }
+        }
+    }
+
     async fn next(&mut self) -> LinkEvent {
         if let Some(delay) = self.owed.take() {
             tokio::time::sleep(delay).await;
@@ -489,6 +579,7 @@ impl Events for RumqttEvents {
             retry,
             owed,
             tracker,
+            kind: _,
         } = self;
         match inner {
             LoopKind::V4(el) => {
@@ -509,6 +600,10 @@ impl Events for RumqttEvents {
                     Ok(Event::Incoming(Packet::PubAck(ack))) => lock(tracker)
                         .acked(ack.pkid, true)
                         .unwrap_or(LinkEvent::Other),
+                    Ok(Event::Incoming(Packet::Publish(p))) => LinkEvent::Message {
+                        topic: p.topic,
+                        payload: p.payload.to_vec(),
+                    },
                     Ok(_) => LinkEvent::Other,
                     Err(e) => {
                         lock(tracker).reset();
@@ -536,6 +631,10 @@ impl Events for RumqttEvents {
                     Ok(Event::Outgoing(Outgoing::Publish(pkid))) => {
                         lock(tracker).sent(pkid).unwrap_or(LinkEvent::Other)
                     }
+                    Ok(Event::Incoming(Packet::Publish(p))) => LinkEvent::Message {
+                        topic: String::from_utf8_lossy(&p.topic).into_owned(),
+                        payload: p.payload.to_vec(),
+                    },
                     Ok(Event::Incoming(Packet::PubAck(ack))) => {
                         let ok = matches!(
                             ack.reason,
