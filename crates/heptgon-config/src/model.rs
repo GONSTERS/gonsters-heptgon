@@ -390,8 +390,8 @@ pub struct OpcUaSettings {
     pub client_certificate: Option<PathBuf>,
     /// Client private key file.
     pub private_key: Option<PathBuf>,
-    /// Passphrase of the private key.
-    pub private_key_passphrase: Option<SecretRef>,
+    /// URI of this client; the client certificate must contain it.
+    pub application_uri: String,
     /// Sampling interval of monitored items.
     pub sampling_ms: u32,
     /// Publishing interval of the subscription.

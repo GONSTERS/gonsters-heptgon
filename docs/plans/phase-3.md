@@ -49,7 +49,7 @@ candidates. Wire the route for connectors that implement it; the API schema test
 
 ### 3.3 Connection options in config (`heptgon-config`)
 Add `connections[].options`, a map that each connector validates with its own typed struct, and generate its part
-of the JSON Schema. Secrets (passwords, private key passphrases) use the existing secret references
+of the JSON Schema. Secrets (passwords) use the existing secret references
 (`env:`/`file:`), never plain text, never logged. Config validation rejects an option that does not belong to
 the connector and a point address that does not parse. Draft per connector:
 
@@ -168,7 +168,7 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 8. ✅ `test(modbus): fault injection, malformed frames, read-only proof, property tests`
 9. ✅ `feat(mqtt-ingest): subscribe, JSON extraction, loop prevention, push conformance`
 10. ✅ `docs(adr): ADR-0017 OPC UA library (spike result), ADR-0018 S7 library (spike result)` (after the two spikes, before connector code)
-11. `feat(opcua): session, security, read, browse, conformance`
+11. ✅ `feat(opcua): session, security, read, browse, conformance`
 12. `feat(opcua): monitored items (push), reconnect, quality mapping, trust store tests`
 13. `feat(s7): connection, PDU negotiation, DB/M/I/Q reads, block planner, conformance`
 14. `feat(api): browse route for connectors that support it`

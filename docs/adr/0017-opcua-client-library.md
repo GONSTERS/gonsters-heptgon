@@ -47,11 +47,14 @@ Dependency check on the spike's lock file (190 crates; client-only):
   in `-crypto` are a log message). The cryptography is the pure Rust RustCrypto family (`rsa`, `sha2`, `aes`), no OpenSSL.
 - A release build of the spike (with tokio and a logger) is 15 MB.
 
-Prototype limits found: the library's trust store is a directory layout (`own/cert.der`, `private/private.pem`,
+Prototype limits found: the library's own trust store is a directory layout (`own/cert.der`, `private/private.pem`,
 `trusted/CN_<name> [<sha1 thumbprint>].der`), and a trusted server certificate must be stored under that exact file name.
-Our config has `client_certificate`, `private_key` and `trust_store` (a directory of certificates in PEM or DER). The connector
-therefore builds a private, temporary PKI directory at connect time from those files (mode 0700, removed on exit) and never
-trusts a certificate that is not in `trust_store`. `trust_server_certs` stays `false`.
+Our config has `client_certificate`, `private_key` and `trust_store` (certificates in PEM or DER). The connector therefore
+does not use the library's directory store. It reads the files at start, gives the library the client identity in memory
+and installs its own certificate validator that accepts only server certificates whose SHA-256 fingerprint is in
+`trust_store` (and checks validity time, host name and application URI). `trust_server_certs` stays `false`. The private key
+must be an unencrypted PEM file (the library reads no other form), so there is no passphrase option; protect the file with
+file permissions.
 
 ## Decision
 
@@ -76,7 +79,7 @@ Option A: `async-opcua` 0.20 with only the client feature, pinned to a minor ver
 - A young, community-maintained library (0.20) with one main upstream; interoperability beyond the `asyncua` test server is
   **not shown** (documented in `docs/connectors/opcua.md`). Pinning the minor version limits surprise; upgrades are deliberate.
 - About 60 more crates in the lock file (chrono, rsa, rustix 0.38 next to our 1.x, and others) and a larger binary.
-- The temporary PKI directory is extra code; it keeps our config simple and the library's trust rules intact.
+- The pinned-fingerprint validator is extra code (`trust.rs`); it keeps our config simple and fails closed.
 - Security-policy coverage: Basic256Sha256 shown in the spike. Other policies the library offers are listed as untested until a test covers them.
 
 ## Compatibility and licensing impact
