@@ -79,6 +79,11 @@ pub(crate) fn build_connector(
                     other => other,
                 })
         }
+        other => Err(ConnectorError::Unsupported(format!(
+            "connection '{}': connector '{}' is not available in this build yet",
+            conn.id,
+            other.as_str()
+        ))),
     }
 }
 

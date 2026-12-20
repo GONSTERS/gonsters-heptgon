@@ -25,6 +25,10 @@ use crate::model::{
 use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink};
 use crate::secret::SecretRef;
 
+mod connectors;
+
+use connectors::split_mqtt_address;
+
 /// Largest accepted config file (ADR-0008).
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -180,6 +184,7 @@ fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
         .collect();
 
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
+    check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
     if let (true, Some(node)) = (problems.0.is_empty(), node) {
         Ok(Config {
@@ -192,6 +197,42 @@ fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
             file: None,
             diagnostics: problems.0,
         })
+    }
+}
+
+/// MQTT ingest must not read what Heptgon itself publishes (loop prevention, plan 4.2): a topic
+/// filter that can match the JSON namespace of this node or a Sparkplug topic is refused unless
+/// `allow_own_namespace` is set.
+fn check_ingest_namespaces(
+    node: Option<&NodeConfig>,
+    raw_connections: &[RawConnection],
+    connections: &[Option<ConnectionConfig>],
+    problems: &mut Problems,
+) {
+    let Some(node) = node else { return };
+    let enterprise = node.enterprise.as_str();
+    for (i, c) in connections.iter().enumerate() {
+        let (Some(c), Some(raw)) = (c, raw_connections.get(i)) else {
+            continue;
+        };
+        let Some(m) = &c.mqtt else { continue };
+        if m.allow_own_namespace {
+            continue;
+        }
+        for (j, p) in raw.points.iter().enumerate() {
+            let (topic, _) = split_mqtt_address(&p.address.value);
+            let first = topic.split('/').next().unwrap_or("");
+            // A wildcard first level matches our own topics too.
+            if matches!(first, "#" | "+") || first == enterprise || first == "spBv1.0" {
+                problems.add(
+                    format!("connections[{i}].points[{j}].address"),
+                    Some(&p.address),
+                    format!(
+                        "topic '{topic}' can match Heptgon's own namespace ('{enterprise}/...' or 'spBv1.0/...'); this could loop. Use a more specific topic, or set mqtt.allow_own_namespace: true"
+                    ),
+                );
+            }
+        }
     }
 }
 
@@ -1094,11 +1135,15 @@ fn validate_connection(
 
     let connector = match raw.connector.value.as_str() {
         "sim" => Some(ConnectorKind::Sim),
+        "modbus" => Some(ConnectorKind::Modbus),
+        "mqtt" => Some(ConnectorKind::Mqtt),
+        "opcua" => Some(ConnectorKind::OpcUa),
+        "s7" => Some(ConnectorKind::S7),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
-                format!("unknown connector '{other}'; expected sim"),
+                format!("unknown connector '{other}'; expected sim, modbus, mqtt, opcua or s7"),
             );
             None
         }
@@ -1129,6 +1174,10 @@ fn validate_connection(
         Some(sim) => validate_sim(&format!("{base}.sim"), sim, problems),
     };
     if sim.is_none() {
+        ok = false;
+    }
+    let blocks = connector.and_then(|k| connectors::validate(&base, raw, k, problems));
+    if connector.is_some() && blocks.is_none() {
         ok = false;
     }
 
@@ -1178,6 +1227,10 @@ fn validate_connection(
         interval: default_interval?,
         schedule: schedule?,
         sim: sim?,
+        modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
+        mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
+        opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
+        s7: blocks.and_then(|b| b.s7),
         points,
     })
 }
