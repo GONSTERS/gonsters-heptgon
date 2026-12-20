@@ -21,11 +21,31 @@ from asyncua import Server, ua
 from asyncua.crypto.permission_rules import SimpleRoleRuleset
 from asyncua.crypto.validator import CertificateValidator, CertificateValidatorOptions
 from asyncua.crypto.truststore import TrustStore
+from asyncua.server.uaprocessor import UaProcessor
 from asyncua.server.user_managers import CertificateUserManager
 
 
 def log(**kw):
     print(json.dumps(kw), flush=True)
+
+
+# Every Write and Call request that reaches the server from a client is logged with WRITE: true, so
+# the Heptgon read-only proof can fail on it. The server's own value updates do not pass here.
+_WATCHED = {
+    ua.ObjectIds.WriteRequest_Encoding_DefaultBinary: "write",
+    ua.ObjectIds.CallRequest_Encoding_DefaultBinary: "call",
+}
+_original = UaProcessor._process_message
+
+
+async def _logged(self, typeid, requesthdr, seqhdr, body):
+    for oid, kind in _WATCHED.items():
+        if typeid == ua.NodeId(oid):
+            log(WRITE=True, kind=kind)
+    return await _original(self, typeid, requesthdr, seqhdr, body)
+
+
+UaProcessor._process_message = _logged
 
 
 async def populate(server):
