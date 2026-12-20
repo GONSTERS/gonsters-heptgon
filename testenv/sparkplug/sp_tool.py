@@ -160,9 +160,29 @@ class Run:
             return 1 if self.v.violations else 0
 
 
+def replay(path: str) -> int:
+    """Checks a capture file with the same validator, without a broker."""
+    v = Validator()
+    count = 0
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            topic, _, hexa = line.rstrip("\n").partition("|")
+            if not topic.startswith("spBv1.0/") or topic.split("/")[1] == "STATE":
+                continue
+            try:
+                p = decode(bytes.fromhex(hexa))
+            except Exception as e:  # noqa: BLE001 - report any decode failure
+                v.bad(f"{topic}: payload does not decode: {e}")
+                continue
+            v.feed(topic, p)
+            count += 1
+    print(json.dumps({"summary": {"messages": count, "types": v.counts}, "violations": v.violations}), flush=True)
+    return 1 if v.violations else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["decode", "host"])
+    ap.add_argument("cmd", choices=["decode", "host", "replay"])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=1883)
     ap.add_argument("--seconds", type=float, default=10)
@@ -172,7 +192,11 @@ def main(argv=None) -> int:
     ap.add_argument("--send-dcmd", action="store_true")
     ap.add_argument("--send-bad-ncmd", action="store_true")
     ap.add_argument("--offline-after", type=float, default=None)
-    return Run(ap.parse_args(argv)).run()
+    ap.add_argument("--file", help="replay: lines of 'topic|hex payload' (mosquitto_sub -F '%%t|%%x')")
+    args = ap.parse_args(argv)
+    if args.cmd == "replay":
+        return replay(args.file)
+    return Run(args).run()
 
 
 if __name__ == "__main__":
