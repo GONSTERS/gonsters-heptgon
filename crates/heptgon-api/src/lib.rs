@@ -188,6 +188,26 @@ pub struct TestReadResult {
     pub results: Vec<TestReading>,
 }
 
+/// One node found by a browse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseEntry {
+    /// The text to put in a point's `address`.
+    pub address: String,
+    /// A human-readable name.
+    pub name: String,
+    /// The data type, when the source tells it.
+    pub data_type: Option<String>,
+}
+
+/// The answer of a browse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseResult {
+    /// Connection id.
+    pub connection: String,
+    /// The nodes, variables only.
+    pub nodes: Vec<BrowseEntry>,
+}
+
 /// What a reload changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReloadResult {
@@ -304,8 +324,12 @@ pub trait StatusSource: Send + Sync + 'static {
     fn readiness(&self) -> Readiness;
     /// The running config as JSON, secrets as references only.
     fn config(&self) -> serde_json::Value;
-    /// Whether the connection exists and what its connector can browse. `Err` is the answer.
-    fn browse(&self, connection: &str) -> Result<(), ApiError>;
+    /// The nodes of the source, through a temporary connector. Read-only. `501` when the connector
+    /// cannot browse, `404` for an unknown connection.
+    fn browse(
+        &self,
+        connection: &str,
+    ) -> impl Future<Output = Result<BrowseResult, ApiError>> + Send;
     /// One read of `points` through a temporary connector. Read-only, not published.
     fn test_read(
         &self,
@@ -485,10 +509,8 @@ async fn browse<S: StatusSource>(
     UrlPath(id): UrlPath<String>,
 ) -> Response {
     guarded!(app, headers, {
-        match app.source.browse(&id) {
-            Ok(()) => {
-                ApiError::new(501, "not_supported", "browse is not supported").into_response()
-            }
+        match app.source.browse(&id).await {
+            Ok(r) => axum::Json(r).into_response(),
             Err(e) => e.into_response(),
         }
     })
@@ -642,11 +664,22 @@ mod tests {
         fn config(&self) -> serde_json::Value {
             serde_json::json!({ "node": { "id": "edge-01" } })
         }
-        fn browse(&self, connection: &str) -> Result<(), ApiError> {
-            if connection == "c1" {
-                Ok(())
-            } else {
-                Err(ApiError::not_found("connection"))
+        async fn browse(&self, connection: &str) -> Result<BrowseResult, ApiError> {
+            match connection {
+                "c1" => Ok(BrowseResult {
+                    connection: "c1".into(),
+                    nodes: vec![BrowseEntry {
+                        address: "ns=2;s=Temp".into(),
+                        name: "Temp".into(),
+                        data_type: None,
+                    }],
+                }),
+                "nobrowse" => Err(ApiError::new(
+                    501,
+                    "not_supported",
+                    "browse is not supported",
+                )),
+                _ => Err(ApiError::not_found("connection")),
             }
         }
         async fn test_read(
@@ -836,9 +869,17 @@ mod tests {
         assert_eq!(code, 200);
         assert!(body.contains("edge-01"));
         let (code, _, body) = get_raw(addr, "/v1/connections/c1/browse", a).await;
+        assert_eq!(code, 200);
+        let r: BrowseResult = serde_json::from_str(&body).unwrap();
+        assert_eq!(r.nodes[0].address, "ns=2;s=Temp");
+        let (code, _, body) = get_raw(addr, "/v1/connections/nobrowse/browse", a).await;
         assert_eq!(code, 501);
         assert!(body.contains("not_supported"));
         assert_eq!(get_raw(addr, "/v1/connections/zz/browse", a).await.0, 404);
+        assert_eq!(
+            get_raw(addr, "/v1/connections/c1/browse", None).await.0,
+            401
+        );
     }
 
     #[tokio::test]
