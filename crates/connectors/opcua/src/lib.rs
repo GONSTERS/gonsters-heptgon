@@ -18,16 +18,18 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use heptgon_connector_sdk::push::{self, Subscription};
 use heptgon_connector_sdk::{
     BrowseNode, Capabilities, Connector, ConnectorError, PointSpec, Reading,
 };
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
-use opcua::client::{ClientBuilder, IdentityToken, Session};
+use opcua::client::{ClientBuilder, DataChangeCallback, IdentityToken, Session};
 use opcua::crypto::{PrivateKey, SecurityPolicy, X509};
 use opcua::types::{
-    BrowseDescription, BrowseDirection, MessageSecurityMode, NodeClass, NodeClassMask, NodeId,
-    ObjectId, ReadValueId, ReferenceTypeId, TimestampsToReturn, UserTokenPolicy, UserTokenType,
+    BrowseDescription, BrowseDirection, MessageSecurityMode, MonitoredItemCreateRequest,
+    MonitoringMode, MonitoringParameters, NodeClass, NodeClassMask, NodeId, ObjectId, ReadValueId,
+    ReferenceTypeId, TimestampsToReturn, UserTokenPolicy, UserTokenType,
 };
 use tokio::task::JoinHandle;
 
@@ -97,11 +99,21 @@ pub struct OpcUaOptions {
     pub trusted_certificates: Vec<Vec<u8>>,
     /// Longest wait for the connection and for one request.
     pub timeout: Duration,
+    /// Sampling interval of monitored items, in milliseconds.
+    pub sampling_ms: u32,
+    /// Publishing interval of the subscription, in milliseconds.
+    pub publishing_ms: u32,
+    /// Queue size of a monitored item.
+    pub queue_size: u32,
 }
 
 struct Live {
     session: Arc<Session>,
     event_loop: JoinHandle<opcua::types::StatusCode>,
+    /// Aborts the library's event loop task, which `event_loop` only waits for.
+    inner: tokio::task::AbortHandle,
+    /// Turns `true` when the event loop has ended (session lost, refused, or disconnected).
+    ended: tokio::sync::watch::Receiver<bool>,
 }
 
 /// The OPC UA connector.
@@ -218,7 +230,7 @@ impl Connector for OpcUaConnector {
         Capabilities {
             browse: true,
             read: true,
-            subscribe: false,
+            subscribe: true,
             batch: true,
             data_types: vec![
                 DataType::Bool,
@@ -301,7 +313,16 @@ impl Connector for OpcUaConnector {
         .await
         .map_err(|_| ConnectorError::Timeout("endpoint discovery".into()))?
         .map_err(|e| convert::error(e.status(), "connect"))?;
-        let handle = event_loop.spawn();
+        let inner = event_loop.spawn();
+        let inner_abort = inner.abort_handle();
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(async move {
+            let code = inner
+                .await
+                .unwrap_or(opcua::types::StatusCode::BadInternalError);
+            let _ = ended_tx.send(true);
+            code
+        });
         let connected = tokio::time::timeout(o.timeout, session.wait_for_connection()).await;
         if connected != Ok(true) {
             // The event loop ends with the reason (untrusted certificate, refused login, ...).
@@ -317,6 +338,8 @@ impl Connector for OpcUaConnector {
         self.live = Some(Live {
             session,
             event_loop: handle,
+            inner: inner_abort,
+            ended,
         });
         Ok(())
     }
@@ -324,6 +347,7 @@ impl Connector for OpcUaConnector {
     async fn disconnect(&mut self) {
         if let Some(live) = self.live.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), live.session.disconnect()).await;
+            live.inner.abort();
             live.event_loop.abort();
         }
     }
@@ -363,6 +387,90 @@ impl Connector for OpcUaConnector {
             .into_iter()
             .map(|r| r.unwrap_or_else(|| Reading::bad(QualityReason::Unknown)))
             .collect())
+    }
+
+    async fn subscribe(&self, points: &[PointSpec]) -> Result<Subscription, ConnectorError> {
+        let session = self.session()?.clone();
+        let mut ended = match &self.live {
+            Some(l) => l.ended.clone(),
+            None => return Err(ConnectorError::Connect("not connected".into())),
+        };
+        let (tx, subscription) = push::channel(points.len());
+        let callback_tx = tx.clone();
+        let o = &self.options;
+        let id = tokio::time::timeout(
+            o.timeout,
+            session.create_subscription(
+                Duration::from_millis(u64::from(o.publishing_ms)),
+                60,
+                10,
+                0,
+                0,
+                true,
+                DataChangeCallback::new(move |value, item| {
+                    // The client handle is the point index + 1.
+                    if let Some(index) = usize::try_from(item.client_handle())
+                        .ok()
+                        .and_then(|h| h.checked_sub(1))
+                    {
+                        callback_tx.send(index, convert::reading(&value));
+                    }
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| ConnectorError::Timeout("create subscription".into()))?
+        .map_err(|e| convert::error(e.status(), "create subscription"))?;
+        let mut items = Vec::new();
+        let mut unusable = Vec::new();
+        for (i, p) in points.iter().enumerate() {
+            match self.lookup(&p.address) {
+                Some(node) => items.push(MonitoredItemCreateRequest {
+                    item_to_monitor: ReadValueId::new_value(node),
+                    monitoring_mode: MonitoringMode::Reporting,
+                    requested_parameters: MonitoringParameters {
+                        client_handle: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                        sampling_interval: f64::from(o.sampling_ms),
+                        filter: opcua::types::ExtensionObject::null(),
+                        queue_size: o.queue_size,
+                        discard_oldest: true,
+                    },
+                }),
+                None => unusable.push(i),
+            }
+        }
+        for i in unusable {
+            tx.send(i, Reading::bad(QualityReason::ConfigError));
+        }
+        if !items.is_empty() {
+            let created = tokio::time::timeout(
+                o.timeout,
+                session.create_monitored_items(id, TimestampsToReturn::Both, items),
+            )
+            .await
+            .map_err(|_| ConnectorError::Timeout("create monitored items".into()))?
+            .map_err(|e| convert::error(e.status(), "create monitored items"))?;
+            for c in created {
+                // An item the server refused (unknown node, no access) reads as bad, not as a failed call.
+                if c.result.status_code.is_bad()
+                    && let Some(i) = usize::try_from(c.requested_parameters.client_handle)
+                        .ok()
+                        .and_then(|h| h.checked_sub(1))
+                {
+                    tx.send(i, Reading::bad(QualityReason::SourceReported));
+                }
+            }
+        }
+        // When the session ends the supervisor learns it from the subscription and reconnects.
+        tokio::spawn(async move {
+            while !*ended.borrow_and_update() {
+                if ended.changed().await.is_err() {
+                    break;
+                }
+            }
+            tx.close(ConnectorError::Connect("the session ended".into()));
+        });
+        Ok(subscription)
     }
 
     async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
