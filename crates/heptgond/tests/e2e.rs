@@ -59,11 +59,15 @@ struct Scenario {
 }
 
 fn unique(prefix: &str) -> String {
+    // The clock of a virtual machine can be coarse, so parallel tests need more than the time
+    // to get different names (they share the temp directory and the broker).
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{prefix}{}x{n}", std::process::id())
+    let c = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}{}x{n}x{c}", std::process::id())
 }
 
 fn free_port() -> u16 {
@@ -121,6 +125,7 @@ sinks:
     mqtt_version: {version}
     qos: 1
     heartbeat_s: 2
+    queue: {{ overflow: drop_oldest }}
 {ca}connections:
   - id: sim01
     connector: sim
@@ -187,6 +192,7 @@ sinks:
         let log = std::fs::File::create(self.dir.join("daemon.log")).unwrap();
         Command::new(env!("CARGO_BIN_EXE_heptgond"))
             .args(["--config", config.to_str().unwrap(), "--log-format", "json"])
+            .env("STATE_DIRECTORY", self.dir.join("state"))
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -410,13 +416,18 @@ async fn graceful_run(version: Version, tls: bool) {
         "source mapping is off by default"
     );
 
-    // 7. Connection status: connecting, online, stopped.
+    // 7. Connection status: online, stopped. "connecting" usually happens before the MQTT
+    // client is connected; while the broker is away only the newest state is kept (ADR-0010), so
+    // the retained status is current but the earlier transition is not published.
     let conn: Vec<String> = msgs
         .iter()
         .filter(|(t, _)| t.ends_with("/connections/sim01/status"))
         .map(|(_, p)| json(p)["state"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(conn, ["connecting", "online", "stopped"]);
+    assert!(
+        conn.ends_with(&["online".to_owned(), "stopped".to_owned()]),
+        "{conn:?}"
+    );
 
     // 8. Graceful stop: first status online with ts, last status an explicit shutdown offline.
     assert_eq!(node_status[0]["online"], true);
@@ -514,6 +525,32 @@ async fn killed_daemon_leaves_the_last_will_5_tls() {
     killed_run(Version::V5, true).await;
 }
 
+/// One HTTP/1.1 request to the daemon's API. Returns the status code and the body.
+fn http(port: u16, method: &str, path: &str, token: Option<&str>) -> (u16, String) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{auth}Content-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let code = head
+        .split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    (code, body.to_owned())
+}
+
 /// `heptgonctl status` against the running daemon.
 #[tokio::test(flavor = "multi_thread")]
 async fn heptgonctl_status_reports_the_running_daemon() {
@@ -562,6 +599,40 @@ async fn heptgonctl_status_reports_the_running_daemon() {
         text.contains("json-uns") && text.contains("connected"),
         "{text}"
     );
+
+    // The other endpoints (ADR-0012).
+    let token = std::fs::read_to_string(s.dir.join("token")).unwrap();
+    let token = token.trim();
+    let (code, body) = http(port, "GET", "/readyz", None);
+    assert_eq!(code, 200, "{body}");
+    let (code, page) = http(port, "GET", "/metrics", Some(token));
+    assert_eq!(code, 200);
+    assert!(
+        page.contains("heptgon_sink_connected{sink=\"json-uns\"} 1")
+            && page.contains("heptgon_connection_state{connection=\"sim01\",state=\"online\"} 1")
+            && page.contains("heptgon_queue_depth{sink=\"json-uns\"}"),
+        "{page}"
+    );
+    assert!(!page.contains("point="), "no per-point labels");
+    assert_eq!(http(port, "GET", "/metrics", None).0, 401);
+    let (code, body) = http(port, "GET", "/v1/connections/sim01", Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("\"reads\""), "{body}");
+    let (code, body) = http(port, "GET", "/v1/sinks/json-uns", Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("\"queue\""), "{body}");
+    let (code, body) = http(port, "POST", "/v1/connections/sim01/test-read", Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("\"counter\""), "{body}");
+    assert_eq!(
+        http(port, "GET", "/v1/connections/sim01/browse", Some(token)).0,
+        501
+    );
+    let (code, body) = http(port, "GET", "/v1/config", Some(token));
+    assert_eq!(code, 200);
+    assert!(body.contains("\"password\":null"), "{body}");
+    let (code, body) = http(port, "POST", "/v1/reload", Some(token));
+    assert_eq!(code, 200, "{body}");
 
     // The token file is private, and the API refuses a wrong token.
     use std::os::unix::fs::PermissionsExt as _;

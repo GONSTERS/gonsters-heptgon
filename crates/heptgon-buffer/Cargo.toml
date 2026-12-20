@@ -11,3 +11,11 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+thiserror.workspace = true
+crc32fast = "1"
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile = "3"

@@ -1,0 +1,316 @@
+openapi: 3.1.0
+info:
+  title: Heptgon management API
+  version: "1"
+  description: |
+    Local management API of heptgond (ADR-0012). Loopback only in Phase 2. There is no
+    write or control endpoint for the source (FR-M07). Paths under /v1 change only additively.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://127.0.0.1:8080
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /readyz:
+    get:
+      summary: Readiness
+      description: Ready when the config is loaded and every sink is connected or queueing into a writable queue.
+      security: []
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+        "503":
+          description: Not ready. The body lists the failing checks.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      responses:
+        "200":
+          description: Prometheus text exposition format 0.0.4.
+          content:
+            text/plain:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/status:
+    get:
+      summary: Summary of the node
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/connections:
+    get:
+      summary: All connections
+      responses:
+        "200":
+          description: The connections.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Connection" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}:
+    get:
+      summary: One connection
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}/test-read:
+    post:
+      summary: Read points once, read-only, nothing is published
+      description: Uses a separate temporary connector instance. At most one call per second per connection.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TestReadRequest" }
+      responses:
+        "200":
+          description: One result per requested point.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TestReadResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}/browse:
+    get:
+      summary: List nodes of the source
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/sinks:
+    get:
+      summary: All sinks
+      responses:
+        "200":
+          description: The sinks.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Sink" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/sinks/{id}:
+    get:
+      summary: One sink
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The sink.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sink" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/config:
+    get:
+      summary: The running configuration, secrets as references only
+      responses:
+        "200":
+          description: The configuration.
+          content:
+            application/json:
+              schema: { type: object }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/reload:
+    post:
+      summary: Reload the configuration file (same as SIGHUP)
+      responses:
+        "200":
+          description: Applied, or nothing changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReloadResult" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422":
+          description: The file is invalid. Nothing changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReloadInvalid" }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Error. The code is stable, the text is for people and never contains secrets.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string }
+        code:
+          type: string
+          enum: [unauthorized, not_found, not_supported, rate_limited, invalid_request, reload_invalid, reload_refused, reload_busy, source_error, internal]
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, const: ok }
+    Readiness:
+      type: object
+      required: [ready, checks]
+      properties:
+        ready: { type: boolean }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [name, ok]
+            properties:
+              name: { type: string }
+              ok: { type: boolean }
+              detail: { type: string }
+    Status:
+      type: object
+      required: [status, node, version, epoch, started, connections, sinks]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        node: { type: string }
+        version: { type: string }
+        epoch: { type: string }
+        started: { type: string, format: date-time }
+        connections:
+          type: array
+          items: { $ref: "#/components/schemas/Connection" }
+        sinks:
+          type: array
+          items: { $ref: "#/components/schemas/Sink" }
+    Connection:
+      type: object
+      required: [id, state, since, points]
+      properties:
+        id: { type: string }
+        state: { type: string, enum: [disconnected, connecting, online, degraded, retrying, stopped] }
+        since: { type: string, format: date-time }
+        error_code: { type: [string, "null"] }
+        points: { type: integer }
+        reads: { type: integer }
+        read_errors:
+          type: object
+          additionalProperties: { type: integer }
+        samples:
+          type: object
+          properties:
+            good: { type: integer }
+            uncertain: { type: integer }
+            bad: { type: integer }
+    Sink:
+      type: object
+      required: [id, connected, connects, published]
+      properties:
+        id: { type: string }
+        connected: { type: boolean }
+        connects: { type: integer }
+        published: { type: integer }
+        acked: { type: integer }
+        rejected: { type: integer }
+        last_error: { type: [string, "null"] }
+        queue: { $ref: "#/components/schemas/Queue" }
+    Queue:
+      type: object
+      properties:
+        depth: { type: integer }
+        bytes: { type: integer }
+        oldest_age_ms: { type: [integer, "null"] }
+        dropped:
+          type: object
+          additionalProperties: { type: integer }
+        corrupt_records: { type: integer }
+        replaying: { type: boolean }
+    TestReadRequest:
+      type: object
+      properties:
+        points:
+          type: array
+          maxItems: 50
+          items: { type: string }
+          description: Point paths. Empty or missing means the first 50 points.
+    TestReadResult:
+      type: object
+      required: [connection, results]
+      properties:
+        connection: { type: string }
+        results:
+          type: array
+          items:
+            type: object
+            required: [point, quality]
+            properties:
+              point: { type: string }
+              quality: { type: string, enum: [good, uncertain, bad] }
+              reason: { type: [string, "null"] }
+              value: {}
+    ReloadResult:
+      type: object
+      required: [result, added, removed, restarted, unchanged]
+      properties:
+        result: { type: string, enum: [applied, unchanged] }
+        added: { type: array, items: { type: string } }
+        removed: { type: array, items: { type: string } }
+        restarted: { type: array, items: { type: string } }
+        unchanged: { type: array, items: { type: string } }
+        config_sha256_before: { type: string }
+        config_sha256_after: { type: string }
+    ReloadInvalid:
+      type: object
+      required: [error, code, diagnostics]
+      properties:
+        error: { type: string }
+        code: { type: string, const: reload_invalid }
+        diagnostics:
+          type: array
+          items:
+            type: object
+            required: [path, message]
+            properties:
+              path: { type: string }
+              line: { type: [integer, "null"] }
+              column: { type: [integer, "null"] }
+              message: { type: string }

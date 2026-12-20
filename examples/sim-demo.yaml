@@ -14,14 +14,27 @@ sinks:
     url: mqtt://127.0.0.1:11883
     mqtt_version: '3.1.1'       # or '5'
     qos: 1
+    queue:                      # durable queue in front of this sink (FR-R01)
+      overflow: drop_oldest     # required: drop_oldest | drop_newest
+      max_bytes: 256MiB
+      max_age_s: 86400
+      fsync: interval           # always | interval | never
+      fsync_interval_ms: 1000
+      inflight: 32
+      replay_max_msgs_per_s: 1000
 
 connections:
   - id: sim01
     connector: sim
     asset: line1/press01
     interval_ms: 1000           # default for points below
+    timeout_ms: 5000            # longest wait for one read
+    max_inflight: 1             # reads at the same time
+    # max_reads_per_s: 50       # optional rate limit
+    max_batch: 100
+    # start_jitter_ms: 500      # spread first reads (default: the point interval)
     points:
-      - { path: spindle/speed, address: 'sine:amplitude=1500,offset=1500,period_s=20', type: float64, unit: rpm }
+      - { path: spindle/speed, address: 'sine:amplitude=1500,offset=1500,period_s=20', type: float64, unit: rpm, deadband: { abs: 5 }, heartbeat_s: 60 }
       - { path: counter/parts, address: 'counter:step=1',                           type: int32 }
       - { path: door/open,     address: 'toggle:period_s=15',                       type: bool, interval_ms: 500 }
       - { path: state/name,    address: 'constant:value=run',                       type: string, interval_ms: 2000 }

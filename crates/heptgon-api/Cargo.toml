@@ -16,9 +16,12 @@ workspace = true
 axum.workspace = true
 getrandom.workspace = true
 serde.workspace = true
+sha2.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "time"] }
+tracing.workspace = true
 
 [dev-dependencies]
+serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "time", "rt", "macros", "test-util", "io-util"] }

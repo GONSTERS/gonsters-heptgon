@@ -5,4 +5,5 @@
 pub mod client;
 pub mod encode;
 pub mod message;
+pub mod record;
 pub mod sink;

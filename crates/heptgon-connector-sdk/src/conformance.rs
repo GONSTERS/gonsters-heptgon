@@ -21,7 +21,10 @@ use crate::supervisor::{Event, Settings, supervise};
 ///
 /// # Errors
 /// Returns a message naming the violated rule.
-pub async fn check_basic<C: Connector>(connector: C, points: Vec<PointSpec>) -> Result<(), String> {
+pub async fn check_basic<C: Connector + Sync>(
+    connector: C,
+    points: Vec<PointSpec>,
+) -> Result<(), String> {
     let caps = connector.capabilities();
     if !caps.read {
         return Err("capabilities().read must be true".into());
@@ -103,8 +106,8 @@ pub async fn check_basic<C: Connector>(connector: C, points: Vec<PointSpec>) -> 
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
     use heptgon_core::quality::QualityReason;
@@ -123,7 +126,7 @@ mod tests {
 
     struct Mock {
         connects: VecDeque<Result<(), ConnectorError>>,
-        reads: VecDeque<Step>,
+        reads: Mutex<VecDeque<Step>>,
         disconnects: Arc<AtomicUsize>,
     }
 
@@ -133,7 +136,7 @@ mod tests {
             (
                 Self {
                     connects: VecDeque::new(),
-                    reads: VecDeque::new(),
+                    reads: Mutex::new(VecDeque::new()),
                     disconnects: d.clone(),
                 },
                 d,
@@ -156,8 +159,9 @@ mod tests {
         async fn disconnect(&mut self) {
             self.disconnects.fetch_add(1, Ordering::SeqCst);
         }
-        async fn read(&mut self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
-            match self.reads.pop_front().unwrap_or(Step::Ok) {
+        async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+            let step = self.reads.lock().unwrap().pop_front();
+            match step.unwrap_or(Step::Ok) {
                 Step::Ok => Ok(points
                     .iter()
                     .map(|_| Reading::good(Value::F64(1.0), None))
@@ -209,6 +213,7 @@ mod tests {
             initial_backoff: Duration::from_millis(100),
             max_backoff: Duration::from_millis(400),
             degraded_after: 3,
+            ..Settings::default()
         }
     }
 
@@ -311,8 +316,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn read_link_error_disconnects_and_reconnects() {
         let (mut mock, disc) = Mock::new();
-        mock.reads.push_back(Step::Ok);
+        mock.reads.get_mut().unwrap().push_back(Step::Ok);
         mock.reads
+            .get_mut()
+            .unwrap()
             .push_back(Step::Err(ConnectorError::Connect("reset".into())));
         let mut run = start(mock, vec![spec("p1", 100)], fast());
         assert_eq!(
@@ -335,6 +342,8 @@ mod tests {
     async fn timeouts_degrade_then_recover_without_reconnect() {
         let (mut mock, disc) = Mock::new();
         mock.reads
+            .get_mut()
+            .unwrap()
             .push_back(Step::Err(ConnectorError::Timeout("slow".into())));
         let mut run = start(mock, vec![spec("p1", 100)], fast());
         assert_eq!(
@@ -357,6 +366,8 @@ mod tests {
         let (mut mock, disc) = Mock::new();
         for _ in 0..3 {
             mock.reads
+                .get_mut()
+                .unwrap()
                 .push_back(Step::Err(ConnectorError::Timeout("slow".into())));
         }
         let mut run = start(mock, vec![spec("p1", 100)], fast());
@@ -382,7 +393,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn hung_read_is_cut_off_by_the_read_timeout() {
         let (mut mock, _) = Mock::new();
-        mock.reads.push_back(Step::Hang);
+        mock.reads.get_mut().unwrap().push_back(Step::Hang);
         let mut run = start(mock, vec![spec("p1", 100)], fast());
         assert_eq!(
             take(&mut run, 4).await,
@@ -409,7 +420,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn wrong_reading_count_is_a_protocol_error() {
         let (mut mock, _) = Mock::new();
-        mock.reads.push_back(Step::WrongCount);
+        mock.reads.get_mut().unwrap().push_back(Step::WrongCount);
         let mut run = start(mock, vec![spec("p1", 100)], fast());
         assert_eq!(
             take(&mut run, 4).await,
@@ -426,7 +437,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shutdown_cancels_a_hung_read_promptly() {
         let (mut mock, _) = Mock::new();
-        mock.reads.push_back(Step::Hang);
+        mock.reads.get_mut().unwrap().push_back(Step::Hang);
         let mut settings = fast();
         settings.read_timeout = Duration::from_secs(3600);
         let mut run = start(mock, vec![spec("p1", 100)], settings);

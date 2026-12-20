@@ -9,7 +9,7 @@ use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{LinkSettings, Password, TlsSettings, Version};
 use heptgon_sink_json::encode::{NodeInfo, Options, PointMeta, will_message};
-use heptgon_sink_json::sink::{ConnectionInfo, Setup};
+use heptgon_sink_json::sink::{ConnectionInfo, DeliverySettings, Setup};
 use thiserror::Error;
 
 /// Something is wrong that only shows when starting (secrets, files). Exit code 2.
@@ -50,26 +50,37 @@ pub(crate) fn node_info(
     }
 }
 
+/// The `meta` data of one connection's points.
+pub(crate) fn connection_metas(c: &heptgon_config::model::ConnectionConfig) -> Vec<PointMeta> {
+    c.points
+        .iter()
+        .map(|p| PointMeta {
+            id: c.point_id(p),
+            data_type: p.data_type.clone(),
+            unit: p.unit.clone(),
+            description: p.description.clone(),
+            range: p.range.map(|r| (r.min, r.max)),
+            connector: "sim".to_owned(),
+            address: p.address.clone(),
+        })
+        .collect()
+}
+
 /// The topic data for `meta` messages, one entry per configured point.
 pub(crate) fn point_metas(config: &Config) -> Vec<PointMeta> {
     config
         .connections
         .iter()
-        .flat_map(|c| {
-            c.points.iter().map(move |p| PointMeta {
-                id: c.point_id(p),
-                data_type: p.data_type.clone(),
-                unit: p.unit.clone(),
-                description: p.description.clone(),
-                range: p.range.map(|r| (r.min, r.max)),
-                connector: "sim".to_owned(),
-                address: p.address.clone(),
-            })
-        })
+        .flat_map(connection_metas)
         .collect()
 }
 
-pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> Setup {
+pub(crate) fn sink_setup(
+    config: &Config,
+    sink: &SinkConfig,
+    node: NodeInfo,
+    publish_latency: Option<std::sync::Arc<heptgon_obs::Histogram>>,
+) -> Setup {
     Setup {
         ns: config.namespace(),
         node,
@@ -84,6 +95,12 @@ pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> 
             })
             .collect(),
         shutdown_grace: Duration::from_secs(3),
+        delivery: DeliverySettings {
+            window: usize::try_from(sink.queue.inflight).unwrap_or(32),
+            replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
+            ..DeliverySettings::default()
+        },
+        publish_latency,
     }
 }
 
@@ -138,4 +155,56 @@ pub(crate) fn link_settings(
         will,
         queue: 256,
     })
+}
+
+/// Where queues live: `$STATE_DIRECTORY` (systemd), else `./heptgon-state`.
+pub(crate) fn state_dir() -> std::path::PathBuf {
+    std::env::var_os("STATE_DIRECTORY")
+        .map(|v| {
+            // systemd may pass several, separated by ':'. The first is ours.
+            let s = v.to_string_lossy().into_owned();
+            std::path::PathBuf::from(s.split(':').next().unwrap_or("").to_owned())
+        })
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::PathBuf::from("heptgon-state"))
+}
+
+/// The queue limits of `sink` (FR-R01).
+pub(crate) fn queue_config(sink: &SinkConfig) -> heptgon_buffer::QueueConfig {
+    use heptgon_config::model::OverflowPolicy;
+    heptgon_buffer::QueueConfig {
+        max_bytes: sink.queue.max_bytes,
+        max_age: sink.queue.max_age,
+        overflow: match sink.queue.overflow {
+            OverflowPolicy::DropOldest => heptgon_buffer::Overflow::DropOldest,
+            OverflowPolicy::DropNewest => heptgon_buffer::Overflow::DropNewest,
+        },
+    }
+}
+
+/// The durability policy of `sink` (FR-R05).
+pub(crate) fn queue_fsync(sink: &SinkConfig) -> heptgon_buffer::Fsync {
+    use heptgon_config::model::FsyncPolicy;
+    match sink.queue.fsync {
+        FsyncPolicy::Always => heptgon_buffer::Fsync::Always,
+        FsyncPolicy::Interval(d) => heptgon_buffer::Fsync::Interval(d),
+        FsyncPolicy::Never => heptgon_buffer::Fsync::Never,
+    }
+}
+
+/// Supervisor settings of one connection: the daemon-wide timing plus its scheduler config.
+pub(crate) fn connection_settings(
+    base: &heptgon_connector_sdk::Settings,
+    schedule: &heptgon_config::model::ScheduleSettings,
+    interval: Duration,
+) -> heptgon_connector_sdk::Settings {
+    heptgon_connector_sdk::Settings {
+        read_timeout: schedule.timeout,
+        max_inflight: usize::try_from(schedule.max_inflight).unwrap_or(1),
+        max_reads_per_s: schedule.max_reads_per_s,
+        max_batch: usize::try_from(schedule.max_batch).unwrap_or(1),
+        // Without a setting, first reads are spread over the polling interval.
+        start_jitter: Some(schedule.start_jitter.unwrap_or(interval)),
+        ..base.clone()
+    }
 }

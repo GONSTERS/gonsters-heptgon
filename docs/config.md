@@ -42,6 +42,24 @@ A literal value is a validation error. Secrets are never logged or echoed in err
 | `username`, `password` | none | `password` must be a secret reference. |
 | `ca_file` | system roots | Extra CA for `mqtts://`. Requires `mqtts`. |
 | `client_id` | `heptgon-{node}-{sink}` | MQTT client id. Must be unique per broker. |
+| `queue` | required | Durable queue in front of the sink, see below. |
+
+### `sinks[].queue`
+
+Every sink has its own queue (FR-S06). While the broker is unreachable, or slow, data is stored
+here and delivered later as `replay:true`, non-retained. A record is removed only after the broker
+acknowledged it. `overflow` has no default: you must choose what happens when the queue is full.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `overflow` | required | `drop_oldest` keeps the newest data. `drop_newest` keeps what is queued and rejects new records. Drops are counted and leave a visible `seq` gap. |
+| `max_bytes` | `256MiB` | Size limit, at least `64KiB`. Units `B`, `KiB`, `MiB`, `GiB`. |
+| `max_age_s` | `86400` | Records older than this are dropped. |
+| `fsync` | `interval` | `always`: no acknowledged record is lost on power loss, slowest. `interval`: up to `fsync_interval_ms` of records can be lost on power loss. `never`: the operating system decides. A process kill loses nothing in every mode. |
+| `fsync_interval_ms` | `1000` | 10 to 60000. Only with `fsync: interval`. |
+| `inflight` | `32` | Records handed to the MQTT client at once, 1 to 1024. |
+| `replay_max_msgs_per_s` | `1000` | Replay rate limit, `0` for none. Live data is not limited. |
+| `dir` | `$STATE_DIRECTORY/queues/<sink id>` | Queue directory. Default state directory is `./heptgon-state`. |
 
 ## `connections[]`
 
@@ -51,6 +69,11 @@ A literal value is a validation error. Secrets are never logged or echoed in err
 | `connector` | required | `sim` in Phase 1. |
 | `asset` | required | Asset path matching `hierarchy`, for example `line1/press01`. |
 | `interval_ms` | `1000` | Poll interval, 10 to 3600000. A point can override it. |
+| `timeout_ms` | `5000` | Longest wait for one read, 10 to 600000. |
+| `max_inflight` | `1` | Reads of this connection at the same time, 1 to 64. |
+| `max_reads_per_s` | none | Rate limit for read calls, 1 to 100000. |
+| `max_batch` | `100` | Points per read call when the connector reads batches, 1 to 10000. |
+| `start_jitter_ms` | point interval | First reads are spread over this time so connections do not start in step. |
 | `points[]` | required | See below. |
 | `sim` | none | Simulator options, see below. |
 
@@ -64,6 +87,13 @@ A literal value is a validation error. Secrets are never logged or echoed in err
 | `interval_ms` | no | Overrides the connection interval. |
 | `unit`, `description` | no | Copied to `meta`. |
 | `range.min`, `range.max` | no | Copied to `meta`. Informational. |
+| `scale` | no | `{factor, offset}`: `value * factor + offset`. Numeric types. `factor` is finite and not 0. |
+| `deadband` | no | `{abs: N}` or `{percent: P}`: suppress a sample that moved less than the band since the last published one. Quality changes always pass. Numeric types. |
+| `heartbeat_s` | no | Republish an unchanged value after this many seconds (1 to 86400), so consumers can tell "unchanged" from "dead". |
+| `stale_after_s` | no | If the source is silent this long while the connection is online, publish `q:"uncertain"`, `qr:"stale"` once. |
+| `bit` | no | Extract bit 0 to 63 of an integer as `bool`. Needs `type: bool`, not combinable with `scale` or `deadband`. |
+
+The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
 ### `sim` options
 
@@ -80,3 +110,19 @@ A literal value is a validation error. Secrets are never logged or echoed in err
 `counter`, `toggle`, `constant`, `random`. Example:
 `sine:amplitude=1500,offset=1500,period_s=20`. `fault=` forces that point into a bad,
 uncertain or NaN state, to test consumers.
+
+## Reloading the config (FR-M03)
+
+`SIGHUP` or `POST /v1/reload` re-reads the config file. The new file is parsed and validated as a whole; if anything is wrong the old config keeps running and the reload fails with `reload_invalid` (422) and the diagnostics.
+
+What happens to each part, matched by `id`:
+
+| Change | Effect |
+|---|---|
+| New connection or sink | Started. |
+| Changed connection | Stopped and started with the new settings. Its points keep their `seq` counters. |
+| Changed sink | Restarted on the same queue directory. Samples that arrive meanwhile wait; nothing is lost. If the new settings do not start, the old settings are started again. |
+| Removed connection or sink | Stopped. A removed connection publishes a final `stopped` state. Retained messages of removed points stay on the broker. |
+| Unchanged | Not touched. |
+
+`node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).

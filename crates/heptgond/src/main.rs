@@ -2,10 +2,13 @@
 //!
 //! Exit codes: 0 clean stop, 2 configuration or start-up error, 1 runtime failure.
 
+mod control;
 mod pipeline;
+mod reload;
 mod runtime;
 mod settings;
 mod status;
+mod transform;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -62,9 +65,36 @@ fn stop_signal() -> std::io::Result<watch::Receiver<bool>> {
     Ok(rx)
 }
 
+/// Turns SIGHUP into a reload request. The answer is logged by the runtime (audit event).
+fn reload_on_sighup(
+    requests: tokio::sync::mpsc::Sender<reload::ReloadRequest>,
+) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hup = signal(SignalKind::hangup())?;
+    tokio::spawn(async move {
+        while hup.recv().await.is_some() {
+            tracing::info!("SIGHUP received, reloading");
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let request = reload::ReloadRequest {
+                actor: "signal".to_owned(),
+                reply,
+            };
+            if requests.send(request).await.is_err() {
+                return;
+            }
+            match answer.await {
+                Ok(Ok(r)) => tracing::info!(result = %r.result, "reload finished"),
+                Ok(Err(e)) => tracing::error!(code = e.code, "reload failed: {}", e.message),
+                Err(_) => return,
+            }
+        }
+    });
+    Ok(())
+}
+
 async fn start_api(
     config: &Config,
-    status: Arc<status::DaemonStatus>,
+    backend: Arc<control::Backend>,
     mut stop: watch::Receiver<bool>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(config.node.api.bind).await?;
@@ -76,7 +106,7 @@ async fn start_api(
         let shutdown = async move {
             let _ = stop.wait_for(|s| *s).await;
         };
-        if let Err(e) = heptgon_api::serve(listener, token, status, shutdown).await {
+        if let Err(e) = heptgon_api::serve(listener, token, backend, shutdown).await {
             tracing::error!(error = %e, "management API stopped");
         }
     }))
@@ -112,21 +142,48 @@ async fn main() -> ExitCode {
         config.node.id.to_string(),
         mapper.sequencer().epoch().to_string(),
     ));
-    let api = match start_api(&config, Arc::clone(&status), shutdown.clone()).await {
+    let initial_hash = match std::fs::read(&cli.config) {
+        Ok(bytes) => control::sha256_hex(&bytes),
+        Err(_) => String::new(),
+    };
+    let (reload_tx, reload_rx) = tokio::sync::mpsc::channel(4);
+    let backend = Arc::new(control::Backend::new(
+        Arc::clone(&status),
+        Arc::new(config.clone()),
+        reload_tx.clone(),
+    ));
+    if let Err(e) = reload_on_sighup(reload_tx) {
+        tracing::error!(error = %e, "cannot install the SIGHUP handler");
+        return ExitCode::from(1);
+    }
+    let api = match start_api(&config, Arc::clone(&backend), shutdown.clone()).await {
         Ok(handle) => handle,
         Err(e) => {
             tracing::error!(error = %e, "cannot start the management API");
             return ExitCode::from(1);
         }
     };
+    let applied = {
+        let backend = Arc::clone(&backend);
+        Box::new(move |c: Arc<Config>| backend.set_config(c))
+    };
     let result = runtime::run(
-        config,
+        runtime::RunInput {
+            config,
+            shutdown,
+            status,
+            supervisor: Settings::default(),
+            mapper,
+            plan,
+            state_dir: settings::state_dir(),
+            control: Some(runtime::Control {
+                requests: reload_rx,
+                config_path: cli.config.clone(),
+                initial_hash,
+                applied,
+            }),
+        },
         heptgon_sink_json::client::connect,
-        shutdown,
-        status,
-        Settings::default(),
-        mapper,
-        plan,
     )
     .await;
     api.abort();
