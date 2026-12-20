@@ -111,6 +111,25 @@ heptgonctl config                    # secrets are shown as references
 All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
 `--json`. They only talk to loopback addresses.
 
+## The Sparkplug B sink
+
+It has its own queue (`queues/<sink id>` under the state directory), its own delivery loop and its own
+metrics, so everything above applies to it with these differences (details in `docs/sparkplug.md`):
+
+- **Replay is flagged, not retained.** After an outage the backlog goes out after the births as DDATA with
+  `is_historical = true`. Nothing is ever retained.
+- **QoS 1 by default**, which deviates from the specification so that a record leaves the queue only after
+  the broker acknowledged it. `qos: 0` follows the specification and can lose what was in flight.
+- **A primary host** (`primary_host_id`) holds back the births. `awaiting_host` in `heptgonctl sinks`
+  and `heptgon_sparkplug_awaiting_host` show it. If nothing is published and the queue grows, check that
+  the host's `STATE` topic says online.
+- **A rebirth** can be requested by a host; at most one per `rebirth_min_interval_s`. Counted in
+  `heptgon_sparkplug_rebirth_requests_total{result}`.
+- **Ignored commands** (everything except the rebirth request) show in `heptgon_sparkplug_ignored_commands_total`.
+  A host that sends them is misconfigured: Heptgon never acts on them.
+- A broker that is down for the Sparkplug sink does not touch the JSON sink, and the other way round.
+- **Reload** changes only the devices whose points changed. The node is not reborn.
+
 ## Running the chaos tests
 
 They need the test broker and `mosquitto_sub`. Inside the dev container:
@@ -130,3 +149,13 @@ docker run --rm --user 1000:1000 --tmpfs /mnt/small:size=1m,uid=1000,gid=1000 \
   -e HEPTGON_REQUIRE_BROKER=1 -e HEPTGON_TEST_MQTT_HOST=host.docker.internal \
   heptgon-dev:local cargo test -p heptgond --test chaos
 ```
+
+The Sparkplug chaos tests (outage, `kill -9`, overflow, disk full, reload under load) use the same
+setup and the same tmpfs:
+
+```
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos_sparkplug
+```
+
+The end-to-end tests with the independent decoder run from the host with
+`testenv/sparkplug/run-e2e.sh` (see `testenv/sparkplug/README.md`).
