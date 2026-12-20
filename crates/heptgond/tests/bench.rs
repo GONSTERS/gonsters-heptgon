@@ -219,7 +219,9 @@ fn cpu_model() -> String {
     std::fs::read_to_string("/proc/cpuinfo")
         .unwrap_or_default()
         .lines()
-        .find(|l| l.starts_with("model name") || l.starts_with("Model") || l.starts_with("Hardware"))
+        .find(|l| {
+            l.starts_with("model name") || l.starts_with("Model") || l.starts_with("Hardware")
+        })
         .and_then(|l| l.split(':').nth(1))
         .map_or_else(|| "unknown".into(), |s| s.trim().to_owned())
 }
@@ -266,10 +268,18 @@ fn throughput_latency_and_memory() {
     );
     std::fs::write(dir.join("config.yaml"), yaml).unwrap();
 
-    let (measure, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (measure, stop) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let seen = Arc::new(Mutex::new(Seen::default()));
     let probe_thread = {
-        let (m, s, v, f) = (measure.clone(), stop.clone(), seen.clone(), format!("{group}/#"));
+        let (m, s, v, f) = (
+            measure.clone(),
+            stop.clone(),
+            seen.clone(),
+            format!("{group}/#"),
+        );
         std::thread::spawn(move || probe(f, m, s, v))
     };
     std::thread::sleep(Duration::from_millis(500));
