@@ -23,7 +23,7 @@ record after an acknowledgement. The two have to be reconciled, and every lossy 
 
 ### Session (one per MQTT connection)
 1. Connect with clean session, the Will set to **NDEATH** (QoS 1, not retained) carrying one
-   metric `bdSeq` (UInt64) with the value for this connection.
+   metric `bdSeq` (Int64, see the amendments) with the value for this connection.
 2. After CONNACK: subscribe to `NCMD` of the node (QoS 1), and to `spBv1.0/STATE/{host}` if a
    primary host is configured.
 3. If a primary host is configured, wait for its STATE to be online (see below).
@@ -116,7 +116,28 @@ One host id, no failover between hosts or brokers.
 New config sink type `mqtt-sparkplug` (additive). No change to JSON UNS. No on-disk format change:
 the queue stores opaque records, the Sparkplug sink has its own record format (version byte).
 
+## Amendments from the implementation (2026-12-20)
+
+The plan was approved first; building it showed these corrections. They replace the text above where they differ.
+
+- **`bdSeq` is Int64 and is 0 to 255.** It wraps from 255 to 0, as the specification says. The first value
+  after a start of the daemon is random, so a restart does **not** give a higher number than before.
+  A host pairs NDEATH and NBIRTH by the number, not by order.
+- **Records made before the first connection of a run are live**, like in the JSON sink. Records made
+  while disconnected after a connection existed, and records of an earlier epoch, are historical.
+- **DDEATH waits for the queue.** A stop or a removal of a device is carried out after the records queued
+  for it have been handed to the client, so no data of a device follows its DDEATH. A reload that gives
+  the device a new definition cancels a waiting DDEATH, and a returning connection cancels it too.
+- **A device with several connections dies only when all of them stopped.**
+- **The quality reason is not sent.** There is no `QualityReason` property; Sparkplug has no place for it.
+  The `Quality` property carries good, uncertain or bad.
+- **Metric names in `/metrics` are `heptgon_sparkplug_*`** (births, rebirth requests by result, ignored
+  commands, unmapped samples, `bdseq`, `host_state`, `awaiting_host`), not the `sparkplug_*` names of the plan.
+- **Limits that stay:** one primary host, no failover, no templates or datasets, only the rebirth command
+  is carried out, nothing is retained.
+
 ## Evidence
 
-Independent decoder and host simulator tests (task 12), lifecycle tests with a scripted broker
-(task 11), chaos tests (task 13).
+Independent decoder and host simulator tests (`crates/heptgond/tests/sparkplug.rs`,
+`testenv/sparkplug/run-e2e.sh`), lifecycle tests with a scripted broker
+(`crates/heptgon-sink-sparkplug/tests/`), chaos tests (`crates/heptgond/tests/chaos_sparkplug.rs`).
