@@ -574,3 +574,125 @@ fn transforms_are_read_and_checked() {
         assert!(e.contains(needle), "{point}: {e}");
     }
 }
+
+fn sparkplug(extra: &str) -> String {
+    GOOD.replace("    type: mqtt-json\n", "    type: mqtt-sparkplug\n")
+        .replace("    qos: 1\n", &format!("    qos: 1\n{extra}"))
+}
+
+#[test]
+fn a_sparkplug_sink_gets_defaults_from_the_node() {
+    use heptgon_config::model::SinkKind;
+    let c = Config::parse(&sparkplug("")).unwrap();
+    let s = &c.sinks[0];
+    assert_eq!(s.kind, SinkKind::MqttSparkplug);
+    let sp = s.sparkplug.as_ref().unwrap();
+    assert_eq!(sp.group_id, "example-duisburg");
+    assert_eq!(sp.edge_node_id, "edge-01");
+    assert_eq!(sp.primary_host_id, None);
+    assert_eq!(sp.rebirth_min_interval.as_secs(), 5);
+    assert_eq!(s.qos, 1, "QoS 1 is the default for both sinks");
+    assert!(Config::parse(GOOD).unwrap().sinks[0].sparkplug.is_none());
+}
+
+#[test]
+fn sparkplug_keys_are_read() {
+    let c = Config::parse(&sparkplug(
+        "    group_id: plant-a\n    edge_node_id: gw7\n    primary_host_id: scada\n    rebirth_min_interval_s: 30\n",
+    ))
+    .unwrap();
+    let sp = c.sinks[0].sparkplug.as_ref().unwrap();
+    assert_eq!(
+        (
+            sp.group_id.as_str(),
+            sp.edge_node_id.as_str(),
+            sp.primary_host_id.as_deref()
+        ),
+        ("plant-a", "gw7", Some("scada"))
+    );
+    assert_eq!(sp.rebirth_min_interval.as_secs(), 30);
+    assert_eq!(c.sinks[0].qos, 1);
+}
+
+#[test]
+fn sparkplug_ids_must_be_topic_levels() {
+    for (key, bad) in [
+        ("group_id", "'a/b'"),
+        ("group_id", "'a+'"),
+        ("edge_node_id", "'#'"),
+        ("edge_node_id", "''"),
+        ("primary_host_id", "'x/y'"),
+    ] {
+        let e = err(&sparkplug(&format!("    {key}: {bad}\n")));
+        assert!(e.contains(&format!("sinks[0].{key}")), "{key}={bad}: {e}");
+        assert!(e.contains("topic level"), "{e}");
+    }
+    let e = err(&sparkplug("    rebirth_min_interval_s: 0\n"));
+    assert!(
+        e.contains("rebirth_min_interval_s 0 is out of range"),
+        "{e}"
+    );
+}
+
+#[test]
+fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
+    for key in [
+        "retain: true",
+        "heartbeat_s: 10",
+        "include_source_mapping: true",
+    ] {
+        let e = err(&sparkplug(&format!("    {key}\n")));
+        assert!(e.contains("only valid for type mqtt-json"), "{key}: {e}");
+    }
+    for key in [
+        "group_id: g",
+        "edge_node_id: n",
+        "primary_host_id: h",
+        "rebirth_min_interval_s: 9",
+    ] {
+        let e = err(&with("    qos: 1\n", &format!("    qos: 1\n    {key}\n")));
+        assert!(
+            e.contains("only valid for type mqtt-sparkplug"),
+            "{key}: {e}"
+        );
+    }
+}
+
+#[test]
+fn unknown_sink_types_name_both_kinds() {
+    let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
+    assert!(e.contains("expected mqtt-json or mqtt-sparkplug"), "{e}");
+}
+
+#[test]
+fn colliding_device_ids_are_rejected_for_sparkplug_only() {
+    // Hierarchy [area, line, asset]: "a.b/c/d" and "a/b.c/d" are different assets with one device id.
+    let two = |ty: &str| {
+        GOOD.replace("type: mqtt-json", &format!("type: {ty}")).replace(
+            "connections:\n",
+            "connections:\n  - id: sim02\n    connector: sim\n    asset: mech.x/line1/cnc01\n    points:\n      - { path: a, address: 'ramp', type: int32 }\n  - id: sim03\n    connector: sim\n    asset: mech/x.line1/cnc01\n    points:\n      - { path: a, address: 'ramp', type: int32 }\n",
+        )
+    };
+    let e = err(&two("mqtt-sparkplug"));
+    assert!(
+        e.contains("both become Sparkplug device id 'mech.x.line1.cnc01'"),
+        "{e}"
+    );
+    assert!(
+        Config::parse(&two("mqtt-json")).is_ok(),
+        "the JSON sink has no device ids"
+    );
+}
+
+#[test]
+fn two_sparkplug_sinks_may_not_share_a_node_identity_on_one_broker() {
+    let one = sparkplug("");
+    let second = "  - id: sp2\n    type: mqtt-sparkplug\n    url: mqtts://broker.local:8883\n    queue: { overflow: drop_oldest }\nconnections:";
+    let e = err(&one.replacen("connections:", second, 1));
+    assert!(
+        e.contains("same broker, group_id 'example-duisburg' and edge_node_id 'edge-01'"),
+        "{e}"
+    );
+    let other = second.replace("queue:", "edge_node_id: edge-02\n    queue:");
+    assert!(Config::parse(&one.replacen("connections:", &other, 1)).is_ok());
+}
