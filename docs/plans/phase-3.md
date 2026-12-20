@@ -164,7 +164,7 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 4. ✅ `feat(config): connections[].options with per-connector validation, secrets, schema`
 5. ✅ `test(testenv): Modbus TCP and RTU simulators, OPC UA test server, S7 server, scripted MQTT publisher, test certificates script`
 6. ✅ `feat(modbus): TCP connector, block planner, types, byte order, conformance`
-7. `feat(modbus): RTU transport (serial), virtual serial test`
+7. ✅ `feat(modbus): RTU transport (serial), virtual serial test`
 8. `test(modbus): fault injection, malformed frames, read-only proof, property tests`
 9. `feat(mqtt-ingest): subscribe, JSON extraction, loop prevention, push conformance`
 10. `docs(adr): ADR-0017 OPC UA library (spike result), ADR-0018 S7 library (spike result)` (after the two spikes, before connector code)
