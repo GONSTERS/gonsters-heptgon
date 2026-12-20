@@ -584,6 +584,21 @@ fn a_consumed_queue_gives_its_space_back_even_when_the_cursor_cannot_be_written(
     assert!(!q.stats().degraded);
 }
 
+#[test]
+fn a_second_open_of_the_same_directory_is_refused_until_the_first_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let first = open(d.path(), 1 << 20);
+    let err = DiskQueue::open_dir(d.path(), cfg(Overflow::DropOldest), DiskOptions::default())
+        .err()
+        .expect("the directory is locked");
+    assert!(
+        err.to_string().contains("in use by another instance"),
+        "{err}"
+    );
+    drop(first);
+    let _again = open(d.path(), 1 << 20);
+}
+
 // ---- model comparison across reopen ----------------------------------------------------
 
 #[test]
