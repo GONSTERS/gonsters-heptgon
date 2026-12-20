@@ -1,3 +1,13 @@
 # systemd
 
-systemd unit and hardening settings (non-root, least privilege). Added in Phase 4 (NFR-06).
+`heptgond.service` runs the daemon as the unmanaged-login user `heptgon`, with the sandbox settings described in
+`docs/security.md`. The packages (`docs/packaging.md`) install these files:
+
+| File | Installed as |
+|---|---|
+| `heptgond.service` | `/usr/lib/systemd/system/heptgond.service` |
+| `heptgon.sysusers` | `/usr/lib/sysusers.d/heptgon.conf` |
+| `heptgon.tmpfiles` | `/usr/lib/tmpfiles.d/heptgon.conf` |
+
+The service does not start without `/etc/heptgon/heptgon.yaml`. Modbus RTU needs a serial device: see `modbus-rtu.conf.example`.
+Check the unit: `deploy/systemd/check.sh` (needs a container with systemd).
