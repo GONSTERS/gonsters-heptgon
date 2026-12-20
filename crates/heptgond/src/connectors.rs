@@ -4,6 +4,7 @@
 //! enum and delegates. Nothing is loaded at run time (PRD 4.2). Adding a connector means one
 //! variant here and one arm in `pipeline::build_connector`.
 
+use heptgon_connector_modbus::ModbusConnector;
 use heptgon_connector_sdk::push::Subscription;
 use heptgon_connector_sdk::{
     BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
@@ -14,6 +15,7 @@ use heptgon_connector_sim::SimConnector;
 #[derive(Debug)]
 pub(crate) enum AnyConnector {
     Sim(SimConnector),
+    Modbus(ModbusConnector),
 }
 
 /// Calls `$method` on whichever connector `$self` holds.
@@ -21,6 +23,7 @@ macro_rules! delegate {
     ($self:ident, $c:ident => $call:expr) => {
         match $self {
             AnyConnector::Sim($c) => $call,
+            AnyConnector::Modbus($c) => $call,
         }
     };
 }
