@@ -115,6 +115,7 @@ impl Queue for MemQueue {
             oldest_ts_ms: self.records.front().map(|r| r.ts_ms),
             dropped: self.dropped,
             corrupt_records: 0,
+            degraded: false,
         }
     }
 }

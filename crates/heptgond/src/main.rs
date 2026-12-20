@@ -2,7 +2,9 @@
 //!
 //! Exit codes: 0 clean stop, 2 configuration or start-up error, 1 runtime failure.
 
+mod control;
 mod pipeline;
+mod reload;
 mod runtime;
 mod settings;
 mod status;
@@ -65,7 +67,7 @@ fn stop_signal() -> std::io::Result<watch::Receiver<bool>> {
 
 async fn start_api(
     config: &Config,
-    status: Arc<status::DaemonStatus>,
+    backend: Arc<control::Backend>,
     mut stop: watch::Receiver<bool>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(config.node.api.bind).await?;
@@ -77,7 +79,7 @@ async fn start_api(
         let shutdown = async move {
             let _ = stop.wait_for(|s| *s).await;
         };
-        if let Err(e) = heptgon_api::serve(listener, token, status, shutdown).await {
+        if let Err(e) = heptgon_api::serve(listener, token, backend, shutdown).await {
             tracing::error!(error = %e, "management API stopped");
         }
     }))
@@ -113,7 +115,12 @@ async fn main() -> ExitCode {
         config.node.id.to_string(),
         mapper.sequencer().epoch().to_string(),
     ));
-    let api = match start_api(&config, Arc::clone(&status), shutdown.clone()).await {
+    let backend = Arc::new(control::Backend::new(
+        Arc::clone(&status),
+        Arc::new(config.clone()),
+        cli.config.clone(),
+    ));
+    let api = match start_api(&config, backend, shutdown.clone()).await {
         Ok(handle) => handle,
         Err(e) => {
             tracing::error!(error = %e, "cannot start the management API");

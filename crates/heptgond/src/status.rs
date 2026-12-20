@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use heptgon_api::{ConnectionReport, Report, SinkReport, StatusSource};
+use heptgon_api::{ConnectionReport, QueueReport, Report, SampleCounts, SinkReport};
 use std::sync::Arc;
 
 use heptgon_connector_sdk::{ConnectionState, ReadMetrics, StateChange};
@@ -347,21 +347,34 @@ impl DaemonStatus {
     }
 }
 
-impl StatusSource for DaemonStatus {
-    fn metrics(&self) -> String {
-        self.render_metrics()
-    }
-
-    fn report(&self) -> Report {
+impl DaemonStatus {
+    pub(crate) fn report(&self) -> Report {
+        let metrics: BTreeMap<String, Arc<ConnectionMetrics>> = self
+            .conn_metrics
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
         let connections: Vec<ConnectionReport> = self
             .connections()
             .into_iter()
             .map(|(id, c)| ConnectionReport {
-                id,
                 state: c.state.as_str().to_owned(),
                 since: c.since.to_rfc3339_millis(),
                 error_code: c.error_code.map(str::to_owned),
                 points: c.points,
+                reads: metrics.get(&id).map_or(0, |m| m.read.reads.get()),
+                read_errors: metrics
+                    .get(&id)
+                    .map(|m| m.read.errors.snapshot().into_iter().collect())
+                    .unwrap_or_default(),
+                samples: metrics
+                    .get(&id)
+                    .map_or_else(SampleCounts::default, |m| SampleCounts {
+                        good: m.good.get(),
+                        uncertain: m.uncertain.get(),
+                        bad: m.bad.get(),
+                    }),
+                id,
             })
             .collect();
         let sinks: Vec<SinkReport> = self
@@ -372,7 +385,20 @@ impl StatusSource for DaemonStatus {
                 connected: s.connected,
                 connects: s.connects,
                 published: s.published,
+                acked: s.acked,
+                rejected: s.rejected,
                 last_error: s.last_error,
+                queue: QueueReport {
+                    depth: s.queue.depth,
+                    bytes: s.queue.bytes,
+                    oldest_age_ms: s.queue.oldest_age_ms,
+                    dropped: heptgon_sink_json::sink::dropped_by_reason(&s.queue)
+                        .into_iter()
+                        .map(|(r, n)| (r.as_str().to_owned(), n))
+                        .collect(),
+                    corrupt_records: s.queue.corrupt_records,
+                    replaying: s.queue.replaying,
+                },
             })
             .collect();
         Report {
