@@ -221,3 +221,4 @@ Then: green CI on the final commit, message log, STOP GATE 2.5 report, mark the 
 
 ## 10. Approval record
 Approved by the maintainer on 2026-12-20 ("yes go ahead"). Q-P25-1..6 accepted as recommended.
+STOP GATE 2.5 approved by the maintainer on 2026-12-20 ("yes approve, merge PR"): ADR-0013 and ADR-0014 with their amendments, QoS 1 default, and the 2 s per-sink input limit accepted as built.
