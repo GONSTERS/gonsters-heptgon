@@ -647,8 +647,14 @@ fn secrets_never_appear_in_logs_or_the_api() {
         assert!(log.contains(needle), "no audit entry {needle}\n{log}");
     }
     let real_token = std::fs::read_to_string(h.dir.join("token")).unwrap_or_default();
-    assert!(!log.contains(real_token.trim()), "the API token is in the log");
-    assert!(!log.contains("not-the-token-0123456789"), "a wrong token is in the log");
+    assert!(
+        !log.contains(real_token.trim()),
+        "the API token is in the log"
+    );
+    assert!(
+        !log.contains("not-the-token-0123456789"),
+        "a wrong token is in the log"
+    );
     for (what, text) in [("log", log.as_str()), ("api", everything.as_str())] {
         assert!(!text.contains(secret), "the password is in the {what}");
         assert!(
