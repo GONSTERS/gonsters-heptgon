@@ -30,7 +30,7 @@ def log(**kw):
 
 async def populate(server):
     idx = await server.register_namespace("urn:heptgon:test")
-    plant = await server.nodes.objects.add_folder(idx, "Plant")
+    plant = await server.nodes.objects.add_folder(ua.NodeId("Plant", idx), ua.QualifiedName("Plant", idx))
     temp = await plant.add_variable(ua.NodeId("Temp", idx), "Temp", 20.0)
     counter = await plant.add_variable(ua.NodeId("Counter", idx), "Counter", ua.Variant(0, ua.VariantType.Int32))
     await plant.add_variable(ua.NodeId("Flag", idx), "Flag", True)
@@ -45,7 +45,7 @@ async def serve(port, secure, certs):
     await server.init()
     server.set_endpoint(f"opc.tcp://0.0.0.0:{port}/heptgon")
     server.set_server_name("Heptgon test server")
-    server.set_application_uri("urn:heptgon:test-server")
+    await server.set_application_uri("urn:heptgon:test-server")
     if secure:
         d = Path(certs)
         await server.load_certificate(str(d / "server.der"))
