@@ -1,6 +1,6 @@
 # Phase 3 Plan: real connectors (Modbus, MQTT ingest, OPC UA, S7)
 
-**Status:** Draft, waiting for approval. Nothing in this plan is built yet.
+**Status:** Approved 2026-12-20, with the recommendations for Q-P3-1..7.
 **Branch:** `phase-3/connectors`
 **Source of truth:** `docs/PRD.md` v0.4 (FR-C01..C06, section 4.3, section 10, NFR-01, NFR-03, NFR-06, NFR-07), ADR-0002, ADR-0003, ADR-0004.
 **Exit (STOP GATE 3):** each of the four connectors reads from an automated test server or simulator in CI and passes the common conformance suite; subscriptions push where the protocol allows it; the library and licence decisions are ADRs; one page per connector with its simulator gaps; test logs. **No claim of real PLC or real server compatibility.**
@@ -204,4 +204,4 @@ Then: green CI on the final commit, message log under `docs/testing/phase-3/`, S
   connectors and an ADR that records the deferral, only with your explicit approval at that point.
 
 ## 11. Approval record
-Not approved yet.
+Approved by the maintainer on 2026-12-20 ("go ahead"). Q-P3-1..7 accepted as recommended. Q-P3-1 and Q-P3-2: no OPC UA or S7 connector code before the library ADR is accepted.
