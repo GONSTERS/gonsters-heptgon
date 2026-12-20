@@ -26,6 +26,7 @@ heptgon-sink-sparkplug.workspace = true
 heptgon-api.workspace = true
 heptgon-config.workspace = true
 heptgon-connector-sdk.workspace = true
+heptgon-connector-modbus = { path = "../connectors/modbus" }
 heptgon-connector-sim = { path = "../connectors/sim" }
 heptgon-core.workspace = true
 thiserror.workspace = true
