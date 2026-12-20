@@ -27,6 +27,6 @@ docker run --rm -v "$deb:/p/heptgon.deb:ro" debian:bookworm-slim bash -c "
   $check"
 echo "== rpm on fedora:latest"
 docker run --rm -v "$rpm:/p/heptgon.rpm:ro" fedora:latest bash -c "
-  dnf install -y -q procps-ng /p/heptgon.rpm >/dev/null 2>&1 || { dnf install -y /p/heptgon.rpm; exit 1; }
+  dnf install -y -q procps-ng util-linux /p/heptgon.rpm >/dev/null 2>&1 || { dnf install -y /p/heptgon.rpm; exit 1; }
   $check"
 echo "PACKAGES OK"
