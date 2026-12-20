@@ -92,11 +92,55 @@
           "default": null,
           "minimum": 0
         },
+        "modbus": {
+          "description": "`modbus` connections only (ADR-0016).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawModbus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mqtt": {
+          "description": "`mqtt` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMqttIngest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opcua": {
+          "description": "`opcua` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawOpcUa"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "points": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/RawPoint"
           }
+        },
+        "s7": {
+          "description": "`s7` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawS7"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sim": {
           "anyOf": [
@@ -156,6 +200,217 @@
       },
       "additionalProperties": false
     },
+    "RawModbus": {
+      "description": "Modbus TCP or RTU. `byte_order`, `word_order` and `address_base` have no default on purpose.",
+      "type": "object",
+      "properties": {
+        "address_base": {
+          "description": "Whether address 1 in the device manual is wire address 0 or 1: `0` or `1`. Required.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "baud": {
+          "description": "RTU: baud rate (default 19200).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "byte_order": {
+          "description": "Bytes inside a 16 bit register: `big` or `little`. Required.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "device": {
+          "description": "RTU: serial device, for example `/dev/ttyUSB0`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "host": {
+          "description": "TCP: host name or address.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "max_coils_per_read": {
+          "description": "Most coils in one request, 1 to 2000 (default 2000).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "max_gap": {
+          "description": "Registers between two points that are still read in one request (default 0).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "max_registers_per_read": {
+          "description": "Most registers in one request, 1 to 125 (default 125).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "parity": {
+          "description": "RTU: `none`, `even` or `odd` (default `even`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "port": {
+          "description": "TCP: port (default 502).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "RTU: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "transport": {
+          "description": "`tcp` or `rtu`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit_id": {
+          "description": "Slave address 0 to 247 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "word_order": {
+          "description": "Registers inside a 32 or 64 bit value: `big` (high word first) or `little`. Required.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMqttIngest": {
+      "description": "MQTT ingest. The topics to subscribe to come from the point addresses.",
+      "type": "object",
+      "properties": {
+        "allow_own_namespace": {
+          "description": "Allow topics in the namespace of Heptgon's own sinks (loop risk). Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "mqtt_version": {
+          "description": "`3.1.1` or `5` (default `3.1.1`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "`${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "qos": {
+          "description": "0 or 1 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "url": {
+          "description": "`mqtt://host:1883` or `mqtts://host:8883`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
     "RawNode": {
       "type": "object",
       "properties": {
@@ -195,6 +450,119 @@
         "enterprise",
         "site"
       ]
+    },
+    "RawOpcUa": {
+      "description": "OPC UA client.",
+      "type": "object",
+      "properties": {
+        "application_uri": {
+          "description": "URI of this client; the client certificate must contain it (default `urn:heptgon:client`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "auth": {
+          "description": "`anonymous`, `user` or `certificate` (default `anonymous`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_certificate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "endpoint": {
+          "description": "`opc.tcp://host:4840/path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "description": "`${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "private_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "publishing_ms": {
+          "description": "Publishing interval of the subscription (default 1000).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "queue_size": {
+          "description": "Queue size of each monitored item (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "sampling_ms": {
+          "description": "Sampling interval of monitored items (default 1000).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "security_mode": {
+          "description": "`none`, `sign` or `sign_and_encrypt` (default `none`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "security_policy": {
+          "description": "`none`, `basic256sha256`, `aes128sha256rsaoaep` or `aes256sha256rsapss` (default `none`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "trust_store": {
+          "description": "Directory of trusted server certificates.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     },
     "RawPoint": {
       "type": "object",
@@ -385,6 +753,63 @@
           ],
           "format": "double",
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawS7": {
+      "description": "Siemens S7 over ISO-on-TCP.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pdu_size": {
+          "description": "Requested PDU size, 240 to 960 (default 480).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "port": {
+          "description": "Default 102.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "rack": {
+          "description": "Default 0.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "slot": {
+          "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
         }
       },
       "additionalProperties": false

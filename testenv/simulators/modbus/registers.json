@@ -1,0 +1,23 @@
+{
+  "_comment": "Scripted register map. Values are raw 16-bit words / bits. Addresses are protocol addresses (0-based).",
+  "holding": {
+    "0": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    "100": [16832, 0],
+    "102": [65535, 65535],
+    "104": [1, 2, 3, 4],
+    "200": [4660, 22136]
+  },
+  "input": {
+    "0": [42, 43, 44, 45]
+  },
+  "coils": {
+    "0": [1, 0, 1, 1, 0, 0, 0, 1]
+  },
+  "discrete": {
+    "0": [0, 1, 0, 1]
+  },
+  "refuse": {
+    "_comment": "Holding addresses that answer with exception 02 (illegal data address) when a read touches them.",
+    "holding": [999]
+  }
+}

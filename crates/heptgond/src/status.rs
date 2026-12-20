@@ -328,6 +328,14 @@ impl DaemonStatus {
                 .map(|(id, m)| (vec![("connection", id.as_str())], m.read.reads.get()))
                 .collect::<Vec<_>>(),
         );
+        page.counter(
+            "heptgon_connection_replaced_total",
+            "Pushed values replaced by a newer one of the same point before they were read.",
+            &metrics
+                .iter()
+                .map(|(id, m)| (vec![("connection", id.as_str())], m.read.replaced.get()))
+                .collect::<Vec<_>>(),
+        );
         let errors: Vec<(String, String, u64)> = metrics
             .iter()
             .flat_map(|(id, m)| {

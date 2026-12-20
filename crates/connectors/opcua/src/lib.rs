@@ -1,11 +1,525 @@
-//! OPC UA client connector: browse, read, monitored subscriptions, security policies (read-only).
+//! OPC UA client connector: Read and Browse (and, in `subscribe`, monitored items). Read-only.
 //!
-//! Requirements: FR-C06 (see `docs/PRD.md`).
+//! Requirements: FR-C06 (see `docs/PRD.md`), FR-C05 (quality from the status code), FR-M07.
+//! Library: `async-opcua` client crates (ADR-0017). The only service calls this crate makes are
+//! session and secure channel setup, Read, Browse, CreateSubscription, CreateMonitoredItems and
+//! Publish (done by the library) and DeleteSubscriptions; there is no Write and no Call (a test
+//! greps the source for them).
 //!
-//! **Status:** Phase 0 stub. No behaviour is implemented yet.
+//! Addresses are node ids in the standard text form: `ns=2;s=Temp`, `ns=2;i=1234`, `i=2258`.
+//!
+//! **Fidelity:** tested against one test server (`asyncua`). Interoperability with other vendors'
+//! servers is not shown (`docs/connectors/opcua.md`).
+
+mod convert;
+mod trust;
+
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use heptgon_connector_sdk::push::{self, Subscription};
+use heptgon_connector_sdk::{
+    BrowseNode, Capabilities, Connector, ConnectorError, PointSpec, Reading,
+};
+use heptgon_core::quality::QualityReason;
+use heptgon_core::value::DataType;
+use opcua::client::{ClientBuilder, DataChangeCallback, IdentityToken, Session};
+use opcua::crypto::{PrivateKey, SecurityPolicy, X509};
+use opcua::types::{
+    BrowseDescription, BrowseDirection, MessageSecurityMode, MonitoredItemCreateRequest,
+    MonitoringMode, MonitoringParameters, NodeClass, NodeClassMask, NodeId, ObjectId, ReadValueId,
+    ReferenceTypeId, TimestampsToReturn, UserTokenPolicy, UserTokenType,
+};
+use tokio::task::JoinHandle;
+
+pub use trust::Secret;
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+
+/// Message security policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// No security.
+    None,
+    /// `Basic256Sha256`.
+    Basic256Sha256,
+    /// `Aes128_Sha256_RsaOaep`.
+    Aes128Sha256RsaOaep,
+    /// `Aes256_Sha256_RsaPss`.
+    Aes256Sha256RsaPss,
+}
+
+/// Message security mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// No signing, no encryption.
+    None,
+    /// Signed.
+    Sign,
+    /// Signed and encrypted.
+    SignAndEncrypt,
+}
+
+/// How the session logs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Auth {
+    /// No credentials.
+    Anonymous,
+    /// User name and password (only over a secure channel).
+    User {
+        /// The user name.
+        username: String,
+        /// The password, already resolved.
+        password: Secret,
+    },
+    /// The client certificate is the identity.
+    Certificate,
+}
+
+/// Connection settings. The connector crate does not depend on the config crate (ADR-0016).
+#[derive(Debug, Clone)]
+pub struct OpcUaOptions {
+    /// Endpoint URL, `opc.tcp://host:port/path`.
+    pub endpoint: String,
+    /// Security policy.
+    pub policy: Policy,
+    /// Security mode. `None` goes with policy `None` and the reverse.
+    pub mode: Mode,
+    /// Login.
+    pub auth: Auth,
+    /// Application URI of this client; the client certificate must carry it.
+    pub application_uri: String,
+    /// Client certificate (PEM or DER bytes).
+    pub client_certificate: Option<Vec<u8>>,
+    /// Client private key (unencrypted PEM bytes).
+    pub private_key: Option<Secret>,
+    /// Certificates the server's certificate must match (PEM or DER bytes each).
+    pub trusted_certificates: Vec<Vec<u8>>,
+    /// Longest wait for the connection and for one request.
+    pub timeout: Duration,
+    /// Sampling interval of monitored items, in milliseconds.
+    pub sampling_ms: u32,
+    /// Publishing interval of the subscription, in milliseconds.
+    pub publishing_ms: u32,
+    /// Queue size of a monitored item.
+    pub queue_size: u32,
+}
+
+struct Live {
+    session: Arc<Session>,
+    event_loop: JoinHandle<opcua::types::StatusCode>,
+    /// Aborts the library's event loop task, which `event_loop` only waits for.
+    inner: tokio::task::AbortHandle,
+    /// Turns `true` when the event loop has ended (session lost, refused, or disconnected).
+    ended: tokio::sync::watch::Receiver<bool>,
+}
+
+/// The OPC UA connector.
+pub struct OpcUaConnector {
+    options: OpcUaOptions,
+    nodes: Vec<(String, NodeId)>,
+    live: Option<Live>,
+}
+
+impl std::fmt::Debug for OpcUaConnector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpcUaConnector")
+            .field("endpoint", &self.options.endpoint)
+            .field("connected", &self.live.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn node_id(address: &str) -> Result<NodeId, String> {
+    NodeId::from_str(address).map_err(|_| {
+        format!("'{address}' is not a node id; expected ns=2;s=Name or ns=2;i=1234 or i=2258")
+    })
+}
+
+impl OpcUaConnector {
+    /// Builds the connector and checks the settings and every point address.
+    ///
+    /// # Errors
+    /// [`ConnectorError::Config`] naming the problem.
+    pub fn new(options: OpcUaOptions, points: &[PointSpec]) -> Result<Self, ConnectorError> {
+        let cfg = |m: String| ConnectorError::Config(m);
+        if !options.endpoint.starts_with("opc.tcp://") {
+            return Err(cfg("endpoint must start with opc.tcp://".into()));
+        }
+        if (options.policy == Policy::None) != (options.mode == Mode::None) {
+            return Err(cfg(
+                "security policy none and security mode none go together".into(),
+            ));
+        }
+        if matches!(options.auth, Auth::User { .. }) && options.mode == Mode::None {
+            return Err(cfg(
+                "a user name and password are not sent over an unsecured channel: choose a security policy and mode".into(),
+            ));
+        }
+        let identity_needed = options.mode != Mode::None || options.auth == Auth::Certificate;
+        if identity_needed {
+            let cert = options
+                .client_certificate
+                .as_deref()
+                .ok_or_else(|| cfg("client_certificate is required".into()))?;
+            trust::parse_certificate(cert).map_err(|e| cfg(format!("client_certificate: {e}")))?;
+            let key = options
+                .private_key
+                .as_ref()
+                .ok_or_else(|| cfg("private_key is required".into()))?;
+            trust::parse_private_key(key.expose()).map_err(|e| cfg(format!("private_key: {e}")))?;
+            if options.trusted_certificates.is_empty() {
+                return Err(cfg("trust_store holds no certificate: the server certificate must be trusted explicitly".into()));
+            }
+            for (i, c) in options.trusted_certificates.iter().enumerate() {
+                trust::parse_certificate(c)
+                    .map_err(|e| cfg(format!("trust_store entry {}: {e}", i + 1)))?;
+            }
+        }
+        let mut nodes = Vec::new();
+        for p in points {
+            let id = node_id(&p.address).map_err(|m| cfg(format!("point '{}': {m}", p.id)))?;
+            nodes.push((p.address.clone(), id));
+        }
+        Ok(Self {
+            options,
+            nodes,
+            live: None,
+        })
+    }
+
+    fn lookup(&self, address: &str) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .find(|(a, _)| a == address)
+            .map(|(_, n)| n.clone())
+            .or_else(|| node_id(address).ok())
+    }
+
+    fn session(&self) -> Result<&Arc<Session>, ConnectorError> {
+        match &self.live {
+            Some(l) if !l.event_loop.is_finished() => Ok(&l.session),
+            _ => Err(ConnectorError::Connect("not connected".into())),
+        }
+    }
+}
+
+fn token_policy(id: &str, token_type: UserTokenType) -> UserTokenPolicy {
+    UserTokenPolicy {
+        policy_id: id.into(),
+        token_type,
+        issued_token_type: opcua::types::UAString::null(),
+        issuer_endpoint_url: opcua::types::UAString::null(),
+        security_policy_uri: opcua::types::UAString::null(),
+    }
+}
+
+fn policy_str(p: Policy) -> &'static str {
+    match p {
+        Policy::None => SecurityPolicy::None.to_str(),
+        Policy::Basic256Sha256 => SecurityPolicy::Basic256Sha256.to_str(),
+        Policy::Aes128Sha256RsaOaep => SecurityPolicy::Aes128Sha256RsaOaep.to_str(),
+        Policy::Aes256Sha256RsaPss => SecurityPolicy::Aes256Sha256RsaPss.to_str(),
+    }
+}
+
+impl Connector for OpcUaConnector {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            browse: true,
+            read: true,
+            subscribe: true,
+            batch: true,
+            data_types: vec![
+                DataType::Bool,
+                DataType::Int8,
+                DataType::Int16,
+                DataType::Int32,
+                DataType::Int64,
+                DataType::UInt8,
+                DataType::UInt16,
+                DataType::UInt32,
+                DataType::UInt64,
+                DataType::Float32,
+                DataType::Float64,
+                DataType::String,
+                DataType::Bytes,
+            ],
+        }
+    }
+
+    async fn connect(&mut self) -> Result<(), ConnectorError> {
+        self.disconnect().await;
+        let o = &self.options;
+        let mut builder = ClientBuilder::new()
+            .application_name("Heptgon")
+            .application_uri(o.application_uri.clone())
+            .product_uri("urn:heptgon")
+            .create_sample_keypair(false)
+            .trust_server_certs(false)
+            // The supervisor owns reconnects (backoff, bad quality while down, FR-C02/FR-C05).
+            .session_retry_limit(0)
+            .request_timeout(o.timeout);
+        let mut identity = IdentityToken::Anonymous;
+        if let (Some(cert), Some(key)) = (&o.client_certificate, &o.private_key) {
+            let cert: X509 = trust::parse_certificate(cert).map_err(ConnectorError::Config)?;
+            let key: PrivateKey =
+                trust::parse_private_key(key.expose()).map_err(ConnectorError::Config)?;
+            let trusted: Vec<X509> = o
+                .trusted_certificates
+                .iter()
+                .map(|c| trust::parse_certificate(c))
+                .collect::<Result<_, _>>()
+                .map_err(ConnectorError::Config)?;
+            builder = builder
+                .application_certificate(cert.clone(), key.clone())
+                .certificate_validator(trust::Pinned::new(&trusted));
+            match &o.auth {
+                Auth::Certificate => identity = IdentityToken::new_x509(cert, key),
+                Auth::User { username, password } => {
+                    identity = IdentityToken::new_user_name(
+                        username.clone(),
+                        String::from_utf8_lossy(password.expose()).into_owned(),
+                    );
+                }
+                Auth::Anonymous => {}
+            }
+        }
+        let mut client = builder
+            .client()
+            .map_err(|e| ConnectorError::Config(format!("client settings: {}", e.join("; "))))?;
+        let mode = match o.mode {
+            Mode::None => MessageSecurityMode::None,
+            Mode::Sign => MessageSecurityMode::Sign,
+            Mode::SignAndEncrypt => MessageSecurityMode::SignAndEncrypt,
+        };
+        let token_policy = match &o.auth {
+            Auth::Anonymous => UserTokenPolicy::anonymous(),
+            Auth::User { .. } => token_policy("username", UserTokenType::UserName),
+            Auth::Certificate => token_policy("certificate", UserTokenType::Certificate),
+        };
+        let endpoint = (
+            o.endpoint.as_str(),
+            policy_str(o.policy),
+            mode,
+            token_policy,
+        );
+        let (session, event_loop) = tokio::time::timeout(
+            o.timeout,
+            client.connect_to_matching_endpoint(endpoint, identity),
+        )
+        .await
+        .map_err(|_| ConnectorError::Timeout("endpoint discovery".into()))?
+        .map_err(|e| convert::error(e.status(), "connect"))?;
+        let inner = event_loop.spawn();
+        let inner_abort = inner.abort_handle();
+        let (ended_tx, ended) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(async move {
+            let code = inner
+                .await
+                .unwrap_or(opcua::types::StatusCode::BadInternalError);
+            let _ = ended_tx.send(true);
+            code
+        });
+        let connected = tokio::time::timeout(o.timeout, session.wait_for_connection()).await;
+        if connected != Ok(true) {
+            // The event loop ends with the reason (untrusted certificate, refused login, ...).
+            let status = match tokio::time::timeout(Duration::from_millis(500), handle).await {
+                Ok(Ok(code)) => Some(code),
+                _ => None,
+            };
+            return Err(match status {
+                Some(code) => convert::error(code, "session"),
+                None => ConnectorError::Timeout("the server did not accept the session".into()),
+            });
+        }
+        self.live = Some(Live {
+            session,
+            event_loop: handle,
+            inner: inner_abort,
+            ended,
+        });
+        Ok(())
+    }
+
+    async fn disconnect(&mut self) {
+        if let Some(live) = self.live.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), live.session.disconnect()).await;
+            live.inner.abort();
+            live.event_loop.abort();
+        }
+    }
+
+    async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+        let session = self.session()?;
+        let mut out: Vec<Option<Reading>> = vec![None; points.len()];
+        let mut items = Vec::new();
+        let mut index = Vec::new();
+        for (i, p) in points.iter().enumerate() {
+            match self.lookup(&p.address) {
+                Some(id) => {
+                    items.push(ReadValueId::new_value(id));
+                    index.push(i);
+                }
+                None => out[i] = Some(Reading::bad(QualityReason::ConfigError)),
+            }
+        }
+        if !items.is_empty() {
+            let values = tokio::time::timeout(
+                self.options.timeout,
+                session.read(&items, TimestampsToReturn::Both, 0.0),
+            )
+            .await
+            .map_err(|_| ConnectorError::Timeout("read".into()))?
+            .map_err(|e| convert::error(e.status(), "read"))?;
+            if values.len() != index.len() {
+                return Err(ConnectorError::Protocol(
+                    "the server returned a wrong number of values".into(),
+                ));
+            }
+            for (i, dv) in index.into_iter().zip(values) {
+                out[i] = Some(convert::reading(&dv));
+            }
+        }
+        Ok(out
+            .into_iter()
+            .map(|r| r.unwrap_or_else(|| Reading::bad(QualityReason::Unknown)))
+            .collect())
+    }
+
+    async fn subscribe(&self, points: &[PointSpec]) -> Result<Subscription, ConnectorError> {
+        let session = self.session()?.clone();
+        let mut ended = match &self.live {
+            Some(l) => l.ended.clone(),
+            None => return Err(ConnectorError::Connect("not connected".into())),
+        };
+        let (tx, subscription) = push::channel(points.len());
+        let callback_tx = tx.clone();
+        let o = &self.options;
+        let id = tokio::time::timeout(
+            o.timeout,
+            session.create_subscription(
+                Duration::from_millis(u64::from(o.publishing_ms)),
+                60,
+                10,
+                0,
+                0,
+                true,
+                DataChangeCallback::new(move |value, item| {
+                    // The client handle is the point index + 1.
+                    if let Some(index) = usize::try_from(item.client_handle())
+                        .ok()
+                        .and_then(|h| h.checked_sub(1))
+                    {
+                        callback_tx.send(index, convert::reading(&value));
+                    }
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| ConnectorError::Timeout("create subscription".into()))?
+        .map_err(|e| convert::error(e.status(), "create subscription"))?;
+        let mut items = Vec::new();
+        let mut unusable = Vec::new();
+        for (i, p) in points.iter().enumerate() {
+            match self.lookup(&p.address) {
+                Some(node) => items.push(MonitoredItemCreateRequest {
+                    item_to_monitor: ReadValueId::new_value(node),
+                    monitoring_mode: MonitoringMode::Reporting,
+                    requested_parameters: MonitoringParameters {
+                        client_handle: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                        sampling_interval: f64::from(o.sampling_ms),
+                        filter: opcua::types::ExtensionObject::null(),
+                        queue_size: o.queue_size,
+                        discard_oldest: true,
+                    },
+                }),
+                None => unusable.push(i),
+            }
+        }
+        for i in unusable {
+            tx.send(i, Reading::bad(QualityReason::ConfigError));
+        }
+        if !items.is_empty() {
+            let created = tokio::time::timeout(
+                o.timeout,
+                session.create_monitored_items(id, TimestampsToReturn::Both, items),
+            )
+            .await
+            .map_err(|_| ConnectorError::Timeout("create monitored items".into()))?
+            .map_err(|e| convert::error(e.status(), "create monitored items"))?;
+            for c in created {
+                // An item the server refused (unknown node, no access) reads as bad, not as a failed call.
+                if c.result.status_code.is_bad()
+                    && let Some(i) = usize::try_from(c.requested_parameters.client_handle)
+                        .ok()
+                        .and_then(|h| h.checked_sub(1))
+                {
+                    tx.send(i, Reading::bad(QualityReason::SourceReported));
+                }
+            }
+        }
+        // When the session ends the supervisor learns it from the subscription and reconnects.
+        tokio::spawn(async move {
+            while !*ended.borrow_and_update() {
+                if ended.changed().await.is_err() {
+                    break;
+                }
+            }
+            tx.close(ConnectorError::Connect("the session ended".into()));
+        });
+        Ok(subscription)
+    }
+
+    async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
+        const MAX_DEPTH: usize = 6;
+        const MAX_NODES: usize = 2000;
+        let session = self.session()?.clone();
+        let mut found = Vec::new();
+        let mut level = vec![NodeId::from(ObjectId::ObjectsFolder)];
+        for _ in 0..MAX_DEPTH {
+            if level.is_empty() || found.len() >= MAX_NODES {
+                break;
+            }
+            let descriptions: Vec<BrowseDescription> = level
+                .iter()
+                .map(|n| BrowseDescription {
+                    node_id: n.clone(),
+                    browse_direction: BrowseDirection::Forward,
+                    reference_type_id: ReferenceTypeId::HierarchicalReferences.into(),
+                    include_subtypes: true,
+                    node_class_mask: NodeClassMask::OBJECT.bits() | NodeClassMask::VARIABLE.bits(),
+                    result_mask: 0x3F,
+                })
+                .collect();
+            let results =
+                tokio::time::timeout(self.options.timeout, session.browse(&descriptions, 0, None))
+                    .await
+                    .map_err(|_| ConnectorError::Timeout("browse".into()))?
+                    .map_err(|e| convert::error(e.status(), "browse"))?;
+            let mut next = Vec::new();
+            for r in results {
+                for reference in r.references.into_iter().flatten() {
+                    let id = reference.node_id.node_id;
+                    match reference.node_class {
+                        NodeClass::Variable => found.push(BrowseNode {
+                            address: id.to_string(),
+                            name: reference.browse_name.name.to_string(),
+                            data_type: None,
+                        }),
+                        NodeClass::Object => next.push(id),
+                        _ => {}
+                    }
+                }
+            }
+            level = next;
+        }
+        found.truncate(MAX_NODES);
+        Ok(found)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -14,5 +528,13 @@ mod tests {
     #[test]
     fn crate_name_is_set() {
         assert_eq!(CRATE_NAME, "heptgon-connector-opcua");
+    }
+
+    #[test]
+    fn node_ids_parse_or_say_why() {
+        assert!(node_id("ns=2;s=Temp").is_ok());
+        assert!(node_id("ns=2;i=1234").is_ok());
+        assert!(node_id("i=2258").is_ok());
+        assert!(node_id("Temp").unwrap_err().contains("not a node id"));
     }
 }

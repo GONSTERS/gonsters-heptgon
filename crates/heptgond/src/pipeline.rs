@@ -9,6 +9,16 @@ use std::time::Instant;
 
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
+use heptgon_connector_mqtt::{
+    MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
+    Version::{V5 as MqttVersion5, V311 as MqttVersion311},
+};
+use heptgon_connector_opcua::{
+    Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
+    Secret as UaSecret,
+};
+use heptgon_connector_s7::{S7Connector, S7Options};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -20,6 +30,7 @@ use heptgon_core::time::UtcTime;
 use heptgon_core::value::DataType;
 use thiserror::Error;
 
+use crate::connectors::AnyConnector;
 use crate::transform::PointTransform;
 
 /// A connection ready to be supervised.
@@ -29,7 +40,7 @@ pub(crate) struct ConnectionPlan {
     pub(crate) specs: Vec<PointSpec>,
     /// Transforms of each point, in the order of `specs`.
     pub(crate) transforms: Vec<TransformSettings>,
-    pub(crate) connector: SimConnector,
+    pub(crate) connector: AnyConnector,
     /// Scheduling of this connection (FR-C03).
     pub(crate) schedule: heptgon_config::model::ScheduleSettings,
     /// The connection's default polling interval, the default start jitter window.
@@ -51,9 +62,10 @@ pub(crate) fn point_specs(conn: &heptgon_config::model::ConnectionConfig) -> Vec
 
 /// Builds the connector of one connection for `specs`.
 pub(crate) fn build_connector(
+    node: &heptgon_config::model::NodeConfig,
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
-) -> Result<SimConnector, ConnectorError> {
+) -> Result<AnyConnector, ConnectorError> {
     match conn.connector {
         ConnectorKind::Sim => {
             let s = conn.sim;
@@ -69,14 +81,261 @@ pub(crate) fn build_connector(
                     duration: w.duration,
                 }),
             };
-            SimConnector::new(options, specs).map_err(|e| match e {
-                ConnectorError::Config(m) => {
-                    ConnectorError::Config(format!("connection '{}': {m}", conn.id))
-                }
-                other => other,
-            })
+            SimConnector::new(options, specs)
+                .map(AnyConnector::Sim)
+                .map_err(|e| match e {
+                    ConnectorError::Config(m) => {
+                        ConnectorError::Config(format!("connection '{}': {m}", conn.id))
+                    }
+                    other => other,
+                })
+        }
+        ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
+        ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
+        ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
+        ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
+    }
+}
+
+fn build_s7(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<S7Connector, ConnectorError> {
+    let s = conn.s7.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing s7 settings", conn.id))
+    })?;
+    let options = S7Options {
+        host: s.host.clone(),
+        port: s.port,
+        rack: s.rack,
+        slot: s.slot,
+        pdu_size: s.pdu_size,
+        timeout: conn.schedule.timeout,
+    };
+    S7Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_opcua(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<OpcUaConnector, ConnectorError> {
+    use heptgon_config::model::{OpcUaAuth, OpcUaMode, OpcUaPolicy};
+    let u = conn.opcua.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing opcua settings", conn.id))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // Files are read once at start; errors name the path and the kind of failure, never the content.
+    let read = |what: &str, path: &std::path::Path| {
+        std::fs::read(path).map_err(|e| {
+            fail(
+                what,
+                format!("cannot read '{}': {}", path.display(), e.kind()),
+            )
+        })
+    };
+    let client_certificate = u
+        .client_certificate
+        .as_deref()
+        .map(|p| read("client_certificate", p))
+        .transpose()?;
+    let private_key = u
+        .private_key
+        .as_deref()
+        .map(|p| read("private_key", p).map(UaSecret::new))
+        .transpose()?;
+    let mut trusted_certificates = Vec::new();
+    if let Some(path) = &u.trust_store {
+        if path.is_dir() {
+            let mut names: Vec<_> = std::fs::read_dir(path)
+                .map_err(|e| {
+                    fail(
+                        "trust_store",
+                        format!("cannot read '{}': {}", path.display(), e.kind()),
+                    )
+                })?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| matches!(x, "pem" | "der" | "crt" | "cer"))
+                })
+                .collect();
+            names.sort();
+            for n in names {
+                trusted_certificates.push(read("trust_store", &n)?);
+            }
+        } else {
+            trusted_certificates.push(read("trust_store", path)?);
         }
     }
+    let auth = match &u.auth {
+        OpcUaAuth::Anonymous => UaAuth::Anonymous,
+        OpcUaAuth::Certificate => UaAuth::Certificate,
+        OpcUaAuth::User { username, password } => UaAuth::User {
+            username: username.clone(),
+            password: UaSecret::new(
+                password
+                    .resolve()
+                    .map_err(|e| fail("password", e.to_string()))?
+                    .expose()
+                    .as_bytes()
+                    .to_vec(),
+            ),
+        },
+    };
+    let options = OpcUaOptions {
+        endpoint: u.endpoint.clone(),
+        policy: match u.security_policy {
+            OpcUaPolicy::None => UaPolicy::None,
+            OpcUaPolicy::Basic256Sha256 => UaPolicy::Basic256Sha256,
+            OpcUaPolicy::Aes128Sha256RsaOaep => UaPolicy::Aes128Sha256RsaOaep,
+            OpcUaPolicy::Aes256Sha256RsaPss => UaPolicy::Aes256Sha256RsaPss,
+        },
+        mode: match u.security_mode {
+            OpcUaMode::None => UaMode::None,
+            OpcUaMode::Sign => UaMode::Sign,
+            OpcUaMode::SignAndEncrypt => UaMode::SignAndEncrypt,
+        },
+        auth,
+        application_uri: u.application_uri.clone(),
+        client_certificate,
+        private_key,
+        trusted_certificates,
+        timeout: conn.schedule.timeout,
+        sampling_ms: u.sampling_ms,
+        publishing_ms: u.publishing_ms,
+        queue_size: u.queue_size,
+    };
+    OpcUaConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_modbus(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<ModbusConnector, ConnectorError> {
+    use heptgon_config::model::{Endian as CfgEndian, ModbusTransport, Parity as CfgParity};
+    let m = conn.modbus.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing modbus settings", conn.id))
+    })?;
+    let endian = |e: CfgEndian| match e {
+        CfgEndian::Big => Endian::Big,
+        CfgEndian::Little => Endian::Little,
+    };
+    let options = ModbusOptions {
+        transport: match &m.transport {
+            ModbusTransport::Tcp { host, port } => Transport::Tcp {
+                host: host.clone(),
+                port: *port,
+            },
+            ModbusTransport::Rtu {
+                device,
+                baud,
+                parity,
+                stop_bits,
+            } => Transport::Rtu {
+                device: device.clone(),
+                baud: *baud,
+                parity: match parity {
+                    CfgParity::None => Parity::None,
+                    CfgParity::Even => Parity::Even,
+                    CfgParity::Odd => Parity::Odd,
+                },
+                stop_bits: *stop_bits,
+            },
+        },
+        unit_id: m.unit_id,
+        byte_order: endian(m.byte_order),
+        word_order: endian(m.word_order),
+        address_base: m.address_base,
+        max_registers_per_read: m.max_registers_per_read,
+        max_coils_per_read: m.max_coils_per_read,
+        max_gap: m.max_gap,
+        timeout: std::time::Duration::from_secs(3),
+    };
+    ModbusConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_mqtt(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<MqttIngestConnector, ConnectorError> {
+    use heptgon_config::model::MqttVersion;
+    let m = conn.mqtt.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing mqtt settings", conn.id))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // A password that cannot be resolved stops the start; the error never contains the secret.
+    let password = match &m.password {
+        None => None,
+        Some(reference) => Some(MqttPassword::new(
+            reference
+                .resolve()
+                .map_err(|e| fail("password", e.to_string()))?
+                .expose()
+                .to_owned(),
+        )),
+    };
+    let tls = if m.url.tls {
+        let ca_pem = match &m.ca_file {
+            None => None,
+            Some(path) => Some(std::fs::read(path).map_err(|e| {
+                fail(
+                    "ca_file",
+                    format!("cannot read '{}': {}", path.display(), e.kind()),
+                )
+            })?),
+        };
+        Some(MqttTls { ca_pem })
+    } else {
+        None
+    };
+    let options = MqttIngestOptions {
+        host: m.url.host.clone(),
+        port: m.url.port,
+        version: match m.mqtt_version {
+            MqttVersion::V311 => MqttVersion311,
+            MqttVersion::V5 => MqttVersion5,
+        },
+        tls,
+        qos: m.qos,
+        client_id: m
+            .client_id
+            .clone()
+            .unwrap_or_else(|| format!("heptgon-{}-{}-ingest", node.id, conn.id)),
+        username: m.username.clone(),
+        password,
+        own_namespaces: vec![node.enterprise.to_string(), "spBv1.0".to_owned()],
+        allow_own_namespace: m.allow_own_namespace,
+        timeout: std::time::Duration::from_secs(5),
+    };
+    MqttIngestConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
 }
 
 /// Builds every connector. A wrong point address is reported here, before anything starts.
@@ -84,7 +343,7 @@ pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, Connect
     let mut plans = Vec::new();
     for conn in &config.connections {
         let specs = point_specs(conn);
-        let connector = build_connector(conn, &specs)?;
+        let connector = build_connector(&config.node, conn, &specs)?;
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
             specs,

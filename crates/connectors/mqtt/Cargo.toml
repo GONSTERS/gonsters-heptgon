@@ -11,3 +11,14 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+heptgon-mqtt.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "io-util", "time"] }

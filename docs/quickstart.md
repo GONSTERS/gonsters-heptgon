@@ -1,7 +1,8 @@
-# Quick start (Phase 1)
+# Quick start
 
 Runs the simulator through `heptgond` into a local Mosquitto broker as JSON UNS.
-Simulators only. Nothing here talks to a real PLC.
+Simulators only. Nothing here talks to a real PLC. To read a real source instead of the
+simulator, see [Real connectors](#real-connectors) at the end.
 
 ## Prerequisites
 
@@ -65,3 +66,44 @@ HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e    # needs the broker
 Without a broker the broker-dependent tests skip. With `HEPTGON_REQUIRE_BROKER=1` they fail
 instead of skipping (CI sets it on x86_64). When the tests run inside the dev container set
 `HEPTGON_TEST_MQTT_HOST=host.docker.internal`; the compose file already does this.
+
+## Real connectors
+
+Four connectors read real protocols, each read-only: `modbus`, `mqtt` (ingest), `opcua` and `s7`.
+Their options are in [config.md](config.md#connection-options), their addressing and limits in
+[connectors/](connectors/). To try them without hardware, start the test servers (they are test
+tooling, not part of Heptgon):
+
+```
+testenv/simulators/gen-opcua-certs.sh
+docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --build
+```
+
+A Modbus connection against the test server (`hr:100` is a float32 that reads 24.0):
+
+```yaml
+connections:
+  - id: plc1
+    connector: modbus
+    asset: line1/press01
+    interval_ms: 1000
+    modbus: { transport: tcp, host: 127.0.0.1, port: 15020, byte_order: big, word_order: big, address_base: 0 }
+    points:
+      - { path: temperature, address: 'hr:100', type: float32 }
+```
+
+Check a connection without publishing anything, and browse an OPC UA server for addresses:
+
+```
+heptgonctl test-read plc1
+heptgonctl browse ua1          # OPC UA only; other connectors answer "cannot browse"
+```
+
+The connector tests need the servers and the broker:
+
+```
+HEPTGON_REQUIRE_BROKER=1 HEPTGON_REQUIRE_SIMS=1 \
+  HEPTGON_TEST_MODBUS=127.0.0.1:15020 HEPTGON_TEST_OPCUA=127.0.0.1 HEPTGON_TEST_S7=127.0.0.1:11102 \
+  cargo test -p heptgond --test connectors_e2e --test chaos_connectors
+testenv/check-no-writes.sh $(docker ps --format '{{.Names}}' | grep -E 'sim')   # read-only proof
+```

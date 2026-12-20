@@ -1,0 +1,66 @@
+# cargo test --workspace --locked --test-threads=4 with HEPTGON_REQUIRE_BROKER=1, HEPTGON_REQUIRE_SIMS=1,
+# HEPTGON_TEST_MQTT_HOST=host.docker.internal, HEPTGON_TEST_MODBUS=host.docker.internal:15020,
+# HEPTGON_TEST_OPCUA=host.docker.internal, HEPTGON_TEST_S7=host.docker.internal:11102
+# (dev container, aarch64 Linux VM on Apple M4 via Docker Desktop; Mosquitto 2 on host:11883; Modbus, OPC UA and
+# S7 test servers in containers), 2026-12-20, final code. Total: passed=539 failed=0 ignored=1.
+# Afterwards: testenv/check-no-writes.sh -> modbus 0 of 14284 log lines, opcua 0 of 57, s7 0 of 1966 write or control requests.
+# Connector chaos file (chaos_connectors, 9 tests) run 5 more times in a row: 9 passed each time (31 to 36 s per run).
+# Coverage (cargo llvm-cov, connector crates with their servers): modbus 96.52 %, mqtt 92.29 %, opcua 84.48 %, s7 94.20 % lines (gate 80 %).
+Running unittests src/lib.rs (target/debug/build/heptgon-api/3f8bd4adc6422122/out/heptgon_api-3f8bd4adc6422122)	ok. 12 passed; 0 failed; 0 ignored finished in 0.03s
+Running unittests src/lib.rs (target/debug/build/heptgon-buffer/22732fe6d60dc6f3/out/heptgon_buffer-22732fe6d60dc6f3)	ok. 8 passed; 0 failed; 0 ignored finished in 2.22s
+Running tests/disk.rs (target/debug/build/heptgon-buffer/80a78002fc4f5c5b/out/disk-80a78002fc4f5c5b)	ok. 20 passed; 0 failed; 0 ignored finished in 0.11s
+Running tests/throughput.rs (target/debug/build/heptgon-buffer/43f4890c153ee54a/out/throughput-43f4890c153ee54a)	ok. 0 passed; 0 failed; 1 ignored finished in 0.00s
+Running unittests src/lib.rs (target/debug/build/heptgon-config/d9d6c25c1a94c303/out/heptgon_config-d9d6c25c1a94c303)	ok. 12 passed; 0 failed; 0 ignored finished in 0.01s
+Running tests/config.rs (target/debug/build/heptgon-config/038803ae6f0ac858/out/config-038803ae6f0ac858)	ok. 36 passed; 0 failed; 0 ignored finished in 0.03s
+Running tests/connectors.rs (target/debug/build/heptgon-config/172c50632a9fcb5d/out/connectors-172c50632a9fcb5d)	ok. 8 passed; 0 failed; 0 ignored finished in 0.01s
+Running unittests src/lib.rs (target/debug/build/heptgon-connector-modbus/408f4e97545f1d28/out/heptgon_connector_modbus-408f4e97545f1d28)	ok. 21 passed; 0 failed; 0 ignored finished in 0.02s
+Running tests/modbus_faults.rs (target/debug/build/heptgon-connector-modbus/0100fbc14feefaea/out/modbus_faults-0100fbc14feefaea)	ok. 4 passed; 0 failed; 0 ignored finished in 1.30s
+Running tests/modbus_rtu.rs (target/debug/build/heptgon-connector-modbus/13d177e454e9a167/out/modbus_rtu-13d177e454e9a167)	ok. 5 passed; 0 failed; 0 ignored finished in 0.53s
+Running tests/modbus_tcp.rs (target/debug/build/heptgon-connector-modbus/8fe6273b2aeed081/out/modbus_tcp-8fe6273b2aeed081)	ok. 9 passed; 0 failed; 0 ignored finished in 0.41s
+Running tests/read_only.rs (target/debug/build/heptgon-connector-modbus/0f3145c0d75d3532/out/read_only-0f3145c0d75d3532)	ok. 3 passed; 0 failed; 0 ignored finished in 0.01s
+Running tests/simulator.rs (target/debug/build/heptgon-connector-modbus/8f99fecfaa7bc3a2/out/simulator-8f99fecfaa7bc3a2)	ok. 1 passed; 0 failed; 0 ignored finished in 0.04s
+Running unittests src/lib.rs (target/debug/build/heptgon-connector-mqtt/f8c4d0459469df30/out/heptgon_connector_mqtt-f8c4d0459469df30)	ok. 6 passed; 0 failed; 0 ignored finished in 0.01s
+Running tests/ingest.rs (target/debug/build/heptgon-connector-mqtt/9bc3055c433212d8/out/ingest-9bc3055c433212d8)	ok. 6 passed; 0 failed; 0 ignored finished in 1.24s
+Running unittests src/lib.rs (target/debug/build/heptgon-connector-opcua/7e1c6210192de7a0/out/heptgon_connector_opcua-7e1c6210192de7a0)	ok. 6 passed; 0 failed; 0 ignored finished in 0.01s
+Running tests/opcua_sim.rs (target/debug/build/heptgon-connector-opcua/c1a7942e458e3aab/out/opcua_sim-c1a7942e458e3aab)	ok. 12 passed; 0 failed; 0 ignored finished in 1.31s
+Running unittests src/lib.rs (target/debug/build/heptgon-connector-s7/8f03d77babf092f0/out/heptgon_connector_s7-8f03d77babf092f0)	ok. 14 passed; 0 failed; 0 ignored finished in 0.02s
+Running tests/read_only.rs (target/debug/build/heptgon-connector-s7/4c129e74ed3ecd94/out/read_only-4c129e74ed3ecd94)	ok. 3 passed; 0 failed; 0 ignored finished in 0.01s
+Running tests/s7_server.rs (target/debug/build/heptgon-connector-s7/719507d39328f8ed/out/s7_server-719507d39328f8ed)	ok. 12 passed; 0 failed; 0 ignored finished in 0.41s
+Running tests/simulator.rs (target/debug/build/heptgon-connector-s7/620f59d2a0d74602/out/simulator-620f59d2a0d74602)	ok. 1 passed; 0 failed; 0 ignored finished in 0.01s
+Running unittests src/lib.rs (target/debug/build/heptgon-connector-sdk/cdd2b48f86df25dd/out/heptgon_connector_sdk-cdd2b48f86df25dd)	ok. 28 passed; 0 failed; 0 ignored finished in 0.12s
+Running unittests src/lib.rs (target/debug/build/heptgon-connector-sim/787d992543d8ba95/out/heptgon_connector_sim-787d992543d8ba95)	ok. 17 passed; 0 failed; 0 ignored finished in 0.01s
+Running unittests src/lib.rs (target/debug/build/heptgon-core/72ec497847da2bcf/out/heptgon_core-72ec497847da2bcf)	ok. 55 passed; 0 failed; 0 ignored finished in 0.11s
+Running unittests src/lib.rs (target/debug/build/heptgon-mqtt/045cbbee68ce7477/out/heptgon_mqtt-045cbbee68ce7477)	ok. 6 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/broker.rs (target/debug/build/heptgon-mqtt/75245a794cd48408/out/broker-75245a794cd48408)	ok. 4 passed; 0 failed; 0 ignored finished in 1.04s
+Running unittests src/lib.rs (target/debug/build/heptgon-obs/6fd3e35aefa930a5/out/heptgon_obs-6fd3e35aefa930a5)	ok. 5 passed; 0 failed; 0 ignored finished in 0.00s
+Running unittests src/lib.rs (target/debug/build/heptgon-sink-json/48f01973a2f15353/out/heptgon_sink_json-48f01973a2f15353)	ok. 2 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/broker.rs (target/debug/build/heptgon-sink-json/c0f059149551c1d7/out/broker-c0f059149551c1d7)	ok. 11 passed; 0 failed; 0 ignored finished in 3.30s
+Running tests/contract.rs (target/debug/build/heptgon-sink-json/e8b193664fab1965/out/contract-e8b193664fab1965)	ok. 14 passed; 0 failed; 0 ignored finished in 0.23s
+Running tests/lifecycle.rs (target/debug/build/heptgon-sink-json/4603955bfbcf336d/out/lifecycle-4603955bfbcf336d)	ok. 18 passed; 0 failed; 0 ignored finished in 0.23s
+Running unittests src/lib.rs (target/debug/build/heptgon-sink-sparkplug/cf050a657fca5e33/out/heptgon_sink_sparkplug-cf050a657fca5e33)	ok. 39 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/commands.rs (target/debug/build/heptgon-sink-sparkplug/12ed73359dd717d3/out/commands-12ed73359dd717d3)	ok. 10 passed; 0 failed; 0 ignored finished in 0.02s
+Running tests/delivery.rs (target/debug/build/heptgon-sink-sparkplug/41e0ced67b7eca82/out/delivery-41e0ced67b7eca82)	ok. 11 passed; 0 failed; 0 ignored finished in 0.05s
+Running tests/devices.rs (target/debug/build/heptgon-sink-sparkplug/0d8daf6a611a75ff/out/devices-0d8daf6a611a75ff)	ok. 10 passed; 0 failed; 0 ignored finished in 0.03s
+Running tests/lifecycle.rs (target/debug/build/heptgon-sink-sparkplug/8e67e3eda9bdaebe/out/lifecycle-8e67e3eda9bdaebe)	ok. 4 passed; 0 failed; 0 ignored finished in 0.03s
+Running unittests src/main.rs (target/debug/build/heptgonctl/9b58470ec8c1bc15/out/heptgonctl-9b58470ec8c1bc15)	ok. 16 passed; 0 failed; 0 ignored finished in 0.02s
+Running unittests src/main.rs (target/debug/build/heptgond/4f69fdfb2e6a094b/out/heptgond-4f69fdfb2e6a094b)	ok. 50 passed; 0 failed; 0 ignored finished in 2.12s
+Running tests/chaos.rs (target/debug/build/heptgond/8ec742dadf9504fa/out/chaos-8ec742dadf9504fa)	ok. 10 passed; 0 failed; 0 ignored finished in 54.36s
+Running tests/chaos_connectors.rs (target/debug/build/heptgond/e66c1b9b7bc3ccd3/out/chaos_connectors-e66c1b9b7bc3ccd3)	ok. 9 passed; 0 failed; 0 ignored finished in 63.01s
+Running tests/chaos_sparkplug.rs (target/debug/build/heptgond/a92cbc53bdae9d79/out/chaos_sparkplug-a92cbc53bdae9d79)	ok. 6 passed; 0 failed; 0 ignored finished in 38.00s
+Running tests/connectors_e2e.rs (target/debug/build/heptgond/393e643728e3f477/out/connectors_e2e-393e643728e3f477)	ok. 4 passed; 0 failed; 0 ignored finished in 5.49s
+Running tests/e2e.rs (target/debug/build/heptgond/93bbbbc00a4a59d0/out/e2e-93bbbbc00a4a59d0)	ok. 7 passed; 0 failed; 0 ignored finished in 33.20s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 4 passed; 0 failed; 0 ignored finished in 8.21s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
+Running tests/sparkplug.rs (target/debug/build/heptgond/0e688b51680fdbc1/out/sparkplug-0e688b51680fdbc1)	ok. 0 passed; 0 failed; 0 ignored finished in 0.00s
