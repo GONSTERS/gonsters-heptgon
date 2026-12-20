@@ -125,6 +125,8 @@ where
         offset,
         specs,
         connector,
+        schedule,
+        interval,
     } in plan
     {
         status.register_connection(id.as_str(), specs.len());
@@ -133,7 +135,7 @@ where
             connector,
             id.clone(),
             specs,
-            supervisor.clone(),
+            crate::settings::connection_settings(&supervisor, &schedule, interval),
             tx,
             conn_stop_rx.clone(),
         ));
