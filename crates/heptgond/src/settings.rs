@@ -84,7 +84,11 @@ pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> 
             })
             .collect(),
         shutdown_grace: Duration::from_secs(3),
-        delivery: DeliverySettings::default(),
+        delivery: DeliverySettings {
+            window: usize::try_from(sink.queue.inflight).unwrap_or(32),
+            replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
+            ..DeliverySettings::default()
+        },
     }
 }
 
@@ -153,11 +157,25 @@ pub(crate) fn state_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("heptgon-state"))
 }
 
-/// Temporary queue defaults until the config carries them (task 8).
-pub(crate) fn queue_config() -> heptgon_buffer::QueueConfig {
+/// The queue limits of `sink` (FR-R01).
+pub(crate) fn queue_config(sink: &SinkConfig) -> heptgon_buffer::QueueConfig {
+    use heptgon_config::model::OverflowPolicy;
     heptgon_buffer::QueueConfig {
-        max_bytes: 256 * 1024 * 1024,
-        max_age: Duration::from_secs(24 * 3600),
-        overflow: heptgon_buffer::Overflow::DropOldest,
+        max_bytes: sink.queue.max_bytes,
+        max_age: sink.queue.max_age,
+        overflow: match sink.queue.overflow {
+            OverflowPolicy::DropOldest => heptgon_buffer::Overflow::DropOldest,
+            OverflowPolicy::DropNewest => heptgon_buffer::Overflow::DropNewest,
+        },
+    }
+}
+
+/// The durability policy of `sink` (FR-R05).
+pub(crate) fn queue_fsync(sink: &SinkConfig) -> heptgon_buffer::Fsync {
+    use heptgon_config::model::FsyncPolicy;
+    match sink.queue.fsync {
+        FsyncPolicy::Always => heptgon_buffer::Fsync::Always,
+        FsyncPolicy::Interval(d) => heptgon_buffer::Fsync::Interval(d),
+        FsyncPolicy::Never => heptgon_buffer::Fsync::Never,
     }
 }

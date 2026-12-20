@@ -121,6 +121,7 @@ sinks:
     mqtt_version: {version}
     qos: 1
     heartbeat_s: 2
+    queue: {{ overflow: drop_oldest }}
 {ca}connections:
   - id: sim01
     connector: sim
