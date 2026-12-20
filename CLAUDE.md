@@ -4,7 +4,7 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 2.5: Sparkplug B sink** (plan approved 2026-12-20, built, waiting at STOP GATE 2.5). Branch `phase-2.5/sparkplug`, PR #4, plan `docs/plans/phase-2.5.md`. Do not start Phase 3 until the gate is approved. Phases 0 (PR #1), 1 (PR #2) and 2 (PR #3, STOP GATE 2 approved 2026-12-20) are merged.
+**Phase 3: real connectors** (planning). Branch `phase-3/connectors`, plan `docs/plans/phase-3.md`. Do not write Phase 3 code until the plan is approved. Phases 0 (PR #1), 1 (PR #2), 2 (PR #3) and 2.5 (PR #4, STOP GATE 2.5 approved 2026-12-20) are merged.
 `main` is protected (required checks, PR only); merge via PR with green CI. The repository is public.
 
 ## Source of truth
