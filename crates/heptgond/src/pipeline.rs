@@ -20,6 +20,7 @@ use heptgon_core::time::UtcTime;
 use heptgon_core::value::DataType;
 use thiserror::Error;
 
+use crate::connectors::AnyConnector;
 use crate::transform::PointTransform;
 
 /// A connection ready to be supervised.
@@ -29,7 +30,7 @@ pub(crate) struct ConnectionPlan {
     pub(crate) specs: Vec<PointSpec>,
     /// Transforms of each point, in the order of `specs`.
     pub(crate) transforms: Vec<TransformSettings>,
-    pub(crate) connector: SimConnector,
+    pub(crate) connector: AnyConnector,
     /// Scheduling of this connection (FR-C03).
     pub(crate) schedule: heptgon_config::model::ScheduleSettings,
     /// The connection's default polling interval, the default start jitter window.
@@ -53,7 +54,7 @@ pub(crate) fn point_specs(conn: &heptgon_config::model::ConnectionConfig) -> Vec
 pub(crate) fn build_connector(
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
-) -> Result<SimConnector, ConnectorError> {
+) -> Result<AnyConnector, ConnectorError> {
     match conn.connector {
         ConnectorKind::Sim => {
             let s = conn.sim;
@@ -69,12 +70,14 @@ pub(crate) fn build_connector(
                     duration: w.duration,
                 }),
             };
-            SimConnector::new(options, specs).map_err(|e| match e {
-                ConnectorError::Config(m) => {
-                    ConnectorError::Config(format!("connection '{}': {m}", conn.id))
-                }
-                other => other,
-            })
+            SimConnector::new(options, specs)
+                .map(AnyConnector::Sim)
+                .map_err(|e| match e {
+                    ConnectorError::Config(m) => {
+                        ConnectorError::Config(format!("connection '{}': {m}", conn.id))
+                    }
+                    other => other,
+                })
         }
     }
 }

@@ -103,6 +103,195 @@ pub async fn check_basic<C: Connector + Sync>(
     Ok(())
 }
 
+/// A supervised connector for scenario tests: connector tests drive their own fault (stop the
+/// server, cut the proxy) and use this to observe the events.
+pub struct Harness {
+    events: mpsc::Receiver<Event>,
+    stop: watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+    points: usize,
+}
+
+impl Harness {
+    /// Starts supervising `connector`.
+    ///
+    /// # Panics
+    /// Never; the name `conformance` is a valid segment.
+    #[must_use]
+    pub fn start<C: Connector + Sync>(
+        connector: C,
+        points: Vec<PointSpec>,
+        settings: Settings,
+    ) -> Self {
+        let (tx, events) = mpsc::channel(4096);
+        let (stop, stop_rx) = watch::channel(false);
+        let n = points.len();
+        let id = Segment::new("conformance")
+            .unwrap_or_else(|_| unreachable!("`conformance` is a valid segment"));
+        let handle = tokio::spawn(supervise(connector, id, points, settings, tx, stop_rx));
+        Self {
+            events,
+            stop,
+            handle,
+            points: n,
+        }
+    }
+
+    /// Waits for the next event.
+    ///
+    /// # Errors
+    /// Returns a message if nothing arrives within `within` or the supervisor ended.
+    pub async fn next(&mut self, within: Duration) -> Result<Event, String> {
+        match tokio::time::timeout(within, self.events.recv()).await {
+            Ok(Some(e)) => Ok(e),
+            Ok(None) => Err("supervisor ended".into()),
+            Err(_) => Err(format!("no event within {within:?}")),
+        }
+    }
+
+    /// Reads events until `want` is true for one of them (earlier events are dropped).
+    ///
+    /// # Errors
+    /// Returns `what` and a message if it does not happen within `within`.
+    pub async fn wait_for(
+        &mut self,
+        what: &str,
+        within: Duration,
+        mut want: impl FnMut(&Event) -> bool,
+    ) -> Result<(), String> {
+        let end = tokio::time::Instant::now() + within;
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            let e = self
+                .next(left)
+                .await
+                .map_err(|e| format!("waiting for {what}: {e}"))?;
+            if want(&e) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Waits until every point has a good reading, checking each reading is consistent.
+    ///
+    /// # Errors
+    /// Returns a message if that does not happen within `within`.
+    pub async fn wait_all_good(&mut self, within: Duration) -> Result<(), String> {
+        let mut good = vec![false; self.points];
+        self.wait_for("a good reading of every point", within, |e| {
+            if let Event::Reading(r) = e
+                && r.reading.quality == Quality::Good
+                && r.reading.value.is_some()
+                && let Some(slot) = good.get_mut(r.index)
+            {
+                *slot = true;
+            }
+            good.iter().all(|g| *g)
+        })
+        .await
+    }
+
+    /// Waits until every point was reported bad, with a reason and no value (FR-C05).
+    ///
+    /// # Errors
+    /// Returns a message if that does not happen within `within`, or a bad reading carries a value.
+    pub async fn wait_all_bad(&mut self, within: Duration) -> Result<(), String> {
+        let mut bad = vec![false; self.points];
+        let mut broken = None;
+        let r = self
+            .wait_for("every point reported bad", within, |e| {
+                if let Event::Reading(r) = e
+                    && r.reading.quality == Quality::Bad
+                {
+                    if r.reading.value.is_some() || r.reading.reason.is_none() {
+                        broken = Some(r.index);
+                    }
+                    if let Some(slot) = bad.get_mut(r.index) {
+                        *slot = true;
+                    }
+                }
+                broken.is_some() || bad.iter().all(|b| *b)
+            })
+            .await;
+        match broken {
+            Some(i) => Err(format!("bad reading of point {i} has a value or no reason")),
+            None => r,
+        }
+    }
+
+    /// Waits for a connection state.
+    ///
+    /// # Errors
+    /// Returns a message if the state does not come within `within`.
+    pub async fn wait_state(
+        &mut self,
+        state: ConnectionState,
+        within: Duration,
+    ) -> Result<(), String> {
+        self.wait_for(
+            &format!("state {state}"),
+            within,
+            |e| matches!(e, Event::State(c) if c.state == state),
+        )
+        .await
+    }
+
+    /// Stops the connection and checks that it ends in `stopped` within `within`.
+    ///
+    /// # Errors
+    /// Returns a message if it does not stop in time or does not end with `stopped`.
+    pub async fn finish(mut self, within: Duration) -> Result<(), String> {
+        let _ = self.stop.send(true);
+        let last = tokio::time::timeout(within, async {
+            let mut last = None;
+            while let Some(e) = self.events.recv().await {
+                if let Event::State(c) = e {
+                    last = Some(c.state);
+                }
+            }
+            last
+        })
+        .await
+        .map_err(|_| format!("did not stop within {within:?} of shutdown (cancellation)"))?;
+        self.handle.await.map_err(|e| e.to_string())?;
+        if last == Some(ConnectionState::Stopped) {
+            Ok(())
+        } else {
+            Err(format!("expected final state stopped, saw {last:?}"))
+        }
+    }
+}
+
+/// The outage scenario every connector must pass (FR-C02, FR-C05, reconnect): online with good
+/// readings, then `cut` the source, then every point is bad and the state is `retrying`, then
+/// `restore` the source, then online with good readings again, then a clean stop.
+///
+/// `cut` and `restore` are the connector test's own fault injection (a stopped server, a cut
+/// proxy). Nothing is written to the source.
+///
+/// # Errors
+/// Returns a message naming the first violated rule.
+pub async fn check_outage_cycle<C: Connector + Sync>(
+    connector: C,
+    points: Vec<PointSpec>,
+    settings: Settings,
+    mut cut: impl FnMut(),
+    mut restore: impl FnMut(),
+) -> Result<(), String> {
+    let mut h = Harness::start(connector, points, settings);
+    let t = Duration::from_secs(20);
+    h.wait_state(ConnectionState::Online, t).await?;
+    h.wait_all_good(t).await?;
+    cut();
+    h.wait_all_bad(t).await?;
+    h.wait_state(ConnectionState::Retrying, t).await?;
+    restore();
+    h.wait_state(ConnectionState::Online, Duration::from_secs(40))
+        .await?;
+    h.wait_all_good(t).await?;
+    h.finish(Duration::from_secs(5)).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -513,5 +702,102 @@ mod tests {
         assert!(ConnectorError::Unsupported(String::new()).is_permanent());
         assert!(!ConnectorError::Timeout(String::new()).is_permanent());
         assert!(!Capabilities::default().write());
+    }
+
+    /// A pushing connector whose source can be switched off from the test.
+    struct Pusher {
+        up: Arc<std::sync::atomic::AtomicBool>,
+        sender: Arc<Mutex<Option<crate::push::PushSender>>>,
+    }
+
+    impl Connector for Pusher {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                read: true,
+                subscribe: true,
+                data_types: vec![DataType::Float64],
+                ..Capabilities::default()
+            }
+        }
+        async fn connect(&mut self) -> Result<(), ConnectorError> {
+            if self.up.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(ConnectorError::Connect("source is off".into()))
+            }
+        }
+        async fn disconnect(&mut self) {}
+        async fn read(&self, _: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+            Err(ConnectorError::Unsupported("read".into()))
+        }
+        async fn subscribe(
+            &self,
+            points: &[PointSpec],
+        ) -> Result<crate::push::Subscription, ConnectorError> {
+            let (tx, rx) = crate::push::channel(points.len());
+            for i in 0..points.len() {
+                tx.send(i, Reading::good(Value::F64(1.0), None));
+            }
+            *self.sender.lock().unwrap() = Some(tx);
+            Ok(rx)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pushing_connector_passes_the_outage_cycle() {
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let sender = Arc::new(Mutex::new(None));
+        let pusher = Pusher {
+            up: up.clone(),
+            sender: sender.clone(),
+        };
+        let (up2, sender2, up3) = (up.clone(), sender.clone(), up.clone());
+        let result = check_outage_cycle(
+            pusher,
+            vec![spec("a", 100), spec("b", 100)],
+            fast(),
+            move || {
+                up2.store(false, Ordering::SeqCst);
+                if let Some(tx) = sender2.lock().unwrap().take() {
+                    tx.close(ConnectorError::Connect("source lost".into()));
+                }
+            },
+            move || up3.store(true, Ordering::SeqCst),
+        )
+        .await;
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_failing_subscribe_is_retried_like_a_failing_connect() {
+        struct NoSub;
+        impl Connector for NoSub {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    read: true,
+                    subscribe: true,
+                    ..Capabilities::default()
+                }
+            }
+            async fn connect(&mut self) -> Result<(), ConnectorError> {
+                Ok(())
+            }
+            async fn disconnect(&mut self) {}
+            async fn read(&self, _: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+                Ok(vec![])
+            }
+            async fn subscribe(
+                &self,
+                _: &[PointSpec],
+            ) -> Result<crate::push::Subscription, ConnectorError> {
+                Err(ConnectorError::Timeout("subscribe".into()))
+            }
+        }
+        let mut h = Harness::start(NoSub, vec![spec("a", 100)], fast());
+        h.wait_all_bad(Duration::from_secs(5)).await.unwrap();
+        h.wait_state(ConnectionState::Retrying, Duration::from_secs(5))
+            .await
+            .unwrap();
+        h.finish(Duration::from_secs(5)).await.unwrap();
     }
 }
