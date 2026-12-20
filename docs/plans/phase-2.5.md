@@ -1,6 +1,6 @@
 # Phase 2.5 Plan: Sparkplug B sink
 
-**Status:** Draft, waiting for approval.
+**Status:** Approved 2026-12-20, with the recommendations for Q-P25-1..6.
 **Branch:** `phase-2.5/sparkplug`
 **Source of truth:** `docs/PRD.md` v0.4 (FR-S01..S07, FR-R01..R03), Eclipse Sparkplug Specification v3.0, ADR-0006, ADR-0007, ADR-0009, ADR-0010
 **Exit (STOP GATE 2.5):** real Sparkplug B messages captured from a running `heptgond` and decoded by an independent decoder, a host-application simulator test of birth, death, rebirth and outage, the encoding and lifecycle ADRs, the type-mapping document, test logs.
@@ -220,4 +220,4 @@ Then: green CI on the final commit, message log, STOP GATE 2.5 report, mark the 
   *Recommend:* as written. Hosts that ignore historical data lose nothing they would have had.
 
 ## 10. Approval record
-Waiting.
+Approved by the maintainer on 2026-12-20 ("yes go ahead"). Q-P25-1..6 accepted as recommended.
