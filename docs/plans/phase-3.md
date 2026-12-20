@@ -167,7 +167,7 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 7. ✅ `feat(modbus): RTU transport (serial), virtual serial test`
 8. ✅ `test(modbus): fault injection, malformed frames, read-only proof, property tests`
 9. ✅ `feat(mqtt-ingest): subscribe, JSON extraction, loop prevention, push conformance`
-10. `docs(adr): ADR-0017 OPC UA library (spike result), ADR-0018 S7 library (spike result)` (after the two spikes, before connector code)
+10. ✅ `docs(adr): ADR-0017 OPC UA library (spike result), ADR-0018 S7 library (spike result)` (after the two spikes, before connector code)
 11. `feat(opcua): session, security, read, browse, conformance`
 12. `feat(opcua): monitored items (push), reconnect, quality mapping, trust store tests`
 13. `feat(s7): connection, PDU negotiation, DB/M/I/Q reads, block planner, conformance`
