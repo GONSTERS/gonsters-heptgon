@@ -1,6 +1,6 @@
 # ADR-0011: Hot reload
 
-- **Status:** Proposed. Becomes Accepted when the Phase 2 pull request is approved.
+- **Status:** Accepted 2026-12-20 (Phase 2 pull request approved at STOP GATE 2).
 - **Date:** 2026-12-20
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-M03, FR-M01, FR-M02, FR-M05 (audit). Related: ADR-0008, ADR-0010

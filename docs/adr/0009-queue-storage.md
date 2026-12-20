@@ -1,6 +1,6 @@
 # ADR-0009: Durable queue storage
 
-- **Status:** Proposed. Becomes Accepted when the Phase 2 pull request is approved.
+- **Status:** Accepted 2026-12-20 (Phase 2 pull request approved at STOP GATE 2).
 - **Date:** 2026-12-20
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-R01..FR-R05, NFR-04, FR-S06 (independent queue per sink). Related: ADR-0006 (replay), ADR-0007 (sequence and epoch)
