@@ -1,5 +1,5 @@
 # Release build (PRD section 12): both architectures, packages, SBOM, checksums, keyless signatures, provenance.
-# A tag `v*` creates a DRAFT release. workflow_dispatch is a dry run: it builds and signs nothing, uploads nothing.
+# A tag `v*` creates a DRAFT release. workflow_dispatch is a dry run: it builds and keeps workflow artifacts, signs and releases nothing.
 # Nothing here publishes: the maintainer reviews the draft and presses the button (docs/release-process.md).
 name: release
 

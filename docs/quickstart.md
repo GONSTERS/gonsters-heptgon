@@ -4,6 +4,9 @@ Runs the simulator through `heptgond` into a local Mosquitto broker as JSON UNS.
 Simulators only. Nothing here talks to a real PLC. To read a real source instead of the
 simulator, see [Real connectors](#real-connectors) at the end.
 
+**Just want to run it?** Install a package or the container image instead of building:
+[packaging.md](packaging.md). The rest of this page builds from source in the dev container.
+
 ## Prerequisites
 
 - Docker (for the dev container and the test broker).
