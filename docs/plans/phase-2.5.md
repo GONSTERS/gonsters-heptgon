@@ -174,9 +174,9 @@ packaging (Phase 4), and the reference-hardware benchmark (Phase 4).
 
 ## 8. Task list (one Conventional Commit each, roughly in order)
 
-1. `docs: add phase-2.5 plan`
-2. `docs(adr): ADR-0013 shared MQTT transport and protobuf source, ADR-0014 Sparkplug lifecycle and mapping`
-3. `refactor(mqtt): move the MQTT client into heptgon-mqtt, no behaviour change (FR-S06)`
+1. ✅ `docs: add phase-2.5 plan`
+2. ✅ `docs(adr): ADR-0013 shared MQTT transport and protobuf source, ADR-0014 Sparkplug lifecycle and mapping`
+3. ✅ `refactor(mqtt): move the MQTT client into heptgon-mqtt, no behaviour change (FR-S06)`
 4. `feat(sparkplug): protobuf payload types and encoding of canonical samples (FR-S01, FR-S04)`
 5. `test(testenv): independent Sparkplug decoder and host simulator`
 6. `feat(sparkplug): topics, node session state machine, bdSeq, seq, aliases, births and will (FR-S02, FR-S03)`
