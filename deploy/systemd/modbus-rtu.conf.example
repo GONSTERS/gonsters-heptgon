@@ -1,0 +1,8 @@
+# Drop-in for Modbus RTU: copy to /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+# and change the device. The base unit has PrivateDevices=true, which hides /dev/tty*.
+[Service]
+PrivateDevices=false
+DeviceAllow=/dev/ttyUSB0 r
+DeviceAllow=char-ttyS r
+DevicePolicy=closed
+SupplementaryGroups=dialout
