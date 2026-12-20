@@ -35,6 +35,6 @@ Stop with `docker compose -f testenv/compose/docker-compose.yml down`.
 | Modbus TCP/RTU simulator + virtual serial ports | 3 | No real serial timing or line noise |
 | S7 server simulator | 3 | Cannot prove S7-1200/1500 access settings or firmware behaviour |
 | MQTT publisher | 3 | Synthetic payloads |
-| Independent Sparkplug B host/decoder | 2.5 | Conformance subset only |
+| Independent Sparkplug B host/decoder (`testenv/sparkplug/`) | 2.5 | Conformance subset only; see its README |
 
 Simulator results never prove compatibility with real PLCs.

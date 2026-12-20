@@ -3,14 +3,62 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use heptgon_api::{ConnectionReport, QueueReport, Report, SampleCounts, SinkReport};
+use heptgon_api::{
+    ConnectionReport, QueueReport, Report, SampleCounts, SinkReport, SparkplugReport,
+};
 use std::sync::Arc;
 
 use heptgon_connector_sdk::{ConnectionState, ReadMetrics, StateChange};
 use heptgon_core::time::UtcTime;
 use heptgon_obs::{Counter, Histogram, Page};
-use heptgon_sink_json::sink::SinkStatus;
+use heptgon_sink_json::sink::{QueueStatus, SinkStatus};
+use heptgon_sink_sparkplug::sink::SinkStatus as SparkplugStatus;
 use tokio::sync::watch;
+
+/// Where a sink's status comes from. The two kinds have their own status types; what they share
+/// is what the API and the common metrics show.
+#[derive(Debug)]
+enum SinkRx {
+    Json(watch::Receiver<SinkStatus>),
+    Sparkplug(watch::Receiver<SparkplugStatus>),
+}
+
+impl SinkRx {
+    /// The shared part of the status.
+    fn common(&self) -> SinkStatus {
+        match self {
+            Self::Json(rx) => rx.borrow().clone(),
+            Self::Sparkplug(rx) => {
+                let s = rx.borrow();
+                SinkStatus {
+                    connected: s.connected,
+                    connects: s.connects,
+                    published: s.published,
+                    acked: s.acked,
+                    rejected: s.rejected,
+                    bad_records: s.bad_records,
+                    queue: QueueStatus {
+                        depth: s.queue.depth,
+                        bytes: s.queue.bytes,
+                        oldest_age_ms: s.queue.oldest_age_ms,
+                        dropped: s.queue.dropped,
+                        corrupt_records: s.queue.corrupt_records,
+                        replaying: s.queue.replaying,
+                        degraded: s.queue.degraded,
+                    },
+                    last_error: s.last_error.clone(),
+                }
+            }
+        }
+    }
+
+    fn sparkplug(&self) -> Option<SparkplugStatus> {
+        match self {
+            Self::Sparkplug(rx) => Some(rx.borrow().clone()),
+            Self::Json(_) => None,
+        }
+    }
+}
 
 /// The last known state of one connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +86,7 @@ pub(crate) struct DaemonStatus {
     pub(crate) epoch: String,
     pub(crate) started: UtcTime,
     connections: Mutex<BTreeMap<String, ConnectionStatus>>,
-    sinks: Mutex<Vec<(String, watch::Receiver<SinkStatus>)>>,
+    sinks: Mutex<Vec<(String, SinkRx)>>,
     conn_metrics: Mutex<BTreeMap<String, Arc<ConnectionMetrics>>>,
     sink_latency: Mutex<BTreeMap<String, Arc<Histogram>>>,
     /// Configuration reloads that were applied.
@@ -113,9 +161,21 @@ impl DaemonStatus {
     }
 
     pub(crate) fn register_sink(&self, id: &str, status: watch::Receiver<SinkStatus>) {
+        self.register(id, SinkRx::Json(status));
+    }
+
+    pub(crate) fn register_sparkplug_sink(
+        &self,
+        id: &str,
+        status: watch::Receiver<SparkplugStatus>,
+    ) {
+        self.register(id, SinkRx::Sparkplug(status));
+    }
+
+    fn register(&self, id: &str, rx: SinkRx) {
         if let Ok(mut sinks) = self.sinks.lock() {
             sinks.retain(|(i, _)| i != id);
-            sinks.push((id.to_owned(), status));
+            sinks.push((id.to_owned(), rx));
         }
     }
 
@@ -139,9 +199,17 @@ impl DaemonStatus {
     pub(crate) fn sinks(&self) -> Vec<(String, SinkStatus)> {
         self.sinks
             .lock()
+            .map(|s| s.iter().map(|(id, rx)| (id.clone(), rx.common())).collect())
+            .unwrap_or_default()
+    }
+
+    /// The Sparkplug part of the status of every Sparkplug sink.
+    pub(crate) fn sparkplug_sinks(&self) -> Vec<(String, SparkplugStatus)> {
+        self.sinks
+            .lock()
             .map(|s| {
                 s.iter()
-                    .map(|(id, rx)| (id.clone(), rx.borrow().clone()))
+                    .filter_map(|(id, rx)| rx.sparkplug().map(|sp| (id.clone(), sp)))
                     .collect()
             })
             .unwrap_or_default()
@@ -151,6 +219,69 @@ impl DaemonStatus {
 impl DaemonStatus {
     /// The Prometheus page (FR-M06). Label values are ids from the configuration and fixed
     /// enums: no per-point series.
+    /// Metrics only Sparkplug B sinks have. Nothing is written if there is none.
+    fn render_sparkplug_metrics(&self, page: &mut Page) {
+        let sp = self.sparkplug_sinks();
+        if sp.is_empty() {
+            return;
+        }
+        let per = |f: &dyn Fn(&SparkplugStatus) -> u64| -> Vec<(Vec<(&str, &str)>, u64)> {
+            sp.iter()
+                .map(|(id, s)| (vec![("sink", id.as_str())], f(s)))
+                .collect()
+        };
+        page.counter(
+            "heptgon_sparkplug_births_total",
+            "NBIRTH messages sent (first birth and rebirths).",
+            &per(&|s| s.births),
+        );
+        let mut rebirths = Vec::new();
+        for (id, s) in &sp {
+            for (result, n) in [
+                ("accepted", s.rebirths_accepted),
+                ("rate_limited", s.rebirths_rate_limited),
+                ("not_ready", s.rebirths_not_ready),
+            ] {
+                rebirths.push((vec![("sink", id.as_str()), ("result", result)], n));
+            }
+        }
+        page.counter(
+            "heptgon_sparkplug_rebirth_requests_total",
+            "Rebirth commands from hosts, by what was done with them.",
+            &rebirths,
+        );
+        page.counter(
+            "heptgon_sparkplug_ignored_commands_total",
+            "Commands ignored: non-rebirth NCMD metrics, DCMD, undecodable commands (read-only gateway).",
+            &per(&|s| s.ignored_commands),
+        );
+        page.counter(
+            "heptgon_sparkplug_unmapped_total",
+            "Samples dropped because their device, metric or type is not known to the node.",
+            &per(&|s| s.unmapped),
+        );
+        let gauge = |f: &dyn Fn(&SparkplugStatus) -> Option<f64>| -> Vec<(Vec<(&str, &str)>, f64)> {
+            sp.iter()
+                .filter_map(|(id, s)| f(s).map(|v| (vec![("sink", id.as_str())], v)))
+                .collect()
+        };
+        page.gauge(
+            "heptgon_sparkplug_bdseq",
+            "bdSeq of the current MQTT connection.",
+            &gauge(&|s| Some(s.bd_seq as f64)),
+        );
+        page.gauge(
+            "heptgon_sparkplug_host_state",
+            "State the primary host announced: 1 online, 0 offline. Absent if no host is configured or none was seen.",
+            &gauge(&|s| s.host_online.map(|o| f64::from(u8::from(o)))),
+        );
+        page.gauge(
+            "heptgon_sparkplug_awaiting_host",
+            "1 while connected and waiting for the primary host before the births.",
+            &gauge(&|s| Some(f64::from(u8::from(s.awaiting_host)))),
+        );
+    }
+
     pub(crate) fn render_metrics(&self) -> String {
         let mut page = Page::new();
         let conns = self.connections();
@@ -323,6 +454,7 @@ impl DaemonStatus {
             "Records dropped, by reason.",
             &dropped,
         );
+        self.render_sparkplug_metrics(&mut page);
         let latency: Vec<(String, Arc<Histogram>)> = self
             .sink_latency
             .lock()
@@ -399,10 +531,30 @@ impl DaemonStatus {
                 id,
             })
             .collect();
+        let sparkplug = self.sparkplug_sinks();
         let sinks: Vec<SinkReport> = self
             .sinks()
             .into_iter()
             .map(|(id, s)| SinkReport {
+                kind: if sparkplug.iter().any(|(i, _)| *i == id) {
+                    "mqtt-sparkplug"
+                } else {
+                    "mqtt-json"
+                }
+                .to_owned(),
+                sparkplug: sparkplug.iter().find(|(i, _)| *i == id).map(|(_, sp)| {
+                    SparkplugReport {
+                        bd_seq: sp.bd_seq,
+                        births: sp.births,
+                        rebirths_accepted: sp.rebirths_accepted,
+                        rebirths_rate_limited: sp.rebirths_rate_limited,
+                        rebirths_not_ready: sp.rebirths_not_ready,
+                        ignored_commands: sp.ignored_commands,
+                        unmapped: sp.unmapped,
+                        host_online: sp.host_online,
+                        awaiting_host: sp.awaiting_host,
+                    }
+                }),
                 id,
                 connected: s.connected,
                 connects: s.connects,

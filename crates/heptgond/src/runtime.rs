@@ -14,13 +14,14 @@ use std::time::{Duration, Instant};
 use heptgon_api::{ApiError, ReloadResult};
 use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectionConfig, SinkConfig};
+use heptgon_config::model::{ConnectionConfig, SinkConfig, SinkKind};
 use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
 use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
-use heptgon_sink_json::sink::{
-    ConnectionInfo, Input, SinkError, SinkStatus, Update, run as run_sink,
+use heptgon_sink_json::sink::{ConnectionInfo, Input, SinkStatus, Update, run as run_sink};
+use heptgon_sink_sparkplug::sink::{
+    Input as SparkplugInput, SinkStatus as SparkplugStatus, run as run_sparkplug_sink,
 };
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
@@ -30,8 +31,10 @@ use crate::control::{diagnostics, sha256_hex};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{ReloadRequest, diff};
 use crate::settings::{
-    StartError, connection_metas, link_settings, node_info, queue_config, queue_fsync, sink_setup,
+    StartError, connection_devices, connection_metas, link_settings, node_info, queue_config,
+    queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings, sparkplug_setup,
 };
+use crate::sparkplug_feed::{Model, feed};
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
@@ -48,8 +51,8 @@ pub(crate) enum RunError {
     #[error("{0}")]
     Connector(#[from] heptgon_connector_sdk::ConnectorError),
     /// Something broke while running: exit code 1.
-    #[error("sink '{sink}' failed: {source}")]
-    Sink { sink: String, source: SinkError },
+    #[error("sink '{sink}' failed: {reason}")]
+    Sink { sink: String, reason: String },
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -101,7 +104,7 @@ struct ConnHandle {
     forwarder: JoinHandle<()>,
 }
 
-type SinkExit = (String, u64, Result<(), SinkError>);
+type SinkExit = (String, u64, Result<(), String>);
 
 /// Everything that runs, and how to change it (ADR-0011).
 struct Daemon<P, E, F> {
@@ -145,6 +148,81 @@ where
         sink: &SinkConfig,
         channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
     ) -> Result<(), RunError> {
+        match sink.kind {
+            SinkKind::MqttJson => self.start_json_sink(config, sink, channel),
+            SinkKind::MqttSparkplug => self.start_sparkplug_sink(config, sink, channel),
+        }
+    }
+
+    /// The Sparkplug B sink: its own queue, encoder and lifecycle (FR-S06). It reads the same
+    /// input as every sink through an adapter that knows about devices.
+    fn start_sparkplug_sink(
+        &mut self,
+        config: &Config,
+        sink: &SinkConfig,
+        channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
+    ) -> Result<(), RunError> {
+        let setup = sparkplug_setup(
+            config,
+            sink,
+            self.epoch,
+            Some(self.status.sink_latency(sink.id.as_str())),
+        )?;
+        let link = sparkplug_link_settings(config, sink, &setup)?;
+        let (publisher, events) = (self.connect)(&link)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        let (tx, rx) = channel.unwrap_or_else(|| mpsc::channel::<Input>(CHANNEL));
+        let (sp_tx, sp_rx) = mpsc::channel::<SparkplugInput>(CHANNEL);
+        let (keep_alive, sink_stop) = watch::channel(false);
+        let (status_tx, status_rx) = watch::channel(SparkplugStatus::default());
+        let queue_dir = sink
+            .queue
+            .dir
+            .clone()
+            .unwrap_or_else(|| self.state_dir.join("queues").join(sink.id.as_str()));
+        let queue = DiskQueue::open_dir(
+            &queue_dir,
+            queue_config(sink),
+            DiskOptions {
+                fsync: queue_fsync(sink),
+                ..DiskOptions::default()
+            },
+        )
+        .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
+        self.status
+            .register_sparkplug_sink(sink.id.as_str(), status_rx);
+        let (stop, stop_rx) = watch::channel(false);
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        let id = sink.id.to_string();
+        let exits = self.exits.clone();
+        let model = Model::new(sparkplug_devices(config), connection_devices(config));
+        let join = tokio::spawn(async move {
+            let feeder = feed(rx, sp_tx, stop_rx, model, keep_alive);
+            let sink_task =
+                run_sparkplug_sink(setup, publisher, events, queue, sp_rx, sink_stop, status_tx);
+            let ((), result) = tokio::join!(feeder, sink_task);
+            let _ = exits.send((id, generation, result.map_err(|e| e.to_string())));
+        });
+        self.sinks.insert(
+            sink.id.to_string(),
+            SinkHandle {
+                generation,
+                stop,
+                join,
+                tx,
+            },
+        );
+        self.publish_fanout();
+        Ok(())
+    }
+
+    fn start_json_sink(
+        &mut self,
+        config: &Config,
+        sink: &SinkConfig,
+        channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
+    ) -> Result<(), RunError> {
         let node = node_info(config, sink, self.epoch, self.started);
         let link = link_settings(config, sink, &node)?;
         let (publisher, events) = (self.connect)(&link)
@@ -179,7 +257,7 @@ where
         let exits = self.exits.clone();
         let join = tokio::spawn(async move {
             let result = run_sink(setup, publisher, events, queue, rx, stop_rx, status_tx).await;
-            let _ = exits.send((id, generation, result));
+            let _ = exits.send((id, generation, result.map_err(|e| e.to_string())));
         });
         self.sinks.insert(
             sink.id.to_string(),
@@ -282,7 +360,15 @@ where
                 let targets = sinks_rx.borrow_and_update().clone();
                 for tx in targets.iter() {
                     // A sink that is stopping closes its channel; that is not an error here.
-                    let _ = tx.send(input.clone()).await;
+                    // One stuck sink must not stop the others and the connectors (sink isolation).
+                    if tokio::time::timeout(Duration::from_secs(2), tx.send(input.clone()))
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            "a sink did not take its input for 2 s; the input is dropped for it"
+                        );
+                    }
                 }
             }
         });
@@ -393,8 +479,16 @@ where
         for sink in &new.sinks {
             let id = sink.id.to_string();
             if changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id) {
-                let node = node_info(&new, sink, self.epoch, self.started);
-                link_settings(&new, sink, &node).map_err(|e| {
+                let checked = match sink.kind {
+                    SinkKind::MqttJson => {
+                        let node = node_info(&new, sink, self.epoch, self.started);
+                        link_settings(&new, sink, &node).map(drop)
+                    }
+                    SinkKind::MqttSparkplug => sparkplug_setup(&new, sink, self.epoch, None)
+                        .and_then(|setup| sparkplug_link_settings(&new, sink, &setup))
+                        .map(drop),
+                };
+                checked.map_err(|e| {
                     fail(
                         &self.status,
                         ApiError::new(422, "reload_invalid", e.to_string()),
@@ -656,7 +750,7 @@ where
                 // was stopped for a reload reports here too and is ignored.
                 if daemon.sinks.get(&id).is_some_and(|h| h.generation == generation) {
                     failure = Some(match result {
-                        Err(source) => RunError::Sink { sink: id, source },
+                        Err(reason) => RunError::Sink { sink: id, reason },
                         Ok(()) => RunError::Internal(format!("sink '{id}' stopped unexpectedly")),
                     });
                     break;
@@ -703,10 +797,10 @@ where
     }
     // Late exit reports of sinks that failed while stopping.
     while let Ok((id, _, result)) = exits_rx.try_recv() {
-        if let Err(source) = result
+        if let Err(reason) = result
             && failure.is_none()
         {
-            failure = Some(RunError::Sink { sink: id, source });
+            failure = Some(RunError::Sink { sink: id, reason });
         }
     }
     tracing::info!("stopped");

@@ -4,7 +4,7 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 2.5: Sparkplug B sink** (planning). Branch `phase-2.5/sparkplug`, plan `docs/plans/phase-2.5.md`. Do not write Phase 2.5 code until the plan is approved. Phases 0 (PR #1), 1 (PR #2) and 2 (PR #3, STOP GATE 2 approved 2026-12-20) are merged.
+**Phase 3: real connectors** (planning). Branch `phase-3/connectors`, plan `docs/plans/phase-3.md`. Do not write Phase 3 code until the plan is approved. Phases 0 (PR #1), 1 (PR #2), 2 (PR #3) and 2.5 (PR #4, STOP GATE 2.5 approved 2026-12-20) are merged.
 `main` is protected (required checks, PR only); merge via PR with green CI. The repository is public.
 
 ## Source of truth
@@ -36,14 +36,16 @@ Guidance for Claude Code (and humans) working in this repository.
 | `crates/heptgon-connector-sdk` | Connector trait, lifecycle, conformance harness |
 | `crates/heptgon-buffer` | Per-sink durable queue |
 | `crates/heptgon-sink-json` | JSON UNS sink |
-| `crates/heptgon-sink-sparkplug` | Sparkplug B sink |
+| `crates/heptgon-mqtt` | MQTT client shared by both sinks (JSON or binary payloads, will, subscribe) |
+| `crates/heptgon-sink-sparkplug` | Sparkplug B sink (`docs/sparkplug.md`, ADR-0013, ADR-0014) |
 | `crates/heptgon-api` | Localhost REST management API |
 | `crates/heptgon-obs` | Counters, histograms and the Prometheus text encoder |
 | `crates/heptgond` | Daemon |
 | `crates/heptgonctl` | CLI |
 | `crates/connectors/{sim,opcua,s7,modbus,mqtt}` | Connectors (`heptgon-connector-*`) |
 | `third_party/rumqttc` | Vendored, security-patched MQTT client (ADR-0004). Don't edit without updating `PATCHES.md` |
-| `schemas/` | Config schema (generated, `UPDATE_SCHEMA=1`), JSON UNS v1 schemas (Sparkplug later) |
+| `schemas/` | Config schema (generated, `UPDATE_SCHEMA=1`), JSON UNS v1 schemas, Sparkplug field numbers (`schemas/sparkplug/`) |
+| `testenv/sparkplug` | Independent Sparkplug decoder and host simulator (Python, official Tahu definition), `run-e2e.sh` |
 | `examples/` | Example configs (`sim-demo.yaml`) |
 | `testenv/` | Docker Compose test environment and simulators |
 | `deploy/` | systemd and container packaging (Phase 4) |
@@ -70,6 +72,8 @@ just audit     # cargo audit
 just ci        # all of the above
 HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test e2e    # needs the test broker
 HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos  # fault proxy, kill -9, overflow ... (docs/operations.md)
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos_sparkplug  # the same for the Sparkplug sink
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test sparkplug        # e2e; on the host: testenv/sparkplug/run-e2e.sh (decoder replay)
 heptgonctl validate --config examples/sim-demo.yaml
 ```
 
