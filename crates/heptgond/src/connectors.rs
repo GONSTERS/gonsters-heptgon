@@ -1,0 +1,68 @@
+//! Every connector the daemon can run, behind one type (ADR-0016).
+//!
+//! `Connector` is not object safe (its methods return `impl Future`), so the daemon uses this
+//! enum and delegates. Nothing is loaded at run time (PRD 4.2). Adding a connector means one
+//! variant here and one arm in `pipeline::build_connector`.
+
+use heptgon_connector_modbus::ModbusConnector;
+use heptgon_connector_mqtt::MqttIngestConnector;
+use heptgon_connector_opcua::OpcUaConnector;
+use heptgon_connector_s7::S7Connector;
+use heptgon_connector_sdk::push::Subscription;
+use heptgon_connector_sdk::{
+    BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
+};
+use heptgon_connector_sim::SimConnector;
+
+/// A connector of any kind.
+#[derive(Debug)]
+pub(crate) enum AnyConnector {
+    Sim(SimConnector),
+    Modbus(ModbusConnector),
+    Mqtt(MqttIngestConnector),
+    OpcUa(OpcUaConnector),
+    S7(S7Connector),
+}
+
+/// Calls `$method` on whichever connector `$self` holds.
+macro_rules! delegate {
+    ($self:ident, $c:ident => $call:expr) => {
+        match $self {
+            AnyConnector::Sim($c) => $call,
+            AnyConnector::Modbus($c) => $call,
+            AnyConnector::Mqtt($c) => $call,
+            AnyConnector::OpcUa($c) => $call,
+            AnyConnector::S7($c) => $call,
+        }
+    };
+}
+
+impl Connector for AnyConnector {
+    fn capabilities(&self) -> Capabilities {
+        delegate!(self, c => c.capabilities())
+    }
+
+    async fn connect(&mut self) -> Result<(), ConnectorError> {
+        delegate!(self, c => c.connect().await)
+    }
+
+    async fn disconnect(&mut self) {
+        delegate!(self, c => c.disconnect().await);
+    }
+
+    async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+        delegate!(self, c => c.read(points).await)
+    }
+
+    async fn subscribe(&self, points: &[PointSpec]) -> Result<Subscription, ConnectorError> {
+        delegate!(self, c => c.subscribe(points).await)
+    }
+
+    async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
+        delegate!(self, c => c.browse().await)
+    }
+
+    fn health(&self) -> Health {
+        delegate!(self, c => c.health())
+    }
+}

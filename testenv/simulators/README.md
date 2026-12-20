@@ -1,4 +1,46 @@
-# Simulators
+# Simulators and test servers (Phase 3)
 
-Protocol simulators and virtual PLCs are added here in the phase that needs them
-(see `../README.md`). Each one documents its fidelity limits.
+Test tooling only. None of this is built into, linked into or shipped with Heptgon. Every server logs
+its requests as JSON lines on stdout; a write or control request carries `"WRITE": true`, and the
+read-only proofs (FR-C, plan section 6.5) fail if one appears.
+
+Start (from the repo root):
+
+```
+testenv/compose/gen-certs.sh                  # broker TLS certificates
+testenv/simulators/gen-opcua-certs.sh         # OPC UA certificates (throwaway, git-ignored)
+docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --build
+```
+
+| Server | Host port | Software | What it scripts |
+|---|---|---|---|
+| `modbus-sim` | 15020 (TCP) | `pymodbus` | `modbus/registers.json`: holding, input, coils, discrete inputs; a holding address that answers exception 2; `--delay-ms`, `--bad-frame` for fault tests; `--mode rtu` for a serial device |
+| `opcua-sim` | 14840 (none), 14841 (Basic256Sha256) | `asyncua` | Folder `Plant` with `Temp`, `Counter`, `Flag`, `Name`, `Array`, `Fixed`; the secure endpoint trusts only `certs/trusted/` |
+| `s7-sim` | 11102 | Snap7 server via `python-snap7` | DB1 (real, int, word, dint, dword, bits), merker word MW0, inputs, outputs |
+| `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
+
+Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
+
+```
+socat -d -d pty,raw,echo=0,link=/tmp/ttyHEPT0 pty,raw,echo=0,link=/tmp/ttyHEPT1 &
+python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/ttyHEPT0
+```
+
+## Fidelity limits (read before trusting a result)
+
+- **All:** a simulator proves our protocol code against that simulator. It does **not** prove compatibility with a real PLC,
+  gateway or server product, and no document may say it does.
+- **Modbus TCP/RTU:** `pymodbus` is one implementation. Real devices differ in exception codes, timing, maximum block sizes,
+  unit-id handling and word order. RTU runs over a pseudo-terminal: framing and CRC are exercised, **not** RS-485 timing,
+  turnaround delay, noise or electrical behaviour.
+- **OPC UA:** `asyncua` is a single stack. Interoperability with other vendors' servers, their security policies, certificate
+  chains, user token policies and large address spaces is **not** shown. The server does not enforce node access-level bits,
+  so a refused point is scripted as a node id that does not exist. Certificates are self-signed and valid for 30 days.
+- **S7:** Snap7 emulates S7comm on a server. It says nothing about S7-1200/1500 PUT/GET access settings, optimised block
+  access, PDU limits of real CPUs, or firmware behaviour.
+- **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
+
+## Licences
+
+`asyncua` (LGPL-3.0) and Snap7 (LGPL-3.0 library) run in their own containers as separate processes. They are not linked,
+not distributed and not in `Cargo.lock`. `pymodbus` (BSD) and `paho-mqtt` (EPL/EDL) are likewise container-only.

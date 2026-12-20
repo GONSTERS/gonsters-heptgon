@@ -26,7 +26,9 @@ mosquitto_pub -h 127.0.0.1 -p 18883 --cafile testenv/compose/certs/ca.crt -t hep
 
 Stop with `docker compose -f testenv/compose/docker-compose.yml down`.
 
-## Simulators (later phases)
+## Simulators
+
+Phase 3 servers (Modbus, OPC UA, S7, MQTT publisher) are described in `simulators/README.md`, with their fidelity limits.
 
 | Simulator | Phase | Fidelity limits (to be documented) |
 |---|---|---|
