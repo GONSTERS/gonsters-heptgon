@@ -296,6 +296,30 @@ fn render_sink(s: &serde_json::Value, out: &mut dyn Write) {
         number(s, "published"),
         number(s, "acked"),
     );
+    if let Some(sp) = s.get("sparkplug") {
+        let host = match sp.get("host_online").and_then(serde_json::Value::as_bool) {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "-",
+        };
+        let _ = writeln!(
+            out,
+            "      sparkplug bdSeq {}  births {}  rebirths {}  ignored commands {}  host {host}{}",
+            number(sp, "bd_seq"),
+            number(sp, "births"),
+            number(sp, "rebirths_accepted"),
+            number(sp, "ignored_commands"),
+            if sp
+                .get("awaiting_host")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                " (waiting for it)"
+            } else {
+                ""
+            },
+        );
+    }
     if let Some(q) = s.get("queue") {
         let age = q
             .get("oldest_age_ms")

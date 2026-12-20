@@ -61,6 +61,9 @@ pub struct SampleCounts {
 pub struct SinkReport {
     /// Sink id.
     pub id: String,
+    /// Sink type: `mqtt-json` or `mqtt-sparkplug`.
+    #[serde(default)]
+    pub kind: String,
     /// Connected to the broker.
     pub connected: bool,
     /// How often the broker connection was (re)established.
@@ -78,6 +81,32 @@ pub struct SinkReport {
     /// The sink's queue.
     #[serde(default)]
     pub queue: QueueReport,
+    /// Sparkplug B state. Only for `mqtt-sparkplug` sinks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparkplug: Option<SparkplugReport>,
+}
+
+/// What only a Sparkplug B sink has to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SparkplugReport {
+    /// `bdSeq` of the current MQTT connection.
+    pub bd_seq: u64,
+    /// NBIRTH messages sent (first birth and rebirths).
+    pub births: u64,
+    /// Rebirth commands carried out.
+    pub rebirths_accepted: u64,
+    /// Rebirth commands ignored because the last one was too recent.
+    pub rebirths_rate_limited: u64,
+    /// Rebirth commands ignored because the births were not out yet.
+    pub rebirths_not_ready: u64,
+    /// Commands ignored: every non-rebirth NCMD metric, every DCMD (FR-S07).
+    pub ignored_commands: u64,
+    /// Samples dropped because their device, metric or type is not known to the node.
+    pub unmapped: u64,
+    /// What the primary host announced. `None`: no host configured or none seen yet.
+    pub host_online: Option<bool>,
+    /// Connected, and waiting for the primary host before sending births.
+    pub awaiting_host: bool,
 }
 
 /// A sink's queue, as shown by the API.
@@ -947,6 +976,8 @@ mod tests {
         };
         let up = SinkReport {
             id: "s".into(),
+            kind: "mqtt-json".into(),
+            sparkplug: None,
             connected: true,
             connects: 1,
             published: 0,

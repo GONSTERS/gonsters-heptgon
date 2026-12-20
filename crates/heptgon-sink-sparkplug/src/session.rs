@@ -21,8 +21,10 @@ use crate::mapping::{self, MapError, MetricDef, Reading};
 use crate::proto::{Metric, Payload, datatype, metric};
 use crate::topic::{MessageType, Topics};
 
-/// The metric that carries the connection counter.
+/// The metric that carries the connection counter (Int64, 0 to 255, then back to 0).
 pub const BD_SEQ: &str = "bdSeq";
+/// `bdSeq` wraps after this many values.
+pub const BD_SEQ_MODULUS: u64 = 256;
 /// The metric a host writes to ask for a rebirth.
 pub const REBIRTH: &str = "Node Control/Rebirth";
 
@@ -105,7 +107,7 @@ fn bd_seq_metric(bd_seq: u64, now_ms: u64) -> Metric {
     Metric {
         name: Some(BD_SEQ.to_owned()),
         timestamp: Some(now_ms),
-        datatype: Some(datatype::UINT64),
+        datatype: Some(datatype::INT64),
         value: Some(metric::Value::LongValue(bd_seq)),
         ..Metric::default()
     }
@@ -341,6 +343,21 @@ impl NodeSession {
         };
         d.latest[i] = Some(reading);
         true
+    }
+
+    /// Whether the device exists.
+    #[must_use]
+    pub fn has_device(&self, device: &str) -> bool {
+        self.devices.contains_key(device)
+    }
+
+    /// The device as it is defined now.
+    #[must_use]
+    pub fn device_def(&self, device: &str) -> Option<DeviceDef> {
+        self.devices.get(device).map(|d| DeviceDef {
+            id: device.to_owned(),
+            metrics: d.defs.clone(),
+        })
     }
 
     /// The definition of a metric, if the device has it.
