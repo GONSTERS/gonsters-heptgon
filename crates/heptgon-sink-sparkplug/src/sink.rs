@@ -659,11 +659,11 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
 
     /// The broker acknowledged (or refused) record `id`.
     fn on_ack(&mut self, id: u64, rejected: bool) -> Result<(), SinkError> {
-        if rejected {
-            self.status.send_modify(|s| s.rejected += 1);
-        }
         if let Some(entry) = self.inflight.iter_mut().find(|e| e.id == id) {
             entry.acked = true;
+            if rejected {
+                self.status.send_modify(|s| s.rejected += 1);
+            }
             if let Some(h) = &self.setup.publish_latency {
                 h.observe(entry.sent.elapsed());
             }
