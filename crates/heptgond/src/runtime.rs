@@ -8,10 +8,12 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
-use heptgon_connector_sdk::{Event, Settings, supervise};
+use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
+use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
 use heptgon_sink_json::sink::{Input, SinkError, SinkStatus, run as run_sink};
 use thiserror::Error;
@@ -26,6 +28,8 @@ use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
 const CHANNEL: usize = 256;
+/// How often heartbeat and stale transforms are checked.
+const TICK: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Error)]
 pub(crate) enum RunError {
@@ -124,6 +128,7 @@ where
         id,
         offset,
         specs,
+        transforms: _,
         connector,
         schedule,
         interval,
@@ -153,15 +158,26 @@ where
                             "connection state"
                         );
                         status.connection_changed(&change);
+                        if let Ok(mut m) = mapper.lock() {
+                            let up = matches!(
+                                change.state,
+                                ConnectionState::Online | ConnectionState::Degraded
+                            );
+                            m.set_online(&change.connection, up, Instant::now());
+                        }
                         Input::Connection(change)
                     }
                     Event::Reading(r) => {
                         let mapped = match mapper.lock() {
-                            Ok(mut m) => m.map(offset + r.index, r.reading, r.edge_ts),
+                            Ok(mut m) => {
+                                m.map(offset + r.index, r.reading, r.edge_ts, Instant::now())
+                            }
                             Err(_) => return,
                         };
                         match mapped {
-                            Ok(sample) => Input::Sample(sample),
+                            Ok(Some(sample)) => Input::Sample(sample),
+                            // A transform suppressed it (deadband): nothing to publish.
+                            Ok(None) => continue,
                             Err(e) => {
                                 tracing::error!(error = %e, "dropping a reading");
                                 continue;
@@ -173,6 +189,38 @@ where
                     if tx.send(input.clone()).await.is_err() {
                         return;
                     }
+                }
+            }
+        });
+    }
+    // Heartbeat and stale samples come from a timer, not from a reading.
+    {
+        let mapper = Arc::clone(&mapper);
+        let sinks_tx = sink_inputs.clone();
+        let mut stop = conn_stop_rx.clone();
+        forwarders.spawn(async move {
+            let mut timer = tokio::time::interval(TICK);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = stop.wait_for(|s| *s) => return,
+                    _ = timer.tick() => {}
+                }
+                let due = match mapper.lock() {
+                    Ok(mut m) => m.tick(Instant::now(), UtcTime::now()),
+                    Err(_) => return,
+                };
+                match due {
+                    Ok(samples) => {
+                        for sample in samples {
+                            for tx in &sinks_tx {
+                                if tx.send(Input::Sample(sample.clone())).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => tracing::error!(error = %e, "dropping a heartbeat"),
                 }
             }
         });

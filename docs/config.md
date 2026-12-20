@@ -93,7 +93,7 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 | `stale_after_s` | no | If the source is silent this long while the connection is online, publish `q:"uncertain"`, `qr:"stale"` once. |
 | `bit` | no | Extract bit 0 to 63 of an integer as `bool`. Needs `type: bool`, not combinable with `scale` or `deadband`. |
 
-The scheduler fields take effect. The transform fields are validated; they take effect in the transforms change.
+The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
 ### `sim` options
 
