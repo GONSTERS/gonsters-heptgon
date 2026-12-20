@@ -1,6 +1,6 @@
 # ADR-0010: Queue semantics (ack, durability, overflow, corruption, replay)
 
-- **Status:** Proposed. Becomes Accepted when the Phase 2 pull request is approved.
+- **Status:** Accepted 2026-12-20 (Phase 2 pull request approved at STOP GATE 2).
 - **Date:** 2026-12-20
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-R01..FR-R05, FR-J05, FR-S06, NFR-04. Related: ADR-0006, ADR-0007, ADR-0009

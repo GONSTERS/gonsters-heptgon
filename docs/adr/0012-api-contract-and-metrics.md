@@ -1,6 +1,6 @@
 # ADR-0012: Management API contract and metrics
 
-- **Status:** Proposed. Becomes Accepted when the Phase 2 pull request is approved.
+- **Status:** Accepted 2026-12-20 (Phase 2 pull request approved at STOP GATE 2).
 - **Date:** 2026-12-20
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-M04, FR-M05, FR-M06. Related: ADR-0010, ADR-0011, Q-P2-4, Q-P2-6
