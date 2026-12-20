@@ -73,6 +73,7 @@ fn settings(version: Version, tls: bool, will: Message) -> LinkSettings {
         }),
         keep_alive: Duration::from_secs(5),
         will,
+        payload_kind: heptgon_sink_json::client::PayloadKind::Json,
         queue: 16,
     }
 }
@@ -134,7 +135,10 @@ async fn wait_connected(events: &mut impl Events) {
                 // The client reconnects by itself. A first attempt can time out when Docker Desktop
                 // forwards the port slowly; the sink handles that the same way.
                 LinkEvent::Disconnected { reason } => eprintln!("connect attempt failed: {reason}"),
-                LinkEvent::Other | LinkEvent::Delivered { .. } | LinkEvent::Rejected { .. } => {}
+                LinkEvent::Other
+                | LinkEvent::Message { .. }
+                | LinkEvent::Delivered { .. }
+                | LinkEvent::Rejected { .. } => {}
             }
         }
     })
@@ -164,7 +168,10 @@ async fn round_trip(version: Version, tls: bool) {
                 LinkEvent::Disconnected { reason } => {
                     eprintln!("link dropped during test: {reason}");
                 }
-                LinkEvent::Other | LinkEvent::Delivered { .. } | LinkEvent::Rejected { .. } => {}
+                LinkEvent::Other
+                | LinkEvent::Message { .. }
+                | LinkEvent::Delivered { .. }
+                | LinkEvent::Rejected { .. } => {}
             }
         }
     });
@@ -315,7 +322,7 @@ async fn deliver_all(
                     }
                 }
                 LinkEvent::Disconnected { reason } => eprintln!("link dropped: {reason}"),
-                LinkEvent::Other => {}
+                LinkEvent::Other | LinkEvent::Message { .. } => {}
             }
         }
     })

@@ -153,6 +153,7 @@ pub(crate) fn link_settings(
         tls,
         keep_alive: Duration::from_secs(30),
         will,
+        payload_kind: heptgon_sink_json::client::PayloadKind::Json,
         queue: 256,
     })
 }

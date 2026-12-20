@@ -337,38 +337,8 @@ pub fn data_metric(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heptgon_core::epoch::{Epoch, Seq};
-    use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
-    use heptgon_core::names::Segment;
-    use heptgon_core::quality::QualityReason;
-    use heptgon_core::sample::{SampleParts, SourceRef};
+    use crate::testutil::sample;
     use metric::Value as M;
-
-    fn point() -> PointId {
-        let h = Hierarchy::new(&[Level::Asset]).unwrap_or_else(|_| unreachable!("hierarchy"));
-        let asset = AssetPath::parse(&h, "press").unwrap_or_else(|_| unreachable!("asset"));
-        let p = PointPath::parse("speed").unwrap_or_else(|_| unreachable!("point"));
-        PointId::new(asset, p)
-    }
-
-    fn sample(value: Option<Value>, quality: Quality) -> Sample {
-        Sample::new(SampleParts {
-            point: point(),
-            value,
-            quality,
-            quality_reason: (quality != Quality::Good).then_some(QualityReason::CommFailure),
-            source_ts: None,
-            edge_ts: UtcTime::from_unix_nanos(1_700_000_000_123_456_789)
-                .unwrap_or_else(|_| unreachable!("time")),
-            seq: Seq::new(1).unwrap_or_else(|| unreachable!("seq")),
-            epoch: Epoch::from_u64(1),
-            source: SourceRef {
-                connection: Segment::new("c").unwrap_or_else(|_| unreachable!("segment")),
-                address: "a".into(),
-            },
-        })
-        .unwrap_or_else(|_| unreachable!("sample"))
-    }
 
     fn def(t: DataType) -> MetricDef {
         MetricDef {
