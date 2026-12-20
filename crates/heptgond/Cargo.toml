@@ -27,6 +27,7 @@ heptgon-core.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 jsonschema.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util", "time", "sync", "signal"] }

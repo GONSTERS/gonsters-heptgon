@@ -700,6 +700,7 @@ dependencies = [
  "heptgon-core",
  "heptgon-sink-json",
  "jsonschema",
+ "proptest",
  "serde_json",
  "thiserror",
  "tokio",
