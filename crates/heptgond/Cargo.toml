@@ -17,6 +17,7 @@ clap.workspace = true
 tokio = { workspace = true, features = ["signal", "time", "sync"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+heptgon-buffer.workspace = true
 heptgon-sink-json.workspace = true
 heptgon-api.workspace = true
 heptgon-config.workspace = true

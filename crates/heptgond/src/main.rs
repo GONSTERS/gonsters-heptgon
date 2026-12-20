@@ -127,6 +127,7 @@ async fn main() -> ExitCode {
         Settings::default(),
         mapper,
         plan,
+        settings::state_dir(),
     )
     .await;
     api.abort();

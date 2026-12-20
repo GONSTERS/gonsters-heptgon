@@ -6,8 +6,11 @@
 //! fills, the forwarders wait, the supervisors wait, and the connectors stop reading. Nothing
 //! is dropped silently and nothing is buffered on disk in Phase 1.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use heptgon_buffer::{DiskOptions, DiskQueue, Fsync};
 use heptgon_config::Config;
 use heptgon_connector_sdk::{Event, Settings, supervise};
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
@@ -17,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
-use crate::settings::{StartError, link_settings, node_info, sink_setup};
+use crate::settings::{StartError, link_settings, node_info, queue_config, sink_setup};
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
@@ -51,6 +54,8 @@ impl RunError {
 ///
 /// `connect` creates the MQTT client for a sink. The real one is
 /// `heptgon_sink_json::client::connect`; tests pass a scripted one.
+// The argument list is regrouped when hot reload (task 15) reshapes the runtime.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run<P, E, F>(
     config: Config,
     connect: F,
@@ -59,6 +64,7 @@ pub(crate) async fn run<P, E, F>(
     supervisor: Settings,
     mapper: Mapper,
     plan: Vec<ConnectionPlan>,
+    state_dir: PathBuf,
 ) -> Result<(), RunError>
 where
     P: Publisher,
@@ -85,12 +91,22 @@ where
         let (status_tx, status_rx) = watch::channel(SinkStatus::default());
         status.register_sink(sink.id.as_str(), status_rx);
         let setup = sink_setup(&config, sink, node);
+        let queue_dir = state_dir.join("queues").join(sink.id.as_str());
+        let queue = DiskQueue::open_dir(
+            &queue_dir,
+            queue_config(),
+            DiskOptions {
+                fsync: Fsync::Interval(Duration::from_secs(1)),
+                ..DiskOptions::default()
+            },
+        )
+        .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
         let stop = sink_stop_rx.clone();
         let id = sink.id.to_string();
         sinks.spawn(async move {
             (
                 id,
-                run_sink(setup, publisher, events, rx, stop, status_tx).await,
+                run_sink(setup, publisher, events, queue, rx, stop, status_tx).await,
             )
         });
         sink_inputs.push(tx);
@@ -216,11 +232,20 @@ mod tests {
     struct MockPublisher {
         sent: Arc<Mutex<Vec<Message>>>,
         disconnected: Arc<Mutex<bool>>,
+        /// Acknowledges tracked publishes, like a broker that answers every PUBLISH.
+        acks: Arc<Mutex<Option<mpsc::UnboundedSender<LinkEvent>>>>,
     }
 
     impl Publisher for MockPublisher {
         async fn publish(&self, m: &Message) -> Result<(), LinkError> {
             self.sent.lock().unwrap().push(m.clone());
+            Ok(())
+        }
+        async fn publish_tracked(&self, m: &Message, token: u64) -> Result<(), LinkError> {
+            self.sent.lock().unwrap().push(m.clone());
+            if let Some(tx) = self.acks.lock().unwrap().as_ref() {
+                let _ = tx.send(LinkEvent::Delivered { token });
+            }
             Ok(())
         }
         async fn disconnect(&self) -> Result<(), LinkError> {
@@ -289,6 +314,16 @@ connections:
         epoch: String,
     }
 
+    fn scratch_dir() -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "heptgond-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
     async fn run_for(yaml: &str, seconds: u64) -> Outcome {
         let config = Config::parse(yaml).unwrap();
         let (mapper, plan) = prepare(&config).unwrap();
@@ -298,6 +333,7 @@ connections:
         let sent = Arc::clone(&publisher.sent);
         let disconnected = Arc::clone(&publisher.disconnected);
         let (link, link_rx) = mpsc::unbounded_channel();
+        *publisher.acks.lock().unwrap() = Some(link.clone());
         link.send(LinkEvent::Connected {
             session_present: false,
         })
@@ -315,6 +351,7 @@ connections:
             Settings::default(),
             mapper,
             plan,
+            scratch_dir(),
         ));
         tokio::time::sleep(Duration::from_secs(seconds)).await;
         stop_tx.send(true).unwrap();
@@ -498,6 +535,7 @@ connections:
             Settings::default(),
             mapper,
             plan,
+            scratch_dir(),
         )
         .await
         .unwrap_err();
