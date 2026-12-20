@@ -170,7 +170,7 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 10. ✅ `docs(adr): ADR-0017 OPC UA library (spike result), ADR-0018 S7 library (spike result)` (after the two spikes, before connector code)
 11. ✅ `feat(opcua): session, security, read, browse, conformance`
 12. ✅ `feat(opcua): monitored items (push), reconnect, quality mapping, trust store tests`
-13. `feat(s7): connection, PDU negotiation, DB/M/I/Q reads, block planner, conformance`
+13. ✅ `feat(s7): connection, PDU negotiation, DB/M/I/Q reads, block planner, conformance`
 14. `feat(api): browse route for connectors that support it`
 15. `test(e2e): every connector through heptgond to JSON UNS and Sparkplug B, server restart, broker outage`
 16. `test(chaos): connector fault injection repeated 20x, read-only proofs, secrets in logs, resource sampling`
