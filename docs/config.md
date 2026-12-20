@@ -32,17 +32,45 @@ A literal value is a validation error. Secrets are never logged or echoed in err
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique sink id. |
-| `type` | required | `mqtt-json` in Phase 1. |
+| `type` | required | `mqtt-json` (JSON UNS) or `mqtt-sparkplug` (Sparkplug B v3.0). They are separate sinks: each has its own queue, encoder and lifecycle, and you can run both at once. |
 | `url` | required | `mqtt://`, `mqtts://` host:port. |
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
-| `qos` | `1` | `0` or `1`. QoS 2 is not supported. |
-| `retain` | `true` | Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
-| `heartbeat_s` | `30` | Node status heartbeat, 1 to 3600. |
-| `include_source_mapping` | `false` | Add connector name and address to `meta`. Off because addresses reveal plant internals. |
+| `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
+| `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
+| `heartbeat_s` | `30` | `mqtt-json` only. Node status heartbeat, 1 to 3600. |
+| `include_source_mapping` | `false` | `mqtt-json` only. Add connector name and address to `meta`. Off because addresses reveal plant internals. |
 | `username`, `password` | none | `password` must be a secret reference. |
 | `ca_file` | system roots | Extra CA for `mqtts://`. Requires `mqtts`. |
 | `client_id` | `heptgon-{node}-{sink}` | MQTT client id. Must be unique per broker. |
 | `queue` | required | Durable queue in front of the sink, see below. |
+
+### Sparkplug B sink (`type: mqtt-sparkplug`)
+
+Publishes Sparkplug B v3.0 (`spBv1.0/{group_id}/{type}/{edge_node_id}[/{device_id}]`, protobuf). One
+device per asset; the device id is the asset path with `/` replaced by `.`. See
+`docs/sparkplug.md` for the lifecycle, the type mapping and what the sink does not do.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `group_id` | `{enterprise}-{site}` | Sparkplug group id. |
+| `edge_node_id` | node id | Sparkplug edge node id. |
+| `primary_host_id` | none | Wait for this Sparkplug host (`spBv1.0/STATE/<id>`) before the births. If the host goes offline the node sends NDEATH, disconnects and starts a new session when the host is back. One host, no failover. |
+| `rebirth_min_interval_s` | `5` | A host can ask for a rebirth with `Node Control/Rebirth`. At most one is carried out per this many seconds, 1 to 3600; the rest are counted and ignored. |
+
+`group_id`, `edge_node_id` and `primary_host_id` become topic levels: 1 to 128 bytes, none of `/`, `+`,
+`#` or NUL. Config validation rejects two assets whose device ids are equal (`a.b/c` and `a/b.c`), and
+two Sparkplug sinks with the same broker, `group_id` and `edge_node_id`. The keys `retain`, `heartbeat_s` and
+`include_source_mapping` belong to `mqtt-json` and are rejected here, and the keys above are rejected
+for `mqtt-json`, so a typo never goes unnoticed.
+
+**QoS.** The Sparkplug specification fixes QoS 0 for births, data and death messages. Heptgon's
+`qos` defaults to `1` so that a record leaves the queue only after the broker acknowledged it
+(FR-R02); this deviates from the specification (ADR-0014). With `qos: 0` the record leaves the queue
+when the client wrote it and an outage can lose what was in flight. The Last Will is always QoS 1.
+Use `qos: 0` if a host cannot accept QoS 1 from an edge node.
+
+**Commands.** Southbound is read-only. The only command accepted is `Node Control/Rebirth` = true on `NCMD`.
+Every other command metric and every `DCMD` is ignored, counted and logged by name only (FR-S07).
 
 ### `sinks[].queue`
 

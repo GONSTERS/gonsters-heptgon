@@ -73,6 +73,22 @@ pub(crate) struct RawSink {
     pub(crate) heartbeat_s: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) include_source_mapping: Option<bool>,
+    /// `mqtt-sparkplug` only: group id (default `<enterprise>-<site>`).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) group_id: Option<Spanned<String>>,
+    /// `mqtt-sparkplug` only: edge node id (default the node id).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) edge_node_id: Option<Spanned<String>>,
+    /// `mqtt-sparkplug` only: wait for this primary host before the births.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) primary_host_id: Option<Spanned<String>>,
+    /// `mqtt-sparkplug` only: at most one rebirth per this many seconds (default 5).
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) rebirth_min_interval_s: Option<Spanned<u32>>,
     /// Required: the overflow policy must be chosen, there is no silent default (Q-P2-2).
     #[serde(default)]
     pub(crate) queue: Option<RawQueue>,

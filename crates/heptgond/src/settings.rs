@@ -7,9 +7,18 @@ use heptgon_config::model::{MqttVersion, SinkConfig};
 use heptgon_config::secret::SecretError;
 use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
-use heptgon_sink_json::client::{LinkSettings, Password, TlsSettings, Version};
+use std::collections::HashMap;
+
+use heptgon_sink_json::client::{LinkSettings, Password, PayloadKind, TlsSettings, Version};
 use heptgon_sink_json::encode::{NodeInfo, Options, PointMeta, will_message};
+use heptgon_sink_json::message::Message;
 use heptgon_sink_json::sink::{ConnectionInfo, DeliverySettings, Setup};
+use heptgon_sink_sparkplug::mapping::MetricDef;
+use heptgon_sink_sparkplug::session::{BD_SEQ_MODULUS, DeviceDef as SparkplugDevice};
+use heptgon_sink_sparkplug::sink::{
+    DeliverySettings as SparkplugDelivery, Setup as SparkplugSetup,
+};
+use heptgon_sink_sparkplug::topic::{Topics, device_id};
 use thiserror::Error;
 
 /// Something is wrong that only shows when starting (secrets, files). Exit code 2.
@@ -104,11 +113,8 @@ pub(crate) fn sink_setup(
     }
 }
 
-pub(crate) fn link_settings(
-    config: &Config,
-    sink: &SinkConfig,
-    node: &NodeInfo,
-) -> Result<LinkSettings, StartError> {
+/// The broker password and TLS settings of `sink`.
+fn credentials(sink: &SinkConfig) -> Result<(Option<Password>, Option<TlsSettings>), StartError> {
     let password = match &sink.password {
         None => None,
         Some(reference) => Some(Password::new(
@@ -135,8 +141,16 @@ pub(crate) fn link_settings(
     } else {
         None
     };
-    let will = will_message(&config.namespace(), node, &options(sink))
-        .map_err(|e| StartError::Other(e.to_string()))?;
+    Ok((password, tls))
+}
+
+fn link(
+    config: &Config,
+    sink: &SinkConfig,
+    will: Message,
+    payload_kind: PayloadKind,
+) -> Result<LinkSettings, StartError> {
+    let (password, tls) = credentials(sink)?;
     Ok(LinkSettings {
         host: sink.url.host.clone(),
         port: sink.url.port,
@@ -153,8 +167,99 @@ pub(crate) fn link_settings(
         tls,
         keep_alive: Duration::from_secs(30),
         will,
+        payload_kind,
         queue: 256,
     })
+}
+
+pub(crate) fn link_settings(
+    config: &Config,
+    sink: &SinkConfig,
+    node: &NodeInfo,
+) -> Result<LinkSettings, StartError> {
+    let will = will_message(&config.namespace(), node, &options(sink))
+        .map_err(|e| StartError::Other(e.to_string()))?;
+    link(config, sink, will, PayloadKind::Json)
+}
+
+/// The Sparkplug devices of `config`: one per asset, its metrics in file order.
+pub(crate) fn sparkplug_devices(config: &Config) -> Vec<SparkplugDevice> {
+    let mut devices: Vec<SparkplugDevice> = Vec::new();
+    for c in &config.connections {
+        let Ok(id) = device_id(&c.asset.to_string()) else {
+            continue;
+        };
+        let metrics = c.points.iter().map(|p| MetricDef {
+            name: p.path.to_string(),
+            data_type: p.data_type.clone(),
+            unit: p.unit.clone(),
+            description: p.description.clone(),
+            range: p.range.map(|r| (r.min, r.max)),
+        });
+        match devices.iter_mut().find(|d| d.id == id) {
+            Some(d) => d.metrics.extend(metrics),
+            None => devices.push(SparkplugDevice {
+                id,
+                metrics: metrics.collect(),
+            }),
+        }
+    }
+    devices
+}
+
+/// The device of every connection, by connection id.
+pub(crate) fn connection_devices(config: &Config) -> HashMap<String, String> {
+    config
+        .connections
+        .iter()
+        .filter_map(|c| {
+            device_id(&c.asset.to_string())
+                .ok()
+                .map(|d| (c.id.to_string(), d))
+        })
+        .collect()
+}
+
+pub(crate) fn sparkplug_setup(
+    config: &Config,
+    sink: &SinkConfig,
+    epoch: Epoch,
+    publish_latency: Option<std::sync::Arc<heptgon_obs::Histogram>>,
+) -> Result<SparkplugSetup, StartError> {
+    let sp = sink.sparkplug.as_ref().ok_or_else(|| {
+        StartError::Other(format!("sink '{}' has no Sparkplug settings", sink.id))
+    })?;
+    let topics = Topics::new(&sp.group_id, &sp.edge_node_id)
+        .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+    // A new random start on every run of the daemon (ADR-0014); it wraps at 256 like the spec says.
+    let bd_seq_start = Epoch::generate()
+        .map_err(|e| StartError::Other(format!("bdSeq: {e}")))?
+        .as_u64()
+        % BD_SEQ_MODULUS;
+    Ok(SparkplugSetup {
+        topics,
+        devices: sparkplug_devices(config),
+        qos: sink.qos,
+        own_epoch: epoch.as_u64(),
+        bd_seq_start,
+        primary_host_id: sp.primary_host_id.clone(),
+        rebirth_min_interval: sp.rebirth_min_interval,
+        shutdown_grace: Duration::from_secs(3),
+        delivery: SparkplugDelivery {
+            window: usize::try_from(sink.queue.inflight).unwrap_or(32),
+            replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
+            ..SparkplugDelivery::default()
+        },
+        publish_latency,
+    })
+}
+
+pub(crate) fn sparkplug_link_settings(
+    config: &Config,
+    sink: &SinkConfig,
+    setup: &SparkplugSetup,
+) -> Result<LinkSettings, StartError> {
+    link(config, sink, setup.will(), PayloadKind::Binary)
 }
 
 /// Where queues live: `$STATE_DIRECTORY` (systemd), else `./heptgon-state`.
