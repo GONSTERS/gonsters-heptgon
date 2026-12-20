@@ -11,6 +11,10 @@ validates the Sparkplug B v3.0 rules a host depends on (`validator.py`).
 - `sp_tool.py host`: the same, and acts as primary host: publishes retained `STATE` online
   (with an offline will), and can send an NCMD Rebirth, an unsupported NCMD or a DCMD to test that the
   node ignores them.
+- `sp_tool.py replay --file F`: checks a capture (`topic|hex payload` per line, as written by
+  `mosquitto_sub -F '%t|%x'`) with the same validator, without a broker. `run-e2e.sh` runs the
+  Sparkplug end-to-end tests (`crates/heptgond/tests/sparkplug.rs`) against the test broker and
+  replays what they captured through this decoder.
 - `validator.py`: seq continuity (255 wraps to 0), NBIRTH seq 0, bdSeq of NDEATH equals NBIRTH, births before
   data, alias and name rules, unique names.
 
