@@ -67,18 +67,34 @@ pub trait Storage {
 pub struct FsStorage {
     dir: PathBuf,
     open: HashMap<String, File>,
+    /// Holds an exclusive lock on the directory for as long as the storage lives, so a second
+    /// process cannot open the same queue and corrupt it.
+    _lock: File,
 }
 
 impl FsStorage {
     /// Use `dir`, creating it if needed.
     ///
     /// # Errors
-    /// I/O errors from creating the directory.
+    /// I/O errors from creating the directory, and `WouldBlock` when another process or another
+    /// storage in this process already has the directory open.
     pub fn open(dir: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(dir)?;
+        let lock = File::open(dir)?;
+        lock.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "queue directory {} is in use by another instance",
+                    dir.display()
+                ),
+            ),
+            std::fs::TryLockError::Error(e) => e,
+        })?;
         Ok(Self {
             dir: dir.to_path_buf(),
             open: HashMap::new(),
+            _lock: lock,
         })
     }
 
