@@ -222,6 +222,197 @@ pub const DEFAULT_HEARTBEAT_S: u32 = 30;
 pub enum ConnectorKind {
     /// The built-in simulator.
     Sim,
+    /// Modbus TCP or RTU.
+    Modbus,
+    /// MQTT ingest.
+    Mqtt,
+    /// OPC UA client.
+    OpcUa,
+    /// Siemens S7.
+    S7,
+}
+
+impl ConnectorKind {
+    /// The name used in the config file.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sim => "sim",
+            Self::Modbus => "modbus",
+            Self::Mqtt => "mqtt",
+            Self::OpcUa => "opcua",
+            Self::S7 => "s7",
+        }
+    }
+}
+
+/// Byte or word order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endian {
+    /// Most significant first.
+    Big,
+    /// Least significant first.
+    Little,
+}
+
+/// Serial parity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parity {
+    /// No parity bit.
+    None,
+    /// Even.
+    Even,
+    /// Odd.
+    Odd,
+}
+
+/// How Modbus is carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModbusTransport {
+    /// Modbus TCP.
+    Tcp {
+        /// Host name or address.
+        host: String,
+        /// Port.
+        port: u16,
+    },
+    /// Modbus RTU on a serial device.
+    Rtu {
+        /// Device path.
+        device: String,
+        /// Baud rate.
+        baud: u32,
+        /// Parity.
+        parity: Parity,
+        /// Stop bits, 1 or 2.
+        stop_bits: u8,
+    },
+}
+
+/// Settings of a Modbus connection (FR-C06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModbusSettings {
+    /// Transport.
+    pub transport: ModbusTransport,
+    /// Slave address.
+    pub unit_id: u8,
+    /// Byte order inside a register.
+    pub byte_order: Endian,
+    /// Register order inside a 32 or 64 bit value.
+    pub word_order: Endian,
+    /// Address base of the device manual, 0 or 1.
+    pub address_base: u8,
+    /// Most registers per request.
+    pub max_registers_per_read: u16,
+    /// Most coils per request.
+    pub max_coils_per_read: u16,
+    /// Registers that may lie between two points of one request.
+    pub max_gap: u16,
+}
+
+/// Settings of an MQTT ingest connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MqttIngestSettings {
+    /// Broker.
+    pub url: BrokerUrl,
+    /// Protocol version.
+    pub mqtt_version: MqttVersion,
+    /// Subscription QoS.
+    pub qos: u8,
+    /// Client id, if set.
+    pub client_id: Option<String>,
+    /// User name.
+    pub username: Option<String>,
+    /// Password reference.
+    pub password: Option<SecretRef>,
+    /// CA file for `mqtts`.
+    pub ca_file: Option<PathBuf>,
+    /// Topic filters taken from the point addresses, without duplicates, in file order.
+    pub topics: Vec<String>,
+    /// Topics in the namespace of Heptgon's own sinks are allowed.
+    pub allow_own_namespace: bool,
+}
+
+/// OPC UA message security policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpcUaPolicy {
+    /// No security.
+    None,
+    /// Basic256Sha256.
+    Basic256Sha256,
+    /// Aes128_Sha256_RsaOaep.
+    Aes128Sha256RsaOaep,
+    /// Aes256_Sha256_RsaPss.
+    Aes256Sha256RsaPss,
+}
+
+/// OPC UA message security mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpcUaMode {
+    /// Not signed, not encrypted.
+    None,
+    /// Signed.
+    Sign,
+    /// Signed and encrypted.
+    SignAndEncrypt,
+}
+
+/// How an OPC UA session identifies the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpcUaAuth {
+    /// Anonymous.
+    Anonymous,
+    /// User name and password.
+    User {
+        /// User name.
+        username: String,
+        /// Password reference.
+        password: SecretRef,
+    },
+    /// The client certificate.
+    Certificate,
+}
+
+/// Settings of an OPC UA connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcUaSettings {
+    /// Endpoint URL.
+    pub endpoint: String,
+    /// Security policy.
+    pub security_policy: OpcUaPolicy,
+    /// Security mode.
+    pub security_mode: OpcUaMode,
+    /// User identity.
+    pub auth: OpcUaAuth,
+    /// Directory of trusted server certificates.
+    pub trust_store: Option<PathBuf>,
+    /// Client certificate file.
+    pub client_certificate: Option<PathBuf>,
+    /// Client private key file.
+    pub private_key: Option<PathBuf>,
+    /// Passphrase of the private key.
+    pub private_key_passphrase: Option<SecretRef>,
+    /// Sampling interval of monitored items.
+    pub sampling_ms: u32,
+    /// Publishing interval of the subscription.
+    pub publishing_ms: u32,
+    /// Queue size of a monitored item.
+    pub queue_size: u32,
+}
+
+/// Settings of an S7 connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct S7Settings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Rack.
+    pub rack: u8,
+    /// Slot.
+    pub slot: u8,
+    /// Requested PDU size.
+    pub pdu_size: u16,
 }
 
 /// One southbound connection and its points.
@@ -237,8 +428,16 @@ pub struct ConnectionConfig {
     pub interval: Duration,
     /// How reads are scheduled.
     pub schedule: ScheduleSettings,
-    /// Simulator settings (the only connector in Phase 1).
+    /// Simulator settings (for `connector: sim`).
     pub sim: SimSettings,
+    /// Settings of `connector: modbus`.
+    pub modbus: Option<ModbusSettings>,
+    /// Settings of `connector: mqtt`.
+    pub mqtt: Option<MqttIngestSettings>,
+    /// Settings of `connector: opcua`.
+    pub opcua: Option<OpcUaSettings>,
+    /// Settings of `connector: s7`.
+    pub s7: Option<S7Settings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

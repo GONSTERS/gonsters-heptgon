@@ -1,0 +1,189 @@
+//! Per-connector option blocks (FR-C06, ADR-0016).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use heptgon_config::Config;
+use heptgon_config::model::{ConnectorKind, ModbusTransport, OpcUaAuth};
+
+const HEAD: &str = "\
+node: { id: edge-01, enterprise: example, site: duisburg, hierarchy: [area, line, asset] }
+sinks:
+  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.local:1883', queue: { overflow: drop_oldest } }
+connections:
+";
+
+fn cfg(conn: &str) -> String {
+    format!("{HEAD}{conn}")
+}
+
+fn err(conn: &str) -> String {
+    Config::parse(&cfg(conn))
+        .expect_err("should be rejected")
+        .to_string()
+}
+
+const MODBUS: &str = "  - id: m1
+    connector: modbus
+    asset: mech/line1/plc
+    interval_ms: 1000
+    modbus: { transport: tcp, host: 10.0.0.5, byte_order: big, word_order: big, address_base: 0 }
+    points:
+      - { path: temp, address: 'hr:100', type: float32 }
+";
+
+#[test]
+fn modbus_tcp_loads_with_defaults() {
+    let c = Config::parse(&cfg(MODBUS)).unwrap();
+    let m = c.connections[0].modbus.clone().unwrap();
+    assert_eq!(c.connections[0].connector, ConnectorKind::Modbus);
+    assert!(matches!(
+        m.transport,
+        ModbusTransport::Tcp { port: 502, .. }
+    ));
+    assert_eq!((m.unit_id, m.max_registers_per_read), (1, 125));
+}
+
+#[test]
+fn modbus_requires_explicit_orders_and_base() {
+    for key in [
+        "byte_order: big, ",
+        "word_order: big, ",
+        ", address_base: 0",
+    ] {
+        let e = err(&MODBUS.replace(key, ""));
+        assert!(e.contains("is required"), "{key}: {e}");
+    }
+    assert!(err(&MODBUS.replace("address_base: 0", "address_base: 2")).contains("expected 0 or 1"));
+}
+
+#[test]
+fn modbus_rules() {
+    let e = err(&MODBUS.replace("transport: tcp, host: 10.0.0.5,", "transport: tcp,"));
+    assert!(e.contains("host is required"), "{e}");
+    let e = err(&MODBUS.replace("host: 10.0.0.5,", "host: 10.0.0.5, device: /dev/ttyS0,"));
+    assert!(e.contains("belong to transport rtu"), "{e}");
+    let e = err(&MODBUS.replace("address_base: 0", "address_base: 0, unit_id: 248"));
+    assert!(e.contains("0 to 247"), "{e}");
+    let e = err(&MODBUS.replace(
+        "address_base: 0",
+        "address_base: 0, max_registers_per_read: 126",
+    ));
+    assert!(e.contains("1 to 125"), "{e}");
+    let rtu = MODBUS.replace(
+        "transport: tcp, host: 10.0.0.5,",
+        "transport: rtu, device: /dev/ttyUSB0, baud: 9600, parity: none,",
+    );
+    let c = Config::parse(&cfg(&rtu)).unwrap();
+    assert!(matches!(
+        c.connections[0].modbus.as_ref().unwrap().transport,
+        ModbusTransport::Rtu { baud: 9600, .. }
+    ));
+}
+
+#[test]
+fn block_of_another_connector_is_rejected() {
+    let e = err(&MODBUS.replace("    points:", "    s7: { host: 10.0.0.9 }\n    points:"));
+    assert!(e.contains("belongs to connector 's7'"), "{e}");
+    let e = err(&MODBUS.replace("    modbus: {", "    x: 1\n    modbus: {"));
+    assert!(e.contains("x"), "{e}");
+}
+
+#[test]
+fn connector_without_its_block_is_rejected() {
+    for k in ["modbus", "mqtt", "opcua", "s7"] {
+        let conn = format!(
+            "  - id: c\n    connector: {k}\n    asset: a/b/c\n    interval_ms: 1000\n    points:\n      - {{ path: p, address: 'x', type: int32 }}\n"
+        );
+        let e = err(&conn);
+        assert!(e.contains(&format!("needs a '{k}:' block")), "{k}: {e}");
+    }
+}
+
+#[test]
+fn s7_defaults_and_ranges() {
+    let conn = "  - id: s\n    connector: s7\n    asset: a/b/c\n    interval_ms: 1000\n    s7: { host: plc.local }\n    points:\n      - { path: p, address: 'DB1.DBD0', type: float32 }\n";
+    let s = Config::parse(&cfg(conn)).unwrap().connections[0]
+        .s7
+        .clone()
+        .unwrap();
+    assert_eq!((s.port, s.rack, s.slot, s.pdu_size), (102, 0, 1, 480));
+    assert!(
+        err(&conn.replace("host: plc.local", "host: plc.local, pdu_size: 100"))
+            .contains("240 to 960")
+    );
+    assert!(err(&conn.replace("host: plc.local", "host: plc.local, rack: 9")).contains("0 to 7"));
+}
+
+const OPCUA: &str = "  - id: o
+    connector: opcua
+    asset: a/b/c
+    interval_ms: 1000
+    opcua: { endpoint: 'opc.tcp://srv:4840' }
+    points:
+      - { path: p, address: 'ns=2;s=Temp', type: float64 }
+";
+
+#[test]
+fn opcua_security_rules() {
+    let c = Config::parse(&cfg(OPCUA)).unwrap();
+    assert_eq!(
+        c.connections[0].opcua.as_ref().unwrap().auth,
+        OpcUaAuth::Anonymous
+    );
+    let e = err(&OPCUA.replace("4840' }", "4840', security_policy: basic256sha256 }"));
+    assert!(e.contains("go together"), "{e}");
+    let e = err(&OPCUA.replace(
+        "4840' }",
+        "4840', security_policy: basic256sha256, security_mode: sign_and_encrypt }",
+    ));
+    assert!(
+        e.contains("client_certificate is required") && e.contains("trust_store is required"),
+        "{e}"
+    );
+    let e = err(&OPCUA.replace(
+        "4840' }",
+        "4840', auth: user, username: bob, password: hunter2 }",
+    ));
+    assert!(!e.contains("hunter2"), "secret leaked: {e}");
+    let ok = Config::parse(&cfg(&OPCUA.replace(
+        "4840' }",
+        "4840', auth: user, username: bob, password: '${env:OPC_PW}' }",
+    )))
+    .unwrap();
+    assert!(matches!(
+        ok.connections[0].opcua.as_ref().unwrap().auth,
+        OpcUaAuth::User { .. }
+    ));
+}
+
+const MQTT: &str = "  - id: i
+    connector: mqtt
+    asset: a/b/c
+    interval_ms: 1000
+    mqtt: { url: 'mqtt://src.local:1883' }
+    points:
+      - { path: t, address: 'plant/line1/temp|/value', type: float64 }
+      - { path: u, address: 'plant/line1/temp', type: float64 }
+";
+
+#[test]
+fn mqtt_ingest_topics_and_loop_prevention() {
+    let c = Config::parse(&cfg(MQTT)).unwrap();
+    assert_eq!(
+        c.connections[0].mqtt.as_ref().unwrap().topics,
+        ["plant/line1/temp"]
+    );
+    let e = err(&MQTT.replace("plant/line1/temp|/value", "example/site/x"));
+    assert!(e.contains("own namespace"), "{e}");
+    let e = err(&MQTT.replace("plant/line1/temp|/value", "spBv1.0/g/DDATA/n/d"));
+    assert!(e.contains("own namespace"), "{e}");
+    let e = err(&MQTT.replace("plant/line1/temp|/value", "#"));
+    assert!(e.contains("own namespace"), "{e}");
+    Config::parse(&cfg(&MQTT
+        .replace("{ url:", "{ allow_own_namespace: true, url:")
+        .replace("plant/line1/temp|/value", "example/x")))
+    .unwrap();
+    let e = err(&MQTT.replace("plant/line1/temp|/value", "a/#/b"));
+    assert!(e.contains("valid MQTT topic filter"), "{e}");
+    let e = err(&MQTT.replace("|/value", "|value"));
+    assert!(e.contains("JSON pointer"), "{e}");
+}

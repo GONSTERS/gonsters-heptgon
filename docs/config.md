@@ -123,6 +123,51 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Connector blocks (ADR-0016)
+
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+
+**`modbus`** (function codes 1 to 4 only; read-only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `transport` | required | `tcp` or `rtu` |
+| `host`, `port` | required, 502 | TCP only |
+| `device`, `baud`, `parity`, `stop_bits` | required, 19200, `even`, 1 | RTU only; `device` is an absolute path |
+| `unit_id` | 1 | 0 to 247 |
+| `byte_order`, `word_order` | required | `big` or `little`; no safe default exists |
+| `address_base` | required | `0` or `1`; manuals differ |
+| `max_registers_per_read` | 125 | 1 to 125 |
+| `max_coils_per_read` | 2000 | 1 to 2000 |
+| `max_gap` | 0 | registers that may be read unused to join two blocks, 0 to 124 |
+
+**`mqtt`** (ingest from a source broker; point `address` is `topic` or `topic|/json/pointer`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | `mqtt://` or `mqtts://` |
+| `mqtt_version`, `qos`, `client_id` | `3.1.1`, 1, generated | |
+| `username`, `password`, `ca_file` | none | `password` is a reference; `ca_file` needs `mqtts://` |
+| `allow_own_namespace` | false | Topics that can match `<enterprise>/...` or `spBv1.0/...` (also `#` and `+` at the first level) are refused to prevent loops |
+
+**`opcua`** (Read, Browse, Subscribe only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `endpoint` | required | `opc.tcp://host:port/path` |
+| `security_policy`, `security_mode` | `none`, `none` | `none` goes with `none`; otherwise `basic256sha256`, `aes128sha256rsaoaep`, `aes256sha256rsapss` with `sign` or `sign_and_encrypt` |
+| `auth` | `anonymous` | `user` needs `username` and `password` (reference); `certificate` needs the certificate files |
+| `client_certificate`, `private_key`, `private_key_passphrase`, `trust_store` | none | required for a secure mode or certificate login; passphrase is a reference |
+| `sampling_ms`, `publishing_ms`, `queue_size` | 1000, 1000, 1 | 10 to 3600000; 1 to 1000 |
+
+**`s7`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | |
+| `port`, `rack`, `slot` | 102, 0, 1 | rack 0 to 7, slot 0 to 31 |
+| `pdu_size` | 480 | 240 to 960 |
+
 ### `sim` options
 
 | Key | Meaning |
