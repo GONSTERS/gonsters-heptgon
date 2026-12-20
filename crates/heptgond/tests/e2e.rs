@@ -59,11 +59,15 @@ struct Scenario {
 }
 
 fn unique(prefix: &str) -> String {
+    // The clock of a virtual machine can be coarse, so parallel tests need more than the time
+    // to get different names (they share the temp directory and the broker).
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{prefix}{}x{n}", std::process::id())
+    let c = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}{}x{n}x{c}", std::process::id())
 }
 
 fn free_port() -> u16 {
