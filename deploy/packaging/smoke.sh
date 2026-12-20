@@ -15,16 +15,18 @@ check='
   test -f /usr/lib/systemd/system/heptgond.service && echo "unit: installed"
   test -f /etc/heptgon/heptgon.yaml && { echo "FAIL: package must not create the real config"; exit 1; } || echo "real config not created: ok"
   # runs as the service user, not root, and stops on SIGTERM (no systemd needed)
-  su -s /bin/sh heptgon -c "heptgond --config /etc/heptgon/heptgon.yaml.example --log-format json" >/tmp/run.log 2>&1 &
-  pid=$!; sleep 3; kill -TERM $pid; wait $pid || true
-  grep -q "SIGTERM received" /tmp/run.log && echo "clean stop on SIGTERM: ok"
+  su -s /bin/sh heptgon -c "STATE_DIRECTORY=/var/lib/heptgon exec heptgond --config /etc/heptgon/heptgon.yaml.example --log-format json" >/tmp/run.log 2>&1 &
+  sleep 4
+  pkill -TERM -x heptgond || { echo "FAIL: the daemon is not running"; cat /tmp/run.log; exit 1; }
+  sleep 2
+  grep -q "SIGTERM received" /tmp/run.log && echo "clean stop on SIGTERM: ok" || { echo "FAIL: no clean stop"; cat /tmp/run.log; exit 1; }
 '
 echo "== deb on debian:bookworm-slim"
 docker run --rm -v "$deb:/p/heptgon.deb:ro" debian:bookworm-slim bash -c "
-  apt-get update -qq >/dev/null && apt-get install -y -qq /p/heptgon.deb >/dev/null 2>&1 || { apt-get install -y /p/heptgon.deb; exit 1; }
+  apt-get update -qq >/dev/null && apt-get install -y -qq procps /p/heptgon.deb >/dev/null 2>&1 || { apt-get install -y /p/heptgon.deb; exit 1; }
   $check"
 echo "== rpm on fedora:latest"
 docker run --rm -v "$rpm:/p/heptgon.rpm:ro" fedora:latest bash -c "
-  dnf install -y -q /p/heptgon.rpm >/dev/null 2>&1 || { dnf install -y /p/heptgon.rpm; exit 1; }
+  dnf install -y -q procps-ng /p/heptgon.rpm >/dev/null 2>&1 || { dnf install -y /p/heptgon.rpm; exit 1; }
   $check"
 echo "PACKAGES OK"
