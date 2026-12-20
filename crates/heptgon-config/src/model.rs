@@ -138,7 +138,61 @@ pub struct SinkConfig {
     pub heartbeat_s: u32,
     /// Add the connector name and address to `meta` payloads (default `false`).
     pub include_source_mapping: bool,
+    /// The durable queue in front of this sink (FR-R01, FR-S06).
+    pub queue: QueueSettings,
 }
+
+/// What happens when a queue is full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowPolicy {
+    /// Drop the oldest records, keep the newest state.
+    DropOldest,
+    /// Reject new records, keep what is queued.
+    DropNewest,
+}
+
+/// How often the queue forces data to disk (FR-R05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsyncPolicy {
+    /// After every append. Nothing acknowledged is lost on power loss.
+    Always,
+    /// At most this often. Up to this interval of records can be lost on power loss.
+    Interval(Duration),
+    /// Never explicitly. The operating system decides.
+    Never,
+}
+
+/// Queue limits and delivery settings of one sink.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueSettings {
+    /// Directory of this queue. `None` selects `<state dir>/queues/<sink id>`.
+    pub dir: Option<PathBuf>,
+    /// Upper bound of stored bytes.
+    pub max_bytes: u64,
+    /// Records older than this are dropped.
+    pub max_age: Duration,
+    /// Policy when a limit is hit. Always chosen by the operator.
+    pub overflow: OverflowPolicy,
+    /// Durability policy.
+    pub fsync: FsyncPolicy,
+    /// Records handed to the MQTT client and not yet acknowledged.
+    pub inflight: u32,
+    /// Replay records per second, `0` for no limit. Live records are never limited.
+    pub replay_max_msgs_per_s: u32,
+}
+
+/// Default queue size limit: 256 MiB.
+pub const DEFAULT_QUEUE_BYTES: u64 = 256 * 1024 * 1024;
+/// Smallest queue size limit: 64 KiB.
+pub const MIN_QUEUE_BYTES: u64 = 64 * 1024;
+/// Default maximum record age: 24 hours.
+pub const DEFAULT_QUEUE_AGE_S: u64 = 24 * 3600;
+/// Default fsync interval.
+pub const DEFAULT_FSYNC_INTERVAL_MS: u32 = 1000;
+/// Default delivery window.
+pub const DEFAULT_INFLIGHT: u32 = 32;
+/// Default replay rate.
+pub const DEFAULT_REPLAY_MAX_MSGS_PER_S: u32 = 1000;
 
 /// Default node status heartbeat.
 pub const DEFAULT_HEARTBEAT_S: u32 = 30;
@@ -161,10 +215,44 @@ pub struct ConnectionConfig {
     pub asset: AssetPath,
     /// Default polling interval.
     pub interval: Duration,
+    /// How reads are scheduled.
+    pub schedule: ScheduleSettings,
     /// Simulator settings (the only connector in Phase 1).
     pub sim: SimSettings,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
+}
+
+/// Poll scheduling of one connection (FR-C03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleSettings {
+    /// Longest wait for one read call.
+    pub timeout: Duration,
+    /// Read calls running at the same time.
+    pub max_inflight: u32,
+    /// Read calls per second, `None` for no limit.
+    pub max_reads_per_s: Option<u32>,
+    /// Points per read call when the connector supports batches.
+    pub max_batch: u32,
+    /// First reads are spread over this time. `None` means the polling interval of each point.
+    pub start_jitter: Option<Duration>,
+}
+
+/// Default read timeout.
+pub const DEFAULT_TIMEOUT_MS: u32 = 5_000;
+/// Default batch size.
+pub const DEFAULT_MAX_BATCH: u32 = 100;
+
+impl Default for ScheduleSettings {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_millis(u64::from(DEFAULT_TIMEOUT_MS)),
+            max_inflight: 1,
+            max_reads_per_s: None,
+            max_batch: DEFAULT_MAX_BATCH,
+            start_jitter: None,
+        }
+    }
 }
 
 /// A repeating fault: active for the last `duration` of every `every`.
@@ -217,6 +305,41 @@ pub struct PointConfig {
     pub description: Option<String>,
     /// Expected value range for the `meta` payload. Informational: values are not clipped.
     pub range: Option<Range>,
+    /// Value transforms of this point (FR-D05, FR-D06).
+    pub transform: TransformSettings,
+}
+
+/// Optional transforms, applied in the order scale, bit, deadband (ADR-0007 order of `seq`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TransformSettings {
+    /// `value * factor + offset`.
+    pub scale: Option<Scale>,
+    /// Suppress changes smaller than the band.
+    pub deadband: Option<Deadband>,
+    /// Republish an unchanged value after this long.
+    pub heartbeat: Option<Duration>,
+    /// Mark the point stale when the source is silent for this long.
+    pub stale_after: Option<Duration>,
+    /// Extract this bit of an integer as `bool`.
+    pub bit: Option<u8>,
+}
+
+/// Linear scaling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scale {
+    /// Multiplier. Finite and not zero.
+    pub factor: f64,
+    /// Added after the multiplication. Finite.
+    pub offset: f64,
+}
+
+/// A change threshold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Deadband {
+    /// Absolute change in the unit of the point.
+    Abs(f64),
+    /// Change as a percentage of the last published value.
+    Percent(f64),
 }
 
 /// An informational value range.

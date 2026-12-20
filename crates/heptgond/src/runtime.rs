@@ -8,9 +8,8 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use heptgon_buffer::{DiskOptions, DiskQueue, Fsync};
+use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
 use heptgon_connector_sdk::{Event, Settings, supervise};
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
@@ -20,7 +19,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
-use crate::settings::{StartError, link_settings, node_info, queue_config, sink_setup};
+use crate::settings::{
+    StartError, link_settings, node_info, queue_config, queue_fsync, sink_setup,
+};
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
@@ -91,12 +92,16 @@ where
         let (status_tx, status_rx) = watch::channel(SinkStatus::default());
         status.register_sink(sink.id.as_str(), status_rx);
         let setup = sink_setup(&config, sink, node);
-        let queue_dir = state_dir.join("queues").join(sink.id.as_str());
+        let queue_dir = sink
+            .queue
+            .dir
+            .clone()
+            .unwrap_or_else(|| state_dir.join("queues").join(sink.id.as_str()));
         let queue = DiskQueue::open_dir(
             &queue_dir,
-            queue_config(),
+            queue_config(sink),
             DiskOptions {
-                fsync: Fsync::Interval(Duration::from_secs(1)),
+                fsync: queue_fsync(sink),
                 ..DiskOptions::default()
             },
         )
@@ -268,7 +273,7 @@ mod tests {
     const YAML: &str = "\
 node: { id: edge-01, enterprise: example, site: demo, hierarchy: [line, asset] }
 sinks:
-  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.test:1883', qos: 1 }
+  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.test:1883', qos: 1, queue: { overflow: drop_oldest } }
 connections:
   - id: sim01
     connector: sim
@@ -518,8 +523,8 @@ connections:
     #[tokio::test]
     async fn an_unset_secret_is_a_start_error_with_exit_code_2() {
         let yaml = YAML.replace(
-            "qos: 1 }",
-            "qos: 1, username: u, password: '${env:HEPTGON_TEST_SURELY_UNSET}' }",
+            "qos: 1, queue",
+            "qos: 1, username: u, password: '${env:HEPTGON_TEST_SURELY_UNSET}', queue",
         );
         let config = Config::parse(&yaml).unwrap();
         let (mapper, plan) = prepare(&config).unwrap();
