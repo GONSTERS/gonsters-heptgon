@@ -172,7 +172,7 @@ symbolic addressing; Modbus ASCII; asset templates; packaging (Phase 4); real ha
 12. ✅ `feat(opcua): monitored items (push), reconnect, quality mapping, trust store tests`
 13. ✅ `feat(s7): connection, PDU negotiation, DB/M/I/Q reads, block planner, conformance`
 14. ✅ `feat(api): browse route for connectors that support it`
-15. `test(e2e): every connector through heptgond to JSON UNS and Sparkplug B, server restart, broker outage`
+15. ✅ `test(e2e): every connector through heptgond to JSON UNS and Sparkplug B, server restart, broker outage`
 16. `test(chaos): connector fault injection repeated 20x, read-only proofs, secrets in logs, resource sampling`
 17. `ci: connector test servers in the broker jobs, per-crate coverage gates`
 18. `docs: one page per connector with simulator gaps, quick start and config reference, CLAUDE.md and README`
