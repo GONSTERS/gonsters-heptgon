@@ -14,11 +14,14 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::model::FaultWindow;
 use crate::model::{
-    ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_HEARTBEAT_S,
-    DEFAULT_INTERVAL_MS, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MqttVersion, NodeConfig, PointConfig,
-    Range, SimSettings, SinkConfig, SinkKind,
+    ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
+    DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
+    DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS,
+    Deadband, FsyncPolicy, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion,
+    NodeConfig, OverflowPolicy, PointConfig, QueueSettings, Range, Scale, ScheduleSettings,
+    SimSettings, SinkConfig, SinkKind, TransformSettings,
 };
-use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawSim, RawSink};
+use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink};
 use crate::secret::SecretRef;
 
 /// Largest accepted config file (ADR-0008).
@@ -415,6 +418,18 @@ fn validate_sink(
         }
     };
 
+    let queue = match raw.queue.as_ref() {
+        Some(q) => validate_queue(&format!("{base}.queue"), q, problems),
+        None => {
+            problems.add::<()>(
+                format!("{base}.queue"),
+                None,
+                "queue is required: choose overflow: drop_oldest or drop_newest",
+            );
+            None
+        }
+    };
+
     if !ok || raw.password.is_some() && password.is_none() {
         return None;
     }
@@ -431,7 +446,375 @@ fn validate_sink(
         retain: raw.retain.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
+        queue: queue?,
     })
+}
+
+/// Parses `65536`, `64KiB`, `256MiB`, `2GiB` (also `KB`, `MB`, `GB` as powers of 1024).
+fn parse_size(text: &str) -> Option<u64> {
+    let t = text.trim();
+    let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (num, unit) = t.split_at(digits);
+    let n: u64 = num.parse().ok()?;
+    let mult: u64 = match unit.trim() {
+        "" | "B" => 1,
+        "KiB" | "KB" => 1024,
+        "MiB" | "MB" => 1024 * 1024,
+        "GiB" | "GB" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    n.checked_mul(mult)
+}
+
+fn validate_queue(base: &str, raw: &RawQueue, problems: &mut Problems) -> Option<QueueSettings> {
+    let mut ok = true;
+    let max_bytes = match raw.max_bytes.as_ref() {
+        None => DEFAULT_QUEUE_BYTES,
+        Some(v) => match parse_size(&v.value) {
+            Some(n) if n >= MIN_QUEUE_BYTES => n,
+            Some(_) => {
+                problems.add(
+                    format!("{base}.max_bytes"),
+                    Some(v),
+                    "max_bytes is too small; the minimum is 64KiB",
+                );
+                ok = false;
+                0
+            }
+            None => {
+                problems.add(
+                    format!("{base}.max_bytes"),
+                    Some(v),
+                    format!(
+                        "cannot read size '{}'; use a number with B, KiB, MiB or GiB, for example 256MiB",
+                        v.value
+                    ),
+                );
+                ok = false;
+                0
+            }
+        },
+    };
+    let max_age_s = match raw.max_age_s.as_ref() {
+        None => DEFAULT_QUEUE_AGE_S,
+        Some(v) if (1..=366 * 24 * 3600).contains(&v.value) => v.value,
+        Some(v) => {
+            problems.add(
+                format!("{base}.max_age_s"),
+                Some(v),
+                format!(
+                    "max_age_s {} is out of range; expected 1 to 31622400",
+                    v.value
+                ),
+            );
+            ok = false;
+            0
+        }
+    };
+    let overflow = match raw.overflow.as_ref() {
+        None => {
+            problems.add::<()>(
+                format!("{base}.overflow"),
+                None,
+                "overflow is required: drop_oldest keeps the newest data, drop_newest keeps what is queued",
+            );
+            ok = false;
+            None
+        }
+        Some(v) => match v.value.as_str() {
+            "drop_oldest" => Some(OverflowPolicy::DropOldest),
+            "drop_newest" => Some(OverflowPolicy::DropNewest),
+            other => {
+                problems.add(
+                    format!("{base}.overflow"),
+                    Some(v),
+                    format!(
+                        "unknown overflow policy '{other}'; expected drop_oldest or drop_newest"
+                    ),
+                );
+                ok = false;
+                None
+            }
+        },
+    };
+    let interval_ms = match raw.fsync_interval_ms.as_ref() {
+        None => DEFAULT_FSYNC_INTERVAL_MS,
+        Some(v) if (10..=60_000).contains(&v.value) => v.value,
+        Some(v) => {
+            problems.add(
+                format!("{base}.fsync_interval_ms"),
+                Some(v),
+                format!(
+                    "fsync_interval_ms {} is out of range; expected 10 to 60000",
+                    v.value
+                ),
+            );
+            ok = false;
+            DEFAULT_FSYNC_INTERVAL_MS
+        }
+    };
+    let fsync = match raw.fsync.as_ref().map(|v| (v, v.value.as_str())) {
+        None | Some((_, "interval")) => Some(FsyncPolicy::Interval(Duration::from_millis(
+            u64::from(interval_ms),
+        ))),
+        Some((_, "always")) => Some(FsyncPolicy::Always),
+        Some((_, "never")) => Some(FsyncPolicy::Never),
+        Some((v, other)) => {
+            problems.add(
+                format!("{base}.fsync"),
+                Some(v),
+                format!("unknown fsync policy '{other}'; expected always, interval or never"),
+            );
+            ok = false;
+            None
+        }
+    };
+    if raw.fsync_interval_ms.is_some() && raw.fsync.as_ref().is_some_and(|v| v.value != "interval")
+    {
+        problems.add(
+            format!("{base}.fsync_interval_ms"),
+            raw.fsync_interval_ms.as_ref(),
+            "fsync_interval_ms only applies to fsync: interval",
+        );
+        ok = false;
+    }
+    let inflight = match raw.inflight.as_ref() {
+        None => DEFAULT_INFLIGHT,
+        Some(v) if (1..=1024).contains(&v.value) => v.value,
+        Some(v) => {
+            problems.add(
+                format!("{base}.inflight"),
+                Some(v),
+                format!("inflight {} is out of range; expected 1 to 1024", v.value),
+            );
+            ok = false;
+            DEFAULT_INFLIGHT
+        }
+    };
+    let replay = match raw.replay_max_msgs_per_s.as_ref() {
+        None => DEFAULT_REPLAY_MAX_MSGS_PER_S,
+        Some(v) if v.value <= 1_000_000 => v.value,
+        Some(v) => {
+            problems.add(
+                format!("{base}.replay_max_msgs_per_s"),
+                Some(v),
+                "replay_max_msgs_per_s is out of range; expected 0 (no limit) to 1000000",
+            );
+            ok = false;
+            DEFAULT_REPLAY_MAX_MSGS_PER_S
+        }
+    };
+    if !ok {
+        return None;
+    }
+    Some(QueueSettings {
+        dir: raw.dir.as_ref().map(PathBuf::from),
+        max_bytes,
+        max_age: Duration::from_secs(max_age_s),
+        overflow: overflow?,
+        fsync: fsync?,
+        inflight,
+        replay_max_msgs_per_s: replay,
+    })
+}
+
+fn validate_schedule(
+    base: &str,
+    raw: &RawConnection,
+    problems: &mut Problems,
+) -> Option<ScheduleSettings> {
+    let mut ok = true;
+    let mut range = |name: &str, v: Option<&Spanned<u32>>, lo: u32, hi: u32, default: u32| match v {
+        None => default,
+        Some(v) if (lo..=hi).contains(&v.value) => v.value,
+        Some(v) => {
+            problems.add(
+                format!("{base}.{name}"),
+                Some(v),
+                format!("{name} {} is out of range; expected {lo} to {hi}", v.value),
+            );
+            ok = false;
+            default
+        }
+    };
+    let timeout = range(
+        "timeout_ms",
+        raw.timeout_ms.as_ref(),
+        10,
+        600_000,
+        DEFAULT_TIMEOUT_MS,
+    );
+    let max_inflight = range("max_inflight", raw.max_inflight.as_ref(), 1, 64, 1);
+    let rate = raw.max_reads_per_s.as_ref().map(|v| v.value);
+    let _ = range(
+        "max_reads_per_s",
+        raw.max_reads_per_s.as_ref(),
+        1,
+        100_000,
+        1,
+    );
+    let max_batch = range(
+        "max_batch",
+        raw.max_batch.as_ref(),
+        1,
+        10_000,
+        DEFAULT_MAX_BATCH,
+    );
+    let jitter = range(
+        "start_jitter_ms",
+        raw.start_jitter_ms.as_ref(),
+        0,
+        MAX_INTERVAL_MS,
+        0,
+    );
+    if !ok {
+        return None;
+    }
+    Some(ScheduleSettings {
+        timeout: Duration::from_millis(u64::from(timeout)),
+        max_inflight,
+        max_reads_per_s: rate,
+        max_batch,
+        start_jitter: raw
+            .start_jitter_ms
+            .as_ref()
+            .map(|_| Duration::from_millis(u64::from(jitter))),
+    })
+}
+
+fn is_numeric(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt8
+            | DataType::UInt16
+            | DataType::UInt32
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+    )
+}
+
+fn validate_transform(
+    base: &str,
+    raw: &RawPoint,
+    data_type: Option<&DataType>,
+    problems: &mut Problems,
+) -> Option<TransformSettings> {
+    let mut ok = true;
+    let mut out = TransformSettings::default();
+    let numeric = data_type.is_none_or(is_numeric);
+    if let Some(sc) = &raw.scale {
+        let factor = sc.factor.unwrap_or(1.0);
+        let offset = sc.offset.unwrap_or(0.0);
+        if !numeric {
+            problems.add::<()>(format!("{base}.scale"), None, "scale needs a numeric type");
+            ok = false;
+        }
+        if !factor.is_finite() || factor == 0.0 || !offset.is_finite() {
+            problems.add::<()>(
+                format!("{base}.scale"),
+                None,
+                "factor must be finite and not zero, offset must be finite",
+            );
+            ok = false;
+        }
+        out.scale = Some(Scale { factor, offset });
+    }
+    if let Some(db) = &raw.deadband {
+        if !numeric {
+            problems.add::<()>(
+                format!("{base}.deadband"),
+                None,
+                "deadband needs a numeric type",
+            );
+            ok = false;
+        }
+        match (db.abs, db.percent) {
+            (Some(a), None) if a.is_finite() && a >= 0.0 => out.deadband = Some(Deadband::Abs(a)),
+            (None, Some(p)) if p.is_finite() && (0.0..=100.0).contains(&p) => {
+                out.deadband = Some(Deadband::Percent(p));
+            }
+            (Some(_), Some(_)) => {
+                problems.add::<()>(
+                    format!("{base}.deadband"),
+                    None,
+                    "set either abs or percent, not both",
+                );
+                ok = false;
+            }
+            (None, None) => {
+                problems.add::<()>(
+                    format!("{base}.deadband"),
+                    None,
+                    "set abs (not negative) or percent (0 to 100)",
+                );
+                ok = false;
+            }
+            _ => {
+                problems.add::<()>(
+                    format!("{base}.deadband"),
+                    None,
+                    "abs must be a finite number not below 0, percent between 0 and 100",
+                );
+                ok = false;
+            }
+        }
+    }
+    let secs =
+        |name: &str, v: Option<&Spanned<u32>>, problems: &mut Problems, ok: &mut bool| match v {
+            None => None,
+            Some(v) if (1..=86_400).contains(&v.value) => {
+                Some(Duration::from_secs(u64::from(v.value)))
+            }
+            Some(v) => {
+                problems.add(
+                    format!("{base}.{name}"),
+                    Some(v),
+                    format!("{name} {} is out of range; expected 1 to 86400", v.value),
+                );
+                *ok = false;
+                None
+            }
+        };
+    out.heartbeat = secs("heartbeat_s", raw.heartbeat_s.as_ref(), problems, &mut ok);
+    out.stale_after = secs(
+        "stale_after_s",
+        raw.stale_after_s.as_ref(),
+        problems,
+        &mut ok,
+    );
+    if let Some(bit) = &raw.bit {
+        if bit.value > 63 {
+            problems.add(
+                format!("{base}.bit"),
+                Some(bit),
+                format!("bit {} is out of range; expected 0 to 63", bit.value),
+            );
+            ok = false;
+        }
+        if data_type.is_some_and(|t| *t != DataType::Bool) {
+            problems.add(
+                format!("{base}.bit"),
+                Some(bit),
+                "bit extracts a bool: declare type: bool",
+            );
+            ok = false;
+        }
+        if raw.scale.is_some() || raw.deadband.is_some() {
+            problems.add(
+                format!("{base}.bit"),
+                Some(bit),
+                "bit cannot be combined with scale or deadband",
+            );
+            ok = false;
+        }
+        out.bit = Some(bit.value);
+    }
+    ok.then_some(out)
 }
 
 fn parse_url(text: &str) -> Result<BrokerUrl, String> {
@@ -567,6 +950,11 @@ fn validate_connection(
         problems,
     );
 
+    let schedule = validate_schedule(&base, raw, problems);
+    if schedule.is_none() {
+        ok = false;
+    }
+
     let sim = match raw.sim.as_ref() {
         None => Some(SimSettings::default()),
         Some(sim) => validate_sim(&format!("{base}.sim"), sim, problems),
@@ -619,6 +1007,7 @@ fn validate_connection(
         connector: connector?,
         asset: asset?,
         interval: default_interval?,
+        schedule: schedule?,
         sim: sim?,
         points,
     })
@@ -686,6 +1075,7 @@ fn validate_point(
         }
         _ => true,
     };
+    let transform = validate_transform(base, raw, data_type.as_ref(), problems);
     if !address_ok || !range_ok {
         return None;
     }
@@ -697,6 +1087,7 @@ fn validate_point(
         interval: interval?,
         description: raw.description.clone(),
         range,
+        transform: transform?,
     })
 }
 

@@ -205,7 +205,7 @@ mod tests {
 
     const YAML: &str = "\
 node: { id: n1, enterprise: e, site: s }
-sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost' }]
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: { overflow: drop_oldest } }]
 connections:
   - id: c1
     connector: sim
