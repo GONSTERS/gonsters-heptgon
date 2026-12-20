@@ -757,6 +757,7 @@ name = "heptgon-sink-sparkplug"
 version = "0.0.0"
 dependencies = [
  "heptgon-core",
+ "heptgon-mqtt",
  "prost",
  "serde_json",
  "thiserror",

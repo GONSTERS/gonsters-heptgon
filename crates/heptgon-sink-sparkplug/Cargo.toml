@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 heptgon-core.workspace = true
+heptgon-mqtt.workspace = true
 prost.workspace = true
 thiserror.workspace = true
 

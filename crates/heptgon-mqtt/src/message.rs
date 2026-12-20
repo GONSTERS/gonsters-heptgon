@@ -1,11 +1,11 @@
 //! What the sink hands to the MQTT client.
 
 /// An MQTT publish, independent of the client library.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Message {
     /// The topic.
     pub topic: String,
-    /// The payload: UTF-8 JSON (ADR-0005).
+    /// The payload: UTF-8 JSON for the JSON sink (ADR-0005), protobuf for Sparkplug B.
     pub payload: Vec<u8>,
     /// Retain flag.
     pub retain: bool,
