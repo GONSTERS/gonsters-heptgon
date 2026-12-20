@@ -7,6 +7,7 @@
 use heptgon_connector_modbus::ModbusConnector;
 use heptgon_connector_mqtt::MqttIngestConnector;
 use heptgon_connector_opcua::OpcUaConnector;
+use heptgon_connector_s7::S7Connector;
 use heptgon_connector_sdk::push::Subscription;
 use heptgon_connector_sdk::{
     BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
@@ -20,6 +21,7 @@ pub(crate) enum AnyConnector {
     Modbus(ModbusConnector),
     Mqtt(MqttIngestConnector),
     OpcUa(OpcUaConnector),
+    S7(S7Connector),
 }
 
 /// Calls `$method` on whichever connector `$self` holds.
@@ -30,6 +32,7 @@ macro_rules! delegate {
             AnyConnector::Modbus($c) => $call,
             AnyConnector::Mqtt($c) => $call,
             AnyConnector::OpcUa($c) => $call,
+            AnyConnector::S7($c) => $call,
         }
     };
 }

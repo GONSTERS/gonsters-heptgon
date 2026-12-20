@@ -18,6 +18,7 @@ use heptgon_connector_opcua::{
     Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
     Secret as UaSecret,
 };
+use heptgon_connector_s7::{S7Connector, S7Options};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
@@ -92,12 +93,31 @@ pub(crate) fn build_connector(
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
-        other => Err(ConnectorError::Unsupported(format!(
-            "connection '{}': connector '{}' is not available in this build yet",
-            conn.id,
-            other.as_str()
-        ))),
+        ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
     }
+}
+
+fn build_s7(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<S7Connector, ConnectorError> {
+    let s = conn.s7.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing s7 settings", conn.id))
+    })?;
+    let options = S7Options {
+        host: s.host.clone(),
+        port: s.port,
+        rack: s.rack,
+        slot: s.slot,
+        pdu_size: s.pdu_size,
+        timeout: conn.schedule.timeout,
+    };
+    S7Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
 }
 
 fn build_opcua(

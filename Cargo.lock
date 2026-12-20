@@ -1163,6 +1163,12 @@ dependencies = [
 [[package]]
 name = "heptgon-connector-s7"
 version = "0.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
 
 [[package]]
 name = "heptgon-connector-sdk"
@@ -1263,6 +1269,7 @@ dependencies = [
  "heptgon-connector-modbus",
  "heptgon-connector-mqtt",
  "heptgon-connector-opcua",
+ "heptgon-connector-s7",
  "heptgon-connector-sdk",
  "heptgon-connector-sim",
  "heptgon-core",
