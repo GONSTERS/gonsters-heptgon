@@ -380,6 +380,12 @@ connections:
     }
 
     async fn run_for(yaml: &str, seconds: u64) -> Outcome {
+        run_in(yaml, seconds, scratch_dir(), true).await
+    }
+
+    /// Runs the daemon on `state_dir`. With `ack` false the scripted broker never
+    /// acknowledges, so everything published stays in the queue.
+    async fn run_in(yaml: &str, seconds: u64, state_dir: PathBuf, ack: bool) -> Outcome {
         let config = Config::parse(yaml).unwrap();
         let (mapper, plan) = prepare(&config).unwrap();
         let epoch = mapper.sequencer().epoch().to_string();
@@ -388,7 +394,9 @@ connections:
         let sent = Arc::clone(&publisher.sent);
         let disconnected = Arc::clone(&publisher.disconnected);
         let (link, link_rx) = mpsc::unbounded_channel();
-        *publisher.acks.lock().unwrap() = Some(link.clone());
+        if ack {
+            *publisher.acks.lock().unwrap() = Some(link.clone());
+        }
         link.send(LinkEvent::Connected {
             session_present: false,
         })
@@ -406,7 +414,7 @@ connections:
             Settings::default(),
             mapper,
             plan,
-            scratch_dir(),
+            state_dir,
         ));
         tokio::time::sleep(Duration::from_secs(seconds)).await;
         stop_tx.send(true).unwrap();
@@ -609,5 +617,64 @@ connections:
         let err = prepare(&config).map(|_| ()).unwrap_err();
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("unknown signal 'wobble'"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unacknowledged_records_survive_a_restart_and_come_back_as_replay() {
+        let dir = scratch_dir();
+        let first = run_in(YAML, 2, dir.clone(), false).await;
+        assert!(first.result.is_ok());
+        let live_first = first
+            .sent
+            .iter()
+            .filter(|m| m.topic.contains("/data/speed"))
+            .count();
+        assert!(live_first >= 5, "{live_first}");
+
+        // A new process: a new epoch and a broker that acknowledges everything.
+        let second = run_in(YAML, 2, dir, true).await;
+        assert!(second.result.is_ok());
+        assert_ne!(first.epoch, second.epoch);
+        second.sent.iter().for_each(validate);
+        let speed: Vec<(bool, Json)> = second
+            .sent
+            .iter()
+            .filter(|m| m.topic.ends_with("/data/speed"))
+            .map(|m| (m.retain, doc(m)))
+            .collect();
+        let replayed: Vec<_> = speed.iter().filter(|(_, d)| d["replay"] == true).collect();
+        assert!(!replayed.is_empty(), "the old records are delivered again");
+        assert!(
+            replayed
+                .iter()
+                .all(|(retain, d)| { !retain && d["ep"].as_str() == Some(first.epoch.as_str()) })
+        );
+        // The first message after the backlog restores retained state with replay:false.
+        let last_old = speed
+            .iter()
+            .rposition(|(_, d)| d["ep"].as_str() == Some(first.epoch.as_str()))
+            .unwrap();
+        assert!(
+            speed[last_old + 1..]
+                .iter()
+                .any(|(retain, d)| *retain && d["replay"] == false),
+            "retained state follows the replay"
+        );
+        // Live data of the new run is never flagged.
+        assert!(
+            speed
+                .iter()
+                .filter(|(_, d)| d["ep"].as_str() == Some(second.epoch.as_str()))
+                .all(|(_, d)| d["replay"] == false)
+        );
+        // Within one point, seq never goes backwards inside an epoch.
+        for epoch in [&first.epoch, &second.epoch] {
+            let seqs: Vec<u64> = speed
+                .iter()
+                .filter(|(_, d)| d["ep"].as_str() == Some(epoch.as_str()) && d["replay"] == false)
+                .map(|(_, d)| d["seq"].as_u64().unwrap())
+                .collect();
+            assert!(seqs.windows(2).all(|w| w[1] > w[0]), "{seqs:?}");
+        }
     }
 }
