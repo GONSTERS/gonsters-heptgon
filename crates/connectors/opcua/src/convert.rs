@@ -115,3 +115,100 @@ pub(crate) fn error(status: StatusCode, what: &str) -> ConnectorError {
         ConnectorError::Protocol(text)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn dv(value: Variant, status: StatusCode) -> DataValue {
+        DataValue {
+            value: Some(value),
+            status: Some(status),
+            ..DataValue::null()
+        }
+    }
+
+    #[test]
+    fn every_scalar_keeps_its_type() {
+        let cases = [
+            (Variant::Boolean(true), Value::Bool(true)),
+            (Variant::SByte(-1), Value::I8(-1)),
+            (Variant::Byte(1), Value::U8(1)),
+            (Variant::Int16(-2), Value::I16(-2)),
+            (Variant::UInt16(2), Value::U16(2)),
+            (Variant::Int32(-3), Value::I32(-3)),
+            (Variant::UInt32(3), Value::U32(3)),
+            (Variant::Int64(-4), Value::I64(-4)),
+            (Variant::UInt64(4), Value::U64(4)),
+            (Variant::Float(1.5), Value::F32(1.5)),
+            (Variant::Double(2.5), Value::F64(2.5)),
+            (Variant::from("x"), Value::String("x".into())),
+        ];
+        for (v, want) in cases {
+            assert_eq!(value(&v), Some(want));
+        }
+        assert_eq!(value(&Variant::Empty), None);
+    }
+
+    #[test]
+    fn arrays_keep_their_element_type() {
+        let v = Variant::from(vec![1i16, 2, 3]);
+        let Some(Value::Array(a)) = value(&v) else {
+            unreachable!("not an array")
+        };
+        assert_eq!(a.items(), [Value::I16(1), Value::I16(2), Value::I16(3)]);
+    }
+
+    #[test]
+    fn status_decides_the_quality() {
+        let good = reading(&dv(Variant::Int32(5), StatusCode::Good));
+        assert_eq!(
+            (good.quality, good.value),
+            (Quality::Good, Some(Value::I32(5)))
+        );
+        let unc = reading(&dv(Variant::Int32(5), StatusCode::UncertainLastUsableValue));
+        assert_eq!(
+            (unc.quality, unc.reason),
+            (Quality::Uncertain, Some(QualityReason::SourceReported))
+        );
+        assert_eq!(unc.value, Some(Value::I32(5)));
+        let bad = reading(&dv(Variant::Int32(5), StatusCode::BadSensorFailure));
+        assert_eq!(
+            (bad.quality, bad.reason, bad.value),
+            (Quality::Bad, Some(QualityReason::SourceReported), None)
+        );
+        let missing = reading(&dv(Variant::Int32(5), StatusCode::BadNodeIdUnknown));
+        assert_eq!(missing.reason, Some(QualityReason::ConfigError));
+        // Good status with a value we cannot represent is never a good value.
+        let odd = reading(&dv(Variant::Empty, StatusCode::Good));
+        assert_eq!(
+            (odd.quality, odd.reason),
+            (Quality::Bad, Some(QualityReason::TypeMismatch))
+        );
+    }
+
+    #[test]
+    fn failed_calls_map_to_the_right_error() {
+        assert!(matches!(
+            error(StatusCode::BadTimeout, "read"),
+            ConnectorError::Timeout(_)
+        ));
+        assert!(matches!(
+            error(StatusCode::BadNodeIdUnknown, "read"),
+            ConnectorError::Config(_)
+        ));
+        assert!(matches!(
+            error(StatusCode::BadCertificateUntrusted, "connect"),
+            ConnectorError::Connect(_)
+        ));
+        assert!(matches!(
+            error(StatusCode::BadServerHalted, "read"),
+            ConnectorError::Connect(_)
+        ));
+        assert!(matches!(
+            error(StatusCode::BadInternalError, "read"),
+            ConnectorError::Protocol(_)
+        ));
+    }
+}
