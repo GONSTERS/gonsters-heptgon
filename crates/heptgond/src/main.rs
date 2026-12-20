@@ -6,6 +6,7 @@ mod pipeline;
 mod runtime;
 mod settings;
 mod status;
+mod transform;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
