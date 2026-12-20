@@ -202,6 +202,86 @@ impl Topics {
     }
 }
 
+/// What an incoming message is, judged by its topic alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Incoming {
+    /// `NCMD` for this node.
+    NodeCommand,
+    /// `DCMD` for a device of this node.
+    DeviceCommand,
+    /// The state of the primary host.
+    HostState,
+    /// Anything else.
+    Other,
+}
+
+impl Topics {
+    /// The filter that receives every `DCMD` of this node.
+    #[must_use]
+    pub fn device_command_filter(&self) -> String {
+        format!(
+            "{NAMESPACE}/{}/{}/{}/#",
+            self.group,
+            MessageType::DCmd,
+            self.node
+        )
+    }
+
+    /// Classifies a topic. `host_id` is the configured primary host, if any.
+    #[must_use]
+    pub fn classify(&self, topic: &str, host_id: Option<&str>) -> Incoming {
+        if topic == self.node_topic(MessageType::NCmd) {
+            return Incoming::NodeCommand;
+        }
+        let dcmd = format!(
+            "{NAMESPACE}/{}/{}/{}/",
+            self.group,
+            MessageType::DCmd,
+            self.node
+        );
+        if topic.starts_with(&dcmd) {
+            return Incoming::DeviceCommand;
+        }
+        match host_id {
+            Some(h) if state_topic(h).is_ok_and(|t| t == topic) => Incoming::HostState,
+            _ => Incoming::Other,
+        }
+    }
+}
+
+/// The state a primary host announced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostState {
+    /// The host is online.
+    pub online: bool,
+    /// The host's timestamp (ms), if it gave one. Older announcements are ignored.
+    pub timestamp: Option<u64>,
+}
+
+/// Reads a `STATE` payload: the Sparkplug 3.0 JSON `{"online":true,"timestamp":1}`, or the
+/// older text `ONLINE` / `OFFLINE`. `None` for anything else.
+#[must_use]
+pub fn parse_host_state(payload: &[u8]) -> Option<HostState> {
+    let text = std::str::from_utf8(payload).ok()?.trim();
+    if text.eq_ignore_ascii_case("online") {
+        return Some(HostState {
+            online: true,
+            timestamp: None,
+        });
+    }
+    if text.eq_ignore_ascii_case("offline") {
+        return Some(HostState {
+            online: false,
+            timestamp: None,
+        });
+    }
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(HostState {
+        online: v.get("online")?.as_bool()?,
+        timestamp: v.get("timestamp").and_then(serde_json::Value::as_u64),
+    })
+}
+
 /// The primary host state topic.
 ///
 /// # Errors
@@ -262,6 +342,71 @@ mod tests {
         assert!(
             matches!(err, Err(IdError::DeviceCollision { device_id, .. }) if device_id == "a.b.c")
         );
+    }
+
+    #[test]
+    fn incoming_topics_are_classified() {
+        let t = Topics::new("g", "n").unwrap_or_else(|_| unreachable!("valid"));
+        assert_eq!(t.classify("spBv1.0/g/NCMD/n", None), Incoming::NodeCommand);
+        assert_eq!(
+            t.classify("spBv1.0/g/DCMD/n/dev", None),
+            Incoming::DeviceCommand
+        );
+        assert_eq!(
+            t.classify("spBv1.0/g/DCMD/n/a.b", Some("h")),
+            Incoming::DeviceCommand
+        );
+        assert_eq!(
+            t.classify("spBv1.0/STATE/h", Some("h")),
+            Incoming::HostState
+        );
+        assert_eq!(t.classify("spBv1.0/STATE/h", None), Incoming::Other);
+        assert_eq!(t.classify("spBv1.0/STATE/x", Some("h")), Incoming::Other);
+        assert_eq!(t.classify("spBv1.0/g/NCMD/other", None), Incoming::Other);
+        assert_eq!(t.classify("spBv1.0/g/DDATA/n/dev", None), Incoming::Other);
+        assert_eq!(t.device_command_filter(), "spBv1.0/g/DCMD/n/#");
+    }
+
+    #[test]
+    fn host_state_formats() {
+        let s = |b: &[u8]| parse_host_state(b);
+        assert_eq!(
+            s(br#"{"online":true,"timestamp":5}"#),
+            Some(HostState {
+                online: true,
+                timestamp: Some(5)
+            })
+        );
+        assert_eq!(
+            s(br#"{"online":false}"#),
+            Some(HostState {
+                online: false,
+                timestamp: None
+            })
+        );
+        assert_eq!(
+            s(b"ONLINE"),
+            Some(HostState {
+                online: true,
+                timestamp: None
+            })
+        );
+        assert_eq!(
+            s(b" offline\n"),
+            Some(HostState {
+                online: false,
+                timestamp: None
+            })
+        );
+        for bad in [
+            &b""[..],
+            b"{}",
+            b"maybe",
+            br#"{"online":"yes"}"#,
+            &[0xff, 0xfe],
+        ] {
+            assert_eq!(s(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
