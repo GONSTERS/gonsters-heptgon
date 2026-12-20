@@ -660,6 +660,7 @@ name = "heptgon-sink-json"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "heptgon-buffer",
  "heptgon-connector-sdk",
  "heptgon-core",
  "jsonschema",
@@ -692,6 +693,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "heptgon-api",
+ "heptgon-buffer",
  "heptgon-config",
  "heptgon-connector-sdk",
  "heptgon-connector-sim",

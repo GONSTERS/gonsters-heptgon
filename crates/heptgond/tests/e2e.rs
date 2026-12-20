@@ -187,6 +187,7 @@ sinks:
         let log = std::fs::File::create(self.dir.join("daemon.log")).unwrap();
         Command::new(env!("CARGO_BIN_EXE_heptgond"))
             .args(["--config", config.to_str().unwrap(), "--log-format", "json"])
+            .env("STATE_DIRECTORY", self.dir.join("state"))
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -410,13 +411,18 @@ async fn graceful_run(version: Version, tls: bool) {
         "source mapping is off by default"
     );
 
-    // 7. Connection status: connecting, online, stopped.
+    // 7. Connection status: online, stopped. "connecting" usually happens before the MQTT
+    // client is connected; while the broker is away only the newest state is kept (ADR-0010), so
+    // the retained status is current but the earlier transition is not published.
     let conn: Vec<String> = msgs
         .iter()
         .filter(|(t, _)| t.ends_with("/connections/sim01/status"))
         .map(|(_, p)| json(p)["state"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(conn, ["connecting", "online", "stopped"]);
+    assert!(
+        conn.ends_with(&["online".to_owned(), "stopped".to_owned()]),
+        "{conn:?}"
+    );
 
     // 8. Graceful stop: first status online with ts, last status an explicit shutdown offline.
     assert_eq!(node_status[0]["online"], true);
