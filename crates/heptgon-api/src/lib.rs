@@ -82,6 +82,8 @@ impl Report {
 pub trait StatusSource: Send + Sync + 'static {
     /// The current status.
     fn report(&self) -> Report;
+    /// The Prometheus text page for `GET /metrics`.
+    fn metrics(&self) -> String;
 }
 
 struct App<S> {
@@ -152,11 +154,35 @@ async fn status<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: Header
     axum::Json(app.source.report()).into_response()
 }
 
+async fn metrics<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &app.token) {
+        return unauthorized();
+    }
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        app.source.metrics(),
+    )
+        .into_response()
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        axum::Json(serde_json::json!({ "error": "missing or invalid token" })),
+    )
+        .into_response()
+}
+
 /// The router, for tests and for [`serve`].
 pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/status", get(status::<S>))
+        .route("/metrics", get(metrics::<S>))
         .with_state(Arc::new(App { token, source }))
 }
 
@@ -185,6 +211,9 @@ mod tests {
     struct Fixed;
 
     impl StatusSource for Fixed {
+        fn metrics(&self) -> String {
+            "# TYPE x gauge\nx 1\n".into()
+        }
         fn report(&self) -> Report {
             Report {
                 status: "ok".into(),
@@ -264,6 +293,20 @@ mod tests {
             (report.node.as_str(), report.status.as_str()),
             ("edge-01", "ok")
         );
+    }
+
+    #[tokio::test]
+    async fn metrics_need_the_token_and_use_the_text_format() {
+        let (addr, _stop) = start("secret").await;
+        let (code, _, _) = get_raw(addr, "/metrics", None).await;
+        assert_eq!(code, 401);
+        let (code, head, body) = get_raw(addr, "/metrics", Some("Bearer secret")).await;
+        assert_eq!(code, 200);
+        assert!(
+            head.contains("content-type: text/plain; version=0.0.4"),
+            "{head}"
+        );
+        assert_eq!(body, "# TYPE x gauge\nx 1\n");
     }
 
     #[tokio::test]
