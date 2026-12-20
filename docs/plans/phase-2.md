@@ -1,6 +1,6 @@
 # Phase 2 Plan: Reliability and management
 
-**Status:** Approved 2026-12-19, with the recommended defaults for Q-P2-2..6.
+**Status:** Approved 2026-12-19, with the recommended defaults for Q-P2-2..6. Tasks 1..20 implemented. STOP GATE 2 approved 2026-12-20; PR #3 merged.
 **Branch:** `phase-2/reliability`
 **Source of truth:** `docs/PRD.md` v0.4, ADR-0005..0008 (accepted), `docs/plans/phase-1.md`
 **Exit (STOP GATE 2):** buffer ADR, API contract (OpenAPI), metrics list, chaos-test results.
@@ -258,6 +258,10 @@ any write or control path, any UI.
 ## 10. Approval record
 Approved by the maintainer on 2026-12-19. Q-P2-2..6 accepted as recommended. Q-P2-1 is
 decided by ADR-0009.
+
+STOP GATE 2 approved by the maintainer on 2026-12-20 ("approve PR"). The recommendations of the
+gate report, section 5, stand: strict FIFO behind a backlog, replay on the same topic
+(ADR-0006), `segment_bytes` stays internal until Phase 4. ADR-0009..0012 Accepted.
 
 ## 11. Repository note
 `main` still has no branch protection (GitHub Free, private repo). Every change goes through a

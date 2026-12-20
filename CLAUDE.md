@@ -4,9 +4,8 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 2: Reliability and management** (implementation done, awaiting STOP GATE 2 review). Branch `phase-2/reliability`, draft PR #3. Plan: `docs/plans/phase-2.md` (approved 2026-12-19). Phases 0 (PR #1) and 1 (PR #2, STOP GATE 1 approved 2026-12-19) are merged.
-Next: STOP GATE 2 report and approval. Do not start Phase 2.5 before it. ADR-0009 to ADR-0012 stay "Proposed" until the PR is approved.
-`main` has no branch protection (GitHub Free + private repo); always merge via PR with green CI.
+**Phase 2.5: Sparkplug B sink** (planning). Branch `phase-2.5/sparkplug`, plan `docs/plans/phase-2.5.md`. Do not write Phase 2.5 code until the plan is approved. Phases 0 (PR #1), 1 (PR #2) and 2 (PR #3, STOP GATE 2 approved 2026-12-20) are merged.
+`main` is protected (required checks, PR only); merge via PR with green CI. The repository is public.
 
 ## Source of truth
 
