@@ -25,6 +25,10 @@ pub(crate) struct ConnectionPlan {
     pub(crate) offset: usize,
     pub(crate) specs: Vec<PointSpec>,
     pub(crate) connector: SimConnector,
+    /// Scheduling of this connection (FR-C03).
+    pub(crate) schedule: heptgon_config::model::ScheduleSettings,
+    /// The connection's default polling interval, the default start jitter window.
+    pub(crate) interval: std::time::Duration,
 }
 
 /// Builds every connector. A wrong point address is reported here, before anything starts.
@@ -71,6 +75,8 @@ pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, Connect
             offset,
             specs,
             connector,
+            schedule: conn.schedule,
+            interval: conn.interval,
         });
         offset += n;
     }

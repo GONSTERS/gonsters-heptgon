@@ -6,6 +6,8 @@
 mod signal;
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
@@ -67,8 +69,8 @@ impl Default for SimOptions {
 pub struct SimConnector {
     options: SimOptions,
     created: Instant,
-    connected: bool,
-    signals: HashMap<PointId, Signal>,
+    connected: AtomicBool,
+    signals: HashMap<PointId, Mutex<Signal>>,
 }
 
 impl SimConnector {
@@ -89,12 +91,12 @@ impl SimConnector {
                 }
                 other => other,
             })?;
-            signals.insert(p.id.clone(), signal);
+            signals.insert(p.id.clone(), Mutex::new(signal));
         }
         Ok(Self {
             options,
             created: Instant::now(),
-            connected: false,
+            connected: AtomicBool::new(false),
             signals,
         })
     }
@@ -134,20 +136,20 @@ impl Connector for SimConnector {
         if self.disconnect_active() {
             return Err(ConnectorError::Connect("simulated disconnect".into()));
         }
-        self.connected = true;
+        self.connected.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     async fn disconnect(&mut self) {
-        self.connected = false;
+        self.connected.store(false, Ordering::SeqCst);
     }
 
-    async fn read(&mut self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
-        if !self.connected {
+    async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+        if !self.connected.load(Ordering::SeqCst) {
             return Err(ConnectorError::Connect("not connected".into()));
         }
         if self.disconnect_active() {
-            self.connected = false;
+            self.connected.store(false, Ordering::SeqCst);
             return Err(ConnectorError::Connect("simulated disconnect".into()));
         }
         if self
@@ -162,9 +164,12 @@ impl Connector for SimConnector {
         points
             .iter()
             .map(|p| {
-                let signal = self.signals.get_mut(&p.id).ok_or_else(|| {
+                let cell = self.signals.get(&p.id).ok_or_else(|| {
                     ConnectorError::Config(format!("point '{}' was not configured", p.id))
                 })?;
+                let mut signal = cell
+                    .lock()
+                    .map_err(|_| ConnectorError::Protocol("signal state poisoned".into()))?;
                 if signal.fault == Some(PointFault::Bad) {
                     return Ok(Reading::bad(QualityReason::SimulatedFault));
                 }
