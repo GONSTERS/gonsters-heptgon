@@ -327,8 +327,9 @@ fn throughput_latency_and_memory() {
         raw.split("\r\n\r\n").nth(1).unwrap_or("").to_owned()
     };
 
-    let _ = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
+    // `sh -c` because the dev container has the shell built-in but no `kill` binary.
+    let _ = Command::new("sh")
+        .args(["-c", &format!("kill -TERM {pid}")])
         .status();
     let _ = daemon.wait();
     stop.store(true, Ordering::SeqCst);
