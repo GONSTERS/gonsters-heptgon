@@ -69,7 +69,12 @@ pub(crate) fn point_metas(config: &Config) -> Vec<PointMeta> {
         .collect()
 }
 
-pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> Setup {
+pub(crate) fn sink_setup(
+    config: &Config,
+    sink: &SinkConfig,
+    node: NodeInfo,
+    publish_latency: Option<std::sync::Arc<heptgon_obs::Histogram>>,
+) -> Setup {
     Setup {
         ns: config.namespace(),
         node,
@@ -89,6 +94,7 @@ pub(crate) fn sink_setup(config: &Config, sink: &SinkConfig, node: NodeInfo) -> 
             replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
             ..DeliverySettings::default()
         },
+        publish_latency,
     }
 }
 

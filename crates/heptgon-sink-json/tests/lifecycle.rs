@@ -203,6 +203,7 @@ fn rig_with<Q: Queue + Send + Sync + 'static>(
         }],
         shutdown_grace: Duration::from_millis(50),
         delivery,
+        publish_latency: None,
     };
     let (link, link_rx) = mpsc::unbounded_channel();
     let publisher = MockPublisher {

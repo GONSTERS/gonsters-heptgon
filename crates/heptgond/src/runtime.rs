@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
 use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
+use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
 use heptgon_sink_json::sink::{Input, SinkError, SinkStatus, run as run_sink};
@@ -95,7 +96,12 @@ where
         let (tx, rx) = mpsc::channel::<Input>(CHANNEL);
         let (status_tx, status_rx) = watch::channel(SinkStatus::default());
         status.register_sink(sink.id.as_str(), status_rx);
-        let setup = sink_setup(&config, sink, node);
+        let setup = sink_setup(
+            &config,
+            sink,
+            node,
+            Some(status.sink_latency(sink.id.as_str())),
+        );
         let queue_dir = sink
             .queue
             .dir
@@ -134,13 +140,18 @@ where
         interval,
     } in plan
     {
-        status.register_connection(id.as_str(), specs.len());
+        let conn_metrics = status.register_connection(id.as_str(), specs.len());
         let (tx, mut rx) = mpsc::channel::<Event>(CHANNEL);
         supervisors.spawn(supervise(
             connector,
             id.clone(),
             specs,
-            crate::settings::connection_settings(&supervisor, &schedule, interval),
+            {
+                let mut settings =
+                    crate::settings::connection_settings(&supervisor, &schedule, interval);
+                settings.metrics = Some(Arc::clone(&conn_metrics.read));
+                settings
+            },
             tx,
             conn_stop_rx.clone(),
         ));
@@ -175,7 +186,14 @@ where
                             Err(_) => return,
                         };
                         match mapped {
-                            Ok(Some(sample)) => Input::Sample(sample),
+                            Ok(Some(sample)) => {
+                                match sample.quality() {
+                                    Quality::Good => conn_metrics.good.inc(),
+                                    Quality::Uncertain => conn_metrics.uncertain.inc(),
+                                    Quality::Bad => conn_metrics.bad.inc(),
+                                }
+                                Input::Sample(sample)
+                            }
                             // A transform suppressed it (deadband): nothing to publish.
                             Ok(None) => continue,
                             Err(e) => {

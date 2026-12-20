@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 base64.workspace = true
 heptgon-buffer.workspace = true
+heptgon-obs.workspace = true
 heptgon-connector-sdk.workspace = true
 heptgon-core.workspace = true
 rumqttc.workspace = true

@@ -59,6 +59,8 @@ pub struct Setup {
     pub shutdown_grace: Duration,
     /// Queue delivery settings.
     pub delivery: DeliverySettings,
+    /// Receives the time from handing a record to the client until the broker acknowledged it.
+    pub publish_latency: Option<std::sync::Arc<heptgon_obs::Histogram>>,
 }
 
 /// How the delivery loop reads the queue (ADR-0010).
@@ -129,6 +131,8 @@ pub struct SinkStatus {
     pub connects: u64,
     /// Messages handed to the MQTT client.
     pub published: u64,
+    /// Queue records the broker acknowledged (and that were removed from the queue).
+    pub acked: u64,
     /// Records the broker refused (MQTT 5 PUBACK failure). They are dropped.
     pub rejected: u64,
     /// Queue records that could not be decoded. They are dropped.
@@ -187,6 +191,13 @@ impl Bucket {
     }
 }
 
+/// A record handed to the client.
+struct Inflight {
+    id: u64,
+    acked: bool,
+    sent: Instant,
+}
+
 struct State<P: Publisher, Q: Queue> {
     setup: Setup,
     publisher: P,
@@ -201,7 +212,7 @@ struct State<P: Publisher, Q: Queue> {
     /// Next queue id to hand to the client.
     next_read: u64,
     /// Ids handed to the client in order, and whether the broker acknowledged them.
-    inflight: VecDeque<(u64, bool)>,
+    inflight: VecDeque<Inflight>,
     /// Ids from here on are live, below are replay. `u64::MAX` while the broker is unreachable.
     live_from: u64,
     /// Topic to live payload of the newest replayed record of each point (ADR-0010 section 5).
@@ -403,11 +414,20 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         if rejected {
             self.status.send_modify(|s| s.rejected += 1);
         }
-        if let Some(entry) = self.inflight.iter_mut().find(|(i, _)| *i == id) {
-            entry.1 = true;
+        if let Some(entry) = self.inflight.iter_mut().find(|e| e.id == id) {
+            entry.acked = true;
+            if let Some(h) = &self.setup.publish_latency {
+                h.observe(entry.sent.elapsed());
+            }
+            if !rejected {
+                self.status.send_modify(|s| s.acked += 1);
+            }
         }
         let mut upto = None;
-        while let Some(&(i, true)) = self.inflight.front() {
+        while let Some(&Inflight {
+            id: i, acked: true, ..
+        }) = self.inflight.front()
+        {
             upto = Some(i);
             self.inflight.pop_front();
         }
@@ -435,7 +455,11 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 let Some(r) = record::decode(&rec.data) else {
                     // Not ours or damaged: nothing to send, nothing to keep.
                     self.status.send_modify(|s| s.bad_records += 1);
-                    self.inflight.push_back((rec.id, true));
+                    self.inflight.push_back(Inflight {
+                        id: rec.id,
+                        acked: true,
+                        sent: Instant::now(),
+                    });
                     self.next_read = rec.id + 1;
                     continue;
                 };
@@ -453,7 +477,11 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 };
                 self.publisher.publish_tracked(&m, rec.id).await?;
                 self.status.send_modify(|s| s.published += 1);
-                self.inflight.push_back((rec.id, false));
+                self.inflight.push_back(Inflight {
+                    id: rec.id,
+                    acked: false,
+                    sent: Instant::now(),
+                });
                 self.next_read = rec.id + 1;
                 if replay {
                     self.refresh.insert(m.topic, r.live_payload.to_vec());
@@ -467,7 +495,10 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         }
         // An empty acked prefix (for example only bad records) can be removed at once.
         let mut upto = None;
-        while let Some(&(i, true)) = self.inflight.front() {
+        while let Some(&Inflight {
+            id: i, acked: true, ..
+        }) = self.inflight.front()
+        {
             upto = Some(i);
             self.inflight.pop_front();
         }

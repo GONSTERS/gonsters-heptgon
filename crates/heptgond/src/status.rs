@@ -4,8 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use heptgon_api::{ConnectionReport, Report, SinkReport, StatusSource};
-use heptgon_connector_sdk::{ConnectionState, StateChange};
+use std::sync::Arc;
+
+use heptgon_connector_sdk::{ConnectionState, ReadMetrics, StateChange};
 use heptgon_core::time::UtcTime;
+use heptgon_obs::{Counter, Histogram, Page};
 use heptgon_sink_json::sink::SinkStatus;
 use tokio::sync::watch;
 
@@ -18,6 +21,15 @@ pub(crate) struct ConnectionStatus {
     pub(crate) points: usize,
 }
 
+/// Counters of one connection that the scheduler does not see: samples by quality.
+#[derive(Debug, Default)]
+pub(crate) struct ConnectionMetrics {
+    pub(crate) read: Arc<ReadMetrics>,
+    pub(crate) good: Counter,
+    pub(crate) bad: Counter,
+    pub(crate) uncertain: Counter,
+}
+
 /// What `heptgonctl status` shows.
 #[derive(Debug)]
 pub(crate) struct DaemonStatus {
@@ -27,6 +39,12 @@ pub(crate) struct DaemonStatus {
     pub(crate) started: UtcTime,
     connections: Mutex<BTreeMap<String, ConnectionStatus>>,
     sinks: Mutex<Vec<(String, watch::Receiver<SinkStatus>)>>,
+    conn_metrics: Mutex<BTreeMap<String, Arc<ConnectionMetrics>>>,
+    sink_latency: Mutex<BTreeMap<String, Arc<Histogram>>>,
+    /// Configuration reloads that were applied.
+    pub(crate) reload_ok: Counter,
+    /// Configuration reloads that were refused or failed.
+    pub(crate) reload_failed: Counter,
 }
 
 impl DaemonStatus {
@@ -38,10 +56,19 @@ impl DaemonStatus {
             started: UtcTime::now(),
             connections: Mutex::new(BTreeMap::new()),
             sinks: Mutex::new(Vec::new()),
+            conn_metrics: Mutex::new(BTreeMap::new()),
+            sink_latency: Mutex::new(BTreeMap::new()),
+            reload_ok: Counter::default(),
+            reload_failed: Counter::default(),
         }
     }
 
-    pub(crate) fn register_connection(&self, id: &str, points: usize) {
+    /// Registers a connection and returns the counters its tasks update.
+    pub(crate) fn register_connection(&self, id: &str, points: usize) -> Arc<ConnectionMetrics> {
+        let metrics = Arc::new(ConnectionMetrics::default());
+        if let Ok(mut m) = self.conn_metrics.lock() {
+            m.insert(id.to_owned(), Arc::clone(&metrics));
+        }
         if let Ok(mut map) = self.connections.lock() {
             map.insert(
                 id.to_owned(),
@@ -52,6 +79,15 @@ impl DaemonStatus {
                     points,
                 },
             );
+        }
+        metrics
+    }
+
+    /// The publish latency histogram of a sink (created on first use).
+    pub(crate) fn sink_latency(&self, id: &str) -> Arc<Histogram> {
+        match self.sink_latency.lock() {
+            Ok(mut m) => Arc::clone(m.entry(id.to_owned()).or_default()),
+            Err(_) => Arc::new(Histogram::default()),
         }
     }
 
@@ -90,7 +126,232 @@ impl DaemonStatus {
     }
 }
 
+impl DaemonStatus {
+    /// The Prometheus page (FR-M06). Label values are ids from the configuration and fixed
+    /// enums: no per-point series.
+    pub(crate) fn render_metrics(&self) -> String {
+        let mut page = Page::new();
+        let conns = self.connections();
+        let metrics: Vec<(String, Arc<ConnectionMetrics>)> = self
+            .conn_metrics
+            .lock()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect())
+            .unwrap_or_default();
+        let states = [
+            "disconnected",
+            "connecting",
+            "online",
+            "degraded",
+            "retrying",
+            "stopped",
+        ];
+        let mut state_samples = Vec::new();
+        for (id, c) in &conns {
+            for st in states {
+                state_samples.push((
+                    vec![("connection", id.as_str()), ("state", st)],
+                    if c.state.as_str() == st { 1.0 } else { 0.0 },
+                ));
+            }
+        }
+        page.gauge(
+            "heptgon_connection_state",
+            "1 for the current state of a connection.",
+            &state_samples,
+        );
+        page.gauge(
+            "heptgon_connection_points",
+            "Configured points per connection.",
+            &conns
+                .iter()
+                .map(|(id, c)| (vec![("connection", id.as_str())], c.points as f64))
+                .collect::<Vec<_>>(),
+        );
+        page.counter(
+            "heptgon_connection_reads_total",
+            "Read calls finished.",
+            &metrics
+                .iter()
+                .map(|(id, m)| (vec![("connection", id.as_str())], m.read.reads.get()))
+                .collect::<Vec<_>>(),
+        );
+        let errors: Vec<(String, String, u64)> = metrics
+            .iter()
+            .flat_map(|(id, m)| {
+                m.read
+                    .errors
+                    .snapshot()
+                    .into_iter()
+                    .map(move |(code, n)| (id.clone(), code, n))
+            })
+            .collect();
+        page.counter(
+            "heptgon_connection_read_errors_total",
+            "Failed read calls by error code.",
+            &errors
+                .iter()
+                .map(|(id, code, n)| {
+                    (
+                        vec![("connection", id.as_str()), ("code", code.as_str())],
+                        *n,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        page.histogram(
+            "heptgon_connection_read_duration_seconds",
+            "Duration of read calls.",
+            &metrics
+                .iter()
+                .map(|(id, m)| (vec![("connection", id.as_str())], &m.read.latency))
+                .collect::<Vec<_>>(),
+        );
+        let mut by_quality = Vec::new();
+        for (id, m) in &metrics {
+            by_quality.push((
+                vec![("connection", id.as_str()), ("quality", "good")],
+                m.good.get(),
+            ));
+            by_quality.push((
+                vec![("connection", id.as_str()), ("quality", "uncertain")],
+                m.uncertain.get(),
+            ));
+            by_quality.push((
+                vec![("connection", id.as_str()), ("quality", "bad")],
+                m.bad.get(),
+            ));
+        }
+        page.counter(
+            "heptgon_samples_total",
+            "Samples produced, by quality.",
+            &by_quality,
+        );
+
+        let sinks = self.sinks();
+        let per_sink = |f: &dyn Fn(&SinkStatus) -> u64| -> Vec<(Vec<(&str, &str)>, u64)> {
+            sinks
+                .iter()
+                .map(|(id, s)| (vec![("sink", id.as_str())], f(s)))
+                .collect()
+        };
+        let gauge_sink = |f: &dyn Fn(&SinkStatus) -> f64| -> Vec<(Vec<(&str, &str)>, f64)> {
+            sinks
+                .iter()
+                .map(|(id, s)| (vec![("sink", id.as_str())], f(s)))
+                .collect()
+        };
+        page.gauge(
+            "heptgon_sink_connected",
+            "1 if the sink is connected to its broker.",
+            &gauge_sink(&|s| f64::from(u8::from(s.connected))),
+        );
+        page.counter(
+            "heptgon_sink_published_total",
+            "Messages handed to the MQTT client.",
+            &per_sink(&|s| s.published),
+        );
+        page.counter(
+            "heptgon_sink_acked_total",
+            "Queue records the broker acknowledged.",
+            &per_sink(&|s| s.acked),
+        );
+        page.counter(
+            "heptgon_sink_rejected_total",
+            "Records the broker refused.",
+            &per_sink(&|s| s.rejected),
+        );
+        page.counter(
+            "heptgon_sink_reconnects_total",
+            "Broker connections established.",
+            &per_sink(&|s| s.connects),
+        );
+        page.gauge(
+            "heptgon_queue_depth",
+            "Records waiting in the queue.",
+            &gauge_sink(&|s| s.queue.depth as f64),
+        );
+        page.gauge(
+            "heptgon_queue_bytes",
+            "Bytes stored in the queue.",
+            &gauge_sink(&|s| s.queue.bytes as f64),
+        );
+        page.gauge(
+            "heptgon_queue_oldest_age_seconds",
+            "Age of the oldest queued record.",
+            &gauge_sink(&|s| s.queue.oldest_age_ms.unwrap_or(0) as f64 / 1000.0),
+        );
+        page.gauge(
+            "heptgon_queue_replaying",
+            "1 while a backlog is being delivered as replay.",
+            &gauge_sink(&|s| f64::from(u8::from(s.queue.replaying))),
+        );
+        page.counter(
+            "heptgon_queue_corrupt_records_total",
+            "Damaged records or segments skipped.",
+            &per_sink(&|s| s.queue.corrupt_records),
+        );
+        let mut dropped = Vec::new();
+        for (id, s) in &sinks {
+            for (reason, n) in heptgon_sink_json::sink::dropped_by_reason(&s.queue) {
+                dropped.push((vec![("sink", id.as_str()), ("reason", reason.as_str())], n));
+            }
+        }
+        page.counter(
+            "heptgon_queue_dropped_total",
+            "Records dropped, by reason.",
+            &dropped,
+        );
+        let latency: Vec<(String, Arc<Histogram>)> = self
+            .sink_latency
+            .lock()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect())
+            .unwrap_or_default();
+        page.histogram(
+            "heptgon_sink_publish_duration_seconds",
+            "Time from handing a record to the client until the broker acknowledged it.",
+            &latency
+                .iter()
+                .map(|(id, h)| (vec![("sink", id.as_str())], h.as_ref()))
+                .collect::<Vec<_>>(),
+        );
+
+        let uptime = UtcTime::now()
+            .unix_nanos()
+            .saturating_sub(self.started.unix_nanos());
+        page.gauge(
+            "heptgon_uptime_seconds",
+            "Seconds since the daemon started.",
+            &[(vec![], uptime as f64 / 1e9)],
+        );
+        page.counter(
+            "heptgon_config_reloads_total",
+            "Configuration reloads by result.",
+            &[
+                (vec![("result", "ok")], self.reload_ok.get()),
+                (vec![("result", "failed")], self.reload_failed.get()),
+            ],
+        );
+        if let Some(rss) = heptgon_obs::resident_bytes() {
+            page.gauge(
+                "heptgon_process_resident_memory_bytes",
+                "Resident set size.",
+                &[(vec![], rss as f64)],
+            );
+        }
+        page.gauge(
+            "heptgon_build_info",
+            "Always 1, labelled with the version.",
+            &[(vec![("version", self.version)], 1.0)],
+        );
+        page.finish()
+    }
+}
+
 impl StatusSource for DaemonStatus {
+    fn metrics(&self) -> String {
+        self.render_metrics()
+    }
+
     fn report(&self) -> Report {
         let connections: Vec<ConnectionReport> = self
             .connections()
@@ -163,5 +424,50 @@ mod tests {
             ("edge-01", "abcd", 7)
         );
         assert_eq!(r.connections[0].points, 3);
+    }
+
+    #[test]
+    fn metrics_page_has_the_minimum_set_and_no_per_point_series() {
+        let s = DaemonStatus::new("edge-01".into(), "abcd".into());
+        let m = s.register_connection("c1", 3);
+        m.good.add(5);
+        m.read.reads.inc();
+        m.read.errors.inc("timeout");
+        m.read.latency.observe(std::time::Duration::from_millis(7));
+        let (tx, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("json", rx);
+        s.sink_latency("json")
+            .observe(std::time::Duration::from_millis(2));
+        tx.send_modify(|v| {
+            v.connected = true;
+            v.acked = 4;
+            v.queue.depth = 9;
+            v.queue.dropped[0] = 2;
+        });
+        s.reload_failed.inc();
+        let page = s.render_metrics();
+        for needle in [
+            "heptgon_connection_state{connection=\"c1\",state=\"online\"} 0",
+            "heptgon_connection_state{connection=\"c1\",state=\"disconnected\"} 1",
+            "heptgon_connection_reads_total{connection=\"c1\"} 1",
+            "heptgon_connection_read_errors_total{connection=\"c1\",code=\"timeout\"} 1",
+            "heptgon_connection_read_duration_seconds_count{connection=\"c1\"} 1",
+            "heptgon_samples_total{connection=\"c1\",quality=\"good\"} 5",
+            "heptgon_sink_connected{sink=\"json\"} 1",
+            "heptgon_sink_acked_total{sink=\"json\"} 4",
+            "heptgon_queue_depth{sink=\"json\"} 9",
+            "heptgon_queue_dropped_total{sink=\"json\",reason=\"size\"} 2",
+            "heptgon_sink_publish_duration_seconds_count{sink=\"json\"} 1",
+            "heptgon_config_reloads_total{result=\"failed\"} 1",
+            "heptgon_uptime_seconds",
+            "heptgon_build_info{version=",
+        ] {
+            assert!(page.contains(needle), "missing {needle}\n{page}");
+        }
+        assert!(!page.contains("point="), "no per-point labels");
+        // Every sample line is `name{labels} value` or `name value`.
+        for line in page.lines().filter(|l| !l.starts_with('#')) {
+            assert_eq!(line.rsplitn(2, ' ').count(), 2, "{line}");
+        }
     }
 }
