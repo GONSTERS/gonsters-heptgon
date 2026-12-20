@@ -65,10 +65,11 @@ impl DaemonStatus {
 
     /// Registers a connection and returns the counters its tasks update.
     pub(crate) fn register_connection(&self, id: &str, points: usize) -> Arc<ConnectionMetrics> {
-        let metrics = Arc::new(ConnectionMetrics::default());
-        if let Ok(mut m) = self.conn_metrics.lock() {
-            m.insert(id.to_owned(), Arc::clone(&metrics));
-        }
+        // A restarted connection (reload) keeps its counters.
+        let metrics = match self.conn_metrics.lock() {
+            Ok(mut m) => Arc::clone(m.entry(id.to_owned()).or_default()),
+            Err(_) => Arc::new(ConnectionMetrics::default()),
+        };
         if let Ok(mut map) = self.connections.lock() {
             map.insert(
                 id.to_owned(),
@@ -91,8 +92,29 @@ impl DaemonStatus {
         }
     }
 
+    /// Forgets a removed connection.
+    pub(crate) fn unregister_connection(&self, id: &str) {
+        if let Ok(mut m) = self.connections.lock() {
+            m.remove(id);
+        }
+        if let Ok(mut m) = self.conn_metrics.lock() {
+            m.remove(id);
+        }
+    }
+
+    /// Forgets a removed sink.
+    pub(crate) fn unregister_sink(&self, id: &str) {
+        if let Ok(mut s) = self.sinks.lock() {
+            s.retain(|(i, _)| i != id);
+        }
+        if let Ok(mut m) = self.sink_latency.lock() {
+            m.remove(id);
+        }
+    }
+
     pub(crate) fn register_sink(&self, id: &str, status: watch::Receiver<SinkStatus>) {
         if let Ok(mut sinks) = self.sinks.lock() {
+            sinks.retain(|(i, _)| i != id);
             sinks.push((id.to_owned(), status));
         }
     }
