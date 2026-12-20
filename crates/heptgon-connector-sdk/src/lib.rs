@@ -8,6 +8,7 @@
 
 pub mod conformance;
 mod connector;
+pub mod push;
 mod state;
 mod supervisor;
 

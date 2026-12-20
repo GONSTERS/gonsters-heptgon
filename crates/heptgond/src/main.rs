@@ -2,6 +2,7 @@
 //!
 //! Exit codes: 0 clean stop, 2 configuration or start-up error, 1 runtime failure.
 
+mod connectors;
 mod control;
 mod pipeline;
 mod reload;
