@@ -228,7 +228,7 @@ any write or control path, any UI.
 8. ✅ `feat(config): queue, scheduler and transform fields, schema and validation (FR-C03, FR-D05, FR-D06, FR-R01)`
 9. ✅ `feat(sdk): poll scheduler with jitter, concurrency, rate limit, batching and isolation (FR-C03)`
 10. ✅ `feat(heptgond): transforms: scale, deadband, heartbeat, stale, bit extraction (FR-D05, FR-D06)`
-11. `feat(heptgond): wire queues per sink and replay-aware retained refresh (ADR-0006)`
+11. ✅ `feat(heptgond): wire queues per sink and replay-aware retained refresh (ADR-0006)`
 12. `feat(obs): metrics registry and Prometheus endpoint (FR-M06)`
 13. `docs(adr): ADR-0012 API contract and metrics; add openapi.yaml`
 14. `feat(api): readyz, connections, sinks, config, test-read, reload endpoints, audit events (FR-M04, FR-M05)`
