@@ -21,8 +21,8 @@ with evidence.
 | R13 | Vendored `third_party/rumqttc` security patch: replace with an upstream release once it contains the `rustls-webpki` 0.103 and `rustls-pemfile` removal fixes | Open | ADR-0004, `third_party/rumqttc/PATCHES.md`. Needs permission to send the fix upstream. |
 | R14 | MPL-2.0: `async-opcua`. Legal confirmation before public release | Open | ADR-0017. `serialport` and `tokio-serial` are not in `Cargo.lock`: RTU opens the device as a file (see `docs/connectors/modbus.md`), so only `async-opcua` remains. |
 | R15 | Sparkplug `sparkplug_b.proto` from Eclipse Tahu is EPL-2.0: ADR and legal confirmation | Open | ADR-0013: the file is test tooling only (`testenv/sparkplug/`), the product has hand-written `prost` structs. Legal to confirm that this is enough. |
-| R16 | Signing identity and first signed release | Open | `release.yml` signs keyless with the workflow's OIDC identity; first real signature at the maintainer's tag. Verify with the commands in `release-process.md`. |
+| R16 | Signing identity and first signed release | Partly | `v1.0.0-rc.1` (2026-12-21): release workflow green, draft release with tar.gz, deb, rpm, SBOM, `SHA256SUMS` and sigstore bundles; SHA256 of the aarch64 tarball matches `SHA256SUMS`; `gh attestation verify` exit 0. `cosign verify-blob` not run (no cosign on the dev Mac). The release was published as a draft, not a prerelease, so it was edited by hand; the workflow now passes `--prerelease` for tags with a hyphen. |
 | R17 | `RUSTSEC-2026-0543` ignore (`chrono` unmaintained, via `async-opcua`) | Open | `.cargo/audit.toml`; review when `async-opcua` updates. |
-| R18 | 30-day soak (NFR-05) | Open | Harness `testenv/soak/run.sh`; a short run is in [testing/phase-4/soak.md](testing/phase-4/soak.md). |
+| R18 | 30-day soak (NFR-05) | Open | Harness `testenv/soak/run.sh`; 1-hour and 4-hour runs (RSS flat after warm-up) are in [testing/phase-4/soak.md](testing/phase-4/soak.md). |
 | R19 | Branch protection: optional require-1-review and `enforce_admins` | Open | Maintainer's choice. |
 | R20 | Org 2FA | Open | Maintainer. |
