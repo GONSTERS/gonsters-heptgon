@@ -10,9 +10,7 @@ receives security fixes.
 Do **not** open a public issue for security problems.
 
 Report privately through GitHub's **"Report a vulnerability"** button on the
-repository's Security tab (private vulnerability reporting). A dedicated security
-contact address will be published before the public release
-(see [`docs/release-checks.md`](docs/release-checks.md)).
+repository's Security tab (private vulnerability reporting). You can also report by email to barlian.gumay@gonsters.com.
 
 Please include affected versions or commits, steps to reproduce, and the impact you
 expect. We aim to acknowledge reports within 5 working days.

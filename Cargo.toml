@@ -26,7 +26,7 @@ version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
-authors = ["GONSTERS and Heptgon contributors"]
+authors = ["GONSTERS Lab UG and Heptgon contributors"]
 repository = "https://github.com/GONSTERS/gonsters-heptgon"
 publish = false
 
