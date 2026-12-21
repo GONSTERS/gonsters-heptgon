@@ -440,6 +440,11 @@ fn pair(client: ClientKind, inner: LoopKind, kind: PayloadKind) -> (RumqttPublis
     )
 }
 
+/// Largest MQTT 3.1.1 packet the client sends or accepts: 1 MiB. The vendored client defaults to
+/// 10 KiB, which stops a Sparkplug birth of about 250 metrics from ever being sent. A broker with a
+/// smaller limit still refuses an oversized packet and the sink reports that error.
+const MAX_PACKET_V311: usize = 1024 * 1024;
+
 /// Creates the client for `settings`. Nothing connects until [`Events::next`] is polled.
 ///
 /// # Errors
@@ -456,6 +461,7 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                 rumqttc::MqttOptions::new(&settings.client_id, &settings.host, settings.port);
             o.set_keep_alive(settings.keep_alive);
             o.set_clean_session(true);
+            o.set_max_packet_size(MAX_PACKET_V311, MAX_PACKET_V311);
             o.set_transport(transport);
             if let Some(user) = &settings.username {
                 let pass = settings
