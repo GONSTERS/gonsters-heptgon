@@ -1,0 +1,3 @@
+SUMMARY: rss second quarter 15.1 MiB, last quarter 15.2 MiB, growth 0.2 % (limit 10 %); max rss 15.6 MiB, max fds 14, max threads 11
+RESULT: growth within the limit
+duration 14400s, samples every 30s, outages every 300s (0 = none); host: Linux 6.10.14-linuxkit aarch64

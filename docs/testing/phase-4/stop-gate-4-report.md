@@ -17,7 +17,7 @@ Branch `phase-4/release`, PR #6, plan [docs/plans/phase-4.md](../../plans/phase-
 | NFR-02 p95 < 50 ms at 10,000 samples/s | **Pass on this hardware** | p95 18 ms (probe behind the broker). Not the reference machine |
 | NFR-03 idle RSS < 50 MB; < 300 MB at 100 connections / 20,000 points | **Pass on this hardware** | 8.2 MiB idle, 62.6 MiB at 20,000 points (Phase 3), 24.9 MiB at 50,000 samples/s |
 | NFR-04 queue recovery after forced termination | **Pass (correctness); recovery time not measured** | chaos tests in CI (`kill -9`, overflow, disk full, reload, slow broker), green |
-| NFR-05 30-day soak | **NOT RUN.** A 1-hour harness run passed its check; RSS grew 12.3 to 15.1 MiB and had not flattened | [soak.md](soak.md) |
+| NFR-05 30-day soak | **NOT RUN.** 1-hour and 4-hour harness runs passed; RSS rose to 15 MiB in the first hour, then stayed flat for 3 more hours (0.2 % quarter on quarter) | [soak.md](soak.md) |
 | Security: TLS hardening | **Pass (existing behaviour verified, no new code)** | TLS 1.2/1.3 only, verification always on, no insecure option; `tls_rejects_an_untrusted_broker` green. Expired and wrong-host certificate cases are **not** separately tested |
 | Security: least privilege | **Pass** | systemd sandbox (`NoNewPrivileges`, empty capability set, `ProtectSystem=strict`, syscall filter...) verified only for syntax; **not booted**, exposure score not obtained (no systemd PID 1 in a container) |
 | Security: audit log | **Pass** | new events for `browse`, `config-view` and refused requests (`auth`/`denied`); `secrets_never_appear_in_logs_or_the_api` asserts the entries exist and that no token appears. Existing: `reload`, `test-read` |
@@ -68,13 +68,22 @@ CI on the last code commit of PR #6 (all required checks): fmt + clippy, test x8
 5. **Version number:** what should the first release candidate be (for example `1.0.0-rc.1`)?
 6. **Open items only you can close:** R1 (legal name), R4 (trademark), R6 (contact addresses), R7 (private vulnerability reporting), R13 (permission to send the rumqttc fix upstream), R14 and R15 (legal review of MPL-2.0 and the EPL-2.0 test file), R19 and R20.
 
+### Answers given (maintainer asked the agent to answer for them, 2026-12-21)
+
+1. Keep `inflight: 32`; document `256` for rates above about 20,000 samples/s (a late default change would need the 45-minute chaos suite again, and some brokers cap the window).
+2. Reference-hardware run stays open: the agent has no access to that machine. NFR-01 to NFR-03 stay "not measured on reference hardware".
+3. Run the 30-day soak after the release candidate; NFR-05 stays open until then.
+4. Yes to the `release.yml` dry run after merge. Making the packaging jobs required checks comes after the dry run is green.
+5. First release candidate: `1.0.0-rc.1` (workspace version set in this PR). No tag is pushed.
+6. Open items stay open: they need the maintainer or legal.
+
 ## 6. Blockers before declaring v1.0
 
-1. NFR-05 (30-day soak) not run, and the one-hour run showed a slow RSS climb (about 3 MiB) that had not flattened: it needs a longer run and, if it persists, an allocation profile.
+1. NFR-05 (30-day soak) not run, and the 30 days are still to run. The one-hour run's RSS climb flattened in a 4-hour run (15.0 to 15.6 MiB for the last 3 hours), so no leak is seen at that scale.
 2. NFR-01 to NFR-03 not measured on reference hardware; NFR-01 needs the `inflight` decision.
 3. `release.yml` never executed: no signed artifact exists yet; signature verification untested.
 4. Release checks R1, R4, R6, R7, R10 (real PLCs), R13 to R15 open.
-5. Version still `0.0.0`.
+5. ~~Version still `0.0.0`~~: now `1.0.0-rc.1`. v1.0.0 itself is not tagged.
 
 ## 7. Next
 
