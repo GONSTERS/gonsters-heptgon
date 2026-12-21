@@ -24,10 +24,13 @@ BIN=${BIN:-target/release/heptgond}
 [ -x "$BIN" ] || { echo "build first: cargo build --release -p heptgond" >&2; exit 2; }
 mkdir -p "$OUT_DIR"; WORK=$(mktemp -d); API=18099; PROXY=18098
 PID=""; SOCAT=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null || true; [ -n "$SOCAT" ] && kill "$SOCAT" 2>/dev/null || true; rm -rf "$WORK"; }
+cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null || true; [ -n "$SOCAT" ] && stop_proxy; rm -rf "$WORK"; }
 trap cleanup EXIT
 
-start_proxy() { socat TCP-LISTEN:$PROXY,fork,reuseaddr TCP:"$MQTT_HOST":11883 & SOCAT=$!; }
+# setsid: socat forks one child per connection; an outage must kill the children too, so the
+# whole process group goes (kill -- -PID), or an open connection would survive the "outage".
+start_proxy() { setsid socat TCP-LISTEN:$PROXY,fork,reuseaddr TCP:"$MQTT_HOST":11883 & SOCAT=$!; }
+stop_proxy() { kill -TERM -- "-$SOCAT" 2>/dev/null || kill "$SOCAT" 2>/dev/null || true; }
 if [ "$OUTAGE_EVERY_S" -gt 0 ]; then start_proxy; URL="mqtt://127.0.0.1:$PROXY"; else URL="mqtt://$MQTT_HOST:11883"; fi
 
 {
@@ -63,7 +66,7 @@ while [ $(( $(date +%s) - start )) -lt "$DURATION_S" ]; do
   kill -0 "$PID" 2>/dev/null || { echo "DAEMON EXITED" | tee "$OUT_DIR/summary.txt"; tail -5 "$OUT_DIR/daemon.log"; exit 1; }
   now=$(date +%s)
   if [ "$OUTAGE_EVERY_S" -gt 0 ]; then
-    if [ "$in_outage" = 0 ] && [ "$now" -ge "$next_outage" ]; then kill "$SOCAT"; wait "$SOCAT" 2>/dev/null || true; in_outage=1; outage_end=$((now + OUTAGE_S)); fi
+    if [ "$in_outage" = 0 ] && [ "$now" -ge "$next_outage" ]; then stop_proxy; in_outage=1; outage_end=$((now + OUTAGE_S)); fi
     if [ "$in_outage" = 1 ] && [ "$now" -ge "$outage_end" ]; then start_proxy; in_outage=0; next_outage=$((now + OUTAGE_EVERY_S)); fi
   fi
   rss=$(awk '/VmRSS/ {printf "%.1f", $2/1024}' /proc/$PID/status)
