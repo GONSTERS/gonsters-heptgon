@@ -1,0 +1,2 @@
+# Service account for heptgond: no login, no home.
+u heptgon - "Heptgon edge gateway" /var/lib/heptgon /usr/sbin/nologin

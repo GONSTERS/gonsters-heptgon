@@ -1,0 +1,60 @@
+[Unit]
+Description=Heptgon edge connectivity gateway
+Documentation=https://github.com/GONSTERS/gonsters-heptgon/blob/main/docs/operations.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/heptgon/heptgon.yaml
+
+[Service]
+Type=simple
+User=heptgon
+Group=heptgon
+ExecStart=/usr/bin/heptgond --config /etc/heptgon/heptgon.yaml --log-format json
+# SIGHUP reloads the config (FR-M03); the API token is written fresh at every start.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+# Exit code 2 is a config error: restarting cannot fix it.
+RestartPreventExitStatus=2
+TimeoutStopSec=30s
+
+# State: queues and the API token. /var/lib/heptgon, owned by the service user, mode 0700.
+StateDirectory=heptgon
+StateDirectoryMode=0700
+ConfigurationDirectory=heptgon
+ConfigurationDirectoryMode=0750
+UMask=0077
+
+# Least privilege (NFR-06). Southbound is read-only, so nothing here needs a capability.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# Limits: a runaway must not take the host with it.
+LimitNOFILE=65536
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

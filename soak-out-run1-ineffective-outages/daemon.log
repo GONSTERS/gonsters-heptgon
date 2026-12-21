@@ -1,0 +1,19 @@
+{"timestamp":"2026-12-20T23:05:41.069476Z","level":"INFO","fields":{"message":"management API listening","bind":"127.0.0.1:18099","token_file":"/tmp/tmp.l7RRNHgtI0/token"},"target":"heptgond"}
+{"timestamp":"2026-12-20T23:05:41.070042Z","level":"INFO","fields":{"message":"connection state","connection":"c1","state":"connecting"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070194Z","level":"INFO","fields":{"message":"connection state","connection":"c1","state":"online"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070086Z","level":"INFO","fields":{"message":"connection state","connection":"c2","state":"connecting"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070321Z","level":"INFO","fields":{"message":"connection state","connection":"c2","state":"online"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070137Z","level":"INFO","fields":{"message":"connection state","connection":"c3","state":"connecting"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070395Z","level":"INFO","fields":{"message":"connection state","connection":"c3","state":"online"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070063Z","level":"INFO","fields":{"message":"heptgond running","node":"soak","epoch":"6842a0bbafc27b32","connections":5,"sinks":1},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070112Z","level":"INFO","fields":{"message":"connection state","connection":"c4","state":"connecting"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070509Z","level":"INFO","fields":{"message":"connection state","connection":"c4","state":"online"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070189Z","level":"INFO","fields":{"message":"connection state","connection":"c5","state":"connecting"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-20T23:05:41.070598Z","level":"INFO","fields":{"message":"connection state","connection":"c5","state":"online"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-21T00:05:49.458823Z","level":"INFO","fields":{"message":"SIGTERM received"},"target":"heptgond"}
+{"timestamp":"2026-12-21T00:05:49.459764Z","level":"INFO","fields":{"message":"stopping"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-21T00:05:49.460034Z","level":"INFO","fields":{"message":"connection state","connection":"c1","state":"stopped"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-21T00:05:49.460215Z","level":"INFO","fields":{"message":"connection state","connection":"c4","state":"stopped"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-21T00:05:49.460384Z","level":"INFO","fields":{"message":"connection state","connection":"c2","state":"stopped"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-21T00:05:49.460594Z","level":"INFO","fields":{"message":"connection state","connection":"c5","state":"stopped"},"target":"heptgond::runtime"}
+{"timestamp":"2026-12-21T00:05:49.460721Z","level":"INFO","fields":{"message":"connection state","connection":"c3","state":"stopped"},"target":"heptgond::runtime"}

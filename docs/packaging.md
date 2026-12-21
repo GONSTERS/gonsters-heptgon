@@ -1,0 +1,51 @@
+# Packaging
+
+Three ways to run Heptgon on Linux (x86_64 and aarch64): the `.deb` or `.rpm` with systemd, the OCI image, or the tarball with the two binaries.
+All run as a non-root user. Files live in [`deploy/`](../deploy/).
+
+## Packages (.deb, .rpm)
+
+| Path | What |
+|---|---|
+| `/usr/bin/heptgond`, `/usr/bin/heptgonctl` | the daemon and the CLI |
+| `/usr/lib/systemd/system/heptgond.service` | the unit ([deploy/systemd](../deploy/systemd/README.md)) |
+| `/usr/lib/sysusers.d/heptgon.conf`, `/usr/lib/tmpfiles.d/heptgon.conf` | the `heptgon` user and `/var/lib/heptgon` (mode `0700`) |
+| `/etc/heptgon/heptgon.yaml.example` | an example; the package never creates or overwrites `heptgon.yaml` |
+| `/usr/share/doc/heptgon/` | licence, notice, the Modbus RTU drop-in |
+
+```
+sudo apt install ./heptgon_<version>_amd64.deb        # or: sudo dnf install ./heptgon-<version>.x86_64.rpm
+sudo cp /etc/heptgon/heptgon.yaml.example /etc/heptgon/heptgon.yaml && sudoedit /etc/heptgon/heptgon.yaml
+heptgonctl validate /etc/heptgon/heptgon.yaml
+sudo systemctl enable --now heptgond
+heptgonctl status --config /etc/heptgon/heptgon.yaml
+```
+
+Installing does not start the service. Removing keeps `/etc/heptgon` and `/var/lib/heptgon` (the queues may hold unsent data).
+Modbus RTU needs a device: copy `modbus-rtu.conf.example` from `/usr/share/doc/heptgon/` to `/etc/systemd/system/heptgond.service.d/`.
+
+## Container image
+
+```
+docker run -d --name heptgon --read-only --tmpfs /tmp --cap-drop ALL \
+  -v heptgon-state:/var/lib/heptgon -v $PWD/heptgon.yaml:/etc/heptgon/heptgon.yaml:ro heptgon:<version>
+```
+
+uid 10001, `debian:bookworm-slim` with the system CA bundle, health check `heptgonctl status`. Details: [deploy/containers](../deploy/containers/README.md).
+
+## Build and check it yourself
+
+```
+deploy/packaging/build.sh          # .deb and .rpm into dist/ (a native build in a container)
+deploy/packaging/smoke.sh          # install each in a clean Debian and Fedora container, run the checks
+docker build -f deploy/containers/Dockerfile -t heptgon:dev . && deploy/containers/smoke.sh
+deploy/systemd/check.sh            # systemd-analyze verify
+```
+
+`cargo-deb` and `cargo-generate-rpm` are build tools: they are not dependencies and are not in `Cargo.lock`. CI runs the same checks in
+`.github/workflows/package.yml`. The release build is described in [release-process.md](release-process.md).
+
+## Offline runtime
+
+The binary needs no network except the broker and the devices. It has no update check and no telemetry. The image and the packages
+need nothing at run time beyond the CA bundle.
