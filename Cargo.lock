@@ -1091,7 +1091,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heptgon-api"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
@@ -1106,7 +1106,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-buffer"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "crc32fast",
  "proptest",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-config"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-core",
  "schemars",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-connector-modbus"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-connector-mqtt"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-connector-opcua"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "async-opcua",
  "heptgon-connector-sdk",
@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-connector-s7"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-connector-sdk"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-core",
  "heptgon-obs",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-connector-sim"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-core"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "getrandom 0.4.4",
  "proptest",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-mqtt"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "rumqttc",
  "rustls",
@@ -1214,11 +1214,11 @@ dependencies = [
 
 [[package]]
 name = "heptgon-obs"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 
 [[package]]
 name = "heptgon-sink-json"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "base64",
  "heptgon-buffer",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "heptgon-sink-sparkplug"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "heptgon-buffer",
  "heptgon-core",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "heptgonctl"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "clap",
  "heptgon-config",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "heptgond"
-version = "0.0.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "clap",
  "heptgon-api",

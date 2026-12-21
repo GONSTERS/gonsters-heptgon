@@ -1,6 +1,6 @@
 # Soak run (NFR-05)
 
-**The 30-day soak of NFR-05 was not run.** This page is a one-hour run of the harness, to show that the harness works and to catch gross leaks. It is not evidence for NFR-05.
+**The 30-day soak of NFR-05 was not run.** This page has a one-hour and a four-hour run of the harness, to show that it works and to catch gross leaks. Neither is evidence for NFR-05.
 
 | | |
 |---|---|
@@ -20,6 +20,14 @@
 ## What to make of the memory growth
 
 About 3 MiB in an hour is small, and early growth is normal (allocator and buffers warming up, queue segments after the outages), but the curve had not flattened by the end (14.0, 14.5, 14.6, 14.9, 15.1 MiB in the last 30 minutes). If it were linear, 30 days would add about 1 GiB. **One hour cannot tell the two cases apart.** The long soak must watch this, and a run of several hours with the same harness is the cheapest next step. If the slope persists, take the daemon's allocation profile before release.
+
+## Four-hour run (answers the question above)
+
+`DURATION_S=14400 SAMPLE_S=30 OUTAGE_EVERY_S=300 OUTAGE_S=20 testenv/soak/run.sh`, same load and machine, 48 broker outages. Data: [soak-4h.csv](soak-4h.csv), [soak-4h-summary.txt](soak-4h-summary.txt).
+
+- RSS rose from 11.9 MiB to 15.0 MiB in the first hour, then stayed between 15.0 and 15.6 MiB for the remaining three hours. Second quarter 15.1 MiB against last quarter 15.2 MiB: **0.2 % growth**, limit 10 %.
+- Max open fds 14, threads 11. No exit.
+- So the climb in the one-hour run was warm-up (allocator, queue segments), not a leak, at this load and with broker outages only. It does not cover 30 days, other faults (source outages, reload, `kill -9`) or other loads.
 
 ## A discarded first run
 
