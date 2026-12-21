@@ -65,3 +65,31 @@ Same test (`crates/heptgond/tests/bench.rs`), 500 points per connection, QoS 1 J
 - A Mosquitto with `max_inflight_messages 0` and `max_queued_messages 0` made probe latency grow to seconds (the broker queues faster than the probe reads) and is not a valid setup for this benchmark.
 - Side finding, not changed: `read_at` in `crates/heptgon-buffer/src/storage.rs` opens the segment file on every read (about 10,000 `openat` per second at 50,000 samples/s). Cheap on both storages here.
 - Not measured on the IPC: throughput with a remote or TLS broker, several sinks, NFR-04 recovery time, NFR-05 soak.
+
+## Mac mini M4 run: TLS, two sinks, recovery after `kill -9` (2026-12-21)
+
+Same test file with three additions (`BENCH_TLS_CA`, `BENCH_SPARKPLUG`, and the new `recovery_after_kill9`). The maintainer asked to treat this Mac as the test hardware for these runs. It is a Mac mini (Mac16,10, 10 cores, 16 GB), and the daemon ran in the Docker Desktop Linux VM (aarch64, 10 vCPUs, 7.6 GB), with the test broker in a container on the same host. It is **not** the 4-core/8-GB reference IPC of NFR-01. The `octagon-digital-twin-*` containers were stopped for these runs, except that the first row below started before they were stopped.
+
+| Case (500 points per connection, `inflight` 256) | Delivered (samples/s) | p50 / p95 / p99 / max (ms) | RSS | CPU (of one core) |
+|---|---|---|---|---|
+| plain `mqtt://`, 50,000 offered (started before the other containers were stopped) | 49,979 | 2 / 8 / 137 / 187 | 11.9 MiB | 51 % |
+| TLS `mqtts://` (test broker port 18883), 50,000 offered | 49,999 | 3 / 7 / 12 / 42 | 12.6 MiB | 56 % |
+| JSON UNS + Sparkplug B sinks, 20,000 offered | 20,002 and 20,004 (two runs) | 5 / 8 / 11 / 36 and 5 / 9 / 12 / 35 | 13.6 to 13.8 MiB | 35 % |
+| JSON UNS + Sparkplug B sinks, 50,000 offered | 49,996 and 49,995 (two runs) | 4 / 7 / 11 / 49 and 3 / 7 / 12 / 46 | 13.9 MiB | 59 to 60 % |
+
+- TLS cost no measurable throughput at 50,000 samples/s on this machine, with one connection to a local broker.
+- **The Sparkplug B sink delivered nothing in the two-sink runs** (`acked` 0, queue depth 1.4 M and 3.5 M records, no drops yet). Its `last_error` was `Cannot send packet of size '20341'. It's greater than the broker's maximum packet size of: '10240'`. The 10,240 comes from the vendored MQTT client's default outgoing packet limit (`third_party/rumqttc`, `set_max_packet_size`); Heptgon does not set it, and `docs/sparkplug.md` and `docs/config.md` do not mention it. With 500 points on one connection a Sparkplug birth does not fit. Which message was 20,341 bytes was not inspected. The JSON UNS sink next to it was not affected, so the JSON numbers above are valid, but there are **no Sparkplug throughput numbers**. This needs a decision (raise the limit, make it a config key, or document a metrics limit) and a test before Sparkplug is called ready.
+
+### Recovery after `kill -9` (NFR-04)
+
+`recovery_after_kill9`: the sink points at a port where nothing listens, the simulator fills the durable queue at 50,000 records/s, SIGKILL, then a new daemon starts on the same state directory with the sink pointing at the test broker and the simulator at 2,500 records/s. Times are from the start of the new process.
+
+| `replay_max_msgs_per_s` | Records in the queue at the kill | State directory | API up | First record acknowledged | Backlog below 2,000 records |
+|---|---|---|---|---|---|
+| 0 (no limit) | 52,193 | 13.3 MB | 0.02 s | 0.04 s | 1.66 s |
+| 0 (no limit) | 202,000 | 49.9 MB | 0.03 s | 0.08 s | 5.56 s |
+| 1,000 (default) | 31,364 | 8.3 MB | 0.02 s | 0.03 s | 35.5 s |
+
+- The daemon is back and delivering within 0.1 s of the start at 200,000 queued records. With the default replay limit the drain time is set by the limit (about 1,000 records/s), not by the disk or the broker.
+- This measures time. It does not count lost or duplicated records; that is covered by the chaos tests (`kill_9_with_a_backlog_loses_nothing_that_was_synced`). NFR-04 has no numeric target in the PRD.
+- A first version of this test let the simulator keep writing 50,000 records/s after the restart. With the default `inflight: 32` the sink delivers about 34,000/s, so the queue never drained (1.1 M records, size-limit drops). That was a flaw in the test, not in the daemon, and is fixed in the committed test.
