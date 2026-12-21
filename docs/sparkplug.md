@@ -144,6 +144,7 @@ One host id only. There is no failover between hosts or brokers.
 - Sparkplug payloads are not retained and not signed or encrypted beyond what TLS to the broker gives.
 - Only the `Node Control/Rebirth` command does anything.
 - Metric names are point paths, which can differ in form from names your host used before.
+- Packet size: with MQTT 3.1.1 the client sends and accepts packets up to 1 MiB (about 25,000 metrics in one birth). A broker with a smaller limit refuses a larger birth and the sink shows the error in `last_error`. Before 1.0.0-rc.2 the limit was 10 KiB (about 250 metrics), which stopped larger births from being sent at all.
 
 ## Monitoring
 
