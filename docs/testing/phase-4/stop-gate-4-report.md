@@ -3,6 +3,8 @@
 Branch `phase-4/release`, PR #6, plan [docs/plans/phase-4.md](../../plans/phase-4.md). Date 2026-12-21.
 **This report does not declare v1.0.** It lists what passed, what did not run, and what blocks a release.
 
+> **Correction, 2026-12-21:** NFR-01 was lowered to 35,000 samples/s in PRD v0.5 (maintainer decision). The NFR-01 row below was written against the old 50,000 target and the Apple M4 run. A later run on a Linux IPC (i3-10300T, not the reference machine) measured 37,000 to 39,000 samples/s with the durable queue on ext4; see [benchmarks.md](benchmarks.md), section "Linux IPC run".
+
 ## 1. Completed work mapped to requirements
 
 | Requirement | Result | Evidence |
