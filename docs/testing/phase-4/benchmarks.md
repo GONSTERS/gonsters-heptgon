@@ -37,3 +37,31 @@ the numbers show what the code does on this hardware, they do not close the NFRs
 - Latency under a backlog (replay), and CPU limited to 4 cores.
 - NFR-04 recovery time. Correctness (nothing acknowledged is lost after `kill -9`) is covered by the chaos tests in CI; the time to the first delivered record after a restart was not measured.
 - NFR-05: see [soak.md](soak.md).
+
+## Linux IPC run (2026-12-21)
+
+Same test (`crates/heptgond/tests/bench.rs`), 500 points per connection, QoS 1 JSON UNS sink, `fsync: interval`, 10 s warm-up and 60 s window. **Not the 4-core/8-GB reference machine**, so it does not close NFR-01 on its own.
+
+| | |
+|---|---|
+| Machine | Intel Core i3-10300T (4 cores, 8 threads), 14 GB RAM, SATA SSD (ext4 on LVM), Ubuntu 26.04, x86_64, bare metal |
+| Run | Mosquitto 2 and the test on the same host over loopback. The first four rows: one container limited to 4 CPUs (`--cpus 4`), broker not pinned, queue in the container overlay. All later rows: daemon and probe pinned to cores 0 to 2 (CPUs 0,1,2,4,5,6), Mosquitto on core 3 (CPUs 3,7); the queue directory is named in the table |
+| Other load | `my-sde` was stopped for all rows except the first 10,000/s run, which was repeated without it |
+
+| Offered (samples/s) | `inflight` | Queue storage | Delivered (samples/s) | p50 / p95 / p99 (ms) | RSS |
+|---|---|---|---|---|---|
+| 10,000 | 32 | overlay | 9,951 | 5 / 28 / 50 | 13.5 MiB |
+| 20,000 | 32 | overlay | 19,991 | 2 / 11 / 50 | 13.4 MiB |
+| 50,000 | 32 | overlay | 38,941 | 15 / 156 / 229 | 13.4 MiB |
+| 50,000 | 256 | overlay (first run `--cpus 4`, then pinned) | 33,300 to 35,600 | 14 / 18 to 20 / 41 to 44 | 13.4 to 13.9 MiB |
+| 50,000 | 256 | host ext4 (3 runs) | 38,185 / 37,865 / 36,997 | 13 / 18 to 20 / 44 to 46 | n/a |
+| 50,000 | 256 | host ext4, `fsync: never` | 39,370 | 13 / 17 / 42 | n/a |
+| 50,000 | 256 | tmpfs (3 runs, **no durability**) | 48,843 / 47,937 / 44,147 | 2 to 12 / 14 to 26 / 16 to 39 | n/a |
+
+- NFR-02 holds on this IPC (p95 28 ms at 10,000/s). NFR-03 idle RSS holds (13 to 14 MiB).
+- **NFR-01 (35,000/s after the PRD v0.5 change):** 37,000 to 39,000/s with the durable queue on ext4. 50,000/s was not reached on this machine. Single runs vary by 1,000 to 2,000/s.
+- The tmpfs rows show that the queue's storage limits throughput. They are not durable and are not a claim for any NFR.
+- **Cause of the 20 % gap between ext4 and tmpfs: not found.** Ruled out: `fsync` policy (same with `fsync: never`), SSD bandwidth (379 MB/s sequential write, the queue needs about 15 MB/s), CPU (no thread at 100 %), per-call cost of `openat`, `pread64` and `write` (the same on both), the cursor `rename` (an in-place write gained about 3 %), CPU contention with the broker. `strace` on ext4 shows `fsync` and `rename` stalls of 90 to 190 ms in bursts; the call that blocks the write path was not identified. Not tested: `perf` or `bpftrace`, mount options, other disks.
+- A Mosquitto with `max_inflight_messages 0` and `max_queued_messages 0` made probe latency grow to seconds (the broker queues faster than the probe reads) and is not a valid setup for this benchmark.
+- Side finding, not changed: `read_at` in `crates/heptgon-buffer/src/storage.rs` opens the segment file on every read (about 10,000 `openat` per second at 50,000 samples/s). Cheap on both storages here.
+- Not measured on the IPC: throughput with a remote or TLS broker, several sinks, NFR-04 recovery time, NFR-05 soak.

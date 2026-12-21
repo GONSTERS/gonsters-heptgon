@@ -1,6 +1,6 @@
 # Heptgon: Product Requirements Document
 
-**Version:** 0.4 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
+**Version:** 0.5 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
 
 **Tagline:** Connect Anything. Unify Everything.
 
@@ -201,7 +201,7 @@ heptgon/
 *Targets are provisional, not measured results.*
 | ID | Target | Validation |
 |---|---|---|
-| NFR-01 | 50,000 samples/s with simulator on reference 4-core/8-GB Linux IPC | Benchmark, report hardware/config |
+| NFR-01 | 35,000 samples/s with simulator on reference 4-core/8-GB Linux IPC, durable queue on disk (lowered from 50,000 in v0.5, decision of the maintainer, 2026-12-21) | Benchmark, report hardware/config |
 | NFR-02 | p95 edge receipt to local MQTT publish <50 ms at 10,000 samples/s without backlog | Latency benchmark |
 | NFR-03 | Idle RSS <50 MB; <300 MB at 100 connections/20,000 points | Profiling |
 | NFR-04 | Recover queue after forced process termination; no loss of acknowledged durable records within configured durability policy | Chaos tests |
