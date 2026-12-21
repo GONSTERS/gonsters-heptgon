@@ -63,4 +63,4 @@ All development happens in a Linux dev container (`.devcontainer/`); see
 
 ## License
 
-Copyright 2026 GONSTERS. Licensed under the [Apache License, Version 2.0](LICENSE).
+Copyright 2026 GONSTERS Lab UG. Licensed under the [Apache License, Version 2.0](LICENSE).
