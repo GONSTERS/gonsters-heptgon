@@ -1,0 +1,34 @@
+    Finished `release` profile [optimized] target(s) in 2.63s
+  Executable tests/bench.rs (target/release/build/heptgond/2b41e55eca860046/out/bench-2b41e55eca860046)
+=== points=1000 interval=100 seconds=60
+BENCH points=1000 interval_ms=100 offered=10000/s window=60s inflight=32
+BENCH delivered=10001/s (601000 messages) daemon_alive=true
+BENCH latency_ms p50=10 p95=18 p99=23 max=67 (n=601000)
+BENCH rss_MiB last=12.2 peak_in_window=12.2 VmHWM=12.2; cpu=13% of one core
+BENCH host cpu="unknown" cores=10
+BENCH sink report: [{"id":"json-uns","kind":"mqtt-json","connected":true,"connects":1,"published":702005,"acked":701000,"rejected":0,"last_error":null,"queue":{"depth":0,"bytes":0,"oldest_age_ms":null,"dropped":{"age":0,"full":0,"io_error":0,"memory_full":0,"size":0},"corrupt_records":0,"replaying":false}}]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 71.13s
+=== points=2000 interval=100 seconds=60
+BENCH points=2000 interval_ms=100 offered=20000/s window=60s inflight=32
+BENCH delivered=19997/s (1201466 messages) daemon_alive=true
+BENCH latency_ms p50=9 p95=18 p99=23 max=53 (n=1201466)
+BENCH rss_MiB last=15.8 peak_in_window=15.8 VmHWM=15.8; cpu=19% of one core
+BENCH host cpu="unknown" cores=10
+BENCH sink report: [{"id":"json-uns","kind":"mqtt-json","connected":true,"connects":1,"published":1403237,"acked":1401198,"rejected":0,"last_error":null,"queue":{"depth":302,"bytes":73386,"oldest_age_ms":6,"dropped":{"age":0,"full":0,"io_error":0,"memory_full":0,"size":0},"corrupt_records":0,"replaying":false}}]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 71.16s
+=== points=5000 interval=100 seconds=60
+BENCH points=5000 interval_ms=100 offered=50000/s window=60s inflight=32
+BENCH delivered=33965/s (2039814 messages) daemon_alive=true
+BENCH latency_ms p50=12598 p95=21381 p99=22016 max=22042 (n=2039814)
+BENCH rss_MiB last=24.1 peak_in_window=24.1 VmHWM=24.1; cpu=38% of one core
+BENCH host cpu="unknown" cores=10
+BENCH sink report: [{"id":"json-uns","kind":"mqtt-json","connected":true,"connects":1,"published":2385951,"acked":2380906,"rejected":0,"last_error":null,"queue":{"depth":1100597,"bytes":268303558,"oldest_age_ms":22034,"dropped":{"age":0,"full":0,"io_error":0,"memory_full":0,"size":21757},"corrupt_records":0,"replaying":false}}]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 71.11s
+=== inflight 256, 5000 points
+BENCH points=5000 interval_ms=100 offered=50000/s window=60s inflight=256
+BENCH delivered=49989/s (3003383 messages) daemon_alive=true
+BENCH latency_ms p50=8 p95=19 p99=27 max=54 (n=3003383)
+BENCH rss_MiB last=24.9 peak_in_window=24.9 VmHWM=24.9; cpu=52% of one core
+BENCH host cpu="unknown" cores=10
+BENCH sink report: [{"id":"json-uns","kind":"mqtt-json","connected":true,"connects":1,"published":3506763,"acked":3501519,"rejected":0,"last_error":null,"queue":{"depth":231,"bytes":56209,"oldest_age_ms":2,"dropped":{"age":0,"full":0,"io_error":0,"memory_full":0,"size":0},"corrupt_records":0,"replaying":false}}]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 71.11s

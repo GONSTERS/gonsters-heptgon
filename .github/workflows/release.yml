@@ -1,0 +1,91 @@
+# Release build (PRD section 12): both architectures, packages, SBOM, checksums, keyless signatures, provenance.
+# A tag `v*` creates a DRAFT release. workflow_dispatch is a dry run: it builds and keeps workflow artifacts, signs and releases nothing.
+# Nothing here publishes: the maintainer reviews the draft and presses the button (docs/release-process.md).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deb,cargo-generate-rpm,cargo-cyclonedx
+      - name: Build (locked, release)
+        run: cargo build --release --locked -p heptgond -p heptgonctl
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          v="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="heptgond") | .version')"
+          out="dist/${{ matrix.arch }}"; mkdir -p "$out"
+          st="heptgon-${v}-linux-${{ matrix.arch }}"
+          mkdir -p "$st"
+          cp target/release/heptgond target/release/heptgonctl LICENSE NOTICE README.md "$st/"
+          cp -r deploy/systemd "$st/systemd"; cp examples/sim-demo.yaml "$st/heptgon.yaml.example"
+          tar -C . -czf "$out/$st.tar.gz" "$st"
+          cargo deb --no-build --no-strip -p heptgond -o "$out/"
+          cargo generate-rpm -p crates/heptgond -o "$out/"
+          cargo cyclonedx --format json --all-features
+          mkdir -p "$out/sbom" && find crates -name '*.cdx.json' -exec cp {} "$out/sbom/" \;
+          ls -lR "$out" | head -40
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}/
+
+  publish:
+    name: draft release (tags only)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # create the draft release
+      id-token: write      # keyless signing (OIDC)
+      attestations: write  # build provenance
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Checksums and signatures
+        run: |
+          set -euo pipefail
+          cd dist
+          tar -czf sbom-cyclonedx.tar.gz sbom && rm -rf sbom
+          sha256sum * > SHA256SUMS
+          for f in $(ls | grep -v '\.sigstore\.json$'); do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+          ls -l
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz, dist/*.deb, dist/*.rpm
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes --repo "$GITHUB_REPOSITORY"

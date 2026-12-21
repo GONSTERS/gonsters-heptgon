@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stops the service on removal. An upgrade is restarted by the package manager after it.
+set -e
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl stop heptgond.service || true
+fi
+exit 0
