@@ -78,7 +78,15 @@ Same test file with three additions (`BENCH_TLS_CA`, `BENCH_SPARKPLUG`, and the 
 | JSON UNS + Sparkplug B sinks, 50,000 offered | 49,996 and 49,995 (two runs) | 4 / 7 / 11 / 49 and 3 / 7 / 12 / 46 | 13.9 MiB | 59 to 60 % |
 
 - TLS cost no measurable throughput at 50,000 samples/s on this machine, with one connection to a local broker.
-- **The Sparkplug B sink delivered nothing in the two-sink runs** (`acked` 0, queue depth 1.4 M and 3.5 M records, no drops yet). Its `last_error` was `Cannot send packet of size '20341'. It's greater than the broker's maximum packet size of: '10240'`. The 10,240 comes from the vendored MQTT client's default outgoing packet limit (`third_party/rumqttc`, `set_max_packet_size`); Heptgon does not set it, and `docs/sparkplug.md` and `docs/config.md` do not mention it. With 500 points on one connection a Sparkplug birth does not fit. Which message was 20,341 bytes was not inspected. The JSON UNS sink next to it was not affected, so the JSON numbers above are valid, but there are **no Sparkplug throughput numbers**. This needs a decision (raise the limit, make it a config key, or document a metrics limit) and a test before Sparkplug is called ready.
+- **First finding, fixed:** in the first two-sink runs the Sparkplug B sink delivered nothing (`acked` 0, queue depth 1.4 M and 3.5 M records). Its `last_error` was `Cannot send packet of size '20341'. It's greater than the broker's maximum packet size of: '10240'`. The 10,240 was the vendored MQTT client's default outgoing packet limit; Heptgon did not set it. With 500 points on one connection a Sparkplug birth did not fit. Fix: `crates/heptgon-mqtt/src/client.rs` now sets 1 MiB for MQTT 3.1.1 (regression test `a_birth_larger_than_10_kib_is_delivered` in `crates/heptgond/tests/sparkplug.rs`, which failed before the fix and passes after). MQTT 5 takes its outgoing limit from the broker's CONNACK, so it was not affected; it was not tested.
+- **Two sinks after the fix** (same machine, `inflight` 256, 500 points). The 2-hour soak was running in another container of the same VM at 5,000 samples/s, so these numbers are noisier than the rows above.
+
+| Offered samples/s (each sink gets all of them) | JSON UNS delivered, p50 / p95 / p99 (ms) | JSON UNS queue at the end | Sparkplug acked / published | Sparkplug queue at the end | CPU |
+|---|---|---|---|---|---|
+| 20,000 | 19,936/s, 3 / 9 / 269 | 4 | 1,393,866 / 1,393,902 | 34 | 49 % |
+| 50,000 | 49,328/s, 7 / 397 / 495 | 24,602 | 3,362,610 / 3,362,868 | 120,467 | 105 % |
+
+  At 20,000 samples/s (40,000 messages/s over both sinks) both sinks keep up. At 50,000 samples/s (100,000 messages/s) both fall behind a little: the JSON p95 rises to 397 ms and the Sparkplug queue holds about 120,000 records at the end of the window; nothing was dropped. The Sparkplug probe latency was not measured (the probe counts JSON UNS only).
 
 ### Recovery after `kill -9` (NFR-04)
 
