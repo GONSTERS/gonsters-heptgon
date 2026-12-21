@@ -42,7 +42,7 @@ tokio = { workspace = true, features = ["test-util", "time", "sync", "signal"] }
 # Package metadata for cargo-deb and cargo-generate-rpm (build tools only, not linked). See docs/packaging.md.
 [package.metadata.deb]
 name = "heptgon"
-maintainer = "GONSTERS and Heptgon contributors <noreply@gonsters.com>"
+maintainer = "GONSTERS Lab UG and Heptgon contributors <barlian.gumay@gonsters.com>"
 section = "net"
 priority = "optional"
 extended-description = "Read-only industrial edge connectivity gateway: Modbus, OPC UA, S7 and MQTT in, JSON UNS and Sparkplug B out."
