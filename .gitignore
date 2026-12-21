@@ -16,3 +16,6 @@ heptgon-api-token
 testenv/sparkplug/captures/
 /testenv/simulators/certs/
 *.der
+dist/
+soak-out/
+soak-out-*/

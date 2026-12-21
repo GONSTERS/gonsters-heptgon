@@ -430,10 +430,24 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
-/// Checks the token, then runs `f`.
+/// Records one management event for the audit trail (a separate `audit` target, FR-M04).
+/// `actor` is the short token id, never the token. Nothing from the request body goes in.
+fn audit(actor: &str, action: &str, target: &str, result: &str) {
+    tracing::info!(
+        target: "audit",
+        actor = %actor,
+        action = %action,
+        target = %target,
+        result = %result,
+        "audit"
+    );
+}
+
+/// Checks the token, then runs `f`. A refused request is audited too.
 macro_rules! guarded {
     ($app:expr, $headers:expr, $body:expr) => {{
         if !authorized(&$headers, &$app.token) {
+            tracing::warn!(target: "audit", action = "auth", result = "denied", "audit");
             return unauthorized();
         }
         $body
@@ -509,7 +523,14 @@ async fn browse<S: StatusSource>(
     UrlPath(id): UrlPath<String>,
 ) -> Response {
     guarded!(app, headers, {
-        match app.source.browse(&id).await {
+        let result = app.source.browse(&id).await;
+        audit(
+            &token_id(&app.token),
+            "browse",
+            &id,
+            if result.is_ok() { "ok" } else { "failed" },
+        );
+        match result {
             Ok(r) => axum::Json(r).into_response(),
             Err(e) => e.into_response(),
         }
@@ -538,11 +559,10 @@ async fn sink<S: StatusSource>(
 }
 
 async fn config<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
-    guarded!(
-        app,
-        headers,
+    guarded!(app, headers, {
+        audit(&token_id(&app.token), "config-view", "", "ok");
         axum::Json(app.source.config()).into_response()
-    )
+    })
 }
 
 /// Most points one test read may ask for.

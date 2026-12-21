@@ -1,0 +1,17 @@
+#!/bin/sh
+# Creates the service user and the state directory. Does not start the service: the
+# operator writes /etc/heptgon/heptgon.yaml first (see /usr/share/doc/heptgon/).
+set -e
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers heptgon.conf || true
+fi
+if ! getent passwd heptgon >/dev/null 2>&1; then
+    useradd --system --home-dir /var/lib/heptgon --no-create-home --shell /usr/sbin/nologin heptgon 2>/dev/null \
+        || adduser --system --home /var/lib/heptgon --no-create-home --shell /usr/sbin/nologin heptgon
+fi
+install -d -o heptgon -g heptgon -m 0700 /var/lib/heptgon
+install -d -o root -g heptgon -m 0750 /etc/heptgon
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+exit 0

@@ -189,14 +189,18 @@ connections:
 
     fn api(&self, path: &str) -> String {
         let token = std::fs::read_to_string(self.dir.join("token")).unwrap_or_default();
+        self.api_with(path, token.trim())
+    }
+
+    /// A GET with the given bearer token (a wrong one, to see the audit entry).
+    fn api_with(&self, path: &str, token: &str) -> String {
         let Ok(mut s) = TcpStream::connect(("127.0.0.1", self.api_port)) else {
             return String::new();
         };
         s.set_read_timeout(Some(Duration::from_secs(5))).ok();
         let _ = write!(
             s,
-            "GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-            token.trim()
+            "GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
         );
         let mut raw = String::new();
         let _ = s.read_to_string(&mut raw);
@@ -625,6 +629,8 @@ fn secrets_never_appear_in_logs_or_the_api() {
     ]
     .join("\n");
     assert!(everything.contains("HTTP/1.1 200"), "{everything}");
+    let denied = h.api_with("/v1/config", "not-the-token-0123456789");
+    assert!(denied.contains("HTTP/1.1 401"), "{denied}");
     // Cut the link to give the daemon something to log about.
     case.server.cut();
     std::thread::sleep(Duration::from_secs(3));
@@ -632,6 +638,23 @@ fn secrets_never_appear_in_logs_or_the_api() {
     std::thread::sleep(Duration::from_secs(3));
     h.stop();
     let log = h.log();
+    // The audit trail names the actions and never a token.
+    for needle in [
+        r#""action":"config-view""#,
+        r#""action":"auth""#,
+        r#""result":"denied""#,
+    ] {
+        assert!(log.contains(needle), "no audit entry {needle}\n{log}");
+    }
+    let real_token = std::fs::read_to_string(h.dir.join("token")).unwrap_or_default();
+    assert!(
+        !log.contains(real_token.trim()),
+        "the API token is in the log"
+    );
+    assert!(
+        !log.contains("not-the-token-0123456789"),
+        "a wrong token is in the log"
+    );
     for (what, text) in [("log", log.as_str()), ("api", everything.as_str())] {
         assert!(!text.contains(secret), "the password is in the {what}");
         assert!(
