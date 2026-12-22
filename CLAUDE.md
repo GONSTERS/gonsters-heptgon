@@ -10,7 +10,7 @@ Phases 0 (PR #1), 1 (PR #2), 2 (PR #3), 2.5 (PR #4) and 3 (PR #5, STOP GATE 3 ap
 
 ## Source of truth
 
-- Product spec: `docs/PRD.md` (v0.5). Reference its requirement IDs (FR-*, NFR-*) in
+- Product spec: `docs/PRD.md` (v0.6). Reference its requirement IDs (FR-*, NFR-*) in
   commits, tests and reports.
 - Working rules: `HEPTGON_CLAUDE_CODE_PROMPT.md`.
 - Decisions: `docs/adr/` and the "Decisions" section of each `docs/plans/phase-N.md`.

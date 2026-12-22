@@ -101,3 +101,19 @@ Same test file with three additions (`BENCH_TLS_CA`, `BENCH_SPARKPLUG`, and the 
 - The daemon is back and delivering within 0.1 s of the start at 200,000 queued records. With the default replay limit the drain time is set by the limit (about 1,000 records/s), not by the disk or the broker.
 - This measures time. It does not count lost or duplicated records; that is covered by the chaos tests (`kill_9_with_a_backlog_loses_nothing_that_was_synced`). NFR-04 has no numeric target in the PRD.
 - A first version of this test let the simulator keep writing 50,000 records/s after the restart. With the default `inflight: 32` the sink delivers about 34,000/s, so the queue never drained (1.1 M records, size-limit drops). That was a flaw in the test, not in the daemon, and is fixed in the committed test.
+
+## Reference IPC run, 4 CPUs and 8 GB (2026-12-22)
+
+Commit `f6a52b9 (before the 2026-12-22 history rewrite: 17fa24f)`. Intel i3-10300T, ext4 on SATA SSD, Mosquitto on the same host, benchmark container
+limited with `--cpus 4 --memory 8g --memory-swap 8g`, 500 points, 60 s window, durable queue.
+
+| Offered | inflight | Delivered | p50 / p95 / p99 ms | RSS MiB |
+|---|---|---|---|---|
+| 10,000/s | 32 | 10,005/s | 14 / 49 / 70 | |
+| 20,000/s | 32 | 20,015/s | 3 / 36 / 60 | |
+| 50,000/s | 32 | 48,369/s | 467 / 1081 / 1162 | 13.4 |
+| 50,000/s | 256 | 34,937/s | 14 / 20 / 65 | 13.2 |
+
+NFR-01 (35,000/s): met with the default `inflight` 32, with a backlog (45,029 records queued at the end,
+none dropped). With `inflight` 256 it was 63/s below the target. NFR-02 (p95 < 50 ms at 10,000/s): 49 ms,
+a margin of 1 ms; an earlier run without the memory limit measured 28 ms.
