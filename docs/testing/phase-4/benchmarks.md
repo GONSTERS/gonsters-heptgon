@@ -104,7 +104,7 @@ Same test file with three additions (`BENCH_TLS_CA`, `BENCH_SPARKPLUG`, and the 
 
 ## Reference IPC run, 4 CPUs and 8 GB (2026-12-22)
 
-Commit `17fa24f`. Intel i3-10300T, ext4 on SATA SSD, Mosquitto on the same host, benchmark container
+Commit `f6a52b9 (before the 2026-12-22 history rewrite: 17fa24f)`. Intel i3-10300T, ext4 on SATA SSD, Mosquitto on the same host, benchmark container
 limited with `--cpus 4 --memory 8g --memory-swap 8g`, 500 points, 60 s window, durable queue.
 
 | Offered | inflight | Delivered | p50 / p95 / p99 ms | RSS MiB |
