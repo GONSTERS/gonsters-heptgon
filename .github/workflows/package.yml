@@ -4,13 +4,8 @@ name: package
 on:
   push:
     branches: [main]
+  # No paths filter: these jobs are required checks, so every PR must report them.
   pull_request:
-    paths:
-      - "deploy/**"
-      - "crates/heptgond/**"
-      - "crates/heptgonctl/**"
-      - "Cargo.lock"
-      - ".github/workflows/package.yml"
   workflow_dispatch:
 
 permissions:
