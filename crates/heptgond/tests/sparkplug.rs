@@ -122,6 +122,8 @@ struct Scenario {
     group: String,
     node: String,
     dir: PathBuf,
+    /// Counter points added to the three fixed ones (a large birth).
+    extra_points: usize,
 }
 
 impl Scenario {
@@ -135,6 +137,7 @@ impl Scenario {
             group,
             node,
             dir,
+            extra_points: 0,
         }
     }
 
@@ -176,7 +179,10 @@ connections:
       - {{ path: counter, address: 'counter:step=1', type: int32 }}
       - {{ path: spindle/speed, address: 'ramp:min=0,max=3000,period_s=5', type: float64, unit: rpm, range: {{ min: 0, max: 3000 }} }}
       - {{ path: faults/bad, address: 'sine:fault=bad', type: float64 }}
-",
+{extra}",
+            extra = (0..self.extra_points)
+                .map(|n| format!("      - {{ path: x{n}, address: 'counter:step=1', type: int32 }}\n"))
+                .collect::<String>(),
             node = self.node,
             group = self.group,
             dir = self.dir.display(),
@@ -613,6 +619,38 @@ fn a_sparkplug_sink_without_a_broker_does_not_disturb_the_json_sink() {
         wait_exit(&mut daemon, Duration::from_secs(20)).success(),
         "a sink without a broker is not a failure"
     );
+    let _ = rec.kill();
+    let _ = rec.wait();
+    let mut args = s.base_args();
+    args.extend([
+        "-t".into(),
+        format!("{}/#", s.group),
+        "--retained-only".into(),
+        "--remove-retained".into(),
+        "-W".into(),
+        "3".into(),
+    ]);
+    let _ = Command::new("mosquitto_sub").args(args).output();
+    std::fs::remove_dir_all(&s.dir).unwrap();
+}
+
+/// Found by the two-sink benchmark: a birth larger than the MQTT client's default 10 KiB outgoing
+/// limit could never be sent, so the Sparkplug sink delivered nothing (FR-S01).
+#[test]
+fn a_birth_larger_than_10_kib_is_delivered() {
+    if !broker_up() {
+        return;
+    }
+    let mut s = Scenario::new();
+    s.extra_points = 600; // about 25 KB of metrics in the DBIRTH
+    let api = free_port();
+    let (mut rec, capture) = s.spawn_recorder("capture.txt", 40);
+    let mut daemon = s.spawn_daemon(&s.config(api, None, false), "daemon.log");
+    wait_until("a large DBIRTH", Duration::from_secs(30), || {
+        count(&read(&capture), "DBIRTH") >= 1
+    });
+    terminate(&daemon);
+    assert!(wait_exit(&mut daemon, Duration::from_secs(20)).success());
     let _ = rec.kill();
     let _ = rec.wait();
     let mut args = s.base_args();
