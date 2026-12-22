@@ -77,6 +77,8 @@ jobs:
           set -euo pipefail
           cd dist
           tar -czf sbom-cyclonedx.tar.gz sbom && rm -rf sbom
+          # GitHub turns "~" into "." in asset names; rename first so SHA256SUMS matches the downloads.
+          for f in *; do if [[ "$f" == *~* ]]; then mv "$f" "${f//\~/.}"; fi; done
           sha256sum * > SHA256SUMS
           for f in $(ls | grep -v '\.sigstore\.json$'); do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
