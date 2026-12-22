@@ -4,7 +4,7 @@ Guidance for Claude Code (and humans) working in this repository.
 
 ## Current phase
 
-**Phase 4: v1.0 hardening and release candidate** (plan `docs/plans/phase-4.md`, in progress). Branch `phase-4/release`. STOP GATE 4 at the end; no v1.0 claim, tag or publish before it.
+**Phase 4: v1.0 hardening and release candidate** (plan `docs/plans/phase-4.md`). STOP GATE 4 approved 2026-12-23; version 1.0.0. The 30-day soak (NFR-05) is running and not claimed.
 Phases 0 (PR #1), 1 (PR #2), 2 (PR #3), 2.5 (PR #4) and 3 (PR #5, STOP GATE 3 approved 2026-12-20) are merged.
 `main` is protected (required checks, PR only); merge via PR with green CI. The repository is public.
 
