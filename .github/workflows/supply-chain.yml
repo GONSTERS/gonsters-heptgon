@@ -4,12 +4,8 @@ name: supply-chain
 on:
   push:
     branches: [main]
+  # No paths filter: these jobs are required checks, so every PR must report them.
   pull_request:
-    paths:
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - "deny.toml"
-      - ".github/workflows/supply-chain.yml"
   schedule:
     - cron: "17 3 * * 1" # weekly, Monday 03:17 UTC
   workflow_dispatch:
