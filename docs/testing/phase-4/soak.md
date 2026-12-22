@@ -41,3 +41,14 @@ DURATION_S=2592000 SAMPLE_S=60 OUTAGE_EVERY_S=3600 OUT_DIR=soak-30d testenv/soak
 ```
 
 on the reference machine, with a real broker. Keep `soak.csv`; add more fault types (source outages, reload, `kill -9` and restart) if you want the soak to cover them: the harness only injects broker outages.
+
+## Two-hour run at 5,000 samples/s (2026-12-22)
+
+`DURATION_S=7200 SAMPLE_S=30 OUTAGE_EVERY_S=300 OUTAGE_S=20 POINTS=1000 testenv/soak/run.sh` (5 connections, 1,000 points each, 1 s interval, so about 5,000 samples/s; JSON UNS sink, default queue and `replay_max_msgs_per_s: 1000`), release `heptgond` from the dev container, on the Mac mini M4 Docker VM (aarch64 Linux 6.10.14, 10 vCPUs). Other load: for part of the first hour a benchmark and test runs shared the VM (the two-sink benchmark and the Sparkplug tests). Data: [soak-2h-5k.csv](soak-2h-5k.csv), [soak-2h-5k-summary.txt](soak-2h-5k-summary.txt). Not evidence for NFR-05 (30 days).
+
+- The daemon ran the full 7,200 s and stopped on SIGTERM; the container exited 0. The daemon log has no `ERROR` and no `WARN` line. It delivered 36,123,552 samples. 20 broker outages.
+- RSS 22.8 MiB at the start, 26.6 MiB at 20 min, 27.9 MiB at 40 and 60 min, 28.5 MiB at the end. Second quarter 27.8 MiB against last quarter 28.4 MiB: **2.2 % growth**, limit 10 %.
+- Open fds 11 to 23, threads 11. No upward trend in fds.
+- Each outage queued a backlog (up to 753,178 records at about minute 69). The 20-second outage adds about 100,000 records at 5,000/s, and the default replay limit of 1,000/s needs minutes to drain it, so a new outage often starts before the queue is empty. The queue was empty at the end of the run. Drops were not sampled in the CSV; the log has no drop message, but that is not a count.
+- Not covered: 30 days, faults other than broker outages, other loads, and the disk-full case.
+
