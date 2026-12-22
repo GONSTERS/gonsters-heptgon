@@ -1,5 +1,5 @@
-# Build, lint and test on Linux x86_64 (native) and aarch64 (cross-compiled, tests under QEMU).
-# See docs/plans/phase-0.md (decision Q3) and ADR-0001.
+# Build, lint and test on Linux x86_64 and aarch64, each on a native runner.
+# See docs/release-checks.md (R8) and ADR-0001.
 name: ci
 
 on:
@@ -34,27 +34,19 @@ jobs:
 
   test:
     name: test (${{ matrix.target }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
-            # Cross-compile, then run test binaries under QEMU user-mode emulation.
-            linker: aarch64-linux-gnu-gcc
-            runner: qemu-aarch64 -L /usr/aarch64-linux-gnu
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - name: Install aarch64 cross toolchain and QEMU
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${{ matrix.linker }}" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=${{ matrix.runner }}" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
@@ -80,7 +72,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked --target ${{ matrix.target }}
       # On x86_64 the broker and end-to-end tests must run (HEPTGON_REQUIRE_BROKER=1);
-      # on aarch64 under QEMU they skip and the rest of the suite runs.
+      # on aarch64 they skip and the rest of the suite runs.
       - run: cargo test --workspace --locked --target ${{ matrix.target }}
       # The Sparkplug end-to-end tests keep what the broker saw; the independent decoder (official
       # Tahu definition, testenv/sparkplug) replays every capture and must find no violation.
@@ -112,10 +104,8 @@ jobs:
         run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
       - name: Smoke-test binaries
         run: |
-          RUN="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER:-}"
-          [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ] && RUN=""
-          $RUN target/${{ matrix.target }}/debug/heptgond --version
-          $RUN target/${{ matrix.target }}/debug/heptgonctl --version
+          target/${{ matrix.target }}/debug/heptgond --version
+          target/${{ matrix.target }}/debug/heptgonctl --version
 
   chaos:
     name: chaos (broker outage, kill -9, overflow, disk full, reload, slow broker)
