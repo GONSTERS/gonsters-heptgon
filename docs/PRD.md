@@ -1,6 +1,6 @@
 # Heptgon: Product Requirements Document
 
-**Version:** 0.5 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
+**Version:** 0.6 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
 
 **Tagline:** Connect Anything. Unify Everything.
 
@@ -201,11 +201,11 @@ heptgon/
 *Targets are provisional, not measured results.*
 | ID | Target | Validation |
 |---|---|---|
-| NFR-01 | 35,000 samples/s with simulator on reference 4-core/8-GB Linux IPC, durable queue on disk (lowered from 50,000 in v0.5, decision of the maintainer, 2026-12-21) | Benchmark, report hardware/config |
+| NFR-01 | 35,000 samples/s with simulator on the reference Linux IPC (Intel i3-10300T, 4 cores/8 threads, SATA SSD; run limited to 4 CPUs and 8 GB; decision of the maintainer, 2026-12-22), durable queue on disk (lowered from 50,000 in v0.5, decision of the maintainer, 2026-12-21) | Benchmark, report hardware/config |
 | NFR-02 | p95 edge receipt to local MQTT publish <50 ms at 10,000 samples/s without backlog | Latency benchmark |
 | NFR-03 | Idle RSS <50 MB; <300 MB at 100 connections/20,000 points | Profiling |
 | NFR-04 | Recover queue after forced process termination; no loss of acknowledged durable records within configured durability policy | Chaos tests |
-| NFR-05 | 30-day soak without crash or unbounded memory growth | Soak test |
+| NFR-05 | 30-day soak without crash or unbounded memory growth; does not block the v1.0 release and is not claimed until a run completes (decision of the maintainer, 2026-12-22) | Soak test |
 | NFR-06 | Linux x86_64/aarch64 builds, offline runtime, non-root deployment | CI/package smoke tests |
 | NFR-07 | Core crate test coverage target >=80%; formatting, clippy, tests, license/security checks | CI |
 
