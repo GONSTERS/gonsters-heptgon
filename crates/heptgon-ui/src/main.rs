@@ -3,15 +3,19 @@
 //! Exit codes: 0 ok, 2 for an invalid settings file and for `serve` without users, 1 otherwise.
 
 use std::io::{BufRead as _, Read as _, Write as _};
+use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use heptgon_ui::settings::{DEFAULT_PATH, Settings};
 use heptgon_ui::tls;
-use heptgon_ui::users::{Role, UserStore};
+use heptgon_ui::users::{self, Role, UserStore};
 
 const EXIT_CONFIG: u8 = 2;
+/// Set for the process that replaces a root one, so that it cannot happen twice.
+const SWITCHED: &str = "HEPTGON_UI_SWITCHED";
 
 /// Heptgon web UI service.
 #[derive(Debug, Parser)]
@@ -104,6 +108,45 @@ fn read_password(stdin: bool) -> Result<String, Failure> {
     Ok(password)
 }
 
+fn effective_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Root does not work in a directory that another user owns: that user could lead it elsewhere
+/// with a link. The process is replaced by one that runs as the owner, without any groups of root.
+fn become_owner(state_dir: &Path) -> Result<(), Failure> {
+    let uid = effective_uid().ok_or_else(|| failed("cannot read /proc/self/status"))?;
+    if uid != 0 {
+        return Ok(());
+    }
+    let owner = std::fs::metadata(state_dir)
+        .map_err(|e| failed(format!("{}: {e}", state_dir.display())))?;
+    if owner.uid() == 0 {
+        return Ok(());
+    }
+    let cannot = |e: &dyn std::fmt::Display| {
+        failed(format!(
+            "cannot switch to the owner of {} (uid {}): {e}",
+            state_dir.display(),
+            owner.uid()
+        ))
+    };
+    if std::env::var_os(SWITCHED).is_some() {
+        return Err(cannot(&"still root after the switch"));
+    }
+    let program = std::env::current_exe().map_err(|e| cannot(&e))?;
+    // Returns only if it failed.
+    let error = std::process::Command::new(program)
+        .args(std::env::args_os().skip(1))
+        .env(SWITCHED, "1")
+        .uid(owner.uid())
+        .gid(owner.gid())
+        .exec();
+    Err(cannot(&error))
+}
+
 fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
     let store = UserStore::open(&settings.state_dir).map_err(failed)?;
     match command {
@@ -116,6 +159,7 @@ fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
                 RoleArg::Viewer => Role::Viewer,
                 RoleArg::Engineer => Role::Engineer,
             };
+            users::check_name(&name).map_err(failed)?;
             let password = read_password(password_stdin)?;
             store.add(&name, role, &password).map_err(failed)?;
             Ok(String::new())
@@ -135,6 +179,7 @@ fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
 
 fn run(config: &Path, command: Command) -> Result<String, Failure> {
     let settings = Settings::load(config).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
+    become_owner(&settings.state_dir)?;
     match command {
         Command::Serve => {
             let store = UserStore::open(&settings.state_dir).map_err(failed)?;
@@ -144,10 +189,19 @@ fn run(config: &Path, command: Command) -> Result<String, Failure> {
                 } else {
                     format!(" --config {}", config.display())
                 };
+                let note = if settings.state_dir_from_env {
+                    format!(
+                        "\nFirst set `state_dir` in the settings file (here: {}); \
+                         the command does not know it otherwise.",
+                        settings.state_dir.display()
+                    )
+                } else {
+                    String::new()
+                };
                 return Err((
                     EXIT_CONFIG,
                     format!(
-                        "there are no users; add one with: heptgon-ui user add <name> --role engineer{option}"
+                        "there are no users; add one with: heptgon-ui user add <name> --role engineer{option}{note}"
                     ),
                 ));
             }

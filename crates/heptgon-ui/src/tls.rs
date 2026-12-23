@@ -1,8 +1,9 @@
 //! The self-signed certificate of `cert create` (ADR-0032).
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
 use std::net::IpAddr;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 use rcgen::{
@@ -12,7 +13,7 @@ use rcgen::{
 use sha2::{Digest as _, Sha256};
 use time::{Duration, OffsetDateTime};
 
-use crate::files::{Owner, sync_parent};
+use crate::files::{sync_parent, write_temp};
 use crate::settings::{Settings, TlsFiles};
 
 // Some browsers refuse a certificate that is valid for more than 825 days.
@@ -95,21 +96,13 @@ fn params(hosts: &[String], now: OffsetDateTime) -> Result<CertificateParams, Tl
 /// A host is not valid, a file exists already (then nothing is written), or writing fails.
 pub fn create(settings: &Settings, hosts: &[String]) -> Result<Created, TlsError> {
     let params = params(hosts, OffsetDateTime::now_utc())?;
-    let owner = Owner::of(&settings.state_dir).map_err(io_error(&settings.state_dir))?;
-    let files = match &settings.tls {
-        Some(files) => files.clone(),
-        None => {
-            let dir = settings.state_dir.join("tls");
-            // The service user owns `state_dir`: a link there must not lead root elsewhere.
-            if dir.is_symlink() {
-                return Err(io_error(&dir)(io::ErrorKind::NotADirectory.into()));
-            }
-            TlsFiles {
-                cert: dir.join("cert.pem"),
-                key: dir.join("key.pem"),
-            }
+    let files = settings.tls.clone().unwrap_or_else(|| {
+        let dir = settings.state_dir.join("tls");
+        TlsFiles {
+            cert: dir.join("cert.pem"),
+            key: dir.join("key.pem"),
         }
-    };
+    });
     for path in [&files.key, &files.cert] {
         match fs::symlink_metadata(path) {
             Ok(_) => return Err(TlsError::Exists(path.clone())),
@@ -121,11 +114,15 @@ pub fn create(settings: &Settings, hosts: &[String]) -> Result<Created, TlsError
     let cert = params.self_signed(&key)?;
     for path in [&files.key, &files.cert] {
         if let Some(dir) = path.parent() {
-            owner.create_dir(dir).map_err(io_error(dir))?;
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o750)
+                .create(dir)
+                .map_err(io_error(dir))?;
         }
     }
-    write_new(owner, &files.key, 0o600, key.serialize_pem().as_bytes())?;
-    if let Err(e) = write_new(owner, &files.cert, 0o644, cert.pem().as_bytes()) {
+    write_new(&files.key, 0o600, key.serialize_pem().as_bytes())?;
+    if let Err(e) = write_new(&files.cert, 0o644, cert.pem().as_bytes()) {
         let _ = fs::remove_file(&files.key);
         return Err(e);
     }
@@ -138,10 +135,8 @@ pub fn create(settings: &Settings, hosts: &[String]) -> Result<Created, TlsError
 }
 
 // A hard link, unlike a rename, fails when the name is taken.
-fn write_new(owner: Owner, path: &Path, mode: u32, bytes: &[u8]) -> Result<(), TlsError> {
-    let temp = owner
-        .write_temp(path, mode, bytes)
-        .map_err(io_error(path))?;
+fn write_new(path: &Path, mode: u32, bytes: &[u8]) -> Result<(), TlsError> {
+    let temp = write_temp(path, mode, bytes).map_err(io_error(path))?;
     let linked = fs::hard_link(&temp, path);
     let _ = fs::remove_file(&temp);
     match linked {

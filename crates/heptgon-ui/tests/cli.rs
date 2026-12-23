@@ -2,10 +2,12 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::fs::Permissions;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -21,6 +23,8 @@ struct Env {
 impl Env {
     fn new(extra: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        // Run by root, the command switches to another user, which must get in here.
+        std::fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
         let state = dir.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let config = dir.path().join("ui.yaml");
@@ -84,7 +88,13 @@ fn refused(extra: &str, names: &str) {
 
 #[test]
 fn a_non_loopback_address_without_tls_is_refused() {
-    for listen in ["0.0.0.0:8443", "'[::]:8443'", "10.0.0.5:8443"] {
+    for listen in [
+        "0.0.0.0:8443",
+        "'[::]:8443'",
+        "10.0.0.5:8443",
+        "'[::ffff:127.0.0.1]:8443'",
+        "'[::ffff:10.0.0.5]:8443'",
+    ] {
         refused(&format!("listen: {listen}\nhosts: [gw]\n"), "`tls`");
     }
 }
@@ -133,6 +143,45 @@ fn passwords_shorter_than_12_characters_are_refused() {
     assert_eq!(env.users(), "");
     assert_eq!(code(&env.add("ana", "éééééééééééé")), 0);
     assert_eq!(code(&env.add("bo", &"x".repeat(1024))), 0);
+}
+
+#[test]
+fn an_invalid_name_is_reported_before_the_password_is_read() {
+    let env = Env::new("");
+    let args = ["user", "add", "Ana", "--role", "viewer", "--password-stdin"];
+    // Input that is not text: reading it first would give another error.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_heptgon-ui"))
+        .args(args)
+        .arg("--config")
+        .arg(&env.config)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(b"\xff\n");
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).contains("1 to 32"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_hash_that_is_not_complete_argon2id_is_damage() {
+    let env = Env::new("");
+    let salt = "A".repeat(22);
+    let output = "A".repeat(43);
+    for hash in [
+        "$argon2id$v=19$m=19456,t=2,p=1".to_owned(),
+        format!("$argon2id$v=19$m=19456,t=2,p=1${salt}"),
+        format!("$argon2i$v=19$m=19456,t=2,p=1${salt}${output}"),
+        format!("$argon2id$v=18$m=19456,t=2,p=1${salt}${output}"),
+        format!("$argon2id$v=19$m=1,t=2,p=1${salt}${output}"),
+    ] {
+        let text = format!(r#"{{"users":{{"ana":{{"role":"viewer","hash":"{hash}"}}}}}}"#);
+        std::fs::write(env.state.join("users.json"), text).unwrap();
+        let o = env.run(&["user", "list"], "");
+        assert_eq!(code(&o), 1, "{hash}");
+        assert!(stderr(&o).contains("damaged"), "{}", stderr(&o));
+    }
 }
 
 #[test]
@@ -222,11 +271,31 @@ fn serve_without_users_shows_the_command_that_adds_one() {
         env.config.display()
     );
     assert!(stderr(&o).contains(&command), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("STATE_DIRECTORY"), "{}", stderr(&o));
     assert_eq!(code(&env.add("ana", PASSWORD)), 0);
     let o = env.run(&["serve"], "");
     assert_eq!(code(&o), 1);
     assert!(
         stderr(&o).contains("not part of this build"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// An administrator's shell has no `$STATE_DIRECTORY`, so the printed command needs the key.
+#[test]
+fn serve_says_when_state_dir_is_known_only_to_the_service() {
+    let env = Env::new("");
+    std::fs::write(&env.config, "listen: 127.0.0.1:8443\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_heptgon-ui"))
+        .args(["serve", "--config"])
+        .arg(&env.config)
+        .env("STATE_DIRECTORY", &env.state)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2, "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("set `state_dir` in the settings file"),
         "{}",
         stderr(&o)
     );
@@ -310,26 +379,107 @@ fn cert_create_uses_the_tls_paths_of_the_settings() {
 }
 
 #[test]
-fn cert_create_refuses_a_bad_host_and_a_linked_tls_directory() {
+fn cert_create_refuses_a_bad_host() {
     let env = Env::new("");
     for bad in ["", "gw:8443", "a b", "https://gw"] {
         let o = env.run(&["cert", "create", "--host", bad], "");
         assert_eq!(code(&o), 1, "{bad}");
     }
     assert!(!env.state.join("tls").exists());
-    std::os::unix::fs::symlink(env.dir.path(), env.state.join("tls")).unwrap();
-    let o = env.run(&["cert", "create", "--host", "gw"], "");
-    assert_eq!(code(&o), 1, "{}", stderr(&o));
-    assert!(!env.dir.path().join("key.pem").exists());
 }
 
-/// Run the test binary as root to check the change of owner; otherwise it only checks that
+fn is_root() -> bool {
+    std::fs::metadata("/proc/self").unwrap().uid() == 0
+}
+
+/// The owner of the state directory in a run as root.
+const SERVICE: u32 = 12345;
+
+/// The service user owns `state_dir` and can put a link in it. As root the target belongs to
+/// root; otherwise it is only read-only. Both must end with the path named and nothing written.
+#[test]
+fn cert_create_does_not_write_where_the_owner_of_the_state_dir_cannot() {
+    let env = Env::new("");
+    let target = env.dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let mode = if is_root() { 0o755 } else { 0o555 };
+    std::fs::set_permissions(&target, Permissions::from_mode(mode)).unwrap();
+    let tls = env.state.join("tls");
+    std::os::unix::fs::symlink(&target, &tls).unwrap();
+    if is_root() {
+        std::os::unix::fs::chown(&env.state, Some(SERVICE), Some(SERVICE)).unwrap();
+    }
+    let mut text = std::fs::read_to_string(&env.config).unwrap();
+    text += &format!(
+        "tls:\n  cert: {0}/cert.pem\n  key: {0}/key.pem\n",
+        tls.display()
+    );
+    std::fs::write(&env.config, text).unwrap();
+    let o = env.run(&["cert", "create", "--host", "gw"], "");
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert!(stderr(&o).contains("tls/key.pem"), "{}", stderr(&o));
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+}
+
+#[test]
+fn root_becomes_the_owner_of_the_state_dir_before_it_reads_the_password() {
+    if !is_root() {
+        // Written directly, so that the test harness does not hide it.
+        let _ = writeln!(std::io::stderr(), "SKIPPED: needs root (user switch)");
+        return;
+    }
+    let env = Env::new("");
+    std::os::unix::fs::chown(&env.state, Some(SERVICE), Some(SERVICE)).unwrap();
+    // Started with supplementary groups, to see that they are gone afterwards.
+    let mut child = Command::new("setpriv")
+        .args(["--groups", "4,100", "--", env!("CARGO_BIN_EXE_heptgon-ui")])
+        .args(["user", "add", "ana", "--role", "viewer", "--password-stdin"])
+        .arg("--config")
+        .arg(&env.config)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It now waits for the password, so its credentials can be read.
+    let field = |status: &str, name: &str| -> Vec<String> {
+        let line = status.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+        line.split_whitespace().map(String::from).collect()
+    };
+    let path = format!("/proc/{}/status", child.id());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let status = std::fs::read_to_string(&path).unwrap();
+        if field(&status, "Uid:")[0] == SERVICE.to_string() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "still root:\n{status}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let all = vec![SERVICE.to_string(); 4];
+    assert_eq!(field(&status, "Uid:"), all);
+    assert_eq!(field(&status, "Gid:"), all);
+    assert_eq!(field(&status, "Groups:"), Vec::<String>::new());
+    let stdin = child.stdin.take().unwrap();
+    writeln!(&stdin, "{PASSWORD}").unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    // A process that is still root after the switch stops instead of trying again.
+    let o = Command::new(env!("CARGO_BIN_EXE_heptgon-ui"))
+        .args(["user", "list", "--config"])
+        .arg(&env.config)
+        .env("HEPTGON_UI_SWITCHED", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+}
+
+/// Run the test binary as root to check the switch of user; otherwise it only checks that
 /// nothing gets another owner.
 #[test]
 fn files_created_by_root_belong_to_the_owner_of_the_state_dir() {
     let env = Env::new("");
     let mine = std::fs::metadata(&env.state).unwrap().uid();
-    let owner = if mine == 0 { 12345 } else { mine };
+    let owner = if mine == 0 { SERVICE } else { mine };
     if mine == 0 {
         std::os::unix::fs::chown(&env.state, Some(owner), Some(owner)).unwrap();
     }

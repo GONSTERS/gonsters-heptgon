@@ -1,13 +1,18 @@
 //! Local accounts (ADR-0032): `<state_dir>/users.json`, Argon2id hashes only.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::io;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use argon2::{Argon2, PasswordHash, PasswordHasher as _, PasswordVerifier as _};
+use argon2::{
+    ARGON2ID_IDENT, Argon2, Params, PasswordHash, PasswordHasher as _, PasswordVerifier as _,
+    Version,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::files::Owner;
+use crate::files;
 
 const FILE: &str = "users.json";
 const LOCK_FILE: &str = "users.lock";
@@ -111,6 +116,29 @@ fn valid_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
+/// Checks that a name is allowed for a user.
+///
+/// # Errors
+/// [`UserError::Name`] if it is not.
+pub fn check_name(name: &str) -> Result<(), UserError> {
+    if valid_name(name) {
+        Ok(())
+    } else {
+        Err(UserError::Name)
+    }
+}
+
+// Anything less would refuse every password without saying why.
+fn complete_argon2id(hash: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|h| {
+        h.algorithm == ARGON2ID_IDENT
+            && h.version.is_none_or(|v| Version::try_from(v).is_ok())
+            && Params::try_from(&h).is_ok()
+            && h.salt.is_some()
+            && h.hash.is_some()
+    })
+}
+
 #[cfg(test)]
 thread_local!(static HASH_RUNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
 
@@ -128,7 +156,10 @@ impl UserStore {
     /// # Errors
     /// The directory does not exist, or the users file is damaged or unreadable.
     pub fn open(dir: &Path) -> Result<Self, UserError> {
-        Owner::of(dir).map_err(io_error(dir))?;
+        let meta = std::fs::metadata(dir).map_err(io_error(dir))?;
+        if !meta.is_dir() {
+            return Err(io_error(dir)(io::ErrorKind::NotADirectory.into()));
+        }
         let store = Self {
             dir: dir.to_owned(),
         };
@@ -153,7 +184,7 @@ impl UserStore {
         if users
             .users
             .iter()
-            .any(|(name, u)| !valid_name(name) || PasswordHash::new(&u.hash).is_err())
+            .any(|(name, u)| !valid_name(name) || !complete_argon2id(&u.hash))
         {
             return Err(damaged("a name or a password hash is not valid".into()));
         }
@@ -165,15 +196,22 @@ impl UserStore {
         &self,
         change: impl FnOnce(&mut Users) -> Result<(), UserError>,
     ) -> Result<(), UserError> {
-        let owner = Owner::of(&self.dir).map_err(io_error(&self.dir))?;
         let lock_path = self.dir.join(LOCK_FILE);
-        let _lock = owner.lock(&lock_path).map_err(io_error(&lock_path))?;
+        // Dropping the file releases the lock.
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(io_error(&lock_path))?;
+        lock.lock().map_err(io_error(&lock_path))?;
         let mut users = self.load()?;
         change(&mut users)?;
         let path = self.dir.join(FILE);
         serde_json::to_vec_pretty(&users)
             .map_err(io::Error::from)
-            .and_then(|bytes| owner.replace(&path, &bytes))
+            .and_then(|bytes| files::replace(&path, &bytes))
             .map_err(io_error(&path))
     }
 
@@ -182,9 +220,7 @@ impl UserStore {
     /// # Errors
     /// The name or password is not allowed, the user exists, or the file cannot be written.
     pub fn add(&self, name: &str, role: Role, password: &str) -> Result<(), UserError> {
-        if !valid_name(name) {
-            return Err(UserError::Name);
-        }
+        check_name(name)?;
         if password.chars().count() < MIN_PASSWORD_CHARS {
             return Err(UserError::TooShort);
         }

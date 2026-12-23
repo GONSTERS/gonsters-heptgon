@@ -27,6 +27,8 @@ pub struct Settings {
     pub token_file: PathBuf,
     /// Directory of the users file and the generated certificate.
     pub state_dir: PathBuf,
+    /// `state_dir` is not in the file but came from `$STATE_DIRECTORY`.
+    pub state_dir_from_env: bool,
 }
 
 /// Paths of the certificate and its key, both PEM.
@@ -127,6 +129,7 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         None if loopback => ["localhost", "127.0.0.1", "[::1]"].map(String::from).into(),
         _ => return Err("`hosts`: list the names browsers use to reach this service".into()),
     };
+    let state_dir_from_env = raw.state_dir.is_none();
     let state_dir = match raw.state_dir {
         Some(dir) => absolute("state_dir", dir)?,
         // systemd separates several directories with colons.
@@ -150,6 +153,7 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         api,
         token_file: absolute("token_file", token_file)?,
         state_dir,
+        state_dir_from_env,
     })
 }
 
@@ -166,6 +170,7 @@ mod tests {
         assert_eq!(s.hosts, ["localhost", "127.0.0.1", "[::1]"]);
         assert_eq!(s.token_file, Path::new("/run/heptgon/ui-token"));
         assert_eq!(s.state_dir, Path::new("/s"));
+        assert!(!s.state_dir_from_env);
         assert_eq!(s.tls, None);
     }
 
