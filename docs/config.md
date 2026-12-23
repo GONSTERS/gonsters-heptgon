@@ -86,7 +86,7 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 | `fsync` | `interval` | `always`: no acknowledged record is lost on power loss, slowest. `interval`: up to `fsync_interval_ms` of records can be lost on power loss. `never`: the operating system decides. A process kill loses nothing in every mode. |
 | `fsync_interval_ms` | `1000` | 10 to 60000. Only with `fsync: interval`. |
 | `inflight` | `32` | Records handed to the MQTT client at once, 1 to 1024. |
-| `replay_max_msgs_per_s` | `1000` | Replay rate limit, `0` for none. Live data is not limited. |
+| `replay_max_msgs_per_s` | `10000` | Limit for replayed records, `0` for none. There is one queue in order, so live records wait behind the backlog: keep this well above the sample rate. The daemon warns when it is below the configured point rate. |
 | `dir` | `$STATE_DIRECTORY/queues/<sink id>` | Queue directory. Default state directory is `./heptgon-state`. |
 
 ## `connections[]`

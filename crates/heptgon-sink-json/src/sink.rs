@@ -80,7 +80,7 @@ impl Default for DeliverySettings {
     fn default() -> Self {
         Self {
             window: 32,
-            replay_max_msgs_per_s: 1000,
+            replay_max_msgs_per_s: 10_000,
             expire_every: Duration::from_secs(1),
             sync_every: Some(Duration::from_secs(1)),
         }

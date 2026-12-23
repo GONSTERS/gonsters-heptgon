@@ -21,7 +21,7 @@ sinks:
       fsync: interval           # always | interval | never
       fsync_interval_ms: 1000
       inflight: 32
-      replay_max_msgs_per_s: 1000
+      replay_max_msgs_per_s: 10000
 
 connections:
   - id: sim01
