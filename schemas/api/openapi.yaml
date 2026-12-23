@@ -120,6 +120,31 @@ paths:
         "429": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}/values:
+    get:
+      summary: Last value and age of each point
+      description: One page of the connection's points in configuration order. Includes points whose value is not published because of a deadband.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - name: q
+          in: query
+          description: Keep points whose path or address contains this, ignoring case.
+          schema: { type: string }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectionValues" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/sinks:
     get:
       summary: All sinks
@@ -309,6 +334,32 @@ components:
               quality: { type: string, enum: [good, uncertain, bad] }
               reason: { type: [string, "null"] }
               value: {}
+    ConnectionValues:
+      type: object
+      required: [connection, now, total, values]
+      properties:
+        connection: { type: string }
+        now: { type: string, format: date-time, description: "The daemon's time, for computing ages." }
+        total: { type: integer, description: "Matches before paging." }
+        values:
+          type: array
+          items: { $ref: "#/components/schemas/PointValue" }
+    PointValue:
+      type: object
+      required: [point, topic, address, data_type, truncated]
+      properties:
+        point: { type: string }
+        topic: { type: string }
+        address: { type: string }
+        data_type: { type: string }
+        unit: { type: [string, "null"] }
+        value: { type: [string, "null"], description: "The last value as JSON text, at most 256 characters. Kept when quality turns bad." }
+        truncated: { type: boolean }
+        value_ts: { type: [string, "null"], format: date-time }
+        source_ts: { type: [string, "null"], format: date-time }
+        quality: { type: [string, "null"], enum: [good, uncertain, bad, null], description: "Null if never read." }
+        reason: { type: [string, "null"] }
+        read_ts: { type: [string, "null"], format: date-time }
     BrowseResult:
       type: object
       required: [connection, nodes]

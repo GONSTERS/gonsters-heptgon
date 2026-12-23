@@ -27,7 +27,7 @@ use heptgon_core::names::Segment;
 use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::sample::{Sample, SampleError, SampleParts, SourceRef};
 use heptgon_core::time::UtcTime;
-use heptgon_core::value::DataType;
+use heptgon_core::value::{DataType, Value};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
@@ -368,6 +368,21 @@ pub(crate) enum MapError {
     UnknownPoint(usize),
 }
 
+/// What a point last read, for `GET /v1/connections/{id}/values`.
+#[derive(Debug, Clone)]
+pub(crate) struct LastReading {
+    /// The last value that was not missing; kept when the quality turns bad.
+    pub(crate) value: Option<Value>,
+    /// Edge time of that value.
+    pub(crate) value_ts: Option<UtcTime>,
+    /// Source time of that value.
+    pub(crate) source_ts: Option<UtcTime>,
+    pub(crate) quality: Quality,
+    pub(crate) reason: Option<QualityReason>,
+    /// Edge time of the last reading, good or not.
+    pub(crate) read_ts: UtcTime,
+}
+
 #[derive(Debug)]
 struct PointInfo {
     id: PointId,
@@ -375,6 +390,7 @@ struct PointInfo {
     connection: Segment,
     data_type: DataType,
     transform: PointTransform,
+    last: Option<LastReading>,
 }
 
 /// Turns readings into samples. One per daemon: the epoch is per daemon (ADR-0007).
@@ -415,6 +431,7 @@ impl Mapper {
                     connection: plan.id.clone(),
                     data_type: s.data_type.clone(),
                     transform: PointTransform::new(*t),
+                    last: None,
                 };
                 if let Some(&slot) = self.slots.get(&s.id) {
                     self.points[slot] = info;
@@ -431,6 +448,11 @@ impl Mapper {
 
     pub(crate) fn sequencer(&self) -> &Sequencer {
         &self.sequencer
+    }
+
+    /// The last reading of a point, or `None` if it was never read.
+    pub(crate) fn last(&self, id: &PointId) -> Option<&LastReading> {
+        self.points.get(*self.slots.get(id)?)?.last.as_ref()
     }
 
     /// Records that a connection's source is up or down. Coming up restarts the stale clock.
@@ -456,6 +478,10 @@ impl Mapper {
             }
             let online = self.online.get(&p.connection).copied().unwrap_or(false);
             if let Some(s) = p.transform.tick(now, online) {
+                if let Some(last) = &mut p.last {
+                    last.quality = s.quality;
+                    last.reason = s.reason;
+                }
                 due.push((index, s));
             }
         }
@@ -518,6 +544,23 @@ impl Mapper {
         if quality == Quality::Bad {
             value = None;
         }
+        // Recorded before `admit`: a suppressed reading is still the point's latest one.
+        let last = info.last.get_or_insert(LastReading {
+            value: None,
+            value_ts: None,
+            source_ts: None,
+            quality,
+            reason,
+            read_ts: edge_ts,
+        });
+        if let Some(v) = &value {
+            last.value = Some(v.clone());
+            last.value_ts = Some(edge_ts);
+            last.source_ts = source_ts;
+        }
+        last.quality = quality;
+        last.reason = reason;
+        last.read_ts = edge_ts;
         if !info.transform.admit(value.as_ref(), quality, now) {
             return Ok(None);
         }
@@ -558,8 +601,6 @@ impl Mapper {
 
 #[cfg(test)]
 mod tests {
-    use heptgon_core::value::Value;
-
     use super::*;
 
     /// Maps with the current time and expects a sample (no transforms in these tests).
@@ -838,5 +879,92 @@ connections:
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    const DEADBAND: &str = "\
+node: { id: n1, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c1
+    connector: sim
+    asset: a1
+    points:
+      - { path: f, address: sine, type: float64, deadband: { abs: 5 } }
+";
+
+    fn at(seconds: i128) -> UtcTime {
+        UtcTime::from_unix_nanos((1_700_000_000 + seconds) * 1_000_000_000).unwrap()
+    }
+
+    fn id_of(m: &Mapper, slot: usize) -> PointId {
+        m.points[slot].id.clone()
+    }
+
+    #[test]
+    fn the_last_reading_is_kept_even_when_the_deadband_suppresses_it() {
+        let plan = build_plan(&Config::parse(DEADBAND).unwrap()).unwrap();
+        let mut m = Mapper::new(&plan).unwrap();
+        let id = id_of(&m, 0);
+        assert!(m.last(&id).is_none(), "never read");
+        let n = Instant::now();
+        m.map(0, Reading::good(Value::F64(100.0), None), at(0), n)
+            .unwrap()
+            .unwrap();
+        let second = m
+            .map(0, Reading::good(Value::F64(101.0), Some(at(9))), at(1), n)
+            .unwrap();
+        assert!(second.is_none(), "inside the band");
+        let last = m.last(&id).unwrap();
+        assert_eq!(last.value, Some(Value::F64(101.0)));
+        assert_eq!((last.value_ts, last.read_ts), (Some(at(1)), at(1)));
+        assert_eq!(last.source_ts, Some(at(9)));
+    }
+
+    #[test]
+    fn a_bad_reading_keeps_the_last_value_and_its_time() {
+        let (mut m, _) = mapper();
+        let id = id_of(&m, 1);
+        m.map1(1, Reading::good(Value::I64(7), Some(at(0))), at(1))
+            .unwrap();
+        m.map1(1, Reading::bad(QualityReason::Timeout), at(2))
+            .unwrap();
+        let last = m.last(&id).unwrap();
+        assert_eq!(last.value, Some(Value::I16(7)));
+        assert_eq!((last.value_ts, last.source_ts), (Some(at(1)), Some(at(0))));
+        assert_eq!(last.read_ts, at(2));
+        assert_eq!(
+            (last.quality, last.reason),
+            (Quality::Bad, Some(QualityReason::Timeout))
+        );
+    }
+
+    #[test]
+    fn a_stale_tick_changes_quality_but_not_the_times() {
+        let mut m = transformed();
+        let id = id_of(&m, 0);
+        let n = Instant::now();
+        m.set_online(&Segment::new("c1").unwrap(), true, n);
+        m.map(0, Reading::good(Value::I64(100), None), at(0), n)
+            .unwrap()
+            .unwrap();
+        m.tick(n + std::time::Duration::from_secs(31), at(31))
+            .unwrap();
+        let last = m.last(&id).unwrap();
+        assert_eq!(
+            (last.quality, last.reason),
+            (Quality::Uncertain, Some(QualityReason::Stale))
+        );
+        assert_eq!((last.value_ts, last.read_ts), (Some(at(0)), at(0)));
+    }
+
+    #[test]
+    fn registering_a_changed_point_forgets_its_last_reading() {
+        let (mut m, plan) = mapper();
+        let id = id_of(&m, 1);
+        m.map1(1, Reading::good(Value::I64(7), None), now())
+            .unwrap();
+        assert!(m.last(&id).is_some());
+        m.register(&plan[0]);
+        assert!(m.last(&id).is_none());
     }
 }

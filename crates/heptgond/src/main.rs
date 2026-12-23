@@ -14,7 +14,7 @@ mod transform;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use clap::{Parser, ValueEnum};
 use heptgon_config::Config;
@@ -148,11 +148,13 @@ async fn main() -> ExitCode {
         Ok(bytes) => control::sha256_hex(&bytes),
         Err(_) => String::new(),
     };
+    let mapper = Arc::new(Mutex::new(mapper));
     let (reload_tx, reload_rx) = tokio::sync::mpsc::channel(4);
     let backend = Arc::new(control::Backend::new(
         Arc::clone(&status),
         Arc::new(config.clone()),
         reload_tx.clone(),
+        Arc::clone(&mapper),
     ));
     if let Err(e) = reload_on_sighup(reload_tx) {
         tracing::error!(error = %e, "cannot install the SIGHUP handler");

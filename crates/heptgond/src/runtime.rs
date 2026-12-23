@@ -72,7 +72,7 @@ pub(crate) struct RunInput {
     pub(crate) shutdown: watch::Receiver<bool>,
     pub(crate) status: Arc<DaemonStatus>,
     pub(crate) supervisor: Settings,
-    pub(crate) mapper: Mapper,
+    pub(crate) mapper: Arc<Mutex<Mapper>>,
     pub(crate) plan: Vec<ConnectionPlan>,
     pub(crate) state_dir: PathBuf,
     /// Reload support. `None` in tests that do not reload.
@@ -660,7 +660,11 @@ where
         state_dir,
         control,
     } = input;
-    let epoch = mapper.sequencer().epoch();
+    let epoch = mapper
+        .lock()
+        .map_err(|_| RunError::Internal("state poisoned".into()))?
+        .sequencer()
+        .epoch();
     let (fanout, _) = watch::channel(Arc::new(Vec::new()));
     let (exits, mut exits_rx) = mpsc::unbounded_channel::<SinkExit>();
     let config = Arc::new(config);
@@ -668,7 +672,7 @@ where
         connect,
         status: Arc::clone(&status),
         supervisor,
-        mapper: Arc::new(Mutex::new(mapper)),
+        mapper,
         state_dir,
         epoch,
         started: status.started,
@@ -951,7 +955,7 @@ connections:
                 shutdown: stop_rx,
                 status,
                 supervisor: Settings::default(),
-                mapper,
+                mapper: Arc::new(Mutex::new(mapper)),
                 plan,
                 state_dir,
                 control: None,
@@ -1139,7 +1143,7 @@ connections:
                 shutdown: rx,
                 status,
                 supervisor: Settings::default(),
-                mapper,
+                mapper: Arc::new(Mutex::new(mapper)),
                 plan,
                 state_dir: scratch_dir(),
                 control: None,
@@ -1254,7 +1258,7 @@ connections:
                     shutdown: stop_rx,
                     status,
                     supervisor: Settings::default(),
-                    mapper,
+                    mapper: Arc::new(Mutex::new(mapper)),
                     plan,
                     state_dir: dir.join("state"),
                     control: Some(Control {

@@ -12,7 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -314,6 +315,73 @@ impl Report {
     }
 }
 
+/// The query of `GET /v1/connections/{id}/values`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ValuesQuery {
+    /// Keep points whose path or address contains this, ignoring case.
+    pub q: String,
+    /// Matches to skip.
+    pub offset: usize,
+    /// Most matches to return, 1 to [`MAX_VALUES_LIMIT`].
+    pub limit: usize,
+}
+
+impl Default for ValuesQuery {
+    fn default() -> Self {
+        Self {
+            q: String::new(),
+            offset: 0,
+            limit: 200,
+        }
+    }
+}
+
+/// Largest page of the values list.
+pub const MAX_VALUES_LIMIT: usize = 500;
+
+/// The answer of `GET /v1/connections/{id}/values`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionValues {
+    /// Connection id.
+    pub connection: String,
+    /// The daemon's time of this answer (RFC 3339), for computing ages.
+    pub now: String,
+    /// Number of matches before paging.
+    pub total: usize,
+    /// One page of points, in config order.
+    pub values: Vec<PointValue>,
+}
+
+/// One point and what it last read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointValue {
+    /// Point path.
+    pub point: String,
+    /// JSON UNS data topic.
+    pub topic: String,
+    /// Source address.
+    pub address: String,
+    /// Declared data type.
+    pub data_type: String,
+    /// Engineering unit.
+    pub unit: Option<String>,
+    /// The last value, encoded as in the data payload. Kept when the quality turns bad.
+    pub value: Option<String>,
+    /// `value` was cut because it was too long.
+    pub truncated: bool,
+    /// Edge time of `value` (RFC 3339).
+    pub value_ts: Option<String>,
+    /// Source time of `value` (RFC 3339).
+    pub source_ts: Option<String>,
+    /// `good`, `uncertain` or `bad`; missing if the point was never read.
+    pub quality: Option<String>,
+    /// Why the quality is not good.
+    pub reason: Option<String>,
+    /// Edge time of the last reading, good or not (RFC 3339).
+    pub read_ts: Option<String>,
+}
+
 /// Where the API gets its data and how it acts. The daemon implements it.
 pub trait StatusSource: Send + Sync + 'static {
     /// The current status.
@@ -324,6 +392,9 @@ pub trait StatusSource: Send + Sync + 'static {
     fn readiness(&self) -> Readiness;
     /// The running config as JSON, secrets as references only.
     fn config(&self) -> serde_json::Value;
+    /// One page of a connection's points and their last readings. `404` for an unknown
+    /// connection.
+    fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError>;
     /// The nodes of the source, through a temporary connector. Read-only. `501` when the connector
     /// cannot browse, `404` for an unknown connection.
     fn browse(
@@ -350,6 +421,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/connections/{id}"),
     ("post", "/v1/connections/{id}/test-read"),
     ("get", "/v1/connections/{id}/browse"),
+    ("get", "/v1/connections/{id}/values"),
     ("get", "/v1/sinks"),
     ("get", "/v1/sinks/{id}"),
     ("get", "/v1/config"),
@@ -517,6 +589,28 @@ async fn connection<S: StatusSource>(
     })
 }
 
+async fn values<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    query: Result<Query<ValuesQuery>, QueryRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        let result = match query {
+            Ok(Query(q)) if (1..=MAX_VALUES_LIMIT).contains(&q.limit) => app.source.values(&id, &q),
+            _ => Err(ApiError::new(
+                400,
+                "invalid_request",
+                format!("offset must be a number and limit 1 to {MAX_VALUES_LIMIT}"),
+            )),
+        };
+        match result {
+            Ok(r) => axum::Json(r).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+}
+
 async fn browse<S: StatusSource>(
     State(app): State<Arc<App<S>>>,
     headers: HeaderMap,
@@ -636,6 +730,7 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
         .route("/v1/connections/{id}", get(connection::<S>))
         .route("/v1/connections/{id}/test-read", post(test_read::<S>))
         .route("/v1/connections/{id}/browse", get(browse::<S>))
+        .route("/v1/connections/{id}/values", get(values::<S>))
         .route("/v1/sinks", get(sinks::<S>))
         .route("/v1/sinks/{id}", get(sink::<S>))
         .route("/v1/config", get(config::<S>))
@@ -671,6 +766,21 @@ mod tests {
     }
 
     impl StatusSource for Fixed {
+        fn values(
+            &self,
+            connection: &str,
+            query: &ValuesQuery,
+        ) -> Result<ConnectionValues, ApiError> {
+            if connection != "c1" {
+                return Err(ApiError::not_found("connection"));
+            }
+            Ok(ConnectionValues {
+                connection: connection.to_owned(),
+                now: format!("{}|{}|{}", query.q, query.offset, query.limit),
+                total: 0,
+                values: vec![],
+            })
+        }
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()
         }
@@ -930,6 +1040,42 @@ mod tests {
         let (code, _, body) = post_raw(addr, "/v1/reload", a, "").await;
         assert_eq!(code, 409);
         assert!(body.contains("reload_busy"));
+    }
+
+    #[tokio::test]
+    async fn values_need_the_token() {
+        let (addr, _stop) = start("t").await;
+        for path in [
+            "/v1/connections/c1/values",
+            "/v1/connections/c1/values?limit=0",
+        ] {
+            assert_eq!(get_raw(addr, path, None).await.0, 401, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn values_check_the_query_and_report_errors_as_json() {
+        let (addr, _stop) = start("t").await;
+        let a = Some("Bearer t");
+        for (query, seen) in [
+            ("", "|0|200"),
+            ("?q=a%20b&offset=3&limit=1", "a b|3|1"),
+            ("?limit=500", "|0|500"),
+        ] {
+            let path = format!("/v1/connections/c1/values{query}");
+            let (code, _, body) = get_raw(addr, &path, a).await;
+            assert_eq!(code, 200, "{query}");
+            let r: ConnectionValues = serde_json::from_str(&body).unwrap();
+            assert_eq!(r.now, seen);
+        }
+        for query in ["?limit=0", "?limit=501", "?limit=x", "?offset=-1"] {
+            let path = format!("/v1/connections/c1/values{query}");
+            let (code, _, body) = get_raw(addr, &path, a).await;
+            assert_eq!(code, 400, "{query}");
+            let e: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(e["code"], "invalid_request", "{query}");
+        }
+        assert_eq!(get_raw(addr, "/v1/connections/zz/values", a).await.0, 404);
     }
 
     #[test]

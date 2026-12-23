@@ -7,21 +7,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, BrowseEntry, BrowseResult, Check, DiagnosticReport, MAX_TEST_READ_POINTS, Readiness,
-    ReloadResult, Report, StatusSource, TestReadResult, TestReading,
+    ApiError, BrowseEntry, BrowseResult, Check, ConnectionValues, DiagnosticReport,
+    MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
+    TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
 use heptgon_connector_sdk::{Connector, Reading};
+use heptgon_core::time::UtcTime;
+use heptgon_core::topic::Branch;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::pipeline::{build_connector, point_specs};
+use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
 use crate::reload::ReloadRequest;
 use crate::status::DaemonStatus;
 
 /// Least time between two test reads of one connection.
 const TEST_READ_GAP: Duration = Duration::from_secs(1);
+
+/// Most characters of a value the values list shows.
+const MAX_VALUE_CHARS: usize = 256;
 
 /// The daemon side of the API.
 pub(crate) struct Backend {
@@ -30,6 +36,7 @@ pub(crate) struct Backend {
     reloads: mpsc::Sender<ReloadRequest>,
     reload_busy: Arc<AtomicBool>,
     last_test_read: Mutex<HashMap<String, Instant>>,
+    mapper: Arc<Mutex<Mapper>>,
 }
 
 /// Clears the busy flag of a reload when the request ends, however it ends.
@@ -46,6 +53,7 @@ impl Backend {
         status: Arc<DaemonStatus>,
         config: Arc<Config>,
         reloads: mpsc::Sender<ReloadRequest>,
+        mapper: Arc<Mutex<Mapper>>,
     ) -> Self {
         Self {
             status,
@@ -53,6 +61,7 @@ impl Backend {
             reloads,
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
+            mapper,
         }
     }
 
@@ -78,6 +87,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The config as JSON for `GET /v1/config`. Secrets are references, never values.
 pub(crate) fn config_json(config: &Config) -> serde_json::Value {
+    let ns = config.namespace();
     let sinks: Vec<serde_json::Value> = config
         .sinks
         .iter()
@@ -149,6 +159,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "start_jitter_ms": c.schedule.start_jitter.map(|d| d.as_millis()),
                 "points": c.points.iter().map(|p| serde_json::json!({
                     "path": p.path.to_string(),
+                    "topic": ns.point_topic(Branch::Data, &c.point_id(p)).ok(),
                     "address": p.address,
                     "type": p.data_type.to_string(),
                     "unit": p.unit,
@@ -182,6 +193,42 @@ fn to_test_reading(point: String, reading: Reading) -> TestReading {
             .value
             .as_ref()
             .and_then(|v| serde_json::from_str(&heptgon_sink_json::encode::encode_value(v)).ok()),
+    }
+}
+
+fn point_value(
+    point: String,
+    topic: String,
+    declared: &heptgon_config::model::PointConfig,
+    last: Option<LastReading>,
+) -> PointValue {
+    let time = |t: UtcTime| t.to_rfc3339_millis();
+    let mut value = last
+        .as_ref()
+        .and_then(|l| l.value.as_ref())
+        .map(heptgon_sink_json::encode::encode_value);
+    let cut = value
+        .as_ref()
+        .and_then(|v| v.char_indices().nth(MAX_VALUE_CHARS));
+    if let (Some(v), Some((end, _))) = (&mut value, cut) {
+        v.truncate(end);
+    }
+    PointValue {
+        point,
+        topic,
+        address: declared.address.clone(),
+        data_type: declared.data_type.to_string(),
+        unit: declared.unit.clone(),
+        value,
+        truncated: cut.is_some(),
+        value_ts: last.as_ref().and_then(|l| l.value_ts).map(time),
+        source_ts: last.as_ref().and_then(|l| l.source_ts).map(time),
+        quality: last.as_ref().map(|l| quality_name(l.quality).to_owned()),
+        reason: last
+            .as_ref()
+            .and_then(|l| l.reason)
+            .map(|r| r.as_str().to_owned()),
+        read_ts: last.as_ref().map(|l| time(l.read_ts)),
     }
 }
 
@@ -307,6 +354,62 @@ impl StatusSource for Backend {
         self.status.render_metrics()
     }
 
+    fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError> {
+        let config = self
+            .running()
+            .ok_or_else(|| ApiError::new(500, "internal", "no config"))?;
+        let conn = config
+            .connections
+            .iter()
+            .find(|c| c.id.as_str() == connection)
+            .ok_or_else(|| ApiError::not_found("connection"))?;
+        let needle = query.q.to_lowercase();
+        let matches: Vec<_> = conn
+            .points
+            .iter()
+            .filter(|p| {
+                needle.is_empty()
+                    || p.path.to_string().to_lowercase().contains(&needle)
+                    || p.address.to_lowercase().contains(&needle)
+            })
+            .collect();
+        let page: Vec<_> = matches
+            .iter()
+            .skip(query.offset)
+            .take(query.limit)
+            .map(|&p| (p, conn.point_id(p)))
+            .collect();
+        // Only the copy happens under the lock: the pipeline waits on it.
+        let (now, last): (UtcTime, Vec<Option<LastReading>>) = {
+            let mapper = self
+                .mapper
+                .lock()
+                .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?;
+            let last = page
+                .iter()
+                .map(|(_, id)| mapper.last(id).cloned())
+                .collect();
+            (UtcTime::now(), last)
+        };
+        let ns = config.namespace();
+        let values = page
+            .iter()
+            .zip(last)
+            .map(|((p, id), last)| {
+                let topic = ns
+                    .point_topic(Branch::Data, id)
+                    .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+                Ok(point_value(p.path.to_string(), topic, p, last))
+            })
+            .collect::<Result<_, ApiError>>()?;
+        Ok(ConnectionValues {
+            connection: conn.id.to_string(),
+            now: now.to_rfc3339_millis(),
+            total: matches.len(),
+            values,
+        })
+    }
+
     fn readiness(&self) -> Readiness {
         let mut checks = vec![Check {
             name: "config".into(),
@@ -398,7 +501,10 @@ pub(crate) fn diagnostics(e: &heptgon_config::ConfigError) -> Vec<DiagnosticRepo
 
 #[cfg(test)]
 mod tests {
+    use heptgon_core::value::Value;
+
     use super::*;
+    use crate::pipeline::build_plan;
 
     const YAML: &str = "\
 node: { id: edge-01, enterprise: e, site: s, hierarchy: [line, asset] }
@@ -415,10 +521,103 @@ connections:
 ";
 
     fn backend() -> Backend {
-        let config = Arc::new(Config::parse(YAML).unwrap());
+        backend_for(YAML)
+    }
+
+    fn backend_for(yaml: &str) -> Backend {
+        let config = Arc::new(Config::parse(yaml).unwrap());
         let status = Arc::new(DaemonStatus::new("edge-01".into(), "ab".into()));
         let (tx, _rx) = mpsc::channel(1);
-        Backend::new(status, config, tx)
+        let plan = build_plan(&config).unwrap();
+        let mapper = Arc::new(Mutex::new(Mapper::new(&plan).unwrap()));
+        Backend::new(status, config, tx, mapper)
+    }
+
+    fn feed(b: &Backend, slot: usize, value: Value) {
+        let reading = Reading::good(value, None);
+        b.mapper
+            .lock()
+            .unwrap()
+            .map(slot, reading, UtcTime::now(), Instant::now())
+            .unwrap();
+    }
+
+    fn query(q: &str, offset: usize, limit: usize) -> ValuesQuery {
+        ValuesQuery {
+            q: q.into(),
+            offset,
+            limit,
+        }
+    }
+
+    fn names(page: &ConnectionValues) -> Vec<&str> {
+        page.values.iter().map(|v| v.point.as_str()).collect()
+    }
+
+    #[test]
+    fn values_are_paged_filtered_and_in_config_order() {
+        let b = backend();
+        feed(&b, 1, Value::I64(5));
+        let all = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(names(&all), ["speed", "n", "broken"]);
+        assert_eq!((all.connection.as_str(), all.total), ("c1", 3));
+        assert_eq!(all.values[0].topic, "e/s/l1/a1/data/speed");
+        assert_eq!(all.values[0].unit.as_deref(), Some("rpm"));
+        assert_eq!(all.values[0].data_type, "float64");
+        // Never read: everything about a reading is empty.
+        assert_eq!(all.values[0].quality, None);
+        assert_eq!(all.values[0].read_ts, None);
+        let read = &all.values[1];
+        assert_eq!(read.value.as_deref(), Some("5"));
+        assert_eq!(read.quality.as_deref(), Some("good"));
+        assert!(read.value_ts.is_some() && !read.truncated);
+        assert!(read.read_ts.as_ref().unwrap() <= &all.now);
+
+        let page = b.values("c1", &query("", 1, 1)).unwrap();
+        assert_eq!((page.total, names(&page)), (3, vec!["n"]));
+        let past = b.values("c1", &query("", 9, 1)).unwrap();
+        assert_eq!((past.total, past.values.len()), (3, 0));
+        // By path and by address, ignoring case.
+        let by_path = b.values("c1", &query("SPE", 0, 200)).unwrap();
+        assert_eq!(names(&by_path), ["speed"]);
+        let by_address = b.values("c1", &query("Fault=Bad", 0, 200)).unwrap();
+        assert_eq!((by_address.total, names(&by_address)), (1, vec!["broken"]));
+        let e = b.values("zz", &ValuesQuery::default()).unwrap_err();
+        assert_eq!((e.status, e.code), (404, "not_found"));
+    }
+
+    const WIDE: &str = "\
+node: { id: edge-01, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://b', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c1
+    connector: sim
+    asset: a1
+    points:
+      - { path: big, address: counter, type: uint64 }
+      - { path: text, address: counter, type: string }
+";
+
+    #[test]
+    fn a_uint64_keeps_all_digits() {
+        let b = backend_for(WIDE);
+        feed(&b, 0, Value::U64(u64::MAX));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(
+            page.values[0].value.as_deref(),
+            Some("18446744073709551615")
+        );
+    }
+
+    #[test]
+    fn a_long_string_is_cut_at_256_characters_on_a_character_boundary() {
+        let b = backend_for(WIDE);
+        feed(&b, 1, Value::String("é".repeat(1000)));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        let text = page.values[1].value.as_deref().unwrap();
+        // The encoded text starts with its quote.
+        assert_eq!(text, format!("\"{}", "é".repeat(255)));
+        assert!(page.values[1].truncated);
     }
 
     #[test]
@@ -429,6 +628,10 @@ connections:
         assert!(text.contains("\"username\":\"u\""));
         assert!(!text.to_lowercase().contains("secret_value"));
         assert!(text.contains("drop_oldest"));
+        assert!(
+            text.contains("\"topic\":\"e/s/l1/a1/data/speed\""),
+            "{text}"
+        );
     }
 
     #[test]
