@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 
 const sources = {
-  ...import.meta.glob<string>(['./**/*.{svelte,ts,css}', '!./**/*.test.ts'], {
+  ...import.meta.glob<string>(['./**/*.{svelte,ts,js,css}', '!./**/*.test.ts'], {
     query: '?raw',
     import: 'default',
     eager: true,
@@ -11,8 +11,9 @@ const sources = {
 
 /** What the content security policy would block, or what could run text from a device as markup. */
 const forbidden = [
-  /\{@html/,
-  /\sstyle\s*=\s*["'{]/i,
+  /\{\s*@html/,
+  // With or without quotes, and `{style}`. A variable needs another name; `x.style` is allowed.
+  /(?<![\w.-])style\s*=(?!=)|\{\s*style\s*\}/i,
   // The SVG namespace is a name, nothing is loaded from it.
   /(?:https?|wss?):\/\/(?!www\.w3\.org\/2000\/svg["'])/i,
   /["'(]\/\/\w/,
@@ -22,7 +23,13 @@ const violations = (text: string) => forbidden.filter((rule) => rule.test(text))
 test('the rules find a violation and leave the rest alone', () => {
   for (const bad of [
     '<p>{@html text}</p>',
+    '<p>{ @html text}</p>',
+    '<p>{\n  @html text}</p>',
     '<p style="color:red">',
+    '<p style=color:red>',
+    '<p class="a"style=color:red>',
+    '<p onclick={() => a}\n  style = color:red>',
+    '<p {style}>',
     '<p style={color}>',
     "fetch('http://example.com')",
     '<img src="//example.com/a.png">',
@@ -31,7 +38,14 @@ test('the rules find a violation and leave the rest alone', () => {
   ]) {
     expect(violations(bad), bad).toHaveLength(1);
   }
-  for (const good of ['<i style:height={h}>', '<svg xmlns="http://www.w3.org/2000/svg">', 'a // b']) {
+  for (const good of [
+    '<i style:height={h}>',
+    '<i style:height=1px>',
+    '<style>',
+    "if (style === 'a') b.style = c;",
+    '<svg xmlns="http://www.w3.org/2000/svg">',
+    'a // b',
+  ]) {
     expect(violations(good), good).toEqual([]);
   }
 });
