@@ -110,6 +110,13 @@ services:
     ports:
       - "127.0.0.1:15000:5000"
 
+  mbus-sim:
+    profiles: ["sims"]
+    build: ../simulators/mbus
+    image: heptgon-mbus-sim:local
+    ports:
+      - "127.0.0.1:11001:10001"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

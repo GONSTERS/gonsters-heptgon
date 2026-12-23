@@ -594,6 +594,19 @@ fn mtconnect_case() -> Option<Case> {
     })
 }
 
+fn mbus_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_MBUS", None)?;
+    Some(Case {
+        name: "mbus01",
+        block: "    connector: mbus\n    mbus: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("1:0".into(), "int", "int32"),
+            ("1:1".into(), "temp", "float32"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -711,6 +724,11 @@ fn mtconnect_broker_outage_is_replayed() {
 }
 
 #[test]
+fn mbus_broker_outage_is_replayed() {
+    mbus_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -773,6 +791,11 @@ fn dnp3_survives_20_server_outages() {
 #[test]
 fn mtconnect_survives_20_server_outages() {
     mtconnect_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn mbus_survives_20_server_outages() {
+    mbus_case().iter().for_each(server_outages);
 }
 
 #[test]

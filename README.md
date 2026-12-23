@@ -10,7 +10,7 @@ Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
 > **Status: v1.0.0.** Modbus TCP/RTU, MQTT ingest, OPC UA and Siemens S7 read into both sinks
 > (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot reload,
-> a local REST API and `heptgonctl`. The connectors for Mitsubishi SLMP, MTConnect, DNP3, Omron FINS, EtherNet/IP,
+> a local REST API and `heptgonctl`. The connectors for Mitsubishi SLMP, M-Bus, MTConnect, DNP3, Omron FINS, EtherNet/IP,
 > Beckhoff ADS, IEC 60870-5-104, BACnet/IP and SNMP are not yet released. All connectors are read-only and have been tested against
 > **simulators only**, never against real PLCs ([`docs/connectors/`](docs/connectors/) lists what
 > each test server cannot show). The 30-day soak (NFR-05) is still running and is not claimed.
@@ -31,7 +31,7 @@ UNS consumers are separate software.
 ## Architecture
 
 ```
-OPC UA | S7 | SLMP | MTConnect | DNP3 | SNMP | BACnet/IP | 60870-5-104 | ADS | EtherNet/IP | FINS | Modbus | MQTT | simulator
+OPC UA | S7 | SLMP | M-Bus | MTConnect | DNP3 | SNMP | BACnet/IP | 60870-5-104 | ADS | EtherNet/IP | FINS | Modbus | MQTT | simulator
    -> connector runtime -> canonical samples -> mapping / processing
    -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink
    -> external MQTT broker (UNS) -> separate consumer products
@@ -50,7 +50,7 @@ is claimed until hardware testing has been done and documented.
 | Path | Contents |
 |---|---|
 | `crates/` | Rust workspace crates (`heptgon-*`), the daemon `heptgond` and the CLI `heptgonctl` |
-| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `mtconnect`, `dnp3`, `snmp`, `bacnet`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
+| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `mbus`, `mtconnect`, `dnp3`, `snmp`, `bacnet`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
 | `schemas/` | JSON UNS and configuration schemas, and the Sparkplug field numbers the encoder is checked against |
 | `testenv/` | Docker Compose test environment (Mosquitto, simulators) |
 | `deploy/` | systemd and container packaging |

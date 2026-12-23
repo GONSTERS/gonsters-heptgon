@@ -1189,6 +1189,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-mbus"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-modbus"
 version = "1.0.0"
 dependencies = [
@@ -1380,6 +1390,7 @@ dependencies = [
  "heptgon-connector-eip",
  "heptgon-connector-fins",
  "heptgon-connector-iec104",
+ "heptgon-connector-mbus",
  "heptgon-connector-modbus",
  "heptgon-connector-mqtt",
  "heptgon-connector-mtconnect",

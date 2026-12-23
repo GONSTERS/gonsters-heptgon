@@ -248,6 +248,8 @@ pub enum ConnectorKind {
     Dnp3,
     /// MTConnect.
     Mtconnect,
+    /// M-Bus.
+    Mbus,
 }
 
 impl ConnectorKind {
@@ -269,6 +271,7 @@ impl ConnectorKind {
             Self::Snmp => "snmp",
             Self::Dnp3 => "dnp3",
             Self::Mtconnect => "mtconnect",
+            Self::Mbus => "mbus",
         }
     }
 }
@@ -580,6 +583,15 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
+/// Settings of an M-Bus gateway connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MbusSettings {
+    /// Host name or address of the gateway.
+    pub host: String,
+    /// TCP port of the gateway.
+    pub port: u16,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -621,6 +633,8 @@ pub struct ConnectionConfig {
     pub dnp3: Option<Dnp3Settings>,
     /// Settings of `connector: mtconnect`.
     pub mtconnect: Option<MtconnectSettings>,
+    /// Settings of `connector: mbus`.
+    pub mbus: Option<MbusSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

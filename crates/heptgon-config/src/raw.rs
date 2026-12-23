@@ -190,6 +190,9 @@ pub(crate) struct RawConnection {
     /// `mtconnect` connections only.
     #[serde(default)]
     pub(crate) mtconnect: Option<RawMtconnect>,
+    /// `mbus` connections only.
+    #[serde(default)]
+    pub(crate) mbus: Option<RawMbus>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -462,6 +465,15 @@ pub(crate) struct RawMtconnect {
     pub(crate) port: Option<u16>,
     #[serde(default)]
     pub(crate) device: Option<String>,
+}
+
+/// M-Bus meters behind a TCP gateway (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMbus {
+    pub(crate) host: Option<String>,
+    /// Gateways differ: there is no default.
+    pub(crate) port: Option<u16>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

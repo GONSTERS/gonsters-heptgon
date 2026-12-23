@@ -232,6 +232,17 @@
           "default": null,
           "minimum": 0
         },
+        "mbus": {
+          "description": "`mbus` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMbus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "modbus": {
           "description": "`modbus` connections only (ADR-0016).",
           "anyOf": [
@@ -558,6 +569,29 @@
           ],
           "format": "uint16",
           "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMbus": {
+      "description": "M-Bus meters behind a TCP gateway (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Gateways differ: there is no default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
           "maximum": 65535,
           "minimum": 0
         }

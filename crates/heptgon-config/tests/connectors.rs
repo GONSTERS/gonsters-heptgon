@@ -95,6 +95,7 @@ fn connector_without_its_block_is_rejected() {
         "opcua",
         "s7",
         "slmp",
+        "mbus",
         "mtconnect",
         "dnp3",
         "snmp",

@@ -644,6 +644,29 @@ fn mtconnect_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn mbus_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_MBUS", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "mbus01",
+        block: "    connector: mbus\n    mbus: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "1:0".into(),
+                expect("int", "int32", datatype::INT32, 12345.into()),
+            ),
+            (
+                "1:1".into(),
+                expect("temp", "float32", datatype::FLOAT, 21.5.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     if !broker_up() {
         return;

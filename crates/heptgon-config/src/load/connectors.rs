@@ -8,12 +8,12 @@ use std::path::PathBuf;
 
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
-    Iec104Settings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
+    Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
     MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
     SlmpSettings, SnmpSecurity, SnmpSettings,
 };
 use crate::raw::{
-    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawModbus,
+    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
     RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
 };
 use crate::secret::SecretRef;
@@ -36,6 +36,7 @@ pub(super) struct Blocks {
     pub(super) snmp: Option<SnmpSettings>,
     pub(super) dnp3: Option<Dnp3Settings>,
     pub(super) mtconnect: Option<MtconnectSettings>,
+    pub(super) mbus: Option<MbusSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -65,6 +66,7 @@ pub(super) fn validate(
         (ConnectorKind::Snmp, raw.snmp.is_some()),
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
         (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
+        (ConnectorKind::Mbus, raw.mbus.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -98,6 +100,7 @@ pub(super) fn validate(
         ConnectorKind::Mtconnect => {
             out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
         }
+        ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -114,6 +117,7 @@ pub(super) fn validate(
         ConnectorKind::Snmp => out.snmp.is_some(),
         ConnectorKind::Dnp3 => out.dnp3.is_some(),
         ConnectorKind::Mtconnect => out.mtconnect.is_some(),
+        ConnectorKind::Mbus => out.mbus.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -1089,6 +1093,35 @@ fn mtconnect(
         host: host?.to_owned(),
         port: raw.port.unwrap_or(5_000),
         device: raw.device.clone(),
+    };
+    ok.then_some(settings)
+}
+
+fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<MbusSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "mbus", problems);
+        return None;
+    };
+    let b = format!("{base}.mbus");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    let port = raw.port.filter(|p| *p != 0);
+    if port.is_none() {
+        add(
+            problems,
+            format!("{b}.port"),
+            "required: the gateway's TCP port",
+        );
+    }
+    let settings = MbusSettings {
+        host: host?.to_owned(),
+        port: port?,
     };
     ok.then_some(settings)
 }
