@@ -480,6 +480,20 @@ fn slmp_case() -> Option<Case> {
     })
 }
 
+fn fins_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_FINS", None)?;
+    Some(Case {
+        name: "fins01",
+        block: "    connector: fins\n    fins: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("D0".into(), "real", "float32"),
+            ("D2".into(), "int", "int16"),
+            ("CIO0.02".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -557,6 +571,11 @@ fn slmp_broker_outage_is_replayed() {
 }
 
 #[test]
+fn fins_broker_outage_is_replayed() {
+    fins_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -579,6 +598,11 @@ fn s7_survives_20_server_outages() {
 #[test]
 fn slmp_survives_20_server_outages() {
     slmp_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn fins_survives_20_server_outages() {
+    fins_case().iter().for_each(server_outages);
 }
 
 #[test]

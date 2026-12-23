@@ -4,6 +4,7 @@
 //! enum and delegates. Nothing is loaded at run time (PRD 4.2). Adding a connector means one
 //! variant here and one arm in `pipeline::build_connector`.
 
+use heptgon_connector_fins::FinsConnector;
 use heptgon_connector_modbus::ModbusConnector;
 use heptgon_connector_mqtt::MqttIngestConnector;
 use heptgon_connector_opcua::OpcUaConnector;
@@ -22,6 +23,7 @@ pub(crate) enum AnyConnector {
     Modbus(ModbusConnector),
     Mqtt(MqttIngestConnector),
     OpcUa(OpcUaConnector),
+    Fins(FinsConnector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -34,6 +36,7 @@ macro_rules! delegate {
             AnyConnector::Modbus($c) => $call,
             AnyConnector::Mqtt($c) => $call,
             AnyConnector::OpcUa($c) => $call,
+            AnyConnector::Fins($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }

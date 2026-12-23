@@ -5,7 +5,8 @@
 //! `D200/16` (16 bytes, low byte of each word first). `X`, `Y`, `B` and `W` are numbered in
 //! hexadecimal (`X` and `Y` in octal on iQ-F, see [`XyRadix`]).
 
-use heptgon_core::value::{DataType, Value};
+use heptgon_connector_words::Kind;
+use heptgon_core::value::DataType;
 
 /// How `X` and `Y` device numbers are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,19 +26,6 @@ pub(crate) struct Device {
     pub(crate) bit: bool,
 }
 
-/// How to interpret what was read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Bit,
-    WordBit(u8),
-    I16,
-    U16,
-    I32,
-    U32,
-    F32,
-    Text(u16),
-}
-
 /// Where a point lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Target {
@@ -50,8 +38,6 @@ pub(crate) struct Target {
 
 /// Highest device number the 3 byte field carries.
 const MAX_NUMBER: u32 = 0x00FF_FFFF;
-/// Longest text in bytes.
-const MAX_TEXT: u32 = 254;
 
 // Two letter names come first so that `SD1` is not read as `S` and `D1`.
 const DEVICES: [(&str, u8, bool); 12] = [
@@ -106,31 +92,17 @@ pub(crate) fn parse(address: &str, ty: &DataType, xy: XyRadix) -> Result<Target,
     let kind = match (bit, word_bit, ty) {
         (true, None, DataType::Bool) => Kind::Bit,
         (false, Some(i), DataType::Bool) => Kind::WordBit(i),
-        (false, None, DataType::Int16) => Kind::I16,
-        (false, None, DataType::UInt16) => Kind::U16,
-        (false, None, DataType::Int32) => Kind::I32,
-        (false, None, DataType::UInt32) => Kind::U32,
-        (false, None, DataType::Float32) => Kind::F32,
-        (false, None, DataType::String) => {
-            let n = text
-                .filter(|n| (1..=MAX_TEXT).contains(n))
-                .ok_or("a text point needs a length: D200/16 (1 to 254 bytes)")?;
-            Kind::Text(n as u16)
-        }
+        (false, None, _) => Kind::of_word(ty, text)?,
         _ => {
             return Err(format!(
-                "type {ty} does not fit '{address}' (bit devices and D100.3 are bool; word devices int16, uint16, int32, uint32, float32, string)"
+                "type {ty} does not fit '{address}' (bit devices and D100.3 are bool)"
             ));
         }
     };
     if text.is_some() && !matches!(kind, Kind::Text(_)) {
         return Err("/length is only for text points".into());
     }
-    let len = match kind {
-        Kind::Bit | Kind::WordBit(_) | Kind::I16 | Kind::U16 => 1,
-        Kind::I32 | Kind::U32 | Kind::F32 => 2,
-        Kind::Text(n) => n.div_ceil(2),
-    };
+    let len = kind.width();
     // Timers and counters are one word each: two of them are not one 32 bit number.
     if matches!(name, "TN" | "CN") && !matches!(kind, Kind::I16 | Kind::U16) {
         return Err(format!("{name} is int16 or uint16"));
@@ -143,31 +115,6 @@ pub(crate) fn parse(address: &str, ty: &DataType, xy: XyRadix) -> Result<Target,
         head,
         len,
         kind,
-    })
-}
-
-/// Turns the device points of a target into a value. Bit devices arrive as one 0 or 1 per point.
-/// `Err(())` means the data is short or not valid for the type.
-pub(crate) fn decode(t: &Target, points: &[u16]) -> Result<Value, ()> {
-    let p = points.get(..usize::from(t.len)).ok_or(())?;
-    let double = || u32::from(p[0]) | u32::from(p[1]) << 16;
-    Ok(match t.kind {
-        Kind::Bit => Value::Bool(p[0] != 0),
-        Kind::WordBit(i) => Value::Bool(p[0] >> i & 1 == 1),
-        Kind::I16 => Value::I16(p[0] as i16),
-        Kind::U16 => Value::U16(p[0]),
-        Kind::I32 => Value::I32(double() as i32),
-        Kind::U32 => Value::U32(double()),
-        Kind::F32 => Value::F32(f32::from_bits(double())),
-        Kind::Text(n) => {
-            let bytes: Vec<u8> = p
-                .iter()
-                .flat_map(|w| w.to_le_bytes())
-                .take(usize::from(n))
-                .take_while(|b| *b != 0)
-                .collect();
-            Value::String(String::from_utf8(bytes).map_err(|_| ())?)
-        }
     })
 }
 
@@ -215,24 +162,5 @@ mod tests {
         ] {
             assert!(parse(a, &t, XyRadix::Hex).is_err(), "{a} should be refused");
         }
-    }
-
-    #[test]
-    fn values_decode_low_word_first() {
-        let t = ok("D0", DataType::Float32);
-        assert_eq!(decode(&t, &[0, 0x4148]), Ok(Value::F32(12.5)));
-        let t = ok("D0", DataType::Int16);
-        assert_eq!(decode(&t, &[0xFB2E]), Ok(Value::I16(-1234)));
-        let t = ok("D0", DataType::UInt32);
-        assert_eq!(decode(&t, &[0x2800, 0xEE6B]), Ok(Value::U32(4_000_000_000)));
-        let t = ok("D0/5", DataType::String);
-        let words = [
-            u16::from_le_bytes(*b"he"),
-            u16::from_le_bytes(*b"ll"),
-            0x006F,
-        ];
-        assert_eq!(decode(&t, &words), Ok(Value::String("hello".into())));
-        assert_eq!(decode(&t, &[0xFFFF, 0, 0]), Err(()));
-        assert_eq!(decode(&t, &[0]), Err(()));
     }
 }

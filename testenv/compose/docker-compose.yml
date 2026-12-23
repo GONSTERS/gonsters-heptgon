@@ -53,6 +53,14 @@ services:
     ports:
       - "127.0.0.1:15007:5007"
 
+  fins-sim:
+    profiles: ["sims"]
+    build: ../simulators/fins
+    image: heptgon-fins-sim:local
+    ports:
+      - "127.0.0.1:19600:9600"
+      - "127.0.0.1:19600:9600/udp"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

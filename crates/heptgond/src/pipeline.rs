@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
 use heptgon_connector_mqtt::{
     MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
@@ -94,6 +95,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
+        ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -143,6 +145,35 @@ fn build_slmp(
         timeout: conn.schedule.timeout,
     };
     SlmpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_fins(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<FinsConnector, ConnectorError> {
+    let s = conn.fins.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing fins settings", conn.id))
+    })?;
+    let options = FinsOptions {
+        host: s.host.clone(),
+        port: s.port,
+        transport: if s.udp {
+            FinsTransport::Udp
+        } else {
+            FinsTransport::Tcp
+        },
+        dest_network: s.dest_network,
+        dest_node: s.dest_node,
+        dest_unit: s.dest_unit,
+        source_node: s.source_node,
+        timeout: conn.schedule.timeout,
+    };
+    FinsConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

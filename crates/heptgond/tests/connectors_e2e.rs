@@ -420,6 +420,37 @@ fn slmp_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn fins_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_FINS", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "fins01",
+        block: "    connector: fins\n    fins: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "D0".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "D2".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "D8/8".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "CIO0.02".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     if !broker_up() {
         return;

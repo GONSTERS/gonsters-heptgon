@@ -15,6 +15,8 @@ members = [
     "crates/connectors/sim",
     "crates/connectors/opcua",
     "crates/connectors/s7",
+    "crates/connectors/fins",
+    "crates/connectors/words",
     "crates/connectors/slmp",
     "crates/connectors/modbus",
     "crates/connectors/mqtt",
@@ -35,6 +37,7 @@ publish = false
 # Internal crates
 heptgon-core = { path = "crates/heptgon-core" }
 heptgon-config = { path = "crates/heptgon-config" }
+heptgon-connector-words = { path = "crates/connectors/words" }
 heptgon-connector-sdk = { path = "crates/heptgon-connector-sdk" }
 heptgon-buffer = { path = "crates/heptgon-buffer" }
 heptgon-mqtt = { path = "crates/heptgon-mqtt" }

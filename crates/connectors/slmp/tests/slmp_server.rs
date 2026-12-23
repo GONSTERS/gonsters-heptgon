@@ -210,7 +210,6 @@ fn no_write_or_control_command_in_the_shipped_source() {
         include_str!("../src/frame.rs"),
         include_str!("../src/lib.rs"),
         include_str!("../src/link.rs"),
-        include_str!("../src/plan.rs"),
     ];
     // Batch, random, block and label writes; remote run, stop, pause, latch clear, reset.
     for code in [

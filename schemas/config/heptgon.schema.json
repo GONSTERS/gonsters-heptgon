@@ -53,6 +53,17 @@
         "connector": {
           "type": "string"
         },
+        "fins": {
+          "description": "`fins` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFins"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -206,6 +217,82 @@
             "null"
           ],
           "format": "double",
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawFins": {
+      "description": "Omron FINS.",
+      "type": "object",
+      "properties": {
+        "dest_network": {
+          "description": "Destination network number (default 0).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "dest_node": {
+          "description": "Destination node (default: from the TCP handshake or the IP address).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "dest_unit": {
+          "description": "Destination unit (default 0, the CPU).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 9600.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "source_node": {
+          "description": "Own node (default: assigned by the PLC or from the IP address).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "transport": {
+          "description": "`tcp` (default) or `udp`.",
+          "type": [
+            "string",
+            "null"
+          ],
           "default": null
         }
       },

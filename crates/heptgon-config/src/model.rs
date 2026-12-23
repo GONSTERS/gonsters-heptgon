@@ -232,6 +232,8 @@ pub enum ConnectorKind {
     S7,
     /// Mitsubishi MELSEC (SLMP / MC protocol).
     Slmp,
+    /// Omron FINS.
+    Fins,
 }
 
 impl ConnectorKind {
@@ -245,6 +247,7 @@ impl ConnectorKind {
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
             Self::Slmp => "slmp",
+            Self::Fins => "fins",
         }
     }
 }
@@ -435,6 +438,25 @@ pub struct SlmpSettings {
     pub xy_octal: bool,
 }
 
+/// Settings of a FINS connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinsSettings {
+    /// Host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+    /// FINS/UDP instead of FINS/TCP.
+    pub udp: bool,
+    /// Destination network number.
+    pub dest_network: u8,
+    /// Destination node; derived when not set.
+    pub dest_node: Option<u8>,
+    /// Destination unit.
+    pub dest_unit: u8,
+    /// Own node; derived when not set.
+    pub source_node: Option<u8>,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -460,6 +482,8 @@ pub struct ConnectionConfig {
     pub s7: Option<S7Settings>,
     /// Settings of `connector: slmp`.
     pub slmp: Option<SlmpSettings>,
+    /// Settings of `connector: fins`.
+    pub fins: Option<FinsSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

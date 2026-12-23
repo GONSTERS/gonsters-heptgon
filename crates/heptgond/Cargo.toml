@@ -29,6 +29,7 @@ heptgon-connector-sdk.workspace = true
 heptgon-connector-modbus = { path = "../connectors/modbus" }
 heptgon-connector-mqtt = { path = "../connectors/mqtt" }
 heptgon-connector-opcua = { path = "../connectors/opcua" }
+heptgon-connector-fins = { path = "../connectors/fins" }
 heptgon-connector-s7 = { path = "../connectors/s7" }
 heptgon-connector-slmp = { path = "../connectors/slmp" }
 heptgon-connector-sim = { path = "../connectors/sim" }

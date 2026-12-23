@@ -12,21 +12,20 @@
 mod address;
 mod frame;
 mod link;
-mod plan;
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_connector_words::{Block, Span, blocks};
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
 use tokio::sync::Mutex;
 
 pub use address::XyRadix;
-use address::{Target, decode, parse};
-use frame::Route;
+use address::{Target, parse};
+use frame::{MAX_BITS, MAX_WORDS, Request, Route};
 use link::{Link, LinkError};
-use plan::{Block, blocks, single};
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
@@ -152,8 +151,18 @@ impl Connector for SlmpConnector {
         let Some(mut link) = guard.take() else {
             return Err(ConnectorError::Connect("not connected".into()));
         };
-        for block in blocks(&targets) {
-            read_block(&mut link, &block, &mut out)
+        let spans: Vec<_> = targets.iter().map(|(i, t)| (*i, span(t))).collect();
+        let by_index: HashMap<usize, Target> = targets.into_iter().collect();
+        // Unused points that may be read to join two, and the most in one batch read.
+        let limit = |space: u32| {
+            if space >> 8 == 1 {
+                (32, MAX_BITS)
+            } else {
+                (8, MAX_WORDS)
+            }
+        };
+        for block in blocks(&spans, limit) {
+            read_block(&mut link, &block, &by_index, &mut out)
                 .await
                 .map_err(to_error)?;
         }
@@ -165,33 +174,57 @@ impl Connector for SlmpConnector {
     }
 }
 
+/// The span of a target: the space is the device code, with bit devices marked.
+fn span(t: &Target) -> Span {
+    Span {
+        space: u32::from(t.device.bit) << 8 | u32::from(t.device.code),
+        head: t.head,
+        len: t.len,
+    }
+}
+
+fn request(span: Span) -> Request {
+    Request {
+        code: u8::try_from(span.space & 0xFF).unwrap_or(0),
+        bit: span.space >> 8 == 1,
+        head: span.head,
+        points: span.len,
+    }
+}
+
 /// Reads one block. When the PLC refuses a block that joined several points, asks for each alone
 /// so one bad point does not make its neighbours bad.
 async fn read_block(
     link: &mut Link,
     block: &Block,
+    targets: &HashMap<usize, Target>,
     out: &mut [Option<Reading>],
 ) -> Result<(), LinkError> {
     let refused = || Some(Reading::bad(QualityReason::SourceReported));
-    match link.read(block.request).await {
+    match link.read(request(block.span)).await {
         Ok(data) => {
-            for m in &block.members {
-                let offset = usize::try_from(m.target.head - block.request.head).unwrap_or(0);
-                out[m.index] = Some(value(&m.target, data.get(offset..).unwrap_or_default()));
+            for (index, offset) in &block.members {
+                let data = data
+                    .get(usize::try_from(*offset).unwrap_or(usize::MAX)..)
+                    .unwrap_or_default();
+                out[*index] = targets.get(index).map(|t| value(t, data));
             }
         }
         Err(LinkError::Refused(_)) if block.members.len() > 1 => {
-            for m in &block.members {
-                out[m.index] = match link.read(single(&m.target)).await {
-                    Ok(data) => Some(value(&m.target, &data)),
+            for (index, _) in &block.members {
+                let Some(t) = targets.get(index) else {
+                    continue;
+                };
+                out[*index] = match link.read(request(span(t))).await {
+                    Ok(data) => Some(value(t, &data)),
                     Err(LinkError::Refused(_)) => refused(),
                     Err(e) => return Err(e),
                 };
             }
         }
         Err(LinkError::Refused(_)) => {
-            for m in &block.members {
-                out[m.index] = refused();
+            for (index, _) in &block.members {
+                out[*index] = refused();
             }
         }
         Err(e) => return Err(e),
@@ -200,8 +233,8 @@ async fn read_block(
 }
 
 fn value(t: &Target, data: &[u16]) -> Reading {
-    decode(t, data).map_or_else(
-        |()| Reading::bad(QualityReason::TypeMismatch),
+    t.kind.decode(data, false).map_or_else(
+        || Reading::bad(QualityReason::TypeMismatch),
         |v| Reading::good(v, None),
     )
 }

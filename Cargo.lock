@@ -1128,6 +1128,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-fins"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-connector-words",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-modbus"
 version = "1.0.0"
 dependencies = [
@@ -1194,9 +1205,17 @@ name = "heptgon-connector-slmp"
 version = "1.0.0"
 dependencies = [
  "heptgon-connector-sdk",
+ "heptgon-connector-words",
  "heptgon-core",
  "proptest",
  "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-words"
+version = "1.0.0"
+dependencies = [
+ "heptgon-core",
 ]
 
 [[package]]
@@ -1276,6 +1295,7 @@ dependencies = [
  "heptgon-api",
  "heptgon-buffer",
  "heptgon-config",
+ "heptgon-connector-fins",
  "heptgon-connector-modbus",
  "heptgon-connector-mqtt",
  "heptgon-connector-opcua",

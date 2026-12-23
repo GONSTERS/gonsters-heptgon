@@ -7,10 +7,11 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    ConnectorKind, Endian, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
-    OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings,
+    ConnectorKind, Endian, FinsSettings, ModbusSettings, ModbusTransport, MqttIngestSettings,
+    MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
+    SlmpSettings,
 };
-use crate::raw::{RawConnection, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp};
+use crate::raw::{RawConnection, RawFins, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp};
 use crate::secret::SecretRef;
 
 use super::{Problems, parse_url};
@@ -23,6 +24,7 @@ pub(super) struct Blocks {
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
     pub(super) slmp: Option<SlmpSettings>,
+    pub(super) fins: Option<FinsSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -44,6 +46,7 @@ pub(super) fn validate(
         (ConnectorKind::OpcUa, raw.opcua.is_some()),
         (ConnectorKind::S7, raw.s7.is_some()),
         (ConnectorKind::Slmp, raw.slmp.is_some()),
+        (ConnectorKind::Fins, raw.fins.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -67,6 +70,7 @@ pub(super) fn validate(
         ConnectorKind::OpcUa => out.opcua = opcua(base, raw.opcua.as_ref(), problems),
         ConnectorKind::S7 => out.s7 = s7(base, raw.s7.as_ref(), problems),
         ConnectorKind::Slmp => out.slmp = slmp(base, raw.slmp.as_ref(), problems),
+        ConnectorKind::Fins => out.fins = fins(base, raw.fins.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -75,6 +79,7 @@ pub(super) fn validate(
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
         ConnectorKind::Slmp => out.slmp.is_some(),
+        ConnectorKind::Fins => out.fins.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -680,6 +685,53 @@ fn slmp(base: &str, raw: Option<&RawSlmp>, problems: &mut Problems) -> Option<Sl
         station: raw.station.unwrap_or(0xFF),
         module_io: raw.module_io.unwrap_or(0x03FF),
         xy_octal,
+    };
+    ok.then_some(settings)
+}
+
+fn fins(base: &str, raw: Option<&RawFins>, problems: &mut Problems) -> Option<FinsSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "fins", problems);
+        return None;
+    };
+    let b = format!("{base}.fins");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    let udp = match raw.transport.as_deref() {
+        None | Some("tcp") => false,
+        Some("udp") => true,
+        Some(other) => {
+            add(
+                problems,
+                format!("{b}.transport"),
+                format!("'{other}' is not tcp or udp"),
+            );
+            ok = false;
+            false
+        }
+    };
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = FinsSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(9600),
+        udp,
+        dest_network: raw.dest_network.unwrap_or(0),
+        dest_node: raw.dest_node,
+        dest_unit: raw.dest_unit.unwrap_or(0),
+        source_node: raw.source_node,
     };
     ok.then_some(settings)
 }

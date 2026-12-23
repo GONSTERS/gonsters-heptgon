@@ -166,6 +166,9 @@ pub(crate) struct RawConnection {
     /// `slmp` connections only.
     #[serde(default)]
     pub(crate) slmp: Option<RawSlmp>,
+    /// `fins` connections only.
+    #[serde(default)]
+    pub(crate) fins: Option<RawFins>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -304,6 +307,31 @@ pub(crate) struct RawSlmp {
     /// Numbering of X and Y: `hex` (default) or `octal` (iQ-F).
     #[serde(default)]
     pub(crate) xy_radix: Option<String>,
+}
+
+/// Omron FINS.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFins {
+    pub(crate) host: Option<String>,
+    /// Default 9600.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// `tcp` (default) or `udp`.
+    #[serde(default)]
+    pub(crate) transport: Option<String>,
+    /// Destination network number (default 0).
+    #[serde(default)]
+    pub(crate) dest_network: Option<u8>,
+    /// Destination node (default: from the TCP handshake or the IP address).
+    #[serde(default)]
+    pub(crate) dest_node: Option<u8>,
+    /// Destination unit (default 0, the CPU).
+    #[serde(default)]
+    pub(crate) dest_unit: Option<u8>,
+    /// Own node (default: assigned by the PLC or from the IP address).
+    #[serde(default)]
+    pub(crate) source_node: Option<u8>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

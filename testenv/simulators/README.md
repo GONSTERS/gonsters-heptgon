@@ -18,6 +18,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `opcua-sim` | 14840 (none), 14841 (Basic256Sha256) | `asyncua` | Folder `Plant` with `Temp`, `Counter`, `Flag`, `Name`, `Array`, `Fixed`; the secure endpoint trusts only `certs/trusted/` |
 | `s7-sim` | 11102 | Snap7 server via `python-snap7` | DB1 (real, int, word, dint, dword, bits), merker word MW0, inputs, outputs |
 | `slmp-sim` | 15007 | own Python server (standard library) | `slmp/server.py`: D, M and X devices; any command but batch read is logged as a write |
+| `fins-sim` | 19600 (TCP and UDP) | own Python server (standard library) | `fins/server.py`: D, CIO, W, H areas; any command but memory area read is logged as a write |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 
 Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
@@ -41,6 +42,7 @@ python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/tty
   access, PDU limits of real CPUs, or firmware behaviour.
 - **SLMP:** our own server, written from the protocol description by the author of the connector. It says nothing about a
   real Mitsubishi or Keyence device.
+- **FINS:** our own server, same author as the connector. It says nothing about a real Omron device.
 - **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
 
 ## Licences

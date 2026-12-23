@@ -125,7 +125,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -177,6 +177,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `network`, `station` | 0, 255 | network number and station (PC) number |
 | `module_io` | 1023 (`0x03FF`, the CPU) | destination module I/O number |
 | `xy_radix` | `hex` | `octal` for `X` and `Y` on iQ-F |
+
+**`fins`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | |
+| `port`, `transport` | 9600, `tcp` | `tcp` or `udp` |
+| `dest_network`, `dest_unit` | 0, 0 | FINS destination network and unit |
+| `dest_node`, `source_node` | derived | from the TCP handshake, or the IP addresses for UDP |
 
 ### `sim` options
 
