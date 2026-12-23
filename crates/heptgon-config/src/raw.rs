@@ -181,6 +181,9 @@ pub(crate) struct RawConnection {
     /// `bacnet` connections only.
     #[serde(default)]
     pub(crate) bacnet: Option<RawBacnet>,
+    /// `snmp` connections only.
+    #[serde(default)]
+    pub(crate) snmp: Option<RawSnmp>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -398,6 +401,34 @@ pub(crate) struct RawBacnet {
     /// Default 47808.
     #[serde(default)]
     pub(crate) port: Option<u16>,
+}
+
+/// SNMP agent (GET only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSnmp {
+    pub(crate) host: Option<String>,
+    /// Default 161.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// `v3` (default) or `v2c`.
+    #[serde(default)]
+    pub(crate) version: Option<String>,
+    /// `v2c` only: a secret reference.
+    #[serde(default)]
+    pub(crate) community: Option<String>,
+    /// `v3` user name.
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// `sha256` (default) or `sha1`.
+    #[serde(default)]
+    pub(crate) auth_protocol: Option<String>,
+    /// `v3`: a secret reference.
+    #[serde(default)]
+    pub(crate) auth_password: Option<String>,
+    /// `v3` with encryption: a secret reference.
+    #[serde(default)]
+    pub(crate) priv_password: Option<String>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

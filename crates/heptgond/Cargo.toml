@@ -34,6 +34,7 @@ heptgon-connector-eip = { path = "../connectors/eip" }
 heptgon-connector-ads = { path = "../connectors/ads" }
 heptgon-connector-iec104 = { path = "../connectors/iec104" }
 heptgon-connector-bacnet = { path = "../connectors/bacnet" }
+heptgon-connector-snmp = { path = "../connectors/snmp" }
 heptgon-connector-s7 = { path = "../connectors/s7" }
 heptgon-connector-slmp = { path = "../connectors/slmp" }
 heptgon-connector-sim = { path = "../connectors/sim" }

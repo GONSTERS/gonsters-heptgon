@@ -292,6 +292,17 @@
             }
           ]
         },
+        "snmp": {
+          "description": "`snmp` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSnmp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "start_jitter_ms": {
           "type": [
             "integer",
@@ -1369,6 +1380,78 @@
         },
         "xy_radix": {
           "description": "Numbering of X and Y: `hex` (default) or `octal` (iQ-F).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawSnmp": {
+      "description": "SNMP agent (GET only).",
+      "type": "object",
+      "properties": {
+        "auth_password": {
+          "description": "`v3`: a secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "auth_protocol": {
+          "description": "`sha256` (default) or `sha1`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "community": {
+          "description": "`v2c` only: a secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 161.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "priv_password": {
+          "description": "`v3` with encryption: a secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "username": {
+          "description": "`v3` user name.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "version": {
+          "description": "`v3` (default) or `v2c`.",
           "type": [
             "string",
             "null"

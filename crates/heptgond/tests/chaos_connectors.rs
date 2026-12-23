@@ -555,6 +555,19 @@ fn bacnet_case() -> Option<Case> {
     })
 }
 
+fn snmp_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_SNMP", None)?;
+    Some(Case {
+        name: "snmp01",
+        block: "    connector: snmp\n    snmp: { host: 127.0.0.1, port: PORT, username: heptgon, auth_password: '${env:HEPTGON_TEST_SNMP_AUTH}', priv_password: '${env:HEPTGON_TEST_SNMP_PRIV}' }\n".into(),
+        points: vec![
+            ("1.3.6.1.4.1.99999.1.0".into(), "int", "int32"),
+            ("1.3.6.1.4.1.99999.4.0".into(), "in1", "bool"),
+        ],
+        server: Proxy::start_udp(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -657,6 +670,11 @@ fn bacnet_broker_outage_is_replayed() {
 }
 
 #[test]
+fn snmp_broker_outage_is_replayed() {
+    snmp_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -704,6 +722,11 @@ fn iec104_survives_20_server_outages() {
 #[test]
 fn bacnet_survives_20_server_outages() {
     bacnet_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn snmp_survives_20_server_outages() {
+    snmp_case().iter().for_each(server_outages);
 }
 
 #[test]

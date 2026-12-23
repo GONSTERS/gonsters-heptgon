@@ -125,7 +125,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -217,6 +217,18 @@ A connection carries exactly one option block, named like its connector: `modbus
 |---|---|---|
 | `host` | required | address of the device |
 | `port` | 47808 | |
+
+**`snmp`** (GET only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | the agent |
+| `port` | 161 | |
+| `version` | `v3` | `v3` or `v2c` |
+| `username`, `auth_password` | required for v3 | the password is a secret reference, at least 8 characters |
+| `auth_protocol` | `sha256` | or `sha1` |
+| `priv_password` | none | secret reference; turns on AES-128 encryption (recommended) |
+| `community` | required for v2c | secret reference |
 
 ### `sim` options
 

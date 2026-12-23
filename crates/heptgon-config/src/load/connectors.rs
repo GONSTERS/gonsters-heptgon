@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, EipSettings, Endian, FinsSettings, Iec104Settings,
     ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode,
-    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings,
+    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
 };
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawEip, RawFins, RawIec104, RawModbus, RawMqttIngest,
-    RawOpcUa, RawS7, RawSlmp,
+    RawOpcUa, RawS7, RawSlmp, RawSnmp,
 };
 use crate::secret::SecretRef;
 
@@ -32,6 +32,7 @@ pub(super) struct Blocks {
     pub(super) ads: Option<AdsSettings>,
     pub(super) iec104: Option<Iec104Settings>,
     pub(super) bacnet: Option<BacnetSettings>,
+    pub(super) snmp: Option<SnmpSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -58,6 +59,7 @@ pub(super) fn validate(
         (ConnectorKind::Ads, raw.ads.is_some()),
         (ConnectorKind::Iec104, raw.iec104.is_some()),
         (ConnectorKind::Bacnet, raw.bacnet.is_some()),
+        (ConnectorKind::Snmp, raw.snmp.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -86,6 +88,7 @@ pub(super) fn validate(
         ConnectorKind::Ads => out.ads = ads(base, raw.ads.as_ref(), problems),
         ConnectorKind::Iec104 => out.iec104 = iec104(base, raw.iec104.as_ref(), problems),
         ConnectorKind::Bacnet => out.bacnet = bacnet(base, raw.bacnet.as_ref(), problems),
+        ConnectorKind::Snmp => out.snmp = snmp(base, raw.snmp.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -99,6 +102,7 @@ pub(super) fn validate(
         ConnectorKind::Ads => out.ads.is_some(),
         ConnectorKind::Iec104 => out.iec104.is_some(),
         ConnectorKind::Bacnet => out.bacnet.is_some(),
+        ConnectorKind::Snmp => out.snmp.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -908,6 +912,84 @@ fn bacnet(base: &str, raw: Option<&RawBacnet>, problems: &mut Problems) -> Optio
     let settings = BacnetSettings {
         host: host?.to_owned(),
         port: raw.port.unwrap_or(47808),
+    };
+    ok.then_some(settings)
+}
+
+fn snmp(base: &str, raw: Option<&RawSnmp>, problems: &mut Problems) -> Option<SnmpSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "snmp", problems);
+        return None;
+    };
+    let b = format!("{base}.snmp");
+    let mut ok = true;
+    let mut fail = |problems: &mut Problems, key: &str, message: &str| {
+        add(problems, format!("{b}.{key}"), message);
+        ok = false;
+    };
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        fail(problems, "host", "not a valid host name");
+    }
+    if raw.port == Some(0) {
+        fail(problems, "port", "port must not be 0");
+    }
+    let community = secret(raw.community.as_ref(), format!("{b}.community"), problems)?;
+    let auth = secret(
+        raw.auth_password.as_ref(),
+        format!("{b}.auth_password"),
+        problems,
+    )?;
+    let privacy = secret(
+        raw.priv_password.as_ref(),
+        format!("{b}.priv_password"),
+        problems,
+    )?;
+    let security = match raw.version.as_deref() {
+        Some("v2c") => {
+            if raw.username.is_some() || auth.is_some() || privacy.is_some() {
+                fail(problems, "version", "username and passwords belong to v3");
+            }
+            if community.is_none() {
+                fail(problems, "community", "v2c needs a community: ${env:NAME}");
+            }
+            community.map(|community| SnmpSecurity::V2c { community })
+        }
+        None | Some("v3") => {
+            if community.is_some() {
+                fail(problems, "community", "community belongs to v2c");
+            }
+            let sha1 = match raw.auth_protocol.as_deref() {
+                None | Some("sha256") => false,
+                Some("sha1") => true,
+                Some(_) => {
+                    fail(problems, "auth_protocol", "sha256 or sha1");
+                    false
+                }
+            };
+            let user = raw.username.clone().filter(|u| !u.is_empty());
+            if user.is_none() || auth.is_none() {
+                fail(problems, "username", "v3 needs username and auth_password");
+            }
+            user.zip(auth)
+                .map(|(user, auth_password)| SnmpSecurity::V3 {
+                    user,
+                    sha1,
+                    auth_password,
+                    priv_password: privacy,
+                })
+        }
+        Some(_) => {
+            fail(problems, "version", "v3 or v2c");
+            None
+        }
+    };
+    let settings = SnmpSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(161),
+        security: security?,
     };
     ok.then_some(settings)
 }

@@ -563,6 +563,33 @@ fn bacnet_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn snmp_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_SNMP", None) else {
+        return;
+    };
+    let proxy = Proxy::start_udp(upstream);
+    run_connector(&Run {
+        name: "snmp01",
+        block: "    connector: snmp\n    snmp: { host: 127.0.0.1, port: PORT, username: heptgon, auth_password: '${env:HEPTGON_TEST_SNMP_AUTH}', priv_password: '${env:HEPTGON_TEST_SNMP_PRIV}' }\n".into(),
+        points: vec![
+            (
+                "1.3.6.1.4.1.99999.1.0".into(),
+                expect("int", "int32", datatype::INT32, (-1234).into()),
+            ),
+            (
+                "1.3.6.1.4.1.99999.3.0".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "1.3.6.1.4.1.99999.4.0".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     if !broker_up() {
         return;

@@ -242,6 +242,8 @@ pub enum ConnectorKind {
     Iec104,
     /// BACnet/IP.
     Bacnet,
+    /// SNMP.
+    Snmp,
 }
 
 impl ConnectorKind {
@@ -260,6 +262,7 @@ impl ConnectorKind {
             Self::Ads => "ads",
             Self::Iec104 => "iec104",
             Self::Bacnet => "bacnet",
+            Self::Snmp => "snmp",
         }
     }
 }
@@ -515,6 +518,38 @@ pub struct BacnetSettings {
     pub port: u16,
 }
 
+/// Settings of an SNMP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnmpSettings {
+    /// Host name or address.
+    pub host: String,
+    /// UDP port.
+    pub port: u16,
+    /// Version and credentials.
+    pub security: SnmpSecurity,
+}
+
+/// Version and credentials of an SNMP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnmpSecurity {
+    /// SNMPv2c (clear text).
+    V2c {
+        /// Community string.
+        community: SecretRef,
+    },
+    /// SNMPv3.
+    V3 {
+        /// User name.
+        user: String,
+        /// HMAC-SHA-1 instead of HMAC-SHA-256.
+        sha1: bool,
+        /// Authentication password.
+        auth_password: SecretRef,
+        /// Privacy (AES-128) password.
+        priv_password: Option<SecretRef>,
+    },
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -550,6 +585,8 @@ pub struct ConnectionConfig {
     pub iec104: Option<Iec104Settings>,
     /// Settings of `connector: bacnet`.
     pub bacnet: Option<BacnetSettings>,
+    /// Settings of `connector: snmp`.
+    pub snmp: Option<SnmpSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

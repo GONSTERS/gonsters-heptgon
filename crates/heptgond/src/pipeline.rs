@@ -27,6 +27,9 @@ use heptgon_connector_s7::{S7Connector, S7Options};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
+use heptgon_connector_snmp::{
+    AuthProtocol as SnmpAuth, Security as SnmpWire, SnmpConnector, SnmpOptions,
+};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -104,6 +107,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Ads => build_ads(conn, specs).map(AnyConnector::Ads),
         ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
         ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
+        ConnectorKind::Snmp => build_snmp(conn, specs).map(AnyConnector::Snmp),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -267,6 +271,63 @@ fn build_bacnet(
         timeout: conn.schedule.timeout,
     };
     BacnetConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+/// Reads the secrets of an SNMP connection; errors name the reference, never the value.
+fn snmp_security(
+    conn: &heptgon_config::model::ConnectionConfig,
+    security: &heptgon_config::model::SnmpSecurity,
+) -> Result<SnmpWire, ConnectorError> {
+    use heptgon_config::model::SnmpSecurity;
+    let read = |what: &str, r: &heptgon_config::secret::SecretRef| {
+        r.resolve()
+            .map(|s| s.expose().as_bytes().to_vec())
+            .map_err(|e| ConnectorError::Config(format!("connection '{}': {what}: {e}", conn.id)))
+    };
+    Ok(match security {
+        SnmpSecurity::V2c { community } => SnmpWire::V2c {
+            community: read("community", community)?,
+        },
+        SnmpSecurity::V3 {
+            user,
+            sha1,
+            auth_password,
+            priv_password,
+        } => SnmpWire::V3 {
+            user: user.clone(),
+            auth_protocol: if *sha1 {
+                SnmpAuth::Sha1
+            } else {
+                SnmpAuth::Sha256
+            },
+            auth: read("auth_password", auth_password)?,
+            privacy: priv_password
+                .as_ref()
+                .map(|r| read("priv_password", r))
+                .transpose()?,
+        },
+    })
+}
+
+fn build_snmp(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SnmpConnector, ConnectorError> {
+    let s = conn.snmp.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing snmp settings", conn.id))
+    })?;
+    let options = SnmpOptions {
+        host: s.host.clone(),
+        port: s.port,
+        security: snmp_security(conn, &s.security)?,
+        timeout: conn.schedule.timeout,
+    };
+    SnmpConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

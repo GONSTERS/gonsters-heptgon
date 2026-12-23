@@ -1252,6 +1252,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-snmp"
+version = "1.0.0"
+dependencies = [
+ "aes",
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "hmac",
+ "proptest",
+ "sha1",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-words"
 version = "1.0.0"
 dependencies = [
@@ -1347,6 +1361,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-connector-sim",
  "heptgon-connector-slmp",
+ "heptgon-connector-snmp",
  "heptgon-core",
  "heptgon-obs",
  "heptgon-sink-json",

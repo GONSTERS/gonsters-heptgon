@@ -89,6 +89,13 @@ services:
     ports:
       - "127.0.0.1:14808:47808/udp"
 
+  snmp-sim:
+    profiles: ["sims"]
+    build: ../simulators/snmp
+    image: heptgon-snmp-sim:local
+    ports:
+      - "127.0.0.1:11161:1161/udp"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

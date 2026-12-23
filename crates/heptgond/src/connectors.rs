@@ -19,6 +19,7 @@ use heptgon_connector_sdk::{
 };
 use heptgon_connector_sim::SimConnector;
 use heptgon_connector_slmp::SlmpConnector;
+use heptgon_connector_snmp::SnmpConnector;
 
 /// A connector of any kind.
 #[derive(Debug)]
@@ -32,6 +33,7 @@ pub(crate) enum AnyConnector {
     Ads(AdsConnector),
     Iec104(Iec104Connector),
     Bacnet(BacnetConnector),
+    Snmp(SnmpConnector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -49,6 +51,7 @@ macro_rules! delegate {
             AnyConnector::Ads($c) => $call,
             AnyConnector::Iec104($c) => $call,
             AnyConnector::Bacnet($c) => $call,
+            AnyConnector::Snmp($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }
