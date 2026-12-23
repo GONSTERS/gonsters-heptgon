@@ -1,0 +1,349 @@
+//! The `heptgon-ui` command line: settings, users and certificate (FR-U02).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::io::Write as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+use tempfile::TempDir;
+
+const PASSWORD: &str = "correct horse battery";
+
+/// A settings file whose `state_dir` is inside the same temporary directory.
+struct Env {
+    dir: TempDir,
+    config: PathBuf,
+    state: PathBuf,
+}
+
+impl Env {
+    fn new(extra: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let config = dir.path().join("ui.yaml");
+        let text = format!("state_dir: {}\n{extra}", state.display());
+        std::fs::write(&config, text).unwrap();
+        Self { dir, config, state }
+    }
+
+    fn spawn(&self, args: &[&str], stdin: &str) -> Child {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_heptgon-ui"))
+            .args(args)
+            .arg("--config")
+            .arg(&self.config)
+            .env_remove("STATE_DIRECTORY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that fails early may exit without reading stdin.
+        let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+        child
+    }
+
+    fn run(&self, args: &[&str], stdin: &str) -> Output {
+        self.spawn(args, stdin).wait_with_output().unwrap()
+    }
+
+    fn add(&self, name: &str, password: &str) -> Output {
+        let args = ["user", "add", name, "--role", "viewer", "--password-stdin"];
+        self.run(&args, &format!("{password}\n"))
+    }
+
+    fn users(&self) -> String {
+        stdout(&self.run(&["user", "list"], ""))
+    }
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap()
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[track_caller]
+fn refused(extra: &str, names: &str) {
+    let o = Env::new(extra).run(&["user", "list"], "");
+    assert_eq!(code(&o), 2, "{extra}: {}", stderr(&o));
+    assert!(stderr(&o).contains(names), "{extra}: {}", stderr(&o));
+}
+
+#[test]
+fn a_non_loopback_address_without_tls_is_refused() {
+    for listen in ["0.0.0.0:8443", "'[::]:8443'", "10.0.0.5:8443"] {
+        refused(&format!("listen: {listen}\nhosts: [gw]\n"), "`tls`");
+    }
+}
+
+#[test]
+fn a_non_loopback_listen_needs_hosts() {
+    let tls = "tls: {cert: /x/cert.pem, key: /x/key.pem}\n";
+    refused(&format!("listen: 0.0.0.0:8443\n{tls}"), "`hosts`");
+    refused(
+        &format!("listen: 0.0.0.0:8443\nhosts: []\n{tls}"),
+        "`hosts`",
+    );
+    // The TLS files do not have to exist yet: `cert create` needs these settings first.
+    let env = Env::new(&format!("listen: 0.0.0.0:8443\nhosts: [gw]\n{tls}"));
+    let o = env.run(&["user", "list"], "");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+}
+
+#[test]
+fn a_non_loopback_api_address_is_refused() {
+    refused("api: 10.0.0.5:8080\n", "`api`");
+}
+
+#[test]
+fn unknown_keys_and_relative_paths_are_refused() {
+    refused("listne: 127.0.0.1:8443\n", "listne");
+    refused("tls: {cert: /c, key: /k, ca: /a}\n", "ca");
+    refused("token_file: token\n", "`token_file`");
+    refused("tls: {cert: cert.pem, key: /k}\n", "`tls.cert`");
+    refused("tls: {cert: /c, key: key.pem}\n", "`tls.key`");
+}
+
+#[test]
+fn passwords_shorter_than_12_characters_are_refused() {
+    let env = Env::new("");
+    // 11 characters, more than 12 bytes.
+    for short in ["elevenchars", "ééééééééééé", ""] {
+        let o = env.add("ana", short);
+        assert_eq!(code(&o), 1, "{short}");
+        assert!(stderr(&o).contains("12 characters"), "{}", stderr(&o));
+    }
+    let long = "x".repeat(1025);
+    let o = env.add("ana", &long);
+    assert_eq!(code(&o), 1);
+    assert!(!stderr(&o).contains(&long));
+    assert_eq!(env.users(), "");
+    assert_eq!(code(&env.add("ana", "éééééééééééé")), 0);
+    assert_eq!(code(&env.add("bo", &"x".repeat(1024))), 0);
+}
+
+#[test]
+fn names_are_checked_and_unique() {
+    let env = Env::new("");
+    for bad in ["", "Ana", "a b", "a/b", "é", &"a".repeat(33)] {
+        assert_eq!(code(&env.add(bad, PASSWORD)), 1, "{bad}");
+    }
+    let ok = "a.b_c-9".to_owned() + &"a".repeat(25);
+    assert_eq!(code(&env.add(&ok, PASSWORD)), 0);
+    let o = env.add(&ok, PASSWORD);
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).contains("already exists"), "{}", stderr(&o));
+}
+
+#[test]
+fn users_can_be_listed_and_removed() {
+    let env = Env::new("");
+    assert_eq!(code(&env.add("bo", PASSWORD)), 0);
+    let args = [
+        "user",
+        "add",
+        "ana",
+        "--role",
+        "engineer",
+        "--password-stdin",
+    ];
+    assert_eq!(code(&env.run(&args, &format!("{PASSWORD}\r\n"))), 0);
+    assert_eq!(env.users(), "ana\tengineer\nbo\tviewer\n");
+    assert_eq!(code(&env.run(&["user", "remove", "bo"], "")), 0);
+    assert_eq!(env.users(), "ana\tengineer\n");
+    assert_eq!(code(&env.run(&["user", "remove", "bo"], "")), 1);
+}
+
+#[test]
+fn the_file_holds_argon2id_hashes_only() {
+    let env = Env::new("");
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    let path = env.state.join("users.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("$argon2id$v=19$m=19456,t=2,p=1$"), "{text}");
+    assert!(!text.contains(PASSWORD));
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(&env.state.join("users.lock")), 0o600);
+}
+
+#[test]
+fn a_damaged_users_file_is_an_error_and_is_kept() {
+    let env = Env::new("");
+    let path = env.state.join("users.json");
+    let bad_hash = r#"{"users":{"ana":{"role":"viewer","hash":"plain"}}}"#;
+    for text in ["", "{}", "not json", bad_hash] {
+        std::fs::write(&path, text).unwrap();
+        for o in [env.run(&["user", "list"], ""), env.add("bo", PASSWORD)] {
+            assert_eq!(code(&o), 1, "{text}");
+            assert!(stderr(&o).contains("users.json"), "{}", stderr(&o));
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[test]
+fn two_processes_adding_users_lose_none() {
+    let env = Env::new("");
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let children: Vec<Child> = names
+        .iter()
+        .map(|n| {
+            let args = ["user", "add", n, "--role", "viewer", "--password-stdin"];
+            env.spawn(&args, &format!("{PASSWORD}\n"))
+        })
+        .collect();
+    for child in children {
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+    }
+    assert_eq!(env.users().lines().count(), names.len());
+}
+
+#[test]
+fn serve_without_users_shows_the_command_that_adds_one() {
+    let env = Env::new("");
+    let o = env.run(&["serve"], "");
+    assert_eq!(code(&o), 2);
+    let command = format!(
+        "heptgon-ui user add <name> --role engineer --config {}",
+        env.config.display()
+    );
+    assert!(stderr(&o).contains(&command), "{}", stderr(&o));
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    let o = env.run(&["serve"], "");
+    assert_eq!(code(&o), 1);
+    assert!(
+        stderr(&o).contains("not part of this build"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn cert_create_writes_a_key_with_0600_and_prints_the_sha256_fingerprint() {
+    let env = Env::new("");
+    let args = ["cert", "create", "--host", "gw.example", "--host", "[::1]"];
+    let o = env.run(&args, "");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let cert = env.state.join("tls/cert.pem");
+    let key = env.state.join("tls/key.pem");
+    assert_eq!(mode(&key), 0o600);
+    assert!(
+        std::fs::read_to_string(&key)
+            .unwrap()
+            .contains("PRIVATE KEY")
+    );
+    assert!(
+        std::fs::read_to_string(&cert)
+            .unwrap()
+            .contains("CERTIFICATE")
+    );
+    let out = stdout(&o);
+    let printed = out
+        .lines()
+        .find_map(|l| l.strip_prefix("SHA-256 fingerprint: "))
+        .unwrap();
+    assert_eq!(printed.split(':').count(), 32, "{printed}");
+    let yaml = format!(
+        "tls:\n  cert: \"{}\"\n  key: \"{}\"\n",
+        cert.display(),
+        key.display()
+    );
+    assert!(out.contains(&yaml), "{out}");
+    assert_eq!(std::fs::read_dir(env.state.join("tls")).unwrap().count(), 2);
+    // Where openssl is installed, it must agree on the fingerprint.
+    let openssl = Command::new("openssl")
+        .args(["x509", "-noout", "-fingerprint", "-sha256", "-in"])
+        .arg(&cert)
+        .output();
+    if let Ok(o) = openssl {
+        assert!(stdout(&o).contains(printed), "{}", stdout(&o));
+    }
+}
+
+#[test]
+fn existing_files_are_not_overwritten() {
+    for existing in ["cert.pem", "key.pem"] {
+        let env = Env::new("");
+        let tls = env.state.join("tls");
+        std::fs::create_dir(&tls).unwrap();
+        std::fs::write(tls.join(existing), "mine").unwrap();
+        let o = env.run(&["cert", "create", "--host", "gw"], "");
+        assert_eq!(code(&o), 1);
+        assert!(stderr(&o).contains("exists"), "{}", stderr(&o));
+        assert_eq!(std::fs::read_to_string(tls.join(existing)).unwrap(), "mine");
+        assert_eq!(std::fs::read_dir(&tls).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn cert_create_uses_the_tls_paths_of_the_settings() {
+    let env = Env::new("");
+    let cert = env.dir.path().join("a/b/c.pem");
+    let key = env.dir.path().join("k/k.pem");
+    let mut text = std::fs::read_to_string(&env.config).unwrap();
+    text += &format!(
+        "tls:\n  cert: {}\n  key: {}\n",
+        cert.display(),
+        key.display()
+    );
+    std::fs::write(&env.config, text).unwrap();
+    let o = env.run(&["cert", "create", "--host", "gw"], "");
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(!stdout(&o).contains("tls:"), "{}", stdout(&o));
+    assert!(cert.exists());
+    assert_eq!(mode(&key), 0o600);
+    assert!(!env.state.join("tls").exists());
+}
+
+#[test]
+fn cert_create_refuses_a_bad_host_and_a_linked_tls_directory() {
+    let env = Env::new("");
+    for bad in ["", "gw:8443", "a b", "https://gw"] {
+        let o = env.run(&["cert", "create", "--host", bad], "");
+        assert_eq!(code(&o), 1, "{bad}");
+    }
+    assert!(!env.state.join("tls").exists());
+    std::os::unix::fs::symlink(env.dir.path(), env.state.join("tls")).unwrap();
+    let o = env.run(&["cert", "create", "--host", "gw"], "");
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert!(!env.dir.path().join("key.pem").exists());
+}
+
+/// Run the test binary as root to check the change of owner; otherwise it only checks that
+/// nothing gets another owner.
+#[test]
+fn files_created_by_root_belong_to_the_owner_of_the_state_dir() {
+    let env = Env::new("");
+    let mine = std::fs::metadata(&env.state).unwrap().uid();
+    let owner = if mine == 0 { 12345 } else { mine };
+    if mine == 0 {
+        std::os::unix::fs::chown(&env.state, Some(owner), Some(owner)).unwrap();
+    }
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    assert_eq!(code(&env.run(&["cert", "create", "--host", "gw"], "")), 0);
+    let gid = std::fs::metadata(&env.state).unwrap().gid();
+    for name in [
+        "users.json",
+        "users.lock",
+        "tls",
+        "tls/cert.pem",
+        "tls/key.pem",
+    ] {
+        let m = std::fs::metadata(env.state.join(name)).unwrap();
+        assert_eq!((m.uid(), m.gid()), (owner, gid), "{name}");
+    }
+}

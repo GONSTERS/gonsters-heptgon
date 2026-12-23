@@ -1,0 +1,183 @@
+//! The settings file of the UI service.
+
+use std::ffi::OsString;
+use std::io::Read as _;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// Where the settings are read from without `--config`.
+pub const DEFAULT_PATH: &str = "/etc/heptgon-ui/heptgon-ui.yaml";
+
+const MAX_BYTES: u64 = 64 * 1024;
+
+/// Validated settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// Address the UI is served on.
+    pub listen: SocketAddr,
+    /// Accepted `Host` header values, without port.
+    pub hosts: Vec<String>,
+    /// Certificate and key. Always present when `listen` is not loopback.
+    pub tls: Option<TlsFiles>,
+    /// Loopback address of the daemon's API.
+    pub api: SocketAddr,
+    /// File that holds the API token.
+    pub token_file: PathBuf,
+    /// Directory of the users file and the generated certificate.
+    pub state_dir: PathBuf,
+}
+
+/// Paths of the certificate and its key, both PEM.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    /// Certificate file.
+    pub cert: PathBuf,
+    /// Private key file.
+    pub key: PathBuf,
+}
+
+/// The settings file cannot be used.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {message}", file.display())]
+pub struct SettingsError {
+    file: PathBuf,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    listen: Option<String>,
+    hosts: Option<Vec<String>>,
+    tls: Option<TlsFiles>,
+    api: Option<String>,
+    token_file: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+}
+
+impl Settings {
+    /// Reads and checks a settings file. The TLS files need not exist yet.
+    ///
+    /// # Errors
+    /// The file cannot be read, is not valid, or asks for something unsafe.
+    pub fn load(path: &Path) -> Result<Self, SettingsError> {
+        read(path)
+            .and_then(|text| parse(&text, std::env::var_os("STATE_DIRECTORY")))
+            .map_err(|message| SettingsError {
+                file: path.to_owned(),
+                message,
+            })
+    }
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut text))
+        .map_err(|e| format!("cannot read: {e}"))?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(format!("file is larger than {MAX_BYTES} bytes"));
+    }
+    Ok(text)
+}
+
+fn address(key: &str, value: Option<&str>, default: u16) -> Result<SocketAddr, String> {
+    value.map_or(Ok(SocketAddr::from(([127, 0, 0, 1], default))), |v| {
+        v.parse().map_err(|_| {
+            format!("`{key}`: expected an IP address and port, like 127.0.0.1:{default}")
+        })
+    })
+}
+
+fn absolute(key: &str, path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!("`{key}`: expected an absolute path"))
+    }
+}
+
+fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
+    let raw: Raw = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+    let listen = address("listen", raw.listen.as_deref(), 8443)?;
+    let api = address("api", raw.api.as_deref(), 8080)?;
+    if !api.ip().is_loopback() {
+        return Err("`api`: the daemon's API is reached on a loopback address only".into());
+    }
+    let tls = match raw.tls {
+        Some(t) => Some(TlsFiles {
+            cert: absolute("tls.cert", t.cert)?,
+            key: absolute("tls.key", t.key)?,
+        }),
+        None => None,
+    };
+    let loopback = listen.ip().is_loopback();
+    if !loopback && tls.is_none() {
+        return Err(
+            "`listen` is not a loopback address, so `tls` is required: set `tls.cert` and \
+             `tls.key`, then run `heptgon-ui cert create`"
+                .into(),
+        );
+    }
+    let hosts = match raw.hosts {
+        Some(h) if !h.is_empty() => h,
+        None if loopback => ["localhost", "127.0.0.1", "[::1]"].map(String::from).into(),
+        _ => return Err("`hosts`: list the names browsers use to reach this service".into()),
+    };
+    let state_dir = match raw.state_dir {
+        Some(dir) => absolute("state_dir", dir)?,
+        // systemd separates several directories with colons.
+        None => match state_env
+            .as_ref()
+            .and_then(|v| v.to_str())
+            .and_then(|v| v.split(':').next())
+            .filter(|v| !v.is_empty())
+        {
+            Some(dir) => absolute("state_dir", dir.into())?,
+            None => return Err("`state_dir` is not set and $STATE_DIRECTORY is empty".into()),
+        },
+    };
+    let token_file = raw
+        .token_file
+        .unwrap_or_else(|| "/run/heptgon/ui-token".into());
+    Ok(Settings {
+        listen,
+        hosts,
+        tls,
+        api,
+        token_file: absolute("token_file", token_file)?,
+        state_dir,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults() {
+        let s = parse("state_dir: /s\n", Some("/other".into())).unwrap();
+        assert_eq!(s.listen, "127.0.0.1:8443".parse().unwrap());
+        assert_eq!(s.api, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(s.hosts, ["localhost", "127.0.0.1", "[::1]"]);
+        assert_eq!(s.token_file, Path::new("/run/heptgon/ui-token"));
+        assert_eq!(s.state_dir, Path::new("/s"));
+        assert_eq!(s.tls, None);
+    }
+
+    #[test]
+    fn state_dir_falls_back_to_the_first_systemd_directory() {
+        let text = "listen: '[::1]:9'\n";
+        let s = parse(text, Some("/var/lib/a:/var/lib/b".into())).unwrap();
+        assert_eq!(s.state_dir, Path::new("/var/lib/a"));
+        for env in [None, Some("".into()), Some("relative".into())] {
+            assert!(parse(text, env).unwrap_err().contains("`state_dir`"));
+        }
+        let e = parse("state_dir: s\n", None).unwrap_err();
+        assert!(e.contains("`state_dir`"), "{e}");
+    }
+}

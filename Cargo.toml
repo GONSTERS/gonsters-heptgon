@@ -12,6 +12,7 @@ members = [
     "crates/heptgon-api",
     "crates/heptgond",
     "crates/heptgonctl",
+    "crates/heptgon-ui",
     "crates/connectors/sim",
     "crates/connectors/opcua",
     "crates/connectors/s7",
@@ -64,6 +65,10 @@ base64 = "0.22"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 jsonschema = { version = "0.30", default-features = false }
+# UI service (ADR-0032). `ring` is the crypto provider rustls already uses here; no aws-lc.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rpassword = "7"
 # MQTT client: vendored + security-patched rumqttc (ADR-0004, third_party/rumqttc/PATCHES.md).
 # TLS provider is chosen in Phase 1 (default features off: no aws-lc build dependency).
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
