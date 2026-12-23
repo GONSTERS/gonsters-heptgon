@@ -139,7 +139,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
         .map(|c| {
             serde_json::json!({
                 "id": c.id.as_str(),
-                "connector": "sim",
+                "connector": c.connector.as_str(),
                 "asset": c.asset.to_string(),
                 "interval_ms": c.interval.as_millis(),
                 "timeout_ms": c.schedule.timeout.as_millis(),
@@ -429,6 +429,22 @@ connections:
         assert!(text.contains("\"username\":\"u\""));
         assert!(!text.to_lowercase().contains("secret_value"));
         assert!(text.contains("drop_oldest"));
+    }
+
+    #[test]
+    fn the_config_view_names_the_real_connector_of_each_connection() {
+        let yaml = format!(
+            "{YAML}  - id: c2
+    connector: modbus
+    asset: l1/a2
+    modbus: {{ transport: tcp, host: 10.0.0.5, unit_id: 1, byte_order: big, word_order: big, address_base: 1 }}
+    points:
+      - {{ path: t, address: 'hr:1', type: int16 }}
+"
+        );
+        let view = config_json(&Config::parse(&yaml).unwrap());
+        assert_eq!(view["connections"][0]["connector"], "sim");
+        assert_eq!(view["connections"][1]["connector"], "modbus");
     }
 
     #[tokio::test]
