@@ -123,6 +123,22 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Importing points from CSV
+
+`heptgonctl import --csv points.csv` prints a `points:` block on standard output. Paste it under a
+connection, then run `heptgonctl validate`.
+
+The first row names the columns: `path`, `address` and `type` are required; `unit`, `description`,
+`interval_ms`, `heartbeat_s`, `stale_after_s`, `bit`, `scale_factor`, `scale_offset`, `deadband_abs`,
+`deadband_percent`, `range_min` and `range_max` are optional. The separator is a comma (spreadsheets in
+some locales save semicolons: choose "CSV, comma delimited"). Quote a field that holds a comma. An empty
+cell leaves the setting out.
+
+```csv
+path,address,type,unit,interval_ms
+spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
+```
+
 ### Connector blocks (ADR-0016)
 
 A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
