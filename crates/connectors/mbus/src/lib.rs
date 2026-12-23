@@ -59,7 +59,12 @@ impl Link {
     /// Drops bytes left over from an answer that came too late.
     fn drain(&self) {
         let mut scratch = [0u8; 512];
-        while matches!(self.stream.try_read(&mut scratch), Ok(n) if n > 0) {}
+        // Bounded: a gateway that never stops sending must not hold the thread.
+        for _ in 0..16 {
+            if !matches!(self.stream.try_read(&mut scratch), Ok(n) if n > 0) {
+                break;
+            }
+        }
     }
 
     /// Sends a request and reads one frame. `Ok(None)` is silence or noise from the meter; an
