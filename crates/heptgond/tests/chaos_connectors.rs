@@ -330,7 +330,8 @@ fn broker_outage(case: &Case) {
         Duration::from_secs(60),
         || paths.iter().all(|p| count(&h, p, false) >= 4),
     );
-    assert!(paths.iter().all(|p| count(&h, p, true) == 0));
+    // Samples taken before the broker link was up are rightly flagged replay, so count from here.
+    let before: Vec<usize> = paths.iter().map(|p| count(&h, p, true)).collect();
     h.broker.cut();
     // The connector keeps reading; the samples wait in the queue.
     std::thread::sleep(Duration::from_secs(9));
@@ -338,7 +339,12 @@ fn broker_outage(case: &Case) {
     h.wait(
         &format!("{}: the backlog as replay", case.name),
         Duration::from_secs(90),
-        || paths.iter().all(|p| count(&h, p, true) >= 4),
+        || {
+            paths
+                .iter()
+                .zip(&before)
+                .all(|(p, n)| count(&h, p, true) >= n + 4)
+        },
     );
     let live_after = paths.iter().map(|p| count(&h, p, false)).sum::<usize>();
     h.wait(
@@ -536,6 +542,19 @@ fn iec104_case() -> Option<Case> {
     })
 }
 
+fn bacnet_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_BACNET", None)?;
+    Some(Case {
+        name: "bacnet01",
+        block: "    connector: bacnet\n    bacnet: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("ai:1".into(), "real", "float32"),
+            ("bi:1".into(), "in1", "bool"),
+        ],
+        server: Proxy::start_udp(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -633,6 +652,11 @@ fn iec104_broker_outage_is_replayed() {
 }
 
 #[test]
+fn bacnet_broker_outage_is_replayed() {
+    bacnet_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -675,6 +699,11 @@ fn ads_survives_20_server_outages() {
 #[test]
 fn iec104_survives_20_server_outages() {
     iec104_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn bacnet_survives_20_server_outages() {
+    bacnet_case().iter().for_each(server_outages);
 }
 
 #[test]

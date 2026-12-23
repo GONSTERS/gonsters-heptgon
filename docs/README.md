@@ -5,7 +5,7 @@
 | try it in ten minutes | [quickstart.md](quickstart.md) |
 | install it on a Linux host or in a container | [packaging.md](packaging.md) |
 | write the config | [config.md](config.md), examples in [`examples/`](../examples/) |
-| connect a device | [connectors/](connectors/README.md): Modbus, OPC UA, S7, SLMP, 60870-5-104, ADS, EtherNet/IP, FINS, MQTT ingest |
+| connect a device | [connectors/](connectors/README.md): Modbus, OPC UA, S7, SLMP, BACnet/IP, 60870-5-104, ADS, EtherNet/IP, FINS, MQTT ingest |
 | know what topic or metric a point becomes | [mapping.md](mapping.md) |
 | consume the JSON topics | [json-uns.md](json-uns.md) (contract `uns-json/1`, schemas in [`schemas/json-uns/`](../schemas/json-uns/v1/)) |
 | consume Sparkplug B | [sparkplug.md](sparkplug.md) |

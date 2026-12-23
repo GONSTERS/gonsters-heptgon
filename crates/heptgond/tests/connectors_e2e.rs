@@ -540,6 +540,29 @@ fn iec104_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn bacnet_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_BACNET", None) else {
+        return;
+    };
+    let proxy = Proxy::start_udp(upstream);
+    run_connector(&Run {
+        name: "bacnet01",
+        block: "    connector: bacnet\n    bacnet: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "analog-input:1".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "binary-input:1".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     if !broker_up() {
         return;

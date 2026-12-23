@@ -82,6 +82,13 @@ services:
     ports:
       - "127.0.0.1:12404:2404"
 
+  bacnet-sim:
+    profiles: ["sims"]
+    build: ../simulators/bacnet
+    image: heptgon-bacnet-sim:local
+    ports:
+      - "127.0.0.1:14808:47808/udp"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

@@ -1144,12 +1144,13 @@ fn validate_connection(
         "eip" => Some(ConnectorKind::Eip),
         "ads" => Some(ConnectorKind::Ads),
         "iec104" => Some(ConnectorKind::Iec104),
+        "bacnet" => Some(ConnectorKind::Bacnet),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads or iec104"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104 or bacnet"
                 ),
             );
             None
@@ -1243,6 +1244,7 @@ fn validate_connection(
         eip: blocks.as_ref().and_then(|b| b.eip.clone()),
         ads: blocks.as_ref().and_then(|b| b.ads.clone()),
         iec104: blocks.as_ref().and_then(|b| b.iec104.clone()),
+        bacnet: blocks.as_ref().and_then(|b| b.bacnet.clone()),
         points,
     })
 }

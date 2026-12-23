@@ -104,11 +104,22 @@ pub struct Proxy {
     upstream: (String, u16),
     stop: Arc<AtomicBool>,
     running: Mutex<bool>,
+    udp: bool,
 }
 
 impl Proxy {
     pub fn start(upstream: (String, u16)) -> Arc<Self> {
+        Self::with(upstream, false)
+    }
+
+    /// The same for a protocol over UDP: datagrams are relayed, and dropped while cut.
+    pub fn start_udp(upstream: (String, u16)) -> Arc<Self> {
+        Self::with(upstream, true)
+    }
+
+    fn with(upstream: (String, u16), udp: bool) -> Arc<Self> {
         let p = Arc::new(Self {
+            udp,
             port: free_port(),
             upstream,
             stop: Arc::new(AtomicBool::new(false)),
@@ -124,6 +135,18 @@ impl Proxy {
             return;
         }
         self.stop.store(false, Ordering::SeqCst);
+        if self.udp {
+            *running = true;
+            let socket = loop {
+                match std::net::UdpSocket::bind(("127.0.0.1", self.port)) {
+                    Ok(s) => break s,
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            };
+            let (stop, upstream) = (self.stop.clone(), self.upstream.clone());
+            std::thread::spawn(move || relay_udp(socket, &upstream, &stop));
+            return;
+        }
         let listener = loop {
             match TcpListener::bind(("127.0.0.1", self.port)) {
                 Ok(l) => break l,
@@ -159,6 +182,39 @@ impl Proxy {
         *self.running.lock().unwrap() = false;
         // The accept loop notices within 20 ms, the pipes within their read timeout.
         std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Forwards datagrams both ways, one upstream socket per client address.
+fn relay_udp(socket: std::net::UdpSocket, upstream: &(String, u16), stop: &Arc<AtomicBool>) {
+    let wait = Some(Duration::from_millis(50));
+    socket.set_read_timeout(wait).unwrap();
+    let mut clients = std::collections::HashMap::new();
+    let mut buf = [0u8; 4096];
+    while !stop.load(Ordering::SeqCst) {
+        let Ok((n, client)) = socket.recv_from(&mut buf) else {
+            continue;
+        };
+        let up = clients.entry(client).or_insert_with(|| {
+            let up = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+            up.connect((upstream.0.as_str(), upstream.1)).unwrap();
+            up.set_read_timeout(wait).unwrap();
+            let (down, from, stop) = (
+                socket.try_clone().unwrap(),
+                up.try_clone().unwrap(),
+                stop.clone(),
+            );
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while !stop.load(Ordering::SeqCst) {
+                    if let Ok(n) = from.recv(&mut buf) {
+                        let _ = down.send_to(&buf[..n], client);
+                    }
+                }
+            });
+            up
+        });
+        let _ = up.send(&buf[..n]);
     }
 }
 

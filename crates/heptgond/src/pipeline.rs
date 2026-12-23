@@ -10,6 +10,7 @@ use std::time::Instant;
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
 use heptgon_connector_ads::{AdsConnector, AdsOptions};
+use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_eip::{EipConnector, EipOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
 use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
@@ -102,6 +103,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
         ConnectorKind::Ads => build_ads(conn, specs).map(AnyConnector::Ads),
         ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
+        ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -245,6 +247,26 @@ fn build_iec104(
         timeout: conn.schedule.timeout,
     };
     Iec104Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_bacnet(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<BacnetConnector, ConnectorError> {
+    let s = conn.bacnet.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing bacnet settings", conn.id))
+    })?;
+    let options = BacnetOptions {
+        host: s.host.clone(),
+        port: s.port,
+        timeout: conn.schedule.timeout,
+    };
+    BacnetConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

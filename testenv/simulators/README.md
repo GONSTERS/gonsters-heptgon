@@ -22,6 +22,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `eip-sim` | 14818 | own Python server (standard library) | `eip/server.py`: scripted tags; any service but tag read and its envelopes is logged as a write |
 | `ads-sim` | 14898 | own Python server (standard library) | `ads/server.py`: scripted variables; anything but symbol lookup and sum read is logged as a write |
 | `iec104-sim` | 12404 | own Python station (standard library) | `iec104/server.py`: single, double, scaled, float and counter objects; anything but general interrogation is logged as a write |
+| `bacnet-sim` | 14808 (UDP) | own Python device (standard library) | `bacnet/server.py`: analog, binary and multi-state objects; any other service is logged as a write |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 
 Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
@@ -49,6 +50,7 @@ python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/tty
 - **EtherNet/IP:** our own server, same author as the connector. It says nothing about a real controller.
 - **ADS:** our own server (cross-checked with the pyads test server). It says nothing about a real TwinCAT system.
 - **IEC 104:** our own station, same author as the connector. It says nothing about a real RTU.
+- **BACnet/IP:** our own device, same author as the connector. It says nothing about a real controller.
 - **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
 
 ## Licences

@@ -240,6 +240,8 @@ pub enum ConnectorKind {
     Ads,
     /// IEC 60870-5-104.
     Iec104,
+    /// BACnet/IP.
+    Bacnet,
 }
 
 impl ConnectorKind {
@@ -257,6 +259,7 @@ impl ConnectorKind {
             Self::Eip => "eip",
             Self::Ads => "ads",
             Self::Iec104 => "iec104",
+            Self::Bacnet => "bacnet",
         }
     }
 }
@@ -503,6 +506,15 @@ pub struct Iec104Settings {
     pub common_address: u16,
 }
 
+/// Settings of a BACnet/IP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BacnetSettings {
+    /// Host name or address.
+    pub host: String,
+    /// UDP port.
+    pub port: u16,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -536,6 +548,8 @@ pub struct ConnectionConfig {
     pub ads: Option<AdsSettings>,
     /// Settings of `connector: iec104`.
     pub iec104: Option<Iec104Settings>,
+    /// Settings of `connector: bacnet`.
+    pub bacnet: Option<BacnetSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

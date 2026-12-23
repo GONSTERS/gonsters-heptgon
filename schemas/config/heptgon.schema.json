@@ -94,6 +94,30 @@
       },
       "additionalProperties": false
     },
+    "RawBacnet": {
+      "description": "BACnet/IP device.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 47808.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "RawConnection": {
       "type": "object",
       "properties": {
@@ -110,6 +134,17 @@
         },
         "asset": {
           "type": "string"
+        },
+        "bacnet": {
+          "description": "`bacnet` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawBacnet"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "connector": {
           "type": "string"

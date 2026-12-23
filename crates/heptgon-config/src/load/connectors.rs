@@ -7,13 +7,13 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    AdsSettings, ConnectorKind, EipSettings, Endian, FinsSettings, Iec104Settings, ModbusSettings,
-    ModbusTransport, MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy,
-    OpcUaSettings, Parity, S7Settings, SlmpSettings,
+    AdsSettings, BacnetSettings, ConnectorKind, EipSettings, Endian, FinsSettings, Iec104Settings,
+    ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode,
+    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings,
 };
 use crate::raw::{
-    RawAds, RawConnection, RawEip, RawFins, RawIec104, RawModbus, RawMqttIngest, RawOpcUa, RawS7,
-    RawSlmp,
+    RawAds, RawBacnet, RawConnection, RawEip, RawFins, RawIec104, RawModbus, RawMqttIngest,
+    RawOpcUa, RawS7, RawSlmp,
 };
 use crate::secret::SecretRef;
 
@@ -31,6 +31,7 @@ pub(super) struct Blocks {
     pub(super) eip: Option<EipSettings>,
     pub(super) ads: Option<AdsSettings>,
     pub(super) iec104: Option<Iec104Settings>,
+    pub(super) bacnet: Option<BacnetSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -56,6 +57,7 @@ pub(super) fn validate(
         (ConnectorKind::Eip, raw.eip.is_some()),
         (ConnectorKind::Ads, raw.ads.is_some()),
         (ConnectorKind::Iec104, raw.iec104.is_some()),
+        (ConnectorKind::Bacnet, raw.bacnet.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -83,6 +85,7 @@ pub(super) fn validate(
         ConnectorKind::Eip => out.eip = eip(base, raw.eip.as_ref(), problems),
         ConnectorKind::Ads => out.ads = ads(base, raw.ads.as_ref(), problems),
         ConnectorKind::Iec104 => out.iec104 = iec104(base, raw.iec104.as_ref(), problems),
+        ConnectorKind::Bacnet => out.bacnet = bacnet(base, raw.bacnet.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -95,6 +98,7 @@ pub(super) fn validate(
         ConnectorKind::Eip => out.eip.is_some(),
         ConnectorKind::Ads => out.ads.is_some(),
         ConnectorKind::Iec104 => out.iec104.is_some(),
+        ConnectorKind::Bacnet => out.bacnet.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -875,6 +879,35 @@ fn iec104(base: &str, raw: Option<&RawIec104>, problems: &mut Problems) -> Optio
         host: host?.to_owned(),
         port: raw.port.unwrap_or(2404),
         common_address: common_address?,
+    };
+    ok.then_some(settings)
+}
+
+fn bacnet(base: &str, raw: Option<&RawBacnet>, problems: &mut Problems) -> Option<BacnetSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "bacnet", problems);
+        return None;
+    };
+    let b = format!("{base}.bacnet");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = BacnetSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(47808),
     };
     ok.then_some(settings)
 }

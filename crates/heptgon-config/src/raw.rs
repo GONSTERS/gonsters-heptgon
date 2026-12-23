@@ -178,6 +178,9 @@ pub(crate) struct RawConnection {
     /// `iec104` connections only.
     #[serde(default)]
     pub(crate) iec104: Option<RawIec104>,
+    /// `bacnet` connections only.
+    #[serde(default)]
+    pub(crate) bacnet: Option<RawBacnet>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -385,6 +388,16 @@ pub(crate) struct RawIec104 {
     /// Common (ASDU) address of the station, 1 to 65534.
     #[serde(default)]
     pub(crate) common_address: Option<u16>,
+}
+
+/// BACnet/IP device.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawBacnet {
+    pub(crate) host: Option<String>,
+    /// Default 47808.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

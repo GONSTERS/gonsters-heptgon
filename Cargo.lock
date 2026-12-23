@@ -1138,6 +1138,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-bacnet"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-eip"
 version = "1.0.0"
 dependencies = [
@@ -1326,6 +1336,7 @@ dependencies = [
  "heptgon-buffer",
  "heptgon-config",
  "heptgon-connector-ads",
+ "heptgon-connector-bacnet",
  "heptgon-connector-eip",
  "heptgon-connector-fins",
  "heptgon-connector-iec104",

@@ -5,6 +5,7 @@
 //! variant here and one arm in `pipeline::build_connector`.
 
 use heptgon_connector_ads::AdsConnector;
+use heptgon_connector_bacnet::BacnetConnector;
 use heptgon_connector_eip::EipConnector;
 use heptgon_connector_fins::FinsConnector;
 use heptgon_connector_iec104::Iec104Connector;
@@ -30,6 +31,7 @@ pub(crate) enum AnyConnector {
     Eip(EipConnector),
     Ads(AdsConnector),
     Iec104(Iec104Connector),
+    Bacnet(BacnetConnector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -46,6 +48,7 @@ macro_rules! delegate {
             AnyConnector::Eip($c) => $call,
             AnyConnector::Ads($c) => $call,
             AnyConnector::Iec104($c) => $call,
+            AnyConnector::Bacnet($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }
