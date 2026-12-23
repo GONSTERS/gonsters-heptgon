@@ -353,7 +353,7 @@ components:
         address: { type: string }
         data_type: { type: string }
         unit: { type: [string, "null"] }
-        value: { type: [string, "null"], description: "The last value as JSON text, at most 256 characters. Kept when quality turns bad." }
+        value: { type: [string, "null"], description: "The last value as text, at most 256 characters: strings, bytes (base64), date-times and non-finite numbers as plain text, other types as JSON. Kept when quality turns bad." }
         truncated: { type: boolean }
         value_ts: { type: [string, "null"], format: date-time }
         source_ts: { type: [string, "null"], format: date-time }

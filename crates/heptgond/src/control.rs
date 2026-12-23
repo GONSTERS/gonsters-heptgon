@@ -16,6 +16,8 @@ use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
 use heptgon_connector_sdk::{Connector, Reading};
 use heptgon_core::time::UtcTime;
 use heptgon_core::topic::Branch;
+use heptgon_core::value::Value;
+use heptgon_sink_json::encode::encode_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
@@ -192,7 +194,32 @@ fn to_test_reading(point: String, reading: Reading) -> TestReading {
         value: reading
             .value
             .as_ref()
-            .and_then(|v| serde_json::from_str(&heptgon_sink_json::encode::encode_value(v)).ok()),
+            .and_then(|v| serde_json::from_str(&encode_value(v)).ok()),
+    }
+}
+
+/// A copy of `last` whose string or bytes value is only as long as the list can show.
+fn preview(last: &LastReading) -> LastReading {
+    let value = last.value.as_ref().map(|v| match v {
+        // One more than shown, so that the cut is still seen.
+        Value::String(s) => Value::String(s.chars().take(MAX_VALUE_CHARS + 1).collect()),
+        // Base64 is longer than its input, so this many bytes always fill the list.
+        Value::Bytes(b) => Value::Bytes(b[..b.len().min(MAX_VALUE_CHARS)].to_vec()),
+        other => other.clone(),
+    });
+    LastReading { value, ..*last }
+}
+
+/// A value as plain text: `encode_value` without the JSON quotes and escapes of text-like values.
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::DateTime(t) => t.to_rfc3339_millis(),
+        // Only base64 and the names of non-finite numbers are quoted here.
+        Value::Bytes(_) | Value::F32(_) | Value::F64(_) => {
+            encode_value(value).trim_matches('"').to_owned()
+        }
+        other => encode_value(other),
     }
 }
 
@@ -203,10 +230,7 @@ fn point_value(
     last: Option<LastReading>,
 ) -> PointValue {
     let time = |t: UtcTime| t.to_rfc3339_millis();
-    let mut value = last
-        .as_ref()
-        .and_then(|l| l.value.as_ref())
-        .map(heptgon_sink_json::encode::encode_value);
+    let mut value = last.as_ref().and_then(|l| l.value.as_ref()).map(value_text);
     let cut = value
         .as_ref()
         .and_then(|v| v.char_indices().nth(MAX_VALUE_CHARS));
@@ -387,7 +411,7 @@ impl StatusSource for Backend {
                 .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?;
             let last = page
                 .iter()
-                .map(|(_, id)| mapper.last(id).cloned())
+                .map(|(_, id)| mapper.last(id).map(preview))
                 .collect();
             (UtcTime::now(), last)
         };
@@ -501,8 +525,6 @@ pub(crate) fn diagnostics(e: &heptgon_config::ConfigError) -> Vec<DiagnosticRepo
 
 #[cfg(test)]
 mod tests {
-    use heptgon_core::value::Value;
-
     use super::*;
     use crate::pipeline::build_plan;
 
@@ -596,6 +618,9 @@ connections:
     points:
       - { path: big, address: counter, type: uint64 }
       - { path: text, address: counter, type: string }
+      - { path: when, address: counter, type: datetime }
+      - { path: ratio, address: counter, type: float64 }
+      - { path: raw, address: counter, type: bytes }
 ";
 
     #[test]
@@ -615,9 +640,38 @@ connections:
         feed(&b, 1, Value::String("é".repeat(1000)));
         let page = b.values("c1", &ValuesQuery::default()).unwrap();
         let text = page.values[1].value.as_deref().unwrap();
-        // The encoded text starts with its quote.
-        assert_eq!(text, format!("\"{}", "é".repeat(255)));
+        assert_eq!(text, "é".repeat(256));
         assert!(page.values[1].truncated);
+    }
+
+    #[test]
+    fn text_like_values_are_plain_text_without_json_quotes_or_escapes() {
+        let b = backend_for(WIDE);
+        let odd = "say \"hi\"\n<b>x</b> \\";
+        let when = UtcTime::from_unix_nanos(1_700_000_000_000_000_000).unwrap();
+        feed(&b, 1, Value::String(odd.into()));
+        feed(&b, 2, Value::DateTime(when));
+        feed(&b, 3, Value::F64(f64::NAN));
+        feed(&b, 4, Value::Bytes(b"abc".to_vec()));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        let text = |i: usize| page.values[i].value.as_deref().unwrap();
+        assert_eq!(text(1), odd);
+        assert_eq!(text(2), "2023-11-14T22:13:20.000Z");
+        assert_eq!(text(3), "NaN");
+        assert_eq!(text(4), "YWJj");
+        assert!(page.values.iter().all(|v| !v.truncated));
+    }
+
+    #[test]
+    fn long_bytes_are_cut_at_256_characters_of_base64() {
+        let b = backend_for(WIDE);
+        feed(&b, 4, Value::Bytes(vec![0; 100_000]));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(
+            page.values[4].value.as_deref(),
+            Some("A".repeat(256).as_str())
+        );
+        assert!(page.values[4].truncated);
     }
 
     #[test]

@@ -366,7 +366,8 @@ pub struct PointValue {
     pub data_type: String,
     /// Engineering unit.
     pub unit: Option<String>,
-    /// The last value, encoded as in the data payload. Kept when the quality turns bad.
+    /// The last value as text: strings, bytes (base64), times and non-finite numbers bare, other
+    /// types as in the data payload. Kept when the quality turns bad.
     pub value: Option<String>,
     /// `value` was cut because it was too long.
     pub truncated: bool,
