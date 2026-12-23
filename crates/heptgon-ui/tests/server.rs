@@ -93,7 +93,7 @@ impl Ui {
         let users = UserStore::open(dir.path()).unwrap();
         users.add("ana", Role::Viewer, PASSWORD).unwrap();
         Self {
-            app: app(AppState::new(&settings, users.clone())),
+            app: app(AppState::new(&settings, users.clone()).unwrap()),
             _dir: dir,
             settings,
             users,

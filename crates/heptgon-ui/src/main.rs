@@ -199,6 +199,7 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         }
         None => None,
     };
+    let state = AppState::new(settings, users).map_err(failed)?;
     let signals = signal(SignalKind::terminate())
         .and_then(|term| Ok((term, signal(SignalKind::interrupt())?)));
     let (mut term, mut int) =
@@ -217,13 +218,7 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
             _ = int.recv() => tracing::info!("SIGINT received"),
         }
     };
-    server::serve(
-        listener,
-        tls,
-        server::app(AppState::new(settings, users)),
-        stop,
-    )
-    .await;
+    server::serve(listener, tls, server::app(state), stop).await;
     Ok(())
 }
 

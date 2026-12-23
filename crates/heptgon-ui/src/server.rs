@@ -1,13 +1,17 @@
-//! The web server: sign-in, sessions and browser protection (ADR-0032).
+//! The web server: sign-in, sessions and browser protection (ADR-0032), and what signed-in browsers
+//! may read from the daemon (ADR-0029).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Request, State};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Path, Query,
+    Request, State,
+};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -15,6 +19,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
+use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery};
+use heptgon_core::epoch::{Epoch, EpochError};
+use heptgon_core::names::Segment;
+use heptgon_core::time::UtcTime;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -26,6 +34,7 @@ use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use crate::daemon::{DaemonClient, DaemonError};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -43,6 +52,10 @@ const FINISH_LIMIT: Duration = Duration::from_secs(5);
 /// Each password check takes about 19 MiB and a CPU for a moment.
 const MAX_PASSWORD_CHECKS: usize = 2;
 const PASSWORD_QUEUE_LIMIT: Duration = Duration::from_secs(5);
+/// Audit entries kept in memory.
+const MAX_AUDIT: usize = 500;
+/// Longest search text for the values, in bytes.
+const MAX_SEARCH: usize = 1024;
 
 const HEALTH_PATH: &str = "/healthz";
 /// Sent by the page only when a person used it in the last minute, not when it polls by itself.
@@ -100,6 +113,36 @@ pub const ROUTES: &[Route] = &[
         session: true,
         handler: || get(session),
     },
+    Route {
+        method: "GET",
+        path: "/api/status",
+        session: true,
+        handler: || get(status),
+    },
+    Route {
+        method: "GET",
+        path: "/api/connections/{id}/values",
+        session: true,
+        handler: || get(values),
+    },
+    Route {
+        method: "GET",
+        path: "/api/events",
+        session: true,
+        handler: || get(events),
+    },
+    Route {
+        method: "GET",
+        path: "/api/config",
+        session: true,
+        handler: || get(config),
+    },
+    Route {
+        method: "GET",
+        path: "/api/audit",
+        session: true,
+        handler: || get(audit_page),
+    },
 ];
 
 /// What the handlers share.
@@ -113,9 +156,13 @@ struct Shared {
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
+    daemon: DaemonClient,
+    /// New at each start, like the ids of the audit entries.
+    epoch: Epoch,
+    audit: Mutex<VecDeque<EventRecord>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -126,12 +173,14 @@ enum Failure {
     BadCredentials,
     TooManyAttempts(Duration),
     BadOrigin,
+    Forbidden,
     UnknownHost,
     Busy,
     NotFound,
     Internal,
     BadRequest(StatusCode),
     TooLarge,
+    Daemon(DaemonError),
 }
 
 impl IntoResponse for Failure {
@@ -141,12 +190,22 @@ impl IntoResponse for Failure {
             Self::BadCredentials => (StatusCode::UNAUTHORIZED, "bad_credentials"),
             Self::TooManyAttempts(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             Self::BadOrigin => (StatusCode::FORBIDDEN, "bad_origin"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::UnknownHost => (StatusCode::MISDIRECTED_REQUEST, "unknown_host"),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
             Self::BadRequest(status) => (status, "bad_request"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            // Never its 401 or 403: the page would take it for the end of its own session.
+            Self::Daemon(error) => (
+                StatusCode::BAD_GATEWAY,
+                match error {
+                    DaemonError::Unreachable => "daemon_unreachable",
+                    DaemonError::Refused => "daemon_refused",
+                    DaemonError::Invalid => "daemon_invalid",
+                },
+            ),
         };
         let mut response = (status, Json(serde_json::json!({ "code": code }))).into_response();
         if let Self::TooManyAttempts(wait) = self {
@@ -163,18 +222,6 @@ impl IntoResponse for Failure {
 fn internal(cause: impl std::fmt::Display) -> Failure {
     tracing::error!("request failed: {cause}");
     Failure::Internal
-}
-
-/// Records one event for the audit trail, in the form of the daemon's.
-fn audit(actor: &str, action: &str, result: &str, peer: SocketAddr) {
-    tracing::info!(
-        target: "audit",
-        actor = %actor,
-        action = %action,
-        result = %result,
-        address = %peer.ip().to_canonical(),
-        "audit"
-    );
 }
 
 /// The value of a header that is there exactly once.
@@ -201,16 +248,57 @@ fn host_name(authority: &str) -> Option<&str> {
 
 impl AppState {
     /// The state of a server that nobody has signed in to yet.
-    #[must_use]
-    pub fn new(settings: &Settings, users: UserStore) -> Self {
-        Self(Arc::new(Shared {
+    ///
+    /// # Errors
+    /// The operating system has no random source.
+    pub fn new(settings: &Settings, users: UserStore) -> Result<Self, EpochError> {
+        Ok(Self(Arc::new(Shared {
             hosts: settings.hosts.clone(),
             tls: settings.tls.is_some(),
             users,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
-        }))
+            daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
+            epoch: Epoch::generate()?,
+            audit: Mutex::default(),
+        })))
+    }
+
+    /// Records one event for the audit trail: in the log in the form of the daemon's, and in
+    /// memory for `GET /api/audit`. There the action is the `kind`, the actor the `target`, the
+    /// result the `state`, and the client's address the `code`.
+    fn audit(&self, actor: &str, action: &str, result: &str, peer: SocketAddr) {
+        let address = peer.ip().to_canonical();
+        tracing::info!(
+            target: "audit",
+            actor = %actor,
+            action = %action,
+            result = %result,
+            address = %address,
+            "audit"
+        );
+        let mut entries = lock(&self.0.audit);
+        let id = entries.back().map_or(1, |last| last.id + 1);
+        if entries.len() == MAX_AUDIT {
+            entries.pop_front();
+        }
+        entries.push_back(EventRecord {
+            id,
+            ts: UtcTime::now().to_rfc3339_millis(),
+            kind: action.to_owned(),
+            target: actor.to_owned(),
+            state: Some(result.to_owned()),
+            code: Some(address.to_string()),
+        });
+    }
+
+    /// Answers with what the daemon says. None of its headers are passed on.
+    async fn forward(&self, path_and_query: &str) -> Result<Response, Failure> {
+        let answer = self.0.daemon.get(path_and_query).await;
+        let answer = answer.map_err(Failure::Daemon)?;
+        let json = [(header::CONTENT_TYPE, "application/json")];
+        Ok((answer.status, json, answer.body).into_response())
     }
 
     /// Against DNS rebinding and requests from other sites.
@@ -321,33 +409,24 @@ async fn require_session(
     }
 }
 
-/// Whether [`ROUTES`] has this route. Another one would have no session check, so it stays shut.
-fn listed(method: &Method, path: &str) -> bool {
-    let method = if method == Method::HEAD {
-        "GET"
-    } else {
-        method.as_str()
+/// Whether the route that the router chose is in [`ROUTES`]. Another one would have no session
+/// check, so it stays shut.
+fn listed(request: &Request) -> bool {
+    let method = match *request.method() {
+        Method::HEAD => "GET",
+        ref method => method.as_str(),
     };
+    let path = request.extensions().get().map(MatchedPath::as_str);
     ROUTES
         .iter()
-        .any(|route| route.method == method && matches_path(route.path, path))
-}
-
-/// Whether `path` fits a route path, in which `{name}` stands for one segment.
-fn matches_path(route: &str, path: &str) -> bool {
-    let mut segments = path.split('/');
-    route.split('/').all(|expected| {
-        segments
-            .next()
-            .is_some_and(|s| s == expected || (expected.starts_with('{') && !s.is_empty()))
-    }) && segments.next().is_none()
+        .any(|route| route.method == method && Some(route.path) == path)
 }
 
 /// The outermost layer: refuses foreign requests, and adds the headers to every answer.
 async fn protect(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let api = path == "/api" || path.starts_with("/api/");
-    let listed = !api || listed(request.method(), path);
+    let listed = !api || listed(&request);
     let mut response = match state.check_sender(&request) {
         Ok(()) if listed => next.run(request).await,
         Ok(()) => Failure::NotFound.into_response(),
@@ -407,7 +486,7 @@ impl PendingLogin {
             let known = matches!(users.get(user), Ok(Some(_)));
             // It stays counted.
             self.attempt = None;
-            audit(
+            self.state.audit(
                 if known { user } else { "unknown" },
                 "login",
                 "denied",
@@ -418,7 +497,7 @@ impl PendingLogin {
         if let Some(attempt) = self.attempt.take() {
             lock(&self.state.0.limiter).succeeded(&attempt);
         }
-        audit(user, "login", "ok", peer);
+        self.state.audit(user, "login", "ok", peer);
         Ok(verified)
     }
 }
@@ -478,13 +557,70 @@ async fn logout(
     if let Some(id) = state.session_id(&headers) {
         lock(&state.0.sessions).end(id);
     }
-    audit(&signed_in.user, "logout", "ok", peer);
+    state.audit(&signed_in.user, "logout", "ok", peer);
     let cookie = state.set_cookie("", "; Max-Age=0");
     (StatusCode::NO_CONTENT, cookie).into_response()
 }
 
 async fn session(signed_in: SignedIn) -> Json<SignedIn> {
     Json(signed_in)
+}
+
+async fn status(State(state): State<AppState>) -> Result<Response, Failure> {
+    state.forward("/v1/status").await
+}
+
+async fn config(State(state): State<AppState>) -> Result<Response, Failure> {
+    state.forward("/v1/config").await
+}
+
+/// The query, of which only the known parameters are left.
+fn known<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, Failure> {
+    let bad = |_| Failure::BadRequest(StatusCode::BAD_REQUEST);
+    query.map(|Query(known)| known).map_err(bad)
+}
+
+async fn values(
+    State(state): State<AppState>,
+    id: Result<Path<String>, PathRejection>,
+    query: Result<Query<ValuesQuery>, QueryRejection>,
+) -> Result<Response, Failure> {
+    // The rule for ids in the config, which leaves nothing that has a meaning in a path.
+    let id = id.ok().and_then(|Path(id)| Segment::new(&id).ok());
+    let id = id.ok_or(Failure::NotFound)?;
+    let ValuesQuery { q, offset, limit } = known(query)?;
+    if q.len() > MAX_SEARCH {
+        return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
+    }
+    let q: String = q.bytes().map(|b| format!("%{b:02X}")).collect();
+    let path = format!("/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}");
+    state.forward(&path).await
+}
+
+async fn events(
+    State(state): State<AppState>,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Result<Response, Failure> {
+    let EventsQuery { after } = known(query)?;
+    state.forward(&format!("/v1/events?after={after}")).await
+}
+
+async fn audit_page(
+    State(state): State<AppState>,
+    signed_in: SignedIn,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Result<Json<EventPage>, Failure> {
+    if signed_in.role != Role::Engineer {
+        return Err(Failure::Forbidden);
+    }
+    let EventsQuery { after } = known(query)?;
+    let entries = lock(&state.0.audit);
+    Ok(Json(EventPage {
+        epoch: state.0.epoch.to_string(),
+        now: UtcTime::now().to_rfc3339_millis(),
+        oldest: entries.front().map_or(0, |first| first.id),
+        events: entries.iter().filter(|e| e.id > after).cloned().collect(),
+    }))
 }
 
 async fn not_found() -> Failure {
@@ -629,6 +765,9 @@ mod tests {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
+            epoch: Epoch::from_u64(1),
+            audit: Mutex::default(),
         }));
         (dir, state)
     }
@@ -708,31 +847,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_newest_500_audit_entries_are_kept() {
+        let (_dir, state) = state();
+        let engineer = SignedIn {
+            user: "eng".into(),
+            role: Role::Engineer,
+        };
+        let page = async |after| {
+            let query = Ok(Query(EventsQuery { after }));
+            let page = audit_page(State(state.clone()), engineer.clone(), query);
+            page.await.unwrap().0
+        };
+        assert_eq!((page(0).await.oldest, page(0).await.events.len()), (0, 0));
+        for n in 0..502 {
+            state.audit(&n.to_string(), "login", "ok", ([10, 0, 0, 7], 5000).into());
+        }
+        let all = page(0).await;
+        assert_eq!((all.oldest, all.events.len()), (3, 500));
+        assert_eq!((all.events[0].id, all.events[499].id), (3, 502));
+        assert_eq!(all.events[499].target, "501");
+        assert_eq!(page(501).await.events.len(), 1);
+    }
+
+    #[tokio::test]
     async fn an_api_route_that_is_not_listed_does_not_exist() {
         let (_dir, state) = state();
         let router = Router::new()
             .route("/api/extra", get(async || "extra"))
             // The path is listed, the method is not.
             .route("/api/login", get(async || "extra"))
+            // Fits the pattern of the listed route beside it.
+            .route("/api/connections/extra/values", get(async || "extra"))
+            .route("/api/connections/{id}/values", get(async || "listed"))
             .route("/apiary", get(async || "extra"));
         let app = TowerToHyperService::new(protected(router, state));
-        for (path, status) in [("/api/extra", 404), ("/api/login", 404), ("/apiary", 200)] {
+        for (path, status) in [
+            ("/api/extra", 404),
+            ("/api/login", 404),
+            ("/api/connections/extra/values", 404),
+            ("/api/connections/a/values", 200),
+            ("/apiary", 200),
+        ] {
             let request = Request::get(path).header("host", "gw");
             let request = request.body(axum::body::Body::empty()).unwrap();
             assert_eq!(app.call(request).await.unwrap().status(), status, "{path}");
-        }
-    }
-
-    #[test]
-    fn listed_paths_match_by_segment() {
-        assert!(matches_path("/api/x/{id}/values", "/api/x/a/values"));
-        for path in [
-            "/api/x/a",
-            "/api/x/a/values/",
-            "/api/x/a/b/values",
-            "/api/x//values",
-        ] {
-            assert!(!matches_path("/api/x/{id}/values", path), "{path}");
         }
     }
 }

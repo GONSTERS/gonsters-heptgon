@@ -1,5 +1,6 @@
 //! `heptgon-ui`: the web UI service of Heptgon, separate from the daemon (ADR-0029, ADR-0032).
 
+pub mod daemon;
 mod files;
 mod limiter;
 pub mod server;
