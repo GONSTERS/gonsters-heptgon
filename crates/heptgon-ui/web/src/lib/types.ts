@@ -1,0 +1,115 @@
+/**
+ * What the daemon answers, as in crates/heptgon-api/src/lib.rs. Times are RFC 3339 texts. The
+ * compiler compares these types with answers written by Rust, see src/fixtures/index.ts.
+ */
+
+/** `GET /api/status` */
+export type Status = {
+  status: string;
+  node: string;
+  version: string;
+  /** Changes when the daemon starts; then all counters start again. */
+  epoch: string;
+  started: string;
+  /** The gateway's clock. Ages are counted from it, never from the clock of the browser. */
+  now: string;
+  connections: ConnectionReport[];
+  sinks: SinkReport[];
+};
+
+export type ConnectionReport = {
+  id: string;
+  /** `disconnected`, `connecting`, `online`, `degraded`, `retrying` or `stopped` */
+  state: string;
+  since: string;
+  /** Missing during each new attempt to connect. */
+  error_code: string | null;
+  points: number;
+  down_since: string | null;
+  reads: number;
+  /** By error code; only the codes that happened. */
+  read_errors: Partial<Record<string, number>>;
+  samples: { good: number; uncertain: number; bad: number };
+};
+
+export type SinkReport = {
+  id: string;
+  /** `mqtt-json` or `mqtt-sparkplug` */
+  kind: string;
+  connected: boolean;
+  connects: number;
+  published: number;
+  acked: number;
+  rejected: number;
+  /** English text of a library; show it with `plain`. */
+  last_error: string | null;
+  down_since: string | null;
+  queue: QueueReport;
+  sparkplug?: SparkplugReport;
+};
+
+export type QueueReport = {
+  depth: number;
+  bytes: number;
+  oldest_age_ms: number | null;
+  dropped: Record<string, number>;
+  corrupt_records: number;
+  replaying: boolean;
+  /** 0 or, from an older daemon, missing: not known. */
+  max_bytes: number;
+  /** As `max_bytes`. */
+  max_age_s: number;
+};
+
+export type SparkplugReport = {
+  bd_seq: number;
+  births: number;
+  rebirths_accepted: number;
+  rebirths_rate_limited: number;
+  rebirths_not_ready: number;
+  ignored_commands: number;
+  unmapped: number;
+  host_online: boolean | null;
+  awaiting_host: boolean;
+};
+
+/** `GET /api/connections/{id}/values` */
+export type ConnectionValues = {
+  connection: string;
+  now: string;
+  total: number;
+  values: PointValue[];
+};
+
+export type PointValue = {
+  point: string;
+  topic: string;
+  address: string;
+  data_type: string;
+  unit: string | null;
+  /** Kept when the quality turns bad: then it is an old value. */
+  value: string | null;
+  truncated: boolean;
+  value_ts: string | null;
+  source_ts: string | null;
+  quality: string | null;
+  reason: string | null;
+  read_ts: string | null;
+};
+
+/** `GET /api/events` */
+export type EventPage = {
+  epoch: string;
+  now: string;
+  oldest: number;
+  events: EventRecord[];
+};
+
+export type EventRecord = {
+  id: number;
+  ts: string;
+  kind: string;
+  target: string;
+  state: string | null;
+  code: string | null;
+};

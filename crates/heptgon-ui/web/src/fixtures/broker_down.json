@@ -1,0 +1,122 @@
+{
+  "connections": [
+    {
+      "down_since": null,
+      "error_code": null,
+      "id": "filler-01",
+      "points": 15,
+      "read_errors": {},
+      "reads": 23400,
+      "samples": {
+        "bad": 0,
+        "good": 351000,
+        "uncertain": 0
+      },
+      "since": "2026-12-24T01:00:02.114Z",
+      "state": "online"
+    },
+    {
+      "down_since": null,
+      "error_code": null,
+      "id": "oven-02",
+      "points": 12,
+      "read_errors": {},
+      "reads": 23400,
+      "samples": {
+        "bad": 0,
+        "good": 280800,
+        "uncertain": 0
+      },
+      "since": "2026-12-24T01:00:02.114Z",
+      "state": "online"
+    },
+    {
+      "down_since": null,
+      "error_code": null,
+      "id": "press-01",
+      "points": 20,
+      "read_errors": {},
+      "reads": 23400,
+      "samples": {
+        "bad": 0,
+        "good": 468000,
+        "uncertain": 0
+      },
+      "since": "2026-12-24T01:00:02.114Z",
+      "state": "online"
+    }
+  ],
+  "epoch": "01942f0c5a7e",
+  "node": "edge-01",
+  "now": "2026-12-24T07:30:00.000Z",
+  "sinks": [
+    {
+      "acked": 1170000,
+      "connected": false,
+      "connects": 1,
+      "down_since": "2026-12-24T04:20:00.000Z",
+      "id": "json-uns",
+      "kind": "mqtt-json",
+      "last_error": "I/O: Connection refused (os error 111)",
+      "published": 1170012,
+      "queue": {
+        "bytes": 102760448,
+        "corrupt_records": 0,
+        "depth": 570000,
+        "dropped": {
+          "age": 0,
+          "full": 0,
+          "io_error": 0,
+          "memory_full": 0,
+          "size": 0
+        },
+        "max_age_s": 86400,
+        "max_bytes": 268435456,
+        "oldest_age_ms": 11400000,
+        "replaying": false
+      },
+      "rejected": 0
+    },
+    {
+      "acked": 1170000,
+      "connected": true,
+      "connects": 1,
+      "down_since": null,
+      "id": "scada-spb",
+      "kind": "mqtt-sparkplug",
+      "last_error": null,
+      "published": 1170012,
+      "queue": {
+        "bytes": 690,
+        "corrupt_records": 0,
+        "depth": 3,
+        "dropped": {
+          "age": 0,
+          "full": 0,
+          "io_error": 0,
+          "memory_full": 0,
+          "size": 0
+        },
+        "max_age_s": 86400,
+        "max_bytes": 268435456,
+        "oldest_age_ms": 12,
+        "replaying": false
+      },
+      "rejected": 0,
+      "sparkplug": {
+        "awaiting_host": false,
+        "bd_seq": 0,
+        "births": 1,
+        "host_online": true,
+        "ignored_commands": 0,
+        "rebirths_accepted": 0,
+        "rebirths_not_ready": 0,
+        "rebirths_rate_limited": 0,
+        "unmapped": 0
+      }
+    }
+  ],
+  "started": "2026-12-24T01:00:00.000Z",
+  "status": "degraded",
+  "version": "1.0.0"
+}

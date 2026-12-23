@@ -1,0 +1,39 @@
+{
+  "epoch": "01942f0c5a7e",
+  "events": [
+    {
+      "code": null,
+      "id": 1,
+      "kind": "started",
+      "state": null,
+      "target": "edge-01",
+      "ts": "2026-12-24T01:00:00.000Z"
+    },
+    {
+      "code": "reload_invalid",
+      "id": 2,
+      "kind": "reload",
+      "state": "failed",
+      "target": "edge-01",
+      "ts": "2026-12-24T03:12:08.250Z"
+    },
+    {
+      "code": null,
+      "id": 3,
+      "kind": "sink",
+      "state": "disconnected",
+      "target": "json-uns",
+      "ts": "2026-12-24T04:20:00.000Z"
+    },
+    {
+      "code": "connect_failed",
+      "id": 4,
+      "kind": "connection",
+      "state": "down",
+      "target": "press-01",
+      "ts": "2026-12-24T07:24:00.000Z"
+    }
+  ],
+  "now": "2026-12-24T07:30:00.000Z",
+  "oldest": 1
+}
