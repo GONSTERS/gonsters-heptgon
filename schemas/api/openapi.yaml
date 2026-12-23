@@ -145,6 +145,23 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/events:
+    get:
+      summary: Recent events
+      description: The newest 500 events of this daemon run, kept in memory. Ids start again when `epoch` changes.
+      parameters:
+        - name: after
+          in: query
+          description: Return events with a larger id.
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: The events.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EventPage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /v1/sinks:
     get:
       summary: All sinks
@@ -249,6 +266,7 @@ components:
         version: { type: string }
         epoch: { type: string }
         started: { type: string, format: date-time }
+        now: { type: string, format: date-time, description: "The daemon's time of this answer." }
         connections:
           type: array
           items: { $ref: "#/components/schemas/Connection" }
@@ -263,6 +281,7 @@ components:
         state: { type: string, enum: [disconnected, connecting, online, degraded, retrying, stopped] }
         since: { type: string, format: date-time }
         error_code: { type: [string, "null"] }
+        down_since: { type: [string, "null"], format: date-time, description: "Start of the current outage (disconnected, connecting or retrying), kept across reconnect attempts." }
         points: { type: integer }
         reads: { type: integer }
         read_errors:
@@ -286,6 +305,7 @@ components:
         acked: { type: integer }
         rejected: { type: integer }
         last_error: { type: [string, "null"] }
+        down_since: { type: [string, "null"], format: date-time, description: "When the sink was last lost, or registered if it never connected." }
         queue: { $ref: "#/components/schemas/Queue" }
         sparkplug:
           description: Only for mqtt-sparkplug sinks.
@@ -311,6 +331,28 @@ components:
           additionalProperties: { type: integer }
         corrupt_records: { type: integer }
         replaying: { type: boolean }
+        max_bytes: { type: integer, description: "Configured size limit." }
+        max_age_s: { type: integer, description: "Configured age limit of a record." }
+    EventPage:
+      type: object
+      required: [epoch, now, oldest, events]
+      properties:
+        epoch: { type: string }
+        now: { type: string, format: date-time }
+        oldest: { type: integer, description: "Id of the oldest event kept, 0 if there is none." }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/Event" }
+    Event:
+      type: object
+      required: [id, ts, kind, target]
+      properties:
+        id: { type: integer }
+        ts: { type: string, format: date-time }
+        kind: { type: string, enum: [started, connection, sink, reload] }
+        target: { type: string, description: "Connection or sink id; the node id for started and reload." }
+        state: { type: [string, "null"], description: "connection: online, degraded, down, stopped or removed. sink: connected, disconnected or removed. reload: applied or failed." }
+        code: { type: [string, "null"], description: "A stable error code. Never free text." }
     TestReadRequest:
       type: object
       properties:

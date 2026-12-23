@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, BrowseEntry, BrowseResult, Check, ConnectionValues, DiagnosticReport,
+    ApiError, BrowseEntry, BrowseResult, Check, ConnectionValues, DiagnosticReport, EventPage,
     MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
     TestReadResult, TestReading, ValuesQuery,
 };
@@ -417,6 +417,10 @@ async fn browse_once(
 impl StatusSource for Backend {
     fn report(&self) -> Report {
         self.status.report()
+    }
+
+    fn events(&self, after: u64) -> EventPage {
+        self.status.events(after)
     }
 
     fn metrics(&self) -> String {
@@ -867,7 +871,7 @@ connections:
     fn readiness_follows_sinks_and_queue_health() {
         let b = backend();
         let (tx, rx) = tokio::sync::watch::channel(heptgon_sink_json::sink::SinkStatus::default());
-        b.status.register_sink("j", rx);
+        b.status.register_sink("j", rx, (0, 0));
         // Not connected, queue fine: ready (the node is queueing).
         assert!(b.readiness().ready);
         tx.send_modify(|s| s.queue.degraded = true);

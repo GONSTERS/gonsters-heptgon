@@ -189,8 +189,12 @@ where
             },
         )
         .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
-        self.status
-            .register_sparkplug_sink(sink.id.as_str(), status_rx);
+        self.status.register_sparkplug_sink(
+            sink.id.as_str(),
+            status_rx,
+            (sink.queue.max_bytes, sink.queue.max_age.as_secs()),
+        );
+        self.status.watch_sink(sink.id.as_str());
         let (stop, stop_rx) = watch::channel(false);
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -249,7 +253,12 @@ where
             },
         )
         .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
-        self.status.register_sink(sink.id.as_str(), status_rx);
+        self.status.register_sink(
+            sink.id.as_str(),
+            status_rx,
+            (sink.queue.max_bytes, sink.queue.max_age.as_secs()),
+        );
+        self.status.watch_sink(sink.id.as_str());
         let (stop, stop_rx) = watch::channel(false);
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -685,6 +694,7 @@ where
         _types: std::marker::PhantomData,
     };
 
+    status.event("started", config.node.id.as_str(), None, None);
     for sink in &config.sinks {
         daemon.start_sink(&config, sink, None)?;
     }
@@ -775,6 +785,14 @@ where
                     config_sha256_after = outcome.as_ref().ok().and_then(|r| r.config_sha256_after.as_deref()),
                     "audit"
                 );
+                let (state, code) = match &outcome {
+                    Ok(r) if r.result == "applied" => (Some("applied"), None),
+                    Ok(_) => (None, None),
+                    Err(e) => (Some("failed"), Some(e.code)),
+                };
+                if state.is_some() {
+                    status.event("reload", daemon.config.node.id.as_str(), state, code);
+                }
                 let _ = req.reply.send(outcome);
             }
         }
@@ -1230,8 +1248,102 @@ connections:
         }
     }
 
+    /// The events as `kind target state code`.
+    fn logged(status: &DaemonStatus) -> Vec<String> {
+        status
+            .events(0)
+            .events
+            .into_iter()
+            .map(|e| {
+                [Some(e.kind), Some(e.target), e.state, e.code]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_carry_no_secret() {
+        let dir = scratch_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("password");
+        std::fs::write(&secret, "hunter2-secret").unwrap();
+        let owner_only = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(&secret, owner_only).unwrap();
+        let yaml = YAML.replace(
+            "qos: 1, queue",
+            &format!(
+                "qos: 1, username: plant-user, password: '${{file:{}}}', queue",
+                secret.display()
+            ),
+        );
+        let config = Config::parse(&yaml).unwrap();
+        let (mapper, plan) = prepare(&config).unwrap();
+        let status = Arc::new(DaemonStatus::new("edge-01".into(), "e".into()));
+        let (link, link_rx) = mpsc::unbounded_channel();
+        link.send(LinkEvent::Disconnected {
+            reason: "bad password hunter2-secret for plant-user".into(),
+        })
+        .unwrap();
+        let link_rx = Mutex::new(Some(link_rx));
+        let (stop, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(run(
+            RunInput {
+                config,
+                shutdown: stop_rx,
+                status: Arc::clone(&status),
+                supervisor: Settings::default(),
+                mapper: Arc::new(Mutex::new(mapper)),
+                plan,
+                state_dir: dir.join("state"),
+                control: None,
+            },
+            move |_: &LinkSettings| {
+                let rx = link_rx.lock().unwrap().take().unwrap();
+                Ok((MockPublisher::default(), MockEvents(rx)))
+            },
+        ));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let page = serde_json::to_string(&status.events(0)).unwrap();
+        stop.send(true).unwrap();
+        task.await.unwrap().unwrap();
+        drop(link);
+        assert!(
+            logged(&status).contains(&"sink json-uns disconnected".to_owned()),
+            "{page}"
+        );
+        assert!(logged(&status)[0] == "started edge-01", "{page}");
+        assert!(
+            !page.contains("hunter2-secret") && !page.contains("plant-user"),
+            "{page}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reloads_are_events_and_a_replaced_sink_is_not() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        d.reload(YAML).await.unwrap();
+        d.reload("nonsense: [").await.unwrap_err();
+        d.reload(&YAML.replace("qos: 1", "qos: 0")).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let status = Arc::clone(&d.status);
+        assert_eq!(
+            logged(&status),
+            [
+                "started edge-01",
+                "reload edge-01 failed reload_invalid",
+                "reload edge-01 applied",
+            ]
+        );
+        d.finish().await;
+    }
+
     /// A running daemon that takes reloads from a config file.
     struct Reloading {
+        status: Arc<DaemonStatus>,
         sent: Arc<Mutex<Vec<Message>>>,
         path: PathBuf,
         requests: mpsc::Sender<ReloadRequest>,
@@ -1256,7 +1368,7 @@ connections:
                 RunInput {
                     config,
                     shutdown: stop_rx,
-                    status,
+                    status: Arc::clone(&status),
                     supervisor: Settings::default(),
                     mapper: Arc::new(Mutex::new(mapper)),
                     plan,
@@ -1281,6 +1393,7 @@ connections:
                 },
             ));
             Self {
+                status,
                 sent,
                 path,
                 requests,

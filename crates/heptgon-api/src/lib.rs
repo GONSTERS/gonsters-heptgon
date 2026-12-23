@@ -35,6 +35,10 @@ pub struct ConnectionReport {
     pub error_code: Option<String>,
     /// Number of configured points.
     pub points: usize,
+    /// When the current outage started (RFC 3339): set while `disconnected`, `connecting` or
+    /// `retrying`, and kept across reconnect attempts.
+    #[serde(default)]
+    pub down_since: Option<String>,
     /// Read calls finished.
     #[serde(default)]
     pub reads: u64,
@@ -79,6 +83,9 @@ pub struct SinkReport {
     pub rejected: u64,
     /// The last connection problem. Never contains credentials.
     pub last_error: Option<String>,
+    /// When the sink was last lost, or registered if it never connected (RFC 3339).
+    #[serde(default)]
+    pub down_since: Option<String>,
     /// The sink's queue.
     #[serde(default)]
     pub queue: QueueReport,
@@ -125,6 +132,12 @@ pub struct QueueReport {
     pub corrupt_records: u64,
     /// A backlog is being delivered as replay.
     pub replaying: bool,
+    /// Configured size limit of the queue in bytes.
+    #[serde(default)]
+    pub max_bytes: u64,
+    /// Configured age limit of a record in seconds.
+    #[serde(default)]
+    pub max_age_s: u64,
 }
 
 /// One readiness check.
@@ -299,6 +312,9 @@ pub struct Report {
     pub epoch: String,
     /// When the daemon started (RFC 3339).
     pub started: String,
+    /// The daemon's time of this answer (RFC 3339), for computing ages.
+    #[serde(default)]
+    pub now: String,
     /// The connections.
     pub connections: Vec<ConnectionReport>,
     /// The sinks.
@@ -313,6 +329,45 @@ impl Report {
             connections.iter().all(|c| c.state == "online") && sinks.iter().all(|s| s.connected);
         if healthy { "ok" } else { "degraded" }.to_owned()
     }
+}
+
+/// Something that happened, as kept in the daemon's recent events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRecord {
+    /// Counts up from 1 within one daemon epoch.
+    pub id: u64,
+    /// When it was recorded (RFC 3339).
+    pub ts: String,
+    /// `started`, `connection`, `sink` or `reload`.
+    pub kind: String,
+    /// Connection or sink id; the node id for `started` and `reload`.
+    pub target: String,
+    /// Connection: `online`, `degraded`, `down`, `stopped` or `removed`. Sink: `connected`,
+    /// `disconnected` or `removed`. Reload: `applied` or `failed`.
+    pub state: Option<String>,
+    /// A stable error code. Never free text.
+    pub code: Option<String>,
+}
+
+/// The answer of `GET /v1/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventPage {
+    /// Daemon epoch: when it changes, event ids start again.
+    pub epoch: String,
+    /// The daemon's time of this answer (RFC 3339).
+    pub now: String,
+    /// Id of the oldest event still kept, 0 if there is none.
+    pub oldest: u64,
+    /// The events after the asked id, oldest first.
+    pub events: Vec<EventRecord>,
+}
+
+/// The query of `GET /v1/events`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct EventsQuery {
+    /// Return events with a larger id.
+    pub after: u64,
 }
 
 /// The query of `GET /v1/connections/{id}/values`.
@@ -387,6 +442,8 @@ pub struct PointValue {
 pub trait StatusSource: Send + Sync + 'static {
     /// The current status.
     fn report(&self) -> Report;
+    /// The recent events with an id larger than `after`.
+    fn events(&self, after: u64) -> EventPage;
     /// The Prometheus text page for `GET /metrics`.
     fn metrics(&self) -> String;
     /// Readiness checks.
@@ -425,6 +482,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/connections/{id}/values"),
     ("get", "/v1/sinks"),
     ("get", "/v1/sinks/{id}"),
+    ("get", "/v1/events"),
     ("get", "/v1/config"),
     ("post", "/v1/reload"),
 ];
@@ -612,6 +670,21 @@ async fn values<S: StatusSource>(
     })
 }
 
+async fn events<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        match query {
+            Ok(Query(q)) => axum::Json(app.source.events(q.after)).into_response(),
+            Err(_) => {
+                ApiError::new(400, "invalid_request", "after must be a number").into_response()
+            }
+        }
+    })
+}
+
 async fn browse<S: StatusSource>(
     State(app): State<Arc<App<S>>>,
     headers: HeaderMap,
@@ -734,6 +807,7 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
         .route("/v1/connections/{id}/values", get(values::<S>))
         .route("/v1/sinks", get(sinks::<S>))
         .route("/v1/sinks/{id}", get(sink::<S>))
+        .route("/v1/events", get(events::<S>))
         .route("/v1/config", get(config::<S>))
         .route("/v1/reload", post(reload::<S>))
         .with_state(Arc::new(App { token, source }))
@@ -781,6 +855,14 @@ mod tests {
                 total: 0,
                 values: vec![],
             })
+        }
+        fn events(&self, after: u64) -> EventPage {
+            EventPage {
+                epoch: "9f3c2a1b4d5e6f70".into(),
+                now: format!("after={after}"),
+                oldest: 0,
+                events: vec![],
+            }
         }
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()
@@ -848,6 +930,7 @@ mod tests {
                 version: "0.1.0".into(),
                 epoch: "9f3c2a1b4d5e6f70".into(),
                 started: "2026-12-19T00:00:00.000Z".into(),
+                now: "2026-12-19T00:00:01.000Z".into(),
                 connections: vec![],
                 sinks: vec![],
             }
@@ -1044,6 +1127,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn events_need_the_token_and_take_after() {
+        let (addr, _stop) = start("t0ken").await;
+        let (code, _, _) = get_raw(addr, "/v1/events", None).await;
+        assert_eq!(code, 401);
+        for (path, after) in [("/v1/events", "after=0"), ("/v1/events?after=7", "after=7")] {
+            let (code, _, body) = get_raw(addr, path, Some("Bearer t0ken")).await;
+            assert_eq!(code, 200, "{body}");
+            assert!(body.contains(after), "{body}");
+        }
+        let (code, _, body) = get_raw(addr, "/v1/events?after=x", Some("Bearer t0ken")).await;
+        assert_eq!(code, 400);
+        assert!(body.contains("invalid_request"), "{body}");
+    }
+
+    #[tokio::test]
     async fn values_need_the_token() {
         let (addr, _stop) = start("t").await;
         for path in [
@@ -1174,6 +1272,7 @@ mod tests {
             since: String::new(),
             error_code: None,
             points: 1,
+            down_since: None,
             reads: 0,
             read_errors: Default::default(),
             samples: SampleCounts::default(),
@@ -1192,6 +1291,7 @@ mod tests {
             acked: 0,
             rejected: 0,
             last_error: None,
+            down_since: None,
             queue: QueueReport::default(),
         };
         let down = SinkReport {
