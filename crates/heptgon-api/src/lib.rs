@@ -502,11 +502,11 @@ pub fn generate_token() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Writes `token` to `path` with mode `0600` (replacing an older file).
+/// Writes `token` to `path` with `mode`, replacing an older file or symlink.
 ///
 /// # Errors
 /// Returns an error if the file cannot be written.
-pub fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
+pub fn write_token_file(path: &Path, token: &str, mode: u32) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -519,9 +519,10 @@ pub fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(mode)
         .open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    // The umask narrows the mode given at creation; this sets it exactly.
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
     file.write_all(token.as_bytes())?;
     file.write_all(b"\n")
 }
@@ -1255,12 +1256,33 @@ mod tests {
         let path = dir.join("token");
         std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_token_file(&path, &a).unwrap();
+        write_token_file(&path, &a, 0o600).unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), a);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_at_the_path_is_replaced_not_followed() {
+        let dir = std::env::temp_dir().join(format!("heptgon-api-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (target, path) = (dir.join("target"), dir.join("token"));
+        std::fs::write(&target, "untouched").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write_token_file(&path, "fresh", 0o640).unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

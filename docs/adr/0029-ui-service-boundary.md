@@ -22,8 +22,10 @@ config, and its API is loopback only. Something has to serve browsers and write 
 
 1. `heptgon-ui` is a crate and binary with its own package, image and system user `heptgon-ui`. It may depend on
    `heptgon-core`, `heptgon-config` and `heptgon-api`. `heptgond` never depends on it.
-2. It reaches the daemon only through the loopback API. The daemon can make the token file readable by its group through
-   a new option; the default stays `0600`.
+2. It reaches the daemon only through the loopback API. When the environment variable `HEPTGON_SHARED_TOKEN_FILE`
+   holds an absolute path, the daemon writes a second copy of the token there with mode `0640`; the UI package sets the
+   variable with a systemd drop-in. The token file itself stays `0600`, and without the variable nothing changes. Every
+   member of the file's group can manage the daemon.
 3. The YAML file stays the only source of truth. `heptgon-ui setup` moves it to `/etc/heptgon/managed/`, writable by
    `heptgon-ui` and readable by group `heptgon`, and leaves a symlink at `/etc/heptgon/heptgon.yaml`. `setup --undo` reverts.
 4. Order of a change: daemon check, user confirms the diff, compare the file hash, store the old version, atomic rename,
@@ -43,7 +45,7 @@ config, and its API is loopback only. Something has to serve browsers and write 
 
 ## Compatibility and licensing impact
 
-No change to the config schema except the additive token option, and none to wire contracts. No new dependency by itself.
+No change to the config schema and none to wire contracts. No new dependency by itself.
 
 ## Evidence
 

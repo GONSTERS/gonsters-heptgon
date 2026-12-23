@@ -15,7 +15,7 @@ The things worth attacking are the broker credentials, the device credentials, t
 | OPC UA link | certificates are pinned by SHA-256 in a trust store; an unknown certificate is refused | `untrusted_certificates_fail_closed` in `crates/connectors/opcua/tests/opcua_sim.rs` |
 | Secrets in config | only references (`${env:NAME}`, `${file:/abs/path}`); a plain value is refused and never echoed; a secret file readable by group or others is refused | `heptgon-config` tests, `secrets_never_print` |
 | Secrets at run time | never logged, never in `/v1/config`, `/v1/status`, `/metrics` or the audit trail | `secrets_never_appear_in_logs_or_the_api` in `crates/heptgond/tests/chaos_connectors.rs` |
-| Management API | listens on a loopback address only (the config refuses anything else); bearer token written fresh at every start with mode `0600`; `heptgonctl` never sends the token to a non-loopback address | `crates/heptgon-config/src/load.rs`, `heptgonctl` tests |
+| Management API | listens on a loopback address only (the config refuses anything else); bearer token written fresh at every start with mode `0600`; only if `HEPTGON_SHARED_TOKEN_FILE` is set, a second copy with mode `0640` (every member of the file's group can then manage the daemon); `heptgonctl` never sends the token to a non-loopback address | `crates/heptgon-config/src/load.rs`, `heptgonctl` tests |
 | Process | runs as a non-root user; systemd sandbox; container with read-only root and no capabilities | `deploy/systemd/heptgond.service`, `deploy/containers/smoke.sh` |
 | Supply chain | `cargo deny` (licences, bans, sources) and `cargo audit` are required checks; CycloneDX SBOM per release; release artifacts signed (keyless) with build provenance | CI, `docs/release-process.md` |
 
