@@ -16,7 +16,7 @@ use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
 use heptgon_connector_sdk::{Connector, Reading};
 use heptgon_core::time::UtcTime;
 use heptgon_core::topic::Branch;
-use heptgon_core::value::Value;
+use heptgon_core::value::{ArrayValue, Value};
 use heptgon_sink_json::encode::encode_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -198,16 +198,61 @@ fn to_test_reading(point: String, reading: Reading) -> TestReading {
     }
 }
 
-/// A copy of `last` whose string or bytes value is only as long as the list can show.
-fn preview(last: &LastReading) -> LastReading {
-    let value = last.value.as_ref().map(|v| match v {
-        // One more than shown, so that the cut is still seen.
+/// Enough bytes of JSON text for one character more than the list shows.
+const MAX_JSON_BYTES: usize = 4 * (MAX_VALUE_CHARS + 1);
+
+/// Takes the first bytes written to it, then refuses, which stops the serialiser.
+struct Prefix(Vec<u8>);
+
+impl std::io::Write for Prefix {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = bytes.len().min(MAX_JSON_BYTES - self.0.len());
+        self.0.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The start of a JSON value's text. A long string inside it is still scanned once, not copied.
+fn json_prefix(json: &serde_json::Value) -> String {
+    let mut out = Prefix(Vec::with_capacity(MAX_JSON_BYTES));
+    // An error only says that the prefix is full.
+    let _ = serde_json::to_writer(&mut out, json);
+    let mut bytes = out.0;
+    if let Err(e) = std::str::from_utf8(&bytes) {
+        bytes.truncate(e.valid_up_to());
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A copy of `value` that is only as long as the list can show, so that the copy made while the mapper
+/// lock is held stays small. One more than shown is kept, so the cut is seen.
+fn bounded(value: &Value) -> Option<Value> {
+    Some(match value {
         Value::String(s) => Value::String(s.chars().take(MAX_VALUE_CHARS + 1).collect()),
         // Base64 is longer than its input, so this many bytes always fill the list.
         Value::Bytes(b) => Value::Bytes(b[..b.len().min(MAX_VALUE_CHARS)].to_vec()),
+        // Carried as text, which is shown as it is.
+        Value::Json(j) => Value::String(json_prefix(j)),
+        Value::Array(a) => {
+            let items = a.items().iter().take(MAX_VALUE_CHARS + 1);
+            let items = items.filter_map(bounded).collect();
+            // Cannot fail: array items are scalars, and a cut scalar keeps its type.
+            Value::Array(ArrayValue::new(a.item_type().clone(), items).ok()?)
+        }
         other => other.clone(),
-    });
-    LastReading { value, ..*last }
+    })
+}
+
+/// A copy of `last` with a bounded value.
+fn preview(last: &LastReading) -> LastReading {
+    LastReading {
+        value: last.value.as_ref().and_then(bounded),
+        ..*last
+    }
 }
 
 /// A value as plain text: `encode_value` without the JSON quotes and escapes of text-like values.
@@ -525,6 +570,8 @@ pub(crate) fn diagnostics(e: &heptgon_config::ConfigError) -> Vec<DiagnosticRepo
 
 #[cfg(test)]
 mod tests {
+    use heptgon_core::value::DataType;
+
     use super::*;
     use crate::pipeline::build_plan;
 
@@ -621,6 +668,9 @@ connections:
       - { path: when, address: counter, type: datetime }
       - { path: ratio, address: counter, type: float64 }
       - { path: raw, address: counter, type: bytes }
+      - { path: doc, address: counter, type: json }
+      - { path: nums, address: counter, type: 'array<int32>' }
+      - { path: words, address: counter, type: 'array<string>' }
 ";
 
     #[test]
@@ -660,6 +710,75 @@ connections:
         assert_eq!(text(3), "NaN");
         assert_eq!(text(4), "YWJj");
         assert!(page.values.iter().all(|v| !v.truncated));
+    }
+
+    fn array(item: DataType, items: Vec<Value>) -> Value {
+        Value::Array(ArrayValue::new(item, items).unwrap())
+    }
+
+    /// Long JSON and arrays, with multi-byte and escaped text across the cut.
+    fn long_values() -> [(usize, Value); 4] {
+        let object = serde_json::json!({ "é😀\"\n": "😀".repeat(2000), "z": [1, 2, 3] });
+        let many = serde_json::json!(vec![serde_json::json!({ "a": "é" }); 10_000]);
+        let nums = (0..10_000).map(Value::I32).collect();
+        let words = vec![Value::String("\"é".repeat(2000)); 1000];
+        [
+            (5, Value::Json(object)),
+            (5, Value::Json(many)),
+            (6, array(DataType::Int32, nums)),
+            (7, array(DataType::String, words)),
+        ]
+    }
+
+    #[test]
+    fn long_json_and_arrays_show_the_first_256_characters_of_their_text() {
+        for (slot, value) in long_values() {
+            let full = encode_value(&value);
+            let b = backend_for(WIDE);
+            feed(&b, slot, value);
+            let page = b.values("c1", &ValuesQuery::default()).unwrap();
+            let want: String = full.chars().take(256).collect();
+            assert_eq!(page.values[slot].value.as_deref(), Some(want.as_str()));
+            assert!(page.values[slot].truncated);
+        }
+    }
+
+    #[test]
+    fn short_json_and_arrays_are_complete() {
+        let b = backend_for(WIDE);
+        let words = vec![Value::String("a".into()), Value::String("b".into())];
+        feed(&b, 5, Value::Json(serde_json::json!({ "k": [1, "é"] })));
+        feed(&b, 6, array(DataType::Int32, vec![]));
+        feed(&b, 7, array(DataType::String, words));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        let text = |i: usize| page.values[i].value.as_deref().unwrap();
+        assert_eq!(text(5), r#"{"k":[1,"é"]}"#);
+        assert_eq!(text(6), "[]");
+        assert_eq!(text(7), r#"["a","b"]"#);
+        assert!(page.values.iter().all(|v| !v.truncated));
+    }
+
+    #[test]
+    fn what_is_copied_under_the_mapper_lock_does_not_grow_with_the_value() {
+        for (slot, value) in long_values() {
+            let b = backend_for(WIDE);
+            feed(&b, slot, value);
+            let mapper = b.mapper.lock().unwrap();
+            let id = b.running().unwrap().connections[0]
+                .point_id(&b.running().unwrap().connections[0].points[slot]);
+            match preview(mapper.last(&id).unwrap()).value.unwrap() {
+                Value::String(json) => assert!(json.len() <= 4 * 257, "{}", json.len()),
+                Value::Array(a) => {
+                    assert!(a.items().len() <= 257);
+                    for item in a.items() {
+                        if let Value::String(s) = item {
+                            assert!(s.chars().count() <= 257);
+                        }
+                    }
+                }
+                other => panic!("copied as {:?}", other.data_type()),
+            }
+        }
     }
 
     #[test]
