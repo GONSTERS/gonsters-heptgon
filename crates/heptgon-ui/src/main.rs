@@ -1,6 +1,7 @@
 //! `heptgon-ui`: command line of the Heptgon web UI service.
 //!
-//! Exit codes: 0 ok, 2 for an invalid settings file and for `serve` without users, 1 otherwise.
+//! Exit codes: 0 ok, 2 for an invalid settings file and for `serve` without users, without a usable
+//! certificate or without its address, 1 otherwise.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use heptgon_ui::server::{self, AppState};
 use heptgon_ui::settings::{DEFAULT_PATH, Settings};
 use heptgon_ui::tls;
 use heptgon_ui::users::{self, Role, UserStore};
@@ -177,6 +179,56 @@ fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
     }
 }
 
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+/// Runs the web server until SIGTERM or SIGINT.
+#[tokio::main]
+async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let tls = match &settings.tls {
+        Some(files) => {
+            let config = tls::server_config(files).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
+            Some(config.into())
+        }
+        None => None,
+    };
+    let signals = signal(SignalKind::terminate())
+        .and_then(|term| Ok((term, signal(SignalKind::interrupt())?)));
+    let (mut term, mut int) =
+        signals.map_err(|e| failed(format!("cannot install signal handlers: {e}")))?;
+    let cannot_listen = |e| {
+        let message = format!("cannot listen on {}: {e}", settings.listen);
+        (EXIT_CONFIG, message)
+    };
+    let listener = tokio::net::TcpListener::bind(settings.listen)
+        .await
+        .map_err(cannot_listen)?;
+    let listen = listener.local_addr().map_err(cannot_listen)?;
+    init_logging();
+    tracing::info!(%listen, tls = tls.is_some(), "web UI listening");
+    let stop = async {
+        tokio::select! {
+            _ = term.recv() => tracing::info!("SIGTERM received"),
+            _ = int.recv() => tracing::info!("SIGINT received"),
+        }
+    };
+    server::serve(
+        listener,
+        tls,
+        server::app(AppState::new(settings, users)),
+        stop,
+    )
+    .await;
+    Ok(())
+}
+
 fn run(config: &Path, command: Command) -> Result<String, Failure> {
     let settings = Settings::load(config).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
     become_owner(&settings.state_dir)?;
@@ -205,7 +257,7 @@ fn run(config: &Path, command: Command) -> Result<String, Failure> {
                     ),
                 ));
             }
-            Err(failed("the web server is not part of this build"))
+            serve(&settings, store).map(|()| String::new())
         }
         Command::User(command) => user(&settings, command),
         Command::Cert(CertCommand::Create { hosts }) => {

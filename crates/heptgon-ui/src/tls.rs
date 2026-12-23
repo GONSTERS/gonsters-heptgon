@@ -1,10 +1,11 @@
-//! The self-signed certificate of `cert create` (ADR-0032).
+//! The self-signed certificate of `cert create`, and loading the one to serve with (ADR-0032).
 
-use std::fs::{self, DirBuilder};
-use std::io;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read as _};
 use std::net::IpAddr;
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -12,6 +13,10 @@ use rcgen::{
 };
 use sha2::{Digest as _, Sha256};
 use time::{Duration, OffsetDateTime};
+use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio_rustls::rustls::version::{TLS12, TLS13};
+use tokio_rustls::rustls::{self, ServerConfig};
 
 use crate::files::{sync_parent, write_temp};
 use crate::settings::{Settings, TlsFiles};
@@ -19,7 +24,7 @@ use crate::settings::{Settings, TlsFiles};
 // Some browsers refuse a certificate that is valid for more than 825 days.
 const VALID_DAYS: i64 = 820;
 
-/// Why no certificate was created.
+/// Why a certificate was not created or cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
     /// A name that cannot go into a certificate.
@@ -39,6 +44,25 @@ pub enum TlsError {
     /// The certificate could not be made.
     #[error("cannot create the certificate: {0}")]
     Generate(#[from] rcgen::Error),
+    /// The key is not secret.
+    #[error("{}: other users can access this key; run: chmod o= on it", .0.display())]
+    KeyMode(PathBuf),
+    /// Not the PEM file it should be.
+    #[error("{}: no valid {what} in this PEM file", path.display())]
+    Pem {
+        /// The file.
+        path: PathBuf,
+        /// What was looked for.
+        what: &'static str,
+    },
+    /// Certificate and key cannot be used together.
+    #[error("{} cannot be used with the key {}: {source}", files.cert.display(), files.key.display())]
+    Pair {
+        /// The files.
+        files: TlsFiles,
+        /// The cause.
+        source: rustls::Error,
+    },
 }
 
 /// What `create` wrote.
@@ -132,6 +156,43 @@ pub fn create(settings: &Settings, hosts: &[String]) -> Result<Created, TlsError
         .collect::<Vec<_>>()
         .join(":");
     Ok(Created { files, fingerprint })
+}
+
+/// Loads certificate and key for serving HTTP/1.1 over TLS 1.2 or 1.3.
+///
+/// # Errors
+/// A file is missing or not valid, others can access the key, or the two do not belong together.
+pub fn server_config(files: &TlsFiles) -> Result<Arc<ServerConfig>, TlsError> {
+    let pem = |path: &Path, what| {
+        let path = path.to_owned();
+        move |_| TlsError::Pem { path, what }
+    };
+    let text = fs::read(&files.cert).map_err(io_error(&files.cert))?;
+    let chain: Vec<_> = CertificateDer::pem_slice_iter(&text)
+        .collect::<Result<_, _>>()
+        .map_err(pem(&files.cert, "certificate"))?;
+
+    let mut file = File::open(&files.key).map_err(io_error(&files.key))?;
+    if file.metadata().map_err(io_error(&files.key))?.mode() & 0o007 != 0 {
+        return Err(TlsError::KeyMode(files.key.clone()));
+    }
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).map_err(io_error(&files.key))?;
+    let key = PrivateKeyDer::from_pem_slice(&text).map_err(pem(&files.key, "private key"))?;
+
+    // Deliberate: ring needs no C build (ADR-0004). rustls marks it deprecated only because it
+    // lacks post-quantum key exchange.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&TLS13, &TLS12])
+        .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
+        .map_err(|source| TlsError::Pair {
+            files: files.clone(),
+            source,
+        })?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
 }
 
 // A hard link, unlike a rename, fails when the name is taken.

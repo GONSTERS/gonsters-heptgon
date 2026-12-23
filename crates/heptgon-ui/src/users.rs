@@ -89,11 +89,14 @@ struct Users {
     users: BTreeMap<String, User>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// A user as stored.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct User {
-    role: Role,
-    hash: String,
+pub struct User {
+    /// What the user may do.
+    pub role: Role,
+    /// Has a random salt, so a user who is removed and added again has another one.
+    pub(crate) hash: String,
 }
 
 /// The users file. Every call reads it again, so changes by another process are seen.
@@ -262,27 +265,29 @@ impl UserStore {
         Ok(users.into_iter().map(|(n, u)| (n, u.role)).collect())
     }
 
-    /// The role of the user if the password is right. Costs one hash run whether or not the user
+    /// The user if the password is right. Costs one hash run whether or not the user
     /// exists. It takes memory and time, so the caller limits how many run at once.
     ///
     /// # Errors
     /// The users file is damaged or unreadable.
-    pub fn verify(&self, name: &str, password: &str) -> Result<Option<Role>, UserError> {
-        let users = self.load()?.users;
+    pub fn verify(&self, name: &str, password: &str) -> Result<Option<User>, UserError> {
+        let mut users = self.load()?.users;
         if password.len() > MAX_PASSWORD_BYTES {
             return Ok(None);
         }
-        let user = users.get(name);
-        let hash = PasswordHash::new(user.map_or(DUMMY_HASH, |u| &u.hash))
+        let user = users.remove(name);
+        let hash = PasswordHash::new(user.as_ref().map_or(DUMMY_HASH, |u| &u.hash))
             .map_err(|e| UserError::Hash(e.to_string()))?;
         let right = matches(password, &hash);
-        Ok(user.filter(|_| right).map(|u| u.role))
+        Ok(user.filter(|_| right))
     }
 
-    /// The current role of a user. `None` also when the file cannot be read, so access is denied.
-    #[must_use]
-    pub fn role(&self, name: &str) -> Option<Role> {
-        self.load().ok()?.users.get(name).map(|u| u.role)
+    /// The user of this name as stored now.
+    ///
+    /// # Errors
+    /// The users file is damaged or unreadable.
+    pub fn get(&self, name: &str) -> Result<Option<User>, UserError> {
+        Ok(self.load()?.users.remove(name))
     }
 }
 
@@ -311,14 +316,17 @@ mod tests {
             ("Not A Name", "correct horse battery", None),
             ("", "", None),
         ] {
-            let n = runs(|| assert_eq!(store.verify(name, password).unwrap(), role));
+            let n = runs(|| {
+                let user = store.verify(name, password).unwrap();
+                assert_eq!(user.map(|u| u.role), role);
+            });
             assert_eq!(n, 1, "{name}");
         }
         // The dummy costs what a real hash costs.
         let dummy = PasswordHash::new(DUMMY_HASH).unwrap().to_string();
         assert!(dummy.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
         assert_eq!(
-            runs(|| assert_eq!(store.verify("ana", &"x".repeat(1025)).unwrap(), None)),
+            runs(|| assert!(store.verify("ana", &"x".repeat(1025)).unwrap().is_none())),
             0
         );
     }
@@ -331,12 +339,11 @@ mod tests {
         command
             .add("ana", Role::Viewer, "correct horse battery")
             .unwrap();
-        assert_eq!(service.role("ana"), Some(Role::Viewer));
+        let role = |name| service.get(name).unwrap().map(|u| u.role);
+        assert_eq!(role("ana"), Some(Role::Viewer));
         command.remove("ana").unwrap();
-        assert_eq!(service.role("ana"), None);
-        assert_eq!(
-            service.verify("ana", "correct horse battery").unwrap(),
-            None
-        );
+        assert_eq!(role("ana"), None);
+        let user = service.verify("ana", "correct horse battery").unwrap();
+        assert!(user.is_none());
     }
 }

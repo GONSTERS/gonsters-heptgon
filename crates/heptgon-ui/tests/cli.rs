@@ -1,12 +1,13 @@
 //! The `heptgon-ui` command line: settings, users and certificate (FR-U02).
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs::Permissions;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -272,14 +273,173 @@ fn serve_without_users_shows_the_command_that_adds_one() {
     );
     assert!(stderr(&o).contains(&command), "{}", stderr(&o));
     assert!(!stderr(&o).contains("STATE_DIRECTORY"), "{}", stderr(&o));
+}
+
+/// A running `serve`, with its log up to the line that names the address.
+struct Served {
+    child: Child,
+    log: BufReader<ChildStderr>,
+    address: String,
+}
+
+impl Served {
+    fn start(env: &Env) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_heptgon-ui"))
+            .args(["serve", "--config"])
+            .arg(&env.config)
+            .env_remove("RUST_LOG")
+            .env("NO_COLOR", "1")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        log.read_line(&mut line).unwrap();
+        let address = line.split_once("web UI listening listen=").expect(&line).1;
+        let address = address.split(' ').next().unwrap().to_owned();
+        Self {
+            child,
+            log,
+            address,
+        }
+    }
+
+    /// Sends a POST and returns the answer.
+    fn post(&self, path: &str, cookie: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        let host = &self.address;
+        let length = body.len();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nCookie: {cookie}\r\n\
+             Content-Type: application/json\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n\
+             {body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    /// Ends the server with a signal and returns its exit code and the rest of its log.
+    fn stop(mut self, signal: &str) -> (Option<i32>, String) {
+        let kill = format!("kill {signal} {}", self.child.id());
+        let sh = Command::new("sh").args(["-c", &kill]).status().unwrap();
+        assert!(sh.success());
+        let mut text = String::new();
+        self.log.read_to_string(&mut text).unwrap();
+        (self.child.wait().unwrap().code(), text)
+    }
+}
+
+#[test]
+fn login_and_logout_are_audited_without_the_password() {
+    let env = Env::new("listen: 127.0.0.1:0\n");
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    let served = Served::start(&env);
+    let login = |user: &str, password: &str| {
+        let body = format!(r#"{{"user":"{user}","password":"{password}"}}"#);
+        served.post("/api/login", "", &body)
+    };
+    login("ana", "wrong horse battery");
+    // People type a password into the name field.
+    login("my-secret", PASSWORD);
+    let answer = login("ana", PASSWORD);
+    let (_, cookie) = answer.split_once("set-cookie: ").expect(&answer);
+    let cookie = cookie.split(';').next().unwrap();
+    let answer = served.post("/api/logout", cookie, "");
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+
+    let (code, log) = served.stop("-TERM");
+    assert_eq!(code, Some(0), "{log}");
+    for secret in ["horse", "secret", cookie.split_once('=').unwrap().1] {
+        assert!(!log.contains(secret), "{log}");
+    }
+    let audit: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once("INFO audit: ").map(|(_, fields)| fields))
+        .collect();
+    assert_eq!(
+        audit,
+        [
+            "audit actor=ana action=login result=denied address=127.0.0.1",
+            "audit actor=unknown action=login result=denied address=127.0.0.1",
+            "audit actor=ana action=login result=ok address=127.0.0.1",
+            "audit actor=ana action=logout result=ok address=127.0.0.1",
+        ],
+        "{log}"
+    );
+}
+
+#[test]
+fn serve_ends_with_0_on_sigint() {
+    let env = Env::new("listen: 127.0.0.1:0\n");
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    assert_eq!(Served::start(&env).stop("-INT").0, Some(0));
+}
+
+#[test]
+fn serve_refuses_an_address_in_use() {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let env = Env::new(&format!("listen: {address}\n"));
     assert_eq!(code(&env.add("ana", PASSWORD)), 0);
     let o = env.run(&["serve"], "");
-    assert_eq!(code(&o), 1);
-    assert!(
-        stderr(&o).contains("not part of this build"),
-        "{}",
-        stderr(&o)
+    assert_eq!(code(&o), 2, "{}", stderr(&o));
+    assert!(stderr(&o).contains(&address), "{}", stderr(&o));
+}
+
+#[test]
+fn serve_refuses_tls_files_it_cannot_use() {
+    let env = Env::new("");
+    let [cert, key, other] =
+        ["tls/cert.pem", "tls/key.pem", "tls/other.pem"].map(|n| env.state.join(n));
+    let text = format!(
+        "state_dir: {}\nlisten: 127.0.0.1:0\ntls:\n  cert: {}\n  key: {}\n",
+        env.state.display(),
+        cert.display(),
+        key.display()
     );
+    std::fs::write(&env.config, text).unwrap();
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    let refused = |file: &Path, why: &str| {
+        let o = env.run(&["serve"], "");
+        assert_eq!(code(&o), 2, "{}", stderr(&o));
+        assert!(
+            stderr(&o).contains(file.to_str().unwrap()),
+            "{}",
+            stderr(&o)
+        );
+        assert!(stderr(&o).contains(why), "{}", stderr(&o));
+    };
+    let create = ["cert", "create", "--host", "gw"];
+    refused(&cert, "No such file");
+    assert_eq!(code(&env.run(&create, "")), 0);
+    std::fs::rename(&key, &other).unwrap();
+    refused(&key, "No such file");
+    std::fs::write(&key, "not a key").unwrap();
+    std::fs::set_permissions(&key, Permissions::from_mode(0o600)).unwrap();
+    refused(&key, "private key");
+
+    // The key of another certificate.
+    std::fs::remove_file(&key).unwrap();
+    std::fs::rename(&cert, env.state.join("tls/first.pem")).unwrap();
+    assert_eq!(code(&env.run(&create, "")), 0);
+    let second = std::fs::read(&key).unwrap();
+    std::fs::copy(&other, &key).unwrap();
+    refused(&key, cert.to_str().unwrap());
+    std::fs::write(&key, second).unwrap();
+
+    for (mode, ok) in [(0o604, false), (0o602, false), (0o640, true)] {
+        std::fs::set_permissions(&key, Permissions::from_mode(mode)).unwrap();
+        if ok {
+            Served::start(&env).stop("-TERM");
+        } else {
+            refused(&key, "other users");
+        }
+    }
+    std::fs::write(&cert, "").unwrap();
+    refused(&cert, "certificate");
 }
 
 /// An administrator's shell has no `$STATE_DIRECTORY`, so the printed command needs the key.
