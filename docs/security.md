@@ -61,3 +61,10 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 - Modbus TCP, S7, SLMP and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
 - No remote management API and no write-back. Both need a separate decision.
 - No compatibility claim with real PLCs: all device tests run against simulators (see [connectors/](connectors/README.md)).
+
+## Damaged answers
+
+`hostile_answers_do_not_panic_any_connector` (chaos suite) damages the answers of every polled connector's
+test server (flipped bytes, 0xFF runs, cut chunks) and requires no panic and good values afterwards. It is
+not coverage-guided fuzzing and does not measure memory use. MQTT ingest is not covered. A protocol without
+a checksum can deliver a damaged value as good.

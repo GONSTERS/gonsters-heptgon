@@ -10,7 +10,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -105,6 +105,8 @@ pub struct Proxy {
     stop: Arc<AtomicBool>,
     running: Mutex<bool>,
     udp: bool,
+    /// While set, what the server sends is damaged on the way.
+    garble: Arc<AtomicBool>,
 }
 
 impl Proxy {
@@ -120,6 +122,7 @@ impl Proxy {
     fn with(upstream: (String, u16), udp: bool) -> Arc<Self> {
         let p = Arc::new(Self {
             udp,
+            garble: Arc::new(AtomicBool::new(false)),
             port: free_port(),
             upstream,
             stop: Arc::new(AtomicBool::new(false)),
@@ -144,7 +147,8 @@ impl Proxy {
                 }
             };
             let (stop, upstream) = (self.stop.clone(), self.upstream.clone());
-            std::thread::spawn(move || relay_udp(socket, &upstream, &stop));
+            let garble = self.garble.clone();
+            std::thread::spawn(move || relay_udp(socket, &upstream, &stop, &garble));
             return;
         }
         let listener = loop {
@@ -156,6 +160,7 @@ impl Proxy {
         listener.set_nonblocking(true).unwrap();
         *running = true;
         let (stop, upstream) = (self.stop.clone(), self.upstream.clone());
+        let garble = self.garble.clone();
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -163,18 +168,23 @@ impl Proxy {
                         let Ok(up) = TcpStream::connect((upstream.0.as_str(), upstream.1)) else {
                             continue;
                         };
-                        for (a, b) in [
-                            (down.try_clone().unwrap(), up.try_clone().unwrap()),
-                            (up, down),
+                        let none = Arc::new(AtomicBool::new(false));
+                        for (a, b, garble) in [
+                            (down.try_clone().unwrap(), up.try_clone().unwrap(), none),
+                            (up, down, garble.clone()),
                         ] {
                             let stop = stop.clone();
-                            std::thread::spawn(move || pipe(a, b, &stop));
+                            std::thread::spawn(move || pipe(a, b, &stop, &garble));
                         }
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
         });
+    }
+
+    pub fn garble(&self, on: bool) {
+        self.garble.store(on, Ordering::SeqCst);
     }
 
     pub fn cut(&self) {
@@ -186,7 +196,12 @@ impl Proxy {
 }
 
 /// Forwards datagrams both ways, one upstream socket per client address.
-fn relay_udp(socket: std::net::UdpSocket, upstream: &(String, u16), stop: &Arc<AtomicBool>) {
+fn relay_udp(
+    socket: std::net::UdpSocket,
+    upstream: &(String, u16),
+    stop: &Arc<AtomicBool>,
+    garble: &Arc<AtomicBool>,
+) {
     let wait = Some(Duration::from_millis(50));
     socket.set_read_timeout(wait).unwrap();
     let mut clients = std::collections::HashMap::new();
@@ -204,10 +219,12 @@ fn relay_udp(socket: std::net::UdpSocket, upstream: &(String, u16), stop: &Arc<A
                 up.try_clone().unwrap(),
                 stop.clone(),
             );
+            let garble = garble.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while !stop.load(Ordering::SeqCst) {
                     if let Ok(n) = from.recv(&mut buf) {
+                        let n = damage(&mut buf, n, &garble);
                         let _ = down.send_to(&buf[..n], client);
                     }
                 }
@@ -218,13 +235,46 @@ fn relay_udp(socket: std::net::UdpSocket, upstream: &(String, u16), stop: &Arc<A
     }
 }
 
-fn pipe(mut from: TcpStream, mut to: TcpStream, stop: &AtomicBool) {
+/// Damages `buf[..n]` in three of four chunks: flipped bytes, a run of 0xFF (huge lengths and
+/// counts) or a cut. Returns the new length. The sequence is the same in every run.
+fn damage(buf: &mut [u8], n: usize, on: &AtomicBool) -> usize {
+    static SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+    if !on.load(Ordering::SeqCst) || n == 0 {
+        return n;
+    }
+    let mut x = SEED.fetch_add(0x2545_F491_4F6C_DD1D, Ordering::SeqCst);
+    let mut next = |below: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as usize % below
+    };
+    match next(4) {
+        0 => {
+            for _ in 0..=next(3) {
+                let at = next(n);
+                buf[at] ^= 1 << next(8);
+            }
+        }
+        1 => {
+            let at = next(n);
+            let end = n.min(at + 1 + next(4));
+            buf[at..end].fill(0xFF);
+        }
+        2 => return 1 + next(n),
+        _ => {}
+    }
+    n
+}
+
+fn pipe(mut from: TcpStream, mut to: TcpStream, stop: &AtomicBool, garble: &AtomicBool) {
     from.set_read_timeout(Some(Duration::from_millis(100))).ok();
     let mut buf = [0u8; 4096];
     while !stop.load(Ordering::SeqCst) {
         match from.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
+                let n = damage(&mut buf, n, garble);
                 if to.write_all(&buf[..n]).is_err() {
                     break;
                 }

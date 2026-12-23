@@ -803,6 +803,76 @@ fn mqtt_survives_20_source_outages() {
     with_mqtt(server_outages);
 }
 
+/// A server, or someone in between, that sends damaged answers: the daemon does not panic (debug
+/// build, so arithmetic overflow counts) and reads good values again afterwards.
+fn hostile_server(case: &Case) {
+    if !broker_up() {
+        return;
+    }
+    let mut h = Harness::new(case, "");
+    h.start(180);
+    let topic = h.topic(case.points[0].1);
+    let good = |h: &Harness| {
+        h.seen()
+            .iter()
+            .filter(|m| m.topic == topic && m.doc["q"] == "good")
+            .count()
+    };
+    h.wait("first good value", Duration::from_secs(60), || good(&h) > 0);
+    // Damage, then cut and restore so that connection setup is damaged too.
+    case.server.garble(true);
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_secs(5));
+        case.server.cut();
+        case.server.restore();
+    }
+    case.server.garble(false);
+    // The damage must have reached the connector, or this test proves nothing.
+    assert!(
+        h.seen()
+            .iter()
+            .any(|m| m.topic == topic && m.doc["q"] != "good"),
+        "{}: nothing was damaged\n{}",
+        case.name,
+        h.log()
+    );
+    let before = good(&h);
+    h.wait("good values again", Duration::from_secs(90), || {
+        good(&h) > before + 3
+    });
+    h.stop();
+    h.finish();
+}
+
+#[test]
+fn hostile_answers_do_not_panic_any_connector() {
+    let cases: [fn() -> Option<Case>; 13] = [
+        modbus_case,
+        opcua_case,
+        s7_case,
+        slmp_case,
+        fins_case,
+        eip_case,
+        ads_case,
+        iec104_case,
+        bacnet_case,
+        snmp_case,
+        dnp3_case,
+        mtconnect_case,
+        mbus_case,
+    ];
+    // At once: each run is mostly waiting.
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|c| scope.spawn(|| c().iter().for_each(hostile_server)))
+            .collect();
+        for (i, run) in runs.into_iter().enumerate() {
+            assert!(run.join().is_ok(), "case {i} failed, see above");
+        }
+    });
+}
+
 /// A password and a private key must not leave the process: not in the log, not in the API.
 #[test]
 fn secrets_never_appear_in_logs_or_the_api() {
