@@ -13,5 +13,5 @@
 | secure it, read the audit trail | [security.md](security.md) |
 | fix a problem | [troubleshooting.md](troubleshooting.md) |
 | call the management API | [`schemas/api/openapi.yaml`](../schemas/api/openapi.yaml), `heptgonctl --help` |
-| cut a release | [release-process.md](release-process.md), [release-checks.md](release-checks.md) |
-| understand why it is built this way | [PRD.md](PRD.md), [adr/](adr/), [plans/](plans/), [testing/](testing/README.md) |
+| cut a release | [release-process.md](release-process.md) |
+| understand why it is built this way | [PRD.md](PRD.md), [adr/](adr/) |

@@ -1,5 +1,5 @@
 # Build, lint and test on Linux x86_64 and aarch64, each on a native runner.
-# See docs/release-checks.md (R8) and ADR-0001.
+# See ADR-0001.
 name: ci
 
 on:

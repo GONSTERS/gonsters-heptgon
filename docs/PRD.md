@@ -1,6 +1,6 @@
 # Heptgon: Product Requirements Document
 
-**Version:** 0.6 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
+**Version:** 0.7 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
 
 **Tagline:** Connect Anything. Unify Everything.
 
@@ -74,6 +74,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-C06 P0:** Implement OPC UA, S7, Modbus TCP/RTU, MQTT ingest and simulator; each passes common conformance tests.
 - **FR-C07 P1:** Versioned out-of-process plugin protocol, plugin manifest, supervision and sample plugin.
 - **FR-C08 P1:** Sparkplug B ingest, HTTP polling, SQL polling and file ingestion.
+- **FR-C09 P2:** Read-only vendor protocol connectors: Mitsubishi MC/SLMP (also Keyence KV), Omron FINS, EtherNet/IP, Beckhoff ADS; others by demand. No compatibility claim without real-hardware tests.
 
 ### 5.2 Canonical data and mapping
 - **FR-D01 P0:** Types: bool, signed/unsigned integers, float32/64, string, bytes, datetime, JSON and arrays where connector supports them.
@@ -193,7 +194,6 @@ heptgon/
   testenv/{compose,simulators}/
   docs/{adr,plans,connectors,testing}/
   deploy/{systemd,containers}/
-  benches/
   .github/workflows/
 ```
 

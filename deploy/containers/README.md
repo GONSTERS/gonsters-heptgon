@@ -10,4 +10,4 @@ deploy/containers/smoke.sh          # non-root, healthy, message on the test bro
 
 Mount your config at `/etc/heptgon/heptgon.yaml` (an example is at `/etc/heptgon/heptgon.yaml.example`). The management API
 stays on loopback inside the container; `docker exec <name> heptgonctl status --config /etc/heptgon/heptgon.yaml` reaches it.
-Modbus RTU needs `--device /dev/ttyUSB0`. Why `debian:bookworm-slim` and not a static `scratch` image: see `docs/plans/phase-4.md`, Q-P4-2.
+Modbus RTU needs `--device /dev/ttyUSB0`. Why `debian:bookworm-slim` and not a static `scratch` image: the daemon needs a C runtime.

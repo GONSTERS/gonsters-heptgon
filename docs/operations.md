@@ -50,8 +50,7 @@ Both count every dropped record in `heptgon_queue_dropped_total{reason}` and lea
 One sink on the test broker on the same host delivered 10,000 and 20,000 samples/s with the default `queue.inflight: 32`
 and about 34,000 samples/s at an offered 50,000: the QoS 1 window is the limit, the queue grows and, at `max_bytes`, drops the
 oldest records. With `inflight: 256` it delivered 50,000 samples/s with a p95 latency of 19 ms. If `heptgon_queue_depth` keeps growing
-while the broker is healthy, raise `inflight` (check the broker's own limits). Numbers, machine and method:
-[testing/phase-4/benchmarks.md](testing/phase-4/benchmarks.md).
+while the broker is healthy, raise `inflight` (check the broker's own limits).
 
 ## Durability (`fsync`)
 

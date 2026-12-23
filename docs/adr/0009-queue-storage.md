@@ -77,7 +77,7 @@ new dependency, `crc32fast` (MIT OR Apache-2.0, pure Rust). The spike's `redb`, 
 
 ## Evidence
 
-Spike: `spikes/queue-storage` (README has the commands). Record 200 bytes, 500,000 records.
+Spike: a throwaway queue-storage program, not published. Record 200 bytes, 500,000 records.
 Machine: Docker Desktop (linuxkit 6.10.14) on a 10-CPU macOS host, ext overlay filesystem,
 about 360 us per synced 4 KiB write (`dd oflag=dsync`). **Relative comparison only; not NFR
 evidence and not edge hardware.**
@@ -118,5 +118,4 @@ verify order, payload and that nothing committed is missing:
 | fjall | 0 failures | 0 acked records lost |
 | sqlite | 0 failures | 0 acked records lost |
 
-Commands: see `spikes/queue-storage/README.md`. Dependency versions are pinned by the spike's
-`Cargo.lock`: `redb` 5.0.1, `fjall` 3.1.13, `rusqlite` 0.44.0, `crc32fast` 1.5.6.
+Spike dependency versions: `redb` 5.0.1, `fjall` 3.1.13, `rusqlite` 0.44.0, `crc32fast` 1.5.6.

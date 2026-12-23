@@ -19,3 +19,15 @@ testenv/sparkplug/captures/
 dist/
 soak-out/
 soak-out-*/
+
+# Local working notes and old PRD draft (the spec is docs/PRD.md)
+/HEPTGON_BRIEF.md
+/HEPTGON_PRD.md
+/CLAUDE.md
+
+# Internal development notes, kept locally
+/docs/plans/
+/docs/testing/
+/docs/release-checks.md
+/spikes/
+/benches/
