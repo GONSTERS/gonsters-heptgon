@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_connector_eip::{EipConnector, EipOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
 use heptgon_connector_mqtt::{
@@ -96,6 +97,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
         ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
+        ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -174,6 +176,27 @@ fn build_fins(
         timeout: conn.schedule.timeout,
     };
     FinsConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_eip(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<EipConnector, ConnectorError> {
+    let s = conn.eip.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing eip settings", conn.id))
+    })?;
+    let options = EipOptions {
+        host: s.host.clone(),
+        port: s.port,
+        slot: s.slot,
+        timeout: conn.schedule.timeout,
+    };
+    EipConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

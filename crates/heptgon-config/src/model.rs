@@ -234,6 +234,8 @@ pub enum ConnectorKind {
     Slmp,
     /// Omron FINS.
     Fins,
+    /// EtherNet/IP (CIP).
+    Eip,
 }
 
 impl ConnectorKind {
@@ -248,6 +250,7 @@ impl ConnectorKind {
             Self::S7 => "s7",
             Self::Slmp => "slmp",
             Self::Fins => "fins",
+            Self::Eip => "eip",
         }
     }
 }
@@ -457,6 +460,17 @@ pub struct FinsSettings {
     pub source_node: Option<u8>,
 }
 
+/// Settings of an EtherNet/IP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EipSettings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Backplane slot of the CPU, when the request must be routed.
+    pub slot: Option<u8>,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -484,6 +498,8 @@ pub struct ConnectionConfig {
     pub slmp: Option<SlmpSettings>,
     /// Settings of `connector: fins`.
     pub fins: Option<FinsSettings>,
+    /// Settings of `connector: eip`.
+    pub eip: Option<EipSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

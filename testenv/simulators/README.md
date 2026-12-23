@@ -19,6 +19,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `s7-sim` | 11102 | Snap7 server via `python-snap7` | DB1 (real, int, word, dint, dword, bits), merker word MW0, inputs, outputs |
 | `slmp-sim` | 15007 | own Python server (standard library) | `slmp/server.py`: D, M and X devices; any command but batch read is logged as a write |
 | `fins-sim` | 19600 (TCP and UDP) | own Python server (standard library) | `fins/server.py`: D, CIO, W, H areas; any command but memory area read is logged as a write |
+| `eip-sim` | 14818 | own Python server (standard library) | `eip/server.py`: scripted tags; any service but tag read and its envelopes is logged as a write |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 
 Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
@@ -43,6 +44,7 @@ python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/tty
 - **SLMP:** our own server, written from the protocol description by the author of the connector. It says nothing about a
   real Mitsubishi or Keyence device.
 - **FINS:** our own server, same author as the connector. It says nothing about a real Omron device.
+- **EtherNet/IP:** our own server, same author as the connector. It says nothing about a real controller.
 - **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
 
 ## Licences

@@ -169,6 +169,9 @@ pub(crate) struct RawConnection {
     /// `fins` connections only.
     #[serde(default)]
     pub(crate) fins: Option<RawFins>,
+    /// `eip` connections only.
+    #[serde(default)]
+    pub(crate) eip: Option<RawEip>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -332,6 +335,19 @@ pub(crate) struct RawFins {
     /// Own node (default: assigned by the PLC or from the IP address).
     #[serde(default)]
     pub(crate) source_node: Option<u8>,
+}
+
+/// EtherNet/IP (CIP) tag reads.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawEip {
+    pub(crate) host: Option<String>,
+    /// Default 44818.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// CPU slot behind a `ControlLogix` Ethernet module, usually 0. Leave out otherwise.
+    #[serde(default)]
+    pub(crate) slot: Option<u8>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

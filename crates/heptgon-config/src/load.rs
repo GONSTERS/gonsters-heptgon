@@ -1141,12 +1141,13 @@ fn validate_connection(
         "s7" => Some(ConnectorKind::S7),
         "slmp" => Some(ConnectorKind::Slmp),
         "fins" => Some(ConnectorKind::Fins),
+        "eip" => Some(ConnectorKind::Eip),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp or fins"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins or eip"
                 ),
             );
             None
@@ -1237,6 +1238,7 @@ fn validate_connection(
         s7: blocks.as_ref().and_then(|b| b.s7.clone()),
         slmp: blocks.as_ref().and_then(|b| b.slmp.clone()),
         fins: blocks.as_ref().and_then(|b| b.fins.clone()),
+        eip: blocks.as_ref().and_then(|b| b.eip.clone()),
         points,
     })
 }

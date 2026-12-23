@@ -3,7 +3,7 @@
 # containers to run). usage: testenv/wait-for-sims.sh [seconds]
 set -eu
 limit=${1:-90}
-for port in 15020 14840 14841 11102 15007 19600; do
+for port in 15020 14840 14841 11102 15007 14818 19600; do
   end=$((SECONDS + limit))
   until (echo > "/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
     if [ "$SECONDS" -ge "$end" ]; then echo "port $port did not open within ${limit}s" >&2; exit 1; fi

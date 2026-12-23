@@ -15,6 +15,7 @@ members = [
     "crates/connectors/sim",
     "crates/connectors/opcua",
     "crates/connectors/s7",
+    "crates/connectors/eip",
     "crates/connectors/fins",
     "crates/connectors/words",
     "crates/connectors/slmp",

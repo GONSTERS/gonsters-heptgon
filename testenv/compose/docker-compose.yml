@@ -61,6 +61,13 @@ services:
       - "127.0.0.1:19600:9600"
       - "127.0.0.1:19600:9600/udp"
 
+  eip-sim:
+    profiles: ["sims"]
+    build: ../simulators/eip
+    image: heptgon-eip-sim:local
+    ports:
+      - "127.0.0.1:14818:44818"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

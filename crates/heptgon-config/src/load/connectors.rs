@@ -7,11 +7,13 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    ConnectorKind, Endian, FinsSettings, ModbusSettings, ModbusTransport, MqttIngestSettings,
-    MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
-    SlmpSettings,
+    ConnectorKind, EipSettings, Endian, FinsSettings, ModbusSettings, ModbusTransport,
+    MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity,
+    S7Settings, SlmpSettings,
 };
-use crate::raw::{RawConnection, RawFins, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp};
+use crate::raw::{
+    RawConnection, RawEip, RawFins, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp,
+};
 use crate::secret::SecretRef;
 
 use super::{Problems, parse_url};
@@ -25,6 +27,7 @@ pub(super) struct Blocks {
     pub(super) s7: Option<S7Settings>,
     pub(super) slmp: Option<SlmpSettings>,
     pub(super) fins: Option<FinsSettings>,
+    pub(super) eip: Option<EipSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -47,6 +50,7 @@ pub(super) fn validate(
         (ConnectorKind::S7, raw.s7.is_some()),
         (ConnectorKind::Slmp, raw.slmp.is_some()),
         (ConnectorKind::Fins, raw.fins.is_some()),
+        (ConnectorKind::Eip, raw.eip.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -71,6 +75,7 @@ pub(super) fn validate(
         ConnectorKind::S7 => out.s7 = s7(base, raw.s7.as_ref(), problems),
         ConnectorKind::Slmp => out.slmp = slmp(base, raw.slmp.as_ref(), problems),
         ConnectorKind::Fins => out.fins = fins(base, raw.fins.as_ref(), problems),
+        ConnectorKind::Eip => out.eip = eip(base, raw.eip.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -80,6 +85,7 @@ pub(super) fn validate(
         ConnectorKind::S7 => out.s7.is_some(),
         ConnectorKind::Slmp => out.slmp.is_some(),
         ConnectorKind::Fins => out.fins.is_some(),
+        ConnectorKind::Eip => out.eip.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -732,6 +738,36 @@ fn fins(base: &str, raw: Option<&RawFins>, problems: &mut Problems) -> Option<Fi
         dest_node: raw.dest_node,
         dest_unit: raw.dest_unit.unwrap_or(0),
         source_node: raw.source_node,
+    };
+    ok.then_some(settings)
+}
+
+fn eip(base: &str, raw: Option<&RawEip>, problems: &mut Problems) -> Option<EipSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "eip", problems);
+        return None;
+    };
+    let b = format!("{base}.eip");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = EipSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(44818),
+        slot: raw.slot,
     };
     ok.then_some(settings)
 }
