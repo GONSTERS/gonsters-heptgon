@@ -244,6 +244,8 @@ pub enum ConnectorKind {
     Bacnet,
     /// SNMP.
     Snmp,
+    /// DNP3.
+    Dnp3,
 }
 
 impl ConnectorKind {
@@ -263,6 +265,7 @@ impl ConnectorKind {
             Self::Iec104 => "iec104",
             Self::Bacnet => "bacnet",
             Self::Snmp => "snmp",
+            Self::Dnp3 => "dnp3",
         }
     }
 }
@@ -550,6 +553,19 @@ pub enum SnmpSecurity {
     },
 }
 
+/// Settings of a DNP3 connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dnp3Settings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Link address of the outstation.
+    pub outstation_address: u16,
+    /// Link address of this master.
+    pub master_address: u16,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -587,6 +603,8 @@ pub struct ConnectionConfig {
     pub bacnet: Option<BacnetSettings>,
     /// Settings of `connector: snmp`.
     pub snmp: Option<SnmpSettings>,
+    /// Settings of `connector: dnp3`.
+    pub dnp3: Option<Dnp3Settings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

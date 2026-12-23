@@ -24,6 +24,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `iec104-sim` | 12404 | own Python station (standard library) | `iec104/server.py`: single, double, scaled, float and counter objects; anything but general interrogation is logged as a write |
 | `bacnet-sim` | 14808 (UDP) | own Python device (standard library) | `bacnet/server.py`: analog, binary and multi-state objects; any other service is logged as a write |
 | `snmp-sim` | 11161 (UDP) | net-snmp `snmpd` | `snmp/snmpd.conf`: fixed values under `1.3.6.1.4.1.99999`; read-only community and users |
+| `dnp3-sim` | 12000 | own Python (stdlib) | `dnp3/server.py`: fixed values, class 0 read; logs every request |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 
 Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
@@ -53,6 +54,7 @@ python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/tty
 - **IEC 104:** our own station, same author as the connector. It says nothing about a real RTU.
 - **BACnet/IP:** our own device, same author as the connector. It says nothing about a real controller.
 - **SNMP:** net-snmp is one agent. Vendor agents differ in MIBs, timing, engine id handling and limits.
+- **DNP3:** our own test outstations only. Real outstations differ in default variations, fragmentation, addresses and Secure Authentication.
 - **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
 
 ## Licences

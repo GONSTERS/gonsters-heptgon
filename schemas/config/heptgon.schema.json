@@ -149,6 +149,17 @@
         "connector": {
           "type": "string"
         },
+        "dnp3": {
+          "description": "`dnp3` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawDnp3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "eip": {
           "description": "`eip` connections only.",
           "anyOf": [
@@ -347,6 +358,51 @@
           ],
           "format": "double",
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawDnp3": {
+      "description": "DNP3 outstation (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "master_address": {
+          "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "outstation_address": {
+          "description": "0 to 65519.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "port": {
+          "description": "Default 20000.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false

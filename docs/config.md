@@ -125,7 +125,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -229,6 +229,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `auth_protocol` | `sha256` | or `sha1` |
 | `priv_password` | none | secret reference; turns on AES-128 encryption (recommended) |
 | `community` | required for v2c | secret reference |
+
+**`dnp3`** (reads class 0 only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | the outstation or gateway |
+| `port` | 20000 | |
+| `outstation_address` | required | link address, 0 to 65519 |
+| `master_address` | 1 | link address of Heptgon |
 
 ### `sim` options
 

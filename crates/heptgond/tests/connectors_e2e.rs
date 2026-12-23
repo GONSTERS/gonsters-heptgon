@@ -590,6 +590,33 @@ fn snmp_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn dnp3_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_DNP3", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "dnp301",
+        block: "    connector: dnp3\n    dnp3: { host: 127.0.0.1, port: PORT, outstation_address: 10 }\n".into(),
+        points: vec![
+            (
+                "ai:0".into(),
+                expect("int", "int32", datatype::INT32, (-1234).into()),
+            ),
+            (
+                "ai:1".into(),
+                expect("temp", "float32", datatype::FLOAT, 21.5.into()),
+            ),
+            (
+                "bi:0".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     if !broker_up() {
         return;

@@ -6,6 +6,7 @@
 
 use heptgon_connector_ads::AdsConnector;
 use heptgon_connector_bacnet::BacnetConnector;
+use heptgon_connector_dnp3::Dnp3Connector;
 use heptgon_connector_eip::EipConnector;
 use heptgon_connector_fins::FinsConnector;
 use heptgon_connector_iec104::Iec104Connector;
@@ -34,6 +35,7 @@ pub(crate) enum AnyConnector {
     Iec104(Iec104Connector),
     Bacnet(BacnetConnector),
     Snmp(SnmpConnector),
+    Dnp3(Dnp3Connector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -52,6 +54,7 @@ macro_rules! delegate {
             AnyConnector::Iec104($c) => $call,
             AnyConnector::Bacnet($c) => $call,
             AnyConnector::Snmp($c) => $call,
+            AnyConnector::Dnp3($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }

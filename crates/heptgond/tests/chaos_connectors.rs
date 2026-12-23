@@ -568,6 +568,19 @@ fn snmp_case() -> Option<Case> {
     })
 }
 
+fn dnp3_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_DNP3", None)?;
+    Some(Case {
+        name: "dnp301",
+        block: "    connector: dnp3\n    dnp3: { host: 127.0.0.1, port: PORT, outstation_address: 10 }\n".into(),
+        points: vec![
+            ("ai:0".into(), "int", "int32"),
+            ("bi:0".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -675,6 +688,11 @@ fn snmp_broker_outage_is_replayed() {
 }
 
 #[test]
+fn dnp3_broker_outage_is_replayed() {
+    dnp3_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -727,6 +745,11 @@ fn bacnet_survives_20_server_outages() {
 #[test]
 fn snmp_survives_20_server_outages() {
     snmp_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn dnp3_survives_20_server_outages() {
+    dnp3_case().iter().for_each(server_outages);
 }
 
 #[test]

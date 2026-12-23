@@ -184,6 +184,9 @@ pub(crate) struct RawConnection {
     /// `snmp` connections only.
     #[serde(default)]
     pub(crate) snmp: Option<RawSnmp>,
+    /// `dnp3` connections only.
+    #[serde(default)]
+    pub(crate) dnp3: Option<RawDnp3>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -429,6 +432,21 @@ pub(crate) struct RawSnmp {
     /// `v3` with encryption: a secret reference.
     #[serde(default)]
     pub(crate) priv_password: Option<String>,
+}
+
+/// DNP3 outstation (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawDnp3 {
+    pub(crate) host: Option<String>,
+    /// Default 20000.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// 0 to 65519.
+    pub(crate) outstation_address: Option<u16>,
+    /// Default 1.
+    #[serde(default)]
+    pub(crate) master_address: Option<u16>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

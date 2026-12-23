@@ -77,6 +77,7 @@ jobs:
             echo "HEPTGON_TEST_SNMP=127.0.0.1:11161"
             echo "HEPTGON_TEST_SNMP_AUTH=auth-password"
             echo "HEPTGON_TEST_SNMP_PRIV=priv-password"
+            echo "HEPTGON_TEST_DNP3=127.0.0.1:12000"
             echo "HEPTGON_TEST_SLMP=127.0.0.1:15007"
           } >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked --target ${{ matrix.target }}
@@ -107,7 +108,7 @@ jobs:
       # Read-only proof on the wire (FR-M07): the test servers log every write or control request.
       - name: No server saw a write or control request
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1
+        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-dnp3-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1
       - name: Stop test broker and servers
         if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
         run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
@@ -150,6 +151,7 @@ jobs:
             echo "HEPTGON_TEST_SNMP=127.0.0.1:11161"
             echo "HEPTGON_TEST_SNMP_AUTH=auth-password"
             echo "HEPTGON_TEST_SNMP_PRIV=priv-password"
+            echo "HEPTGON_TEST_DNP3=127.0.0.1:12000"
             echo "HEPTGON_TEST_SLMP=127.0.0.1:15007"
           } >> "$GITHUB_ENV"
       - name: Mount a 1 MiB filesystem for the disk-full test
@@ -193,7 +195,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: No server saw a write or control request
-        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1
+        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-dnp3-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1
       - name: Stop test broker and servers
         if: always()
         run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
@@ -248,283 +250,540 @@ jobs:
           HEPTGON_TEST_SNMP: 127.0.0.1:11161
           HEPTGON_TEST_SNMP_AUTH: auth-password
           HEPTGON_TEST_SNMP_PRIV: priv-password
+          HEPTGON_TEST_DNP3: 127.0.0.1:12000
           HEPTGON_TEST_SLMP: 127.0.0.1:15007
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov --no-report --locked \
-            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7 -p heptgon-connector-slmp -p heptgon-connector-snmp -p heptgon-connector-bacnet -p heptgon-connector-iec104 -p heptgon-connector-ads -p heptgon-connector-eip -p heptgon-connector-fins
+            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7 -p heptgon-connector-slmp -p heptgon-connector-dnp3 -p heptgon-connector-snmp -p heptgon-connector-bacnet -p heptgon-connector-iec104 -p heptgon-connector-ads -p heptgon-connector-eip -p heptgon-connector-fins
       - name: Gate - Modbus connector line coverage >= 80% (FR-C06)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(mqtt|opcua|s7|slmp|fins|eip|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(mqtt|opcua|s7|slmp|fins|eip|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - MQTT ingest connector line coverage >= 80% (FR-C06)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|opcua|s7|slmp|fins|eip|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|opcua|s7|slmp|fins|eip|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - OPC UA connector line coverage >= 80% (FR-C06)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|s7|slmp|fins|eip|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|s7|slmp|fins|eip|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - S7 connector line coverage >= 80% (FR-C06)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|slmp|fins|eip|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|slmp|fins|eip|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - SLMP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|bacnet|snmp|dnp3|sim)))'
       - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|bacnet|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|bacnet|snmp|dnp3|sim)))'
       - name: Gate - BACNET connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|slmp|snmp|dnp3|sim)))'
       - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|slmp|snmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|slmp|snmp|dnp3|sim)))'
       - name: Gate - SNMP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|bacnet|slmp|dnp3|sim)))'
       - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|bacnet|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|bacnet|slmp|dnp3|sim)))'
       - name: Gate - BACNET connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|slmp|slmp|dnp3|sim)))'
       - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - ADS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - EIP connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|slmp|slmp|dnp3|sim)))'
       - name: Gate - FINS connector line coverage >= 80% (FR-C09)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|slmp|slmp|sim)))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|slmp|slmp|dnp3|sim)))'
+      - name: Gate - DNP3 connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|bacnet|snmp|slmp|sim)))'
+      - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|bacnet|snmp|slmp|sim)))'
+      - name: Gate - BACNET connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|slmp|snmp|slmp|sim)))'
+      - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|slmp|snmp|slmp|sim)))'
+      - name: Gate - SNMP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|bacnet|slmp|slmp|sim)))'
+      - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|bacnet|slmp|slmp|sim)))'
+      - name: Gate - BACNET connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|iec104|slmp|slmp|slmp|sim)))'
+      - name: Gate - IEC104 connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|ads|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|ads|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|ads|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|ads|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - ADS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|eip|slmp|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|eip|slmp|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - EIP connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|fins|slmp|slmp|slmp|slmp|slmp|slmp|sim)))'
+      - name: Gate - FINS connector line coverage >= 80% (FR-C09)
+        run: |
+          cargo llvm-cov report --fail-under-lines 80 \
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-|heptgond|heptgonctl|connectors/(modbus|mqtt|opcua|s7|slmp|slmp|slmp|slmp|slmp|slmp|slmp|sim)))'
       - name: Stop test broker and servers
         if: always()
         run: docker compose -f testenv/compose/docker-compose.yml --profile sims down

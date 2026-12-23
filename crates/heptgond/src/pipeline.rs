@@ -11,6 +11,7 @@ use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
 use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
+use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
 use heptgon_connector_eip::{EipConnector, EipOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
 use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
@@ -108,6 +109,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
         ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
         ConnectorKind::Snmp => build_snmp(conn, specs).map(AnyConnector::Snmp),
+        ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -328,6 +330,28 @@ fn build_snmp(
         timeout: conn.schedule.timeout,
     };
     SnmpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_dnp3(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<Dnp3Connector, ConnectorError> {
+    let s = conn.dnp3.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing dnp3 settings", conn.id))
+    })?;
+    let options = Dnp3Options {
+        host: s.host.clone(),
+        port: s.port,
+        outstation_address: s.outstation_address,
+        master_address: s.master_address,
+        timeout: conn.schedule.timeout,
+    };
+    Dnp3Connector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

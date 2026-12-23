@@ -96,6 +96,13 @@ services:
     ports:
       - "127.0.0.1:11161:1161/udp"
 
+  dnp3-sim:
+    profiles: ["sims"]
+    build: ../simulators/dnp3
+    image: heptgon-dnp3-sim:local
+    ports:
+      - "127.0.0.1:12000:20000"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

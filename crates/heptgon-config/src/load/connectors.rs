@@ -7,13 +7,14 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    AdsSettings, BacnetSettings, ConnectorKind, EipSettings, Endian, FinsSettings, Iec104Settings,
-    ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode,
-    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
+    AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
+    Iec104Settings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion, OpcUaAuth,
+    OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity,
+    SnmpSettings,
 };
 use crate::raw::{
-    RawAds, RawBacnet, RawConnection, RawEip, RawFins, RawIec104, RawModbus, RawMqttIngest,
-    RawOpcUa, RawS7, RawSlmp, RawSnmp,
+    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawModbus,
+    RawMqttIngest, RawOpcUa, RawS7, RawSlmp, RawSnmp,
 };
 use crate::secret::SecretRef;
 
@@ -33,6 +34,7 @@ pub(super) struct Blocks {
     pub(super) iec104: Option<Iec104Settings>,
     pub(super) bacnet: Option<BacnetSettings>,
     pub(super) snmp: Option<SnmpSettings>,
+    pub(super) dnp3: Option<Dnp3Settings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -60,6 +62,7 @@ pub(super) fn validate(
         (ConnectorKind::Iec104, raw.iec104.is_some()),
         (ConnectorKind::Bacnet, raw.bacnet.is_some()),
         (ConnectorKind::Snmp, raw.snmp.is_some()),
+        (ConnectorKind::Dnp3, raw.dnp3.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -89,6 +92,7 @@ pub(super) fn validate(
         ConnectorKind::Iec104 => out.iec104 = iec104(base, raw.iec104.as_ref(), problems),
         ConnectorKind::Bacnet => out.bacnet = bacnet(base, raw.bacnet.as_ref(), problems),
         ConnectorKind::Snmp => out.snmp = snmp(base, raw.snmp.as_ref(), problems),
+        ConnectorKind::Dnp3 => out.dnp3 = dnp3(base, raw.dnp3.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -103,6 +107,7 @@ pub(super) fn validate(
         ConnectorKind::Iec104 => out.iec104.is_some(),
         ConnectorKind::Bacnet => out.bacnet.is_some(),
         ConnectorKind::Snmp => out.snmp.is_some(),
+        ConnectorKind::Dnp3 => out.dnp3.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -990,6 +995,49 @@ fn snmp(base: &str, raw: Option<&RawSnmp>, problems: &mut Problems) -> Option<Sn
         host: host?.to_owned(),
         port: raw.port.unwrap_or(161),
         security: security?,
+    };
+    ok.then_some(settings)
+}
+
+fn dnp3(base: &str, raw: Option<&RawDnp3>, problems: &mut Problems) -> Option<Dnp3Settings> {
+    let Some(raw) = raw else {
+        missing_block(base, "dnp3", problems);
+        return None;
+    };
+    let b = format!("{base}.dnp3");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let master = raw.master_address.unwrap_or(1);
+    // 65520 and above are reserved and broadcast addresses.
+    let outstation = raw
+        .outstation_address
+        .filter(|a| *a <= 65_519 && *a != master);
+    if outstation.is_none() {
+        add(
+            problems,
+            format!("{b}.outstation_address"),
+            "required: 0 to 65519, different from master_address",
+        );
+    }
+    if master > 65_519 {
+        add(problems, format!("{b}.master_address"), "0 to 65519");
+        ok = false;
+    }
+    let settings = Dnp3Settings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(20_000),
+        outstation_address: outstation?,
+        master_address: master,
     };
     ok.then_some(settings)
 }
