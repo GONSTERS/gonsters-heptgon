@@ -187,6 +187,9 @@ pub(crate) struct RawConnection {
     /// `dnp3` connections only.
     #[serde(default)]
     pub(crate) dnp3: Option<RawDnp3>,
+    /// `mtconnect` connections only.
+    #[serde(default)]
+    pub(crate) mtconnect: Option<RawMtconnect>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -447,6 +450,18 @@ pub(crate) struct RawDnp3 {
     /// Default 1.
     #[serde(default)]
     pub(crate) master_address: Option<u16>,
+}
+
+/// MTConnect agent (GET only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMtconnect {
+    pub(crate) host: Option<String>,
+    /// Default 5000.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    #[serde(default)]
+    pub(crate) device: Option<String>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

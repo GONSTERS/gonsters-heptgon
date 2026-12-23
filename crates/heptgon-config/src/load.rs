@@ -1147,12 +1147,13 @@ fn validate_connection(
         "bacnet" => Some(ConnectorKind::Bacnet),
         "snmp" => Some(ConnectorKind::Snmp),
         "dnp3" => Some(ConnectorKind::Dnp3),
+        "mtconnect" => Some(ConnectorKind::Mtconnect),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp or dnp3"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3 or mtconnect"
                 ),
             );
             None
@@ -1249,6 +1250,7 @@ fn validate_connection(
         bacnet: blocks.as_ref().and_then(|b| b.bacnet.clone()),
         snmp: blocks.as_ref().and_then(|b| b.snmp.clone()),
         dnp3: blocks.as_ref().and_then(|b| b.dnp3.clone()),
+        mtconnect: blocks.as_ref().and_then(|b| b.mtconnect.clone()),
         points,
     })
 }

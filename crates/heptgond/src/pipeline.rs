@@ -20,6 +20,7 @@ use heptgon_connector_mqtt::{
     MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
     Version::{V5 as MqttVersion5, V311 as MqttVersion311},
 };
+use heptgon_connector_mtconnect::{MtconnectConnector, MtconnectOptions};
 use heptgon_connector_opcua::{
     Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
     Secret as UaSecret,
@@ -110,6 +111,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
         ConnectorKind::Snmp => build_snmp(conn, specs).map(AnyConnector::Snmp),
         ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
+        ConnectorKind::Mtconnect => build_mtconnect(conn, specs).map(AnyConnector::Mtconnect),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -352,6 +354,30 @@ fn build_dnp3(
         timeout: conn.schedule.timeout,
     };
     Dnp3Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_mtconnect(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<MtconnectConnector, ConnectorError> {
+    let s = conn.mtconnect.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing mtconnect settings",
+            conn.id
+        ))
+    })?;
+    let options = MtconnectOptions {
+        host: s.host.clone(),
+        port: s.port,
+        device: s.device.clone(),
+        timeout: conn.schedule.timeout,
+    };
+    MtconnectConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

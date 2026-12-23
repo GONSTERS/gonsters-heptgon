@@ -581,6 +581,19 @@ fn dnp3_case() -> Option<Case> {
     })
 }
 
+fn mtconnect_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_MTCONNECT", None)?;
+    Some(Case {
+        name: "mtconnect01",
+        block: "    connector: mtconnect\n    mtconnect: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("parts".into(), "int", "int32"),
+            ("power".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -693,6 +706,11 @@ fn dnp3_broker_outage_is_replayed() {
 }
 
 #[test]
+fn mtconnect_broker_outage_is_replayed() {
+    mtconnect_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -750,6 +768,11 @@ fn snmp_survives_20_server_outages() {
 #[test]
 fn dnp3_survives_20_server_outages() {
     dnp3_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn mtconnect_survives_20_server_outages() {
+    mtconnect_case().iter().for_each(server_outages);
 }
 
 #[test]

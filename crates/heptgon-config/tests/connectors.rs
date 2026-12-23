@@ -90,7 +90,18 @@ fn block_of_another_connector_is_rejected() {
 #[test]
 fn connector_without_its_block_is_rejected() {
     for k in [
-        "modbus", "mqtt", "opcua", "s7", "slmp", "dnp3", "snmp", "bacnet", "iec104", "ads", "eip",
+        "modbus",
+        "mqtt",
+        "opcua",
+        "s7",
+        "slmp",
+        "mtconnect",
+        "dnp3",
+        "snmp",
+        "bacnet",
+        "iec104",
+        "ads",
+        "eip",
         "fins",
     ] {
         let conn = format!(

@@ -17,6 +17,7 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `bacnet` (BACnet/IP) | [bacnet.md](bacnet.md) | read (poll) | own code ([ADR-0024](../adr/0024-bacnet-client.md)) | a Python test device, an in-process device |
 | `snmp` | [snmp.md](snmp.md) | read (GET) | own code, RustCrypto primitives ([ADR-0025](../adr/0025-snmp-client.md)) | net-snmp |
 | `dnp3` | [dnp3.md](dnp3.md) | read (class 0) | own code ([ADR-0026](../adr/0026-dnp3-client.md)) | own test servers; opendnp3 once by hand |
+| `mtconnect` | [mtconnect.md](mtconnect.md) | read (`current`) | `hyper`, `roxmltree` ([ADR-0027](../adr/0027-mtconnect-client.md)) | own test agents; cppagent once by hand |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 
 Rules that hold for every connector:

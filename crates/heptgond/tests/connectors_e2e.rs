@@ -617,6 +617,33 @@ fn dnp3_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn mtconnect_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_MTCONNECT", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "mtconnect01",
+        block: "    connector: mtconnect\n    mtconnect: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "parts".into(),
+                expect("int", "int32", datatype::INT32, 42.into()),
+            ),
+            (
+                "exec".into(),
+                expect("state", "string", datatype::STRING, "ACTIVE".into()),
+            ),
+            (
+                "power".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     if !broker_up() {
         return;

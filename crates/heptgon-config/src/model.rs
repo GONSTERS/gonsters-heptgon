@@ -246,6 +246,8 @@ pub enum ConnectorKind {
     Snmp,
     /// DNP3.
     Dnp3,
+    /// MTConnect.
+    Mtconnect,
 }
 
 impl ConnectorKind {
@@ -266,6 +268,7 @@ impl ConnectorKind {
             Self::Bacnet => "bacnet",
             Self::Snmp => "snmp",
             Self::Dnp3 => "dnp3",
+            Self::Mtconnect => "mtconnect",
         }
     }
 }
@@ -566,6 +569,17 @@ pub struct Dnp3Settings {
     pub master_address: u16,
 }
 
+/// Settings of an MTConnect connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MtconnectSettings {
+    /// Host name or address of the agent.
+    pub host: String,
+    /// HTTP port.
+    pub port: u16,
+    /// Device name, to read one device.
+    pub device: Option<String>,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -605,6 +619,8 @@ pub struct ConnectionConfig {
     pub snmp: Option<SnmpSettings>,
     /// Settings of `connector: dnp3`.
     pub dnp3: Option<Dnp3Settings>,
+    /// Settings of `connector: mtconnect`.
+    pub mtconnect: Option<MtconnectSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

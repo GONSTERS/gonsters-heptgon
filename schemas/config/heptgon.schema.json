@@ -254,6 +254,17 @@
             }
           ]
         },
+        "mtconnect": {
+          "description": "`mtconnect` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMtconnect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "opcua": {
           "description": "`opcua` connections only.",
           "anyOf": [
@@ -760,6 +771,37 @@
             "null"
           ],
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMtconnect": {
+      "description": "MTConnect agent (GET only).",
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 5000.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false
