@@ -70,6 +70,11 @@ impl Sessions {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
     pub(crate) fn end(&mut self, id: &[u8]) {
         self.by_id.remove(&key(id));
     }

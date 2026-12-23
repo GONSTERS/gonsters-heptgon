@@ -306,6 +306,15 @@ impl Served {
 
     /// Sends a POST and returns the answer.
     fn post(&self, path: &str, cookie: &str, body: &str) -> String {
+        let mut answer = String::new();
+        self.send(path, cookie, body)
+            .read_to_string(&mut answer)
+            .unwrap();
+        answer
+    }
+
+    /// Sends a POST and does not read the answer.
+    fn send(&self, path: &str, cookie: &str, body: &str) -> TcpStream {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         let host = &self.address;
         let length = body.len();
@@ -316,9 +325,7 @@ impl Served {
              {body}"
         )
         .unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        answer
+        stream
     }
 
     /// Ends the server with a signal and returns its exit code and the rest of its log.
@@ -372,6 +379,26 @@ fn login_and_logout_are_audited_without_the_password() {
 }
 
 #[test]
+fn a_login_is_audited_when_the_client_leaves_during_the_check() {
+    let env = Env::new("listen: 127.0.0.1:0\n");
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+    let served = Served::start(&env);
+    for password in [PASSWORD, "wrong horse battery"] {
+        let body = format!(r#"{{"user":"ana","password":"{password}"}}"#);
+        let stream = served.send("/api/login", "", &body);
+        std::thread::sleep(Duration::from_millis(50));
+        drop(stream);
+    }
+    // The server finishes the running checks before it ends.
+    let (code, log) = served.stop("-TERM");
+    assert_eq!(code, Some(0), "{log}");
+    for result in ["ok", "denied"] {
+        let line = format!("audit actor=ana action=login result={result} address=127.0.0.1");
+        assert_eq!(log.matches(&line).count(), 1, "{log}");
+    }
+}
+
+#[test]
 fn serve_ends_with_0_on_sigint() {
     let env = Env::new("listen: 127.0.0.1:0\n");
     assert_eq!(code(&env.add("ana", PASSWORD)), 0);
@@ -385,7 +412,8 @@ fn serve_refuses_an_address_in_use() {
     let env = Env::new(&format!("listen: {address}\n"));
     assert_eq!(code(&env.add("ana", PASSWORD)), 0);
     let o = env.run(&["serve"], "");
-    assert_eq!(code(&o), 2, "{}", stderr(&o));
+    // Not 2: another process may let go of it, so systemd should try again.
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
     assert!(stderr(&o).contains(&address), "{}", stderr(&o));
 }
 

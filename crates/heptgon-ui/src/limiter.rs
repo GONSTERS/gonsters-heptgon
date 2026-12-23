@@ -54,6 +54,14 @@ pub(crate) struct Attempt {
     counted: [(Key, Option<Instant>); 2],
 }
 
+/// What counts as one client. An IPv6 client usually has a whole /64.
+pub(crate) fn client(peer: IpAddr) -> IpAddr {
+    match peer.to_canonical() {
+        IpAddr::V4(ip) => IpAddr::V4(ip),
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX)).into(),
+    }
+}
+
 /// The failed attempts of the last minutes.
 #[derive(Debug, Default)]
 pub(crate) struct Limiter {
@@ -69,11 +77,7 @@ impl Limiter {
         peer: IpAddr,
         now: Instant,
     ) -> Result<Attempt, Duration> {
-        let address = match peer.to_canonical() {
-            IpAddr::V4(ip) => IpAddr::V4(ip),
-            // One client usually has a whole /64.
-            IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX)).into(),
-        };
+        let address = client(peer);
         let account = Some(Sha256::digest(user).into());
         let keys = [account, None].map(|account| Key { address, account });
         let wait = keys

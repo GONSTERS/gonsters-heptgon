@@ -1,7 +1,7 @@
 //! The web server: sign-in, sessions and browser protection (ADR-0032).
 
-use std::io;
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -13,26 +13,29 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
+use axum::serve::Listener;
 use axum::{Extension, Json, Router};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, watch};
-use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::task::{self, JoinSet};
+use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 
-use crate::limiter::Limiter;
+use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
-use crate::users::{Role, UserStore};
+use crate::stream::WriteLimit;
+use crate::users::{Role, User, UserStore};
 
 const MAX_BODY: usize = 16 * 1024;
 const MAX_HEAD: usize = 32 * 1024;
 const MAX_CONNECTIONS: usize = 256;
+const MAX_CONNECTIONS_PER_CLIENT: usize = 64;
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
 /// For the headers of a request, and again for its body.
 const READ_LIMIT: Duration = Duration::from_secs(30);
@@ -318,13 +321,39 @@ async fn require_session(
     }
 }
 
+/// Whether [`ROUTES`] has this route. Another one would have no session check, so it stays shut.
+fn listed(method: &Method, path: &str) -> bool {
+    let method = if method == Method::HEAD {
+        "GET"
+    } else {
+        method.as_str()
+    };
+    ROUTES
+        .iter()
+        .any(|route| route.method == method && matches_path(route.path, path))
+}
+
+/// Whether `path` fits a route path, in which `{name}` stands for one segment.
+fn matches_path(route: &str, path: &str) -> bool {
+    let mut segments = path.split('/');
+    route.split('/').all(|expected| {
+        segments
+            .next()
+            .is_some_and(|s| s == expected || (expected.starts_with('{') && !s.is_empty()))
+    }) && segments.next().is_none()
+}
+
 /// The outermost layer: refuses foreign requests, and adds the headers to every answer.
 async fn protect(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let api = request.uri().path().starts_with("/api");
+    let path = request.uri().path();
+    let api = path == "/api" || path.starts_with("/api/");
+    let listed = !api || listed(request.method(), path);
     let mut response = match state.check_sender(&request) {
-        Ok(()) => next.run(request).await,
+        Ok(()) if listed => next.run(request).await,
+        Ok(()) => Failure::NotFound.into_response(),
         Err(failure) => failure.into_response(),
     };
+    // Except the empty 400 or 431 that hyper itself sends for a request it cannot parse.
     let headers = response.headers_mut();
     headers.extend(SECURITY_HEADERS);
     if api {
@@ -362,6 +391,47 @@ struct Login {
     password: String,
 }
 
+/// A counted login attempt. Dropped before the password was checked, it is taken back.
+struct PendingLogin {
+    state: AppState,
+    attempt: Option<Attempt>,
+}
+
+impl PendingLogin {
+    /// Checks the password, and counts and logs the result.
+    fn check(mut self, user: &str, password: &str, peer: SocketAddr) -> Result<User, Failure> {
+        let users = &self.state.0.users;
+        let verified = users.verify(user, password).map_err(internal)?;
+        let Some(verified) = verified else {
+            // People type passwords into the name field, so only a real name is logged.
+            let known = matches!(users.get(user), Ok(Some(_)));
+            // It stays counted.
+            self.attempt = None;
+            audit(
+                if known { user } else { "unknown" },
+                "login",
+                "denied",
+                peer,
+            );
+            return Err(Failure::BadCredentials);
+        };
+        if let Some(attempt) = self.attempt.take() {
+            lock(&self.state.0.limiter).succeeded(&attempt);
+        }
+        audit(user, "login", "ok", peer);
+        Ok(verified)
+    }
+}
+
+impl Drop for PendingLogin {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            lock(&self.state.0.limiter).take_back(&attempt);
+        }
+    }
+}
+
+/// This future is dropped when the client leaves.
 async fn login(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -372,33 +442,22 @@ async fn login(
     let attempt = lock(&shared.limiter)
         .begin(&user, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
-    let not_checked = |failure| {
-        lock(&shared.limiter).take_back(&attempt);
-        failure
+    let pending = PendingLogin {
+        state: state.clone(),
+        attempt: Some(attempt),
     };
     let turn = Arc::clone(&shared.password_checks).acquire_owned();
     let Ok(Ok(turn)) = timeout(PASSWORD_QUEUE_LIMIT, turn).await else {
-        return Err(not_checked(Failure::Busy));
+        return Err(Failure::Busy);
     };
-    let (users, name) = (shared.users.clone(), user.clone());
-    let verified = tokio::task::spawn_blocking(move || {
-        // Held here, because the check goes on when the client is gone.
+    let name = user.clone();
+    // Goes on when the client is gone, so the turn and the counting belong in here.
+    let checked = task::spawn_blocking(move || {
         let _turn = turn;
-        users.verify(&name, &password)
+        pending.check(&name, &password, peer)
     });
-    let verified = verified.await.map_err(internal)?;
-    let Some(verified) = verified.map_err(|e| not_checked(internal(e)))? else {
-        // People type passwords into the name field, so only a real name is logged.
-        let known = matches!(shared.users.get(&user), Ok(Some(_)));
-        audit(
-            if known { &user } else { "unknown" },
-            "login",
-            "denied",
-            peer,
-        );
-        return Err(Failure::BadCredentials);
-    };
-    lock(&shared.limiter).succeeded(&attempt);
+    let verified = checked.await.map_err(internal)??;
+    // Only out here, so that a client that is gone leaves no session.
     let id = {
         let mut sessions = lock(&shared.sessions);
         if let Some(old) = state.session_id(&headers) {
@@ -407,7 +466,6 @@ async fn login(
         let id = sessions.start(&user, &verified.hash, Instant::now());
         id.map_err(internal)?
     };
-    audit(&user, "login", "ok", peer);
     Ok((StatusCode::NO_CONTENT, state.set_cookie(&id, "")).into_response())
 }
 
@@ -444,6 +502,11 @@ pub fn app(state: AppState) -> Router {
         }
         router = router.route(route.path, handler);
     }
+    protected(router, state)
+}
+
+/// Adds what every request passes before it reaches a route.
+fn protected(router: Router<AppState>, state: AppState) -> Router {
     router
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -454,42 +517,43 @@ pub fn app(state: AppState) -> Router {
 
 /// Serves `app` until `stop` completes; then open requests get 5 seconds to finish.
 ///
-/// Not `axum::serve`: it neither closes a client that never finishes its headers nor limits the
-/// number of connections.
+/// Not `axum::serve`: it neither closes a client that never finishes its headers or never reads,
+/// nor limits the number of connections.
 pub async fn serve(
-    listener: TcpListener,
+    mut listener: impl Listener<Io = TcpStream, Addr = SocketAddr>,
     tls: Option<TlsAcceptor>,
     app: Router,
     stop: impl Future<Output = ()>,
 ) {
     let (stopping, stopped) = watch::channel(false);
     let mut connections = JoinSet::new();
+    let mut clients: HashMap<task::Id, IpAddr> = HashMap::new();
     let mut stop = pin!(stop);
     loop {
         tokio::select! {
+            // In this order, so that a connection that has ended does not count for a new one.
+            biased;
             () = &mut stop => break,
-            Some(_) = connections.join_next() => {}
-            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => match accepted {
-                Ok((stream, peer)) => {
-                    connections.spawn(connection(
-                        stream,
-                        peer,
-                        tls.clone(),
-                        app.clone(),
-                        stopped.clone(),
-                    ));
+            Some(ended) = connections.join_next_with_id() => {
+                clients.remove(&ended.map_or_else(|e| e.id(), |(id, ())| id));
+            }
+            (stream, peer) = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                let client = limiter::client(peer.ip());
+                // A reverse proxy on this machine sends everybody's requests.
+                let limited = !peer.ip().to_canonical().is_loopback();
+                let open = clients.values().filter(|c| **c == client).count();
+                if limited && open >= MAX_CONNECTIONS_PER_CLIENT {
+                    tracing::debug!(%peer, "too many connections");
+                    continue;
                 }
-                Err(e) if matches!(
-                    e.kind(),
-                    io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionRefused
-                ) => {}
-                Err(e) => {
-                    // Such as too many open files, which does not get better at once.
-                    tracing::error!(error = %e, "cannot accept a connection");
-                    sleep(Duration::from_secs(1)).await;
-                }
+                let task = connections.spawn(connection(
+                    WriteLimit::new(stream),
+                    peer,
+                    tls.clone(),
+                    app.clone(),
+                    stopped.clone(),
+                ));
+                clients.insert(task.id(), client);
             }
         }
     }
@@ -501,7 +565,7 @@ pub async fn serve(
 }
 
 async fn connection(
-    stream: TcpStream,
+    stream: WriteLimit<TcpStream>,
     peer: SocketAddr,
     tls: Option<TlsAcceptor>,
     app: Router,
@@ -548,42 +612,127 @@ async fn http(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use hyper::service::Service as _;
+
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn a_password_check_waits_5_seconds_for_its_turn_and_then_does_not_count() {
+    const PASSWORD: &str = "correct horse battery";
+
+    fn state() -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().unwrap();
         let users = UserStore::open(dir.path()).unwrap();
-        users
-            .add("ana", Role::Viewer, "correct horse battery")
-            .unwrap();
+        users.add("ana", Role::Viewer, PASSWORD).unwrap();
         let state = AppState(Arc::new(Shared {
-            hosts: Vec::new(),
+            hosts: vec!["gw".into()],
             tls: true,
             users,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
         }));
-        let sign_in = || {
-            login(
-                State(state.clone()),
-                ConnectInfo(([10, 0, 0, 7], 5000).into()),
-                HeaderMap::new(),
-                Body(Login {
-                    user: "ana".into(),
-                    password: "correct horse battery".into(),
-                }),
-            )
-        };
-        let mut turns = state.0.password_checks.acquire_many(2).await.unwrap();
+        (dir, state)
+    }
+
+    async fn sign_in(state: &AppState, password: &str) -> Result<Response, Failure> {
+        login(
+            State(state.clone()),
+            ConnectInfo(([10, 0, 0, 7], 5000).into()),
+            HeaderMap::new(),
+            Body(Login {
+                user: "ana".into(),
+                password: password.into(),
+            }),
+        )
+        .await
+    }
+
+    /// What the server does when the client leaves: polled until it waits, then dropped.
+    async fn leave(request: impl Future<Output = Result<Response, Failure>>) {
+        tokio::select! {
+            biased;
+            _ = request => unreachable!("it has to wait"),
+            () = std::future::ready(()) => {}
+        }
+    }
+
+    /// Waits until no password check runs any more.
+    async fn settled(state: &AppState) {
+        drop(state.0.password_checks.acquire_many(2).await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_password_check_waits_5_seconds_for_its_turn_and_then_does_not_count() {
+        let (_dir, state) = state();
+        let turns = state.0.password_checks.acquire_many(2).await.unwrap();
         // More often than the limit for failures.
         for _ in 0..7 {
             let start = Instant::now();
-            assert!(matches!(sign_in().await, Err(Failure::Busy)));
+            let answer = sign_in(&state, PASSWORD).await;
+            assert!(matches!(answer, Err(Failure::Busy)));
             assert_eq!(start.elapsed().as_secs(), 5);
         }
-        drop(turns.split(1));
-        assert!(sign_in().await.is_ok());
+        drop(turns);
+        assert!(sign_in(&state, PASSWORD).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_attempt_is_taken_back_when_the_client_leaves_before_its_turn() {
+        let (_dir, state) = state();
+        let turns = state.0.password_checks.acquire_many(2).await.unwrap();
+        for _ in 0..7 {
+            leave(sign_in(&state, "wrong horse battery")).await;
+        }
+        drop(turns);
+        assert!(sign_in(&state, PASSWORD).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_check_is_settled_when_the_client_leaves_meanwhile() {
+        let (_dir, state) = state();
+        for _ in 0..7 {
+            leave(sign_in(&state, PASSWORD)).await;
+            settled(&state).await;
+        }
+        // Nobody knows the id of such a session, so there is none.
+        assert_eq!(lock(&state.0.sessions).len(), 0);
+        assert!(sign_in(&state, PASSWORD).await.is_ok());
+        assert_eq!(lock(&state.0.sessions).len(), 1);
+
+        // A failure stays one.
+        for _ in 0..5 {
+            leave(sign_in(&state, "wrong horse battery")).await;
+            settled(&state).await;
+        }
+        let answer = sign_in(&state, PASSWORD).await;
+        assert!(matches!(answer, Err(Failure::TooManyAttempts(_))));
+    }
+
+    #[tokio::test]
+    async fn an_api_route_that_is_not_listed_does_not_exist() {
+        let (_dir, state) = state();
+        let router = Router::new()
+            .route("/api/extra", get(async || "extra"))
+            // The path is listed, the method is not.
+            .route("/api/login", get(async || "extra"))
+            .route("/apiary", get(async || "extra"));
+        let app = TowerToHyperService::new(protected(router, state));
+        for (path, status) in [("/api/extra", 404), ("/api/login", 404), ("/apiary", 200)] {
+            let request = Request::get(path).header("host", "gw");
+            let request = request.body(axum::body::Body::empty()).unwrap();
+            assert_eq!(app.call(request).await.unwrap().status(), status, "{path}");
+        }
+    }
+
+    #[test]
+    fn listed_paths_match_by_segment() {
+        assert!(matches_path("/api/x/{id}/values", "/api/x/a/values"));
+        for path in [
+            "/api/x/a",
+            "/api/x/a/values/",
+            "/api/x/a/b/values",
+            "/api/x//values",
+        ] {
+            assert!(!matches_path("/api/x/{id}/values", path), "{path}");
+        }
     }
 }

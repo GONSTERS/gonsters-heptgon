@@ -1,7 +1,7 @@
 //! `heptgon-ui`: command line of the Heptgon web UI service.
 //!
-//! Exit codes: 0 ok, 2 for an invalid settings file and for `serve` without users, without a usable
-//! certificate or without its address, 1 otherwise.
+//! Exit codes: 0 ok, 2 for an invalid settings file and for `serve` without users or without a
+//! usable certificate, 1 otherwise.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -203,10 +203,8 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         .and_then(|term| Ok((term, signal(SignalKind::interrupt())?)));
     let (mut term, mut int) =
         signals.map_err(|e| failed(format!("cannot install signal handlers: {e}")))?;
-    let cannot_listen = |e| {
-        let message = format!("cannot listen on {}: {e}", settings.listen);
-        (EXIT_CONFIG, message)
-    };
+    let cannot_listen =
+        |e: std::io::Error| failed(format!("cannot listen on {}: {e}", settings.listen));
     let listener = tokio::net::TcpListener::bind(settings.listen)
         .await
         .map_err(cannot_listen)?;

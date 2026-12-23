@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::serve::Listener;
 use heptgon_ui::server::{AppState, ROUTES, app, serve};
 use heptgon_ui::settings::Settings;
 use heptgon_ui::tls;
@@ -20,7 +21,7 @@ use hyper_util::service::TowerToHyperService;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, advance, timeout};
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
@@ -535,6 +536,32 @@ async fn security_headers_are_on_every_answer() {
     }
 }
 
+/// Shows clients from 127.0.0.2 and up as clients from the network. 127.0.0.1 stays itself.
+struct Renamed(TcpListener);
+
+impl Listener for Renamed {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        let (stream, mut peer) = Listener::accept(&mut self.0).await;
+        let from = peer.ip().to_string();
+        let shown = match from.as_str() {
+            "127.0.0.2" => "10.0.0.2",
+            "127.0.0.3" => "::ffff:10.0.0.2",
+            "127.0.0.4" => "2001:db8:0:1::1",
+            "127.0.0.5" => "2001:db8:0:1:9::2",
+            same => same,
+        };
+        peer.set_ip(shown.parse().unwrap());
+        (stream, peer)
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
 /// The real server on a free port.
 struct Running {
     ui: Ui,
@@ -551,7 +578,7 @@ impl Running {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel();
-        let server = tokio::spawn(serve(listener, acceptor, ui.app.clone(), async {
+        let server = tokio::spawn(serve(Renamed(listener), acceptor, ui.app.clone(), async {
             let _ = stopped.await;
         }));
         Self {
@@ -564,6 +591,13 @@ impl Running {
 
     async fn connect(&self) -> TcpStream {
         TcpStream::connect(self.address).await.unwrap()
+    }
+
+    /// Connects from 127.0.0.`n`, see [`Renamed`].
+    async fn connect_from(&self, n: u8) -> TcpStream {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, n], 0).into()).unwrap();
+        socket.connect(self.address).await.unwrap()
     }
 
     async fn connect_tls(
@@ -675,6 +709,7 @@ async fn a_client_that_never_finishes_its_body_is_closed() {
 #[tokio::test]
 async fn at_most_256_connections_are_open() {
     let running = Running::start(false).await;
+    // All from one loopback address, which may be a reverse proxy.
     let mut open = Vec::new();
     for _ in 0..256 {
         open.push(running.connect().await);
@@ -688,6 +723,81 @@ async fn at_most_256_connections_are_open() {
     open.pop();
     let answer = timeout(Duration::from_secs(5), waiting).await.unwrap();
     assert!(answer.unwrap().starts_with("HTTP/1.1 200"));
+}
+
+/// The server closes this connection without waiting for anything.
+async fn refused(mut stream: TcpStream) -> bool {
+    let read = timeout(Duration::from_secs(5), stream.read(&mut [0])).await;
+    matches!(read, Ok(Ok(0) | Err(_)))
+}
+
+#[tokio::test]
+async fn an_address_has_at_most_64_connections() {
+    let running = Running::start(false).await;
+    let mut open = Vec::new();
+    // An IPv4 address in both forms, and two addresses of one IPv6 network.
+    for (a, b) in [(2, 3), (4, 5)] {
+        for _ in 0..32 {
+            open.push(running.connect_from(a).await);
+            open.push(running.connect_from(b).await);
+        }
+        // More than the total limit: refused ones do not use it up.
+        for _ in 0..150 {
+            assert!(refused(running.connect_from(a).await).await);
+            assert!(refused(running.connect_from(b).await).await);
+        }
+    }
+    assert!(
+        ask(running.connect().await)
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    open.pop();
+    // The server has to notice that first.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let answer = ask(running.connect_from(4).await).await;
+    assert!(answer.starts_with("HTTP/1.1 200"));
+}
+
+#[tokio::test]
+async fn an_address_that_stalls_does_not_stop_another() {
+    let running = Running::start(true).await;
+    let mut stalled = Vec::new();
+    for _ in 0..300 {
+        stalled.push(running.connect_from(2).await);
+    }
+    // The last ones were refused before the handshake.
+    assert!(refused(stalled.pop().unwrap()).await);
+    let other = async { ask(running.connect_tls(&[&TLS13]).await).await };
+    let answer = timeout(Duration::from_secs(5), other).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"));
+}
+
+/// Sends requests without reading, and tells how long after the last progress the server closes.
+async fn closed_without_reading(mut stream: impl AsyncWrite + Unpin) -> Duration {
+    let requests = "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n".repeat(100);
+    let mut write = async || stream.write_all(requests.as_bytes()).await;
+    while let Ok(written) = timeout(Duration::from_millis(500), write()).await {
+        written.unwrap();
+    }
+    let start = Instant::now();
+    tokio::time::pause();
+    let _ = timeout(4 * MINUTE, async { while write().await.is_ok() {} }).await;
+    start.elapsed()
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_is_closed() {
+    let running = Running::start(false).await;
+    let after = closed_without_reading(running.connect().await).await;
+    assert!((28..=31).contains(&after.as_secs()), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_over_tls_is_closed() {
+    let running = Running::start(true).await;
+    let after = closed_without_reading(running.connect_tls(&[&TLS13]).await).await;
+    assert!((28..=31).contains(&after.as_secs()), "{after:?}");
 }
 
 #[tokio::test]
