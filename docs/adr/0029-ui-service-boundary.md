@@ -1,6 +1,6 @@
 # ADR-0029: Web UI as a separate service; config ownership
 
-- **Status:** Proposed (Phase 6.0 stop gate)
+- **Status:** Accepted 2026-12-23 (Phase 6.0 stop gate)
 - **Date:** 2026-12-23
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-U01, FR-U05, FR-U06, FR-U07, FR-M03, FR-M05. Related: ADR-0011, ADR-0012

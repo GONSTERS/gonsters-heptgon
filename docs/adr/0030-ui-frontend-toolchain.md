@@ -1,6 +1,6 @@
 # ADR-0030: Frontend toolchain and npm policy
 
-- **Status:** Proposed (Phase 6.0 stop gate)
+- **Status:** Accepted 2026-12-23 (Phase 6.0 stop gate)
 - **Date:** 2026-12-23
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-U08, NFR-06, NFR-07. Related: ADR-0003

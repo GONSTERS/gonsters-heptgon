@@ -1,6 +1,6 @@
 # ADR-0033: MCP server for AI agents
 
-- **Status:** Proposed (Phase 6.0 stop gate)
+- **Status:** Accepted 2026-12-23 (Phase 6.0 stop gate)
 - **Date:** 2026-12-23
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-A01, FR-A02, FR-A03, FR-A04, FR-M07

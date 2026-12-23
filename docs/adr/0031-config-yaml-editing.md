@@ -1,6 +1,6 @@
 # ADR-0031: Editing the config file without losing comments
 
-- **Status:** Proposed (Phase 6.0 stop gate)
+- **Status:** Accepted 2026-12-23 (Phase 6.0 stop gate)
 - **Date:** 2026-12-23
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-U04, FR-U05, FR-M01. Related: ADR-0008

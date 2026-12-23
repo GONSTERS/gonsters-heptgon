@@ -1,6 +1,6 @@
 # ADR-0032: UI login, roles and TLS
 
-- **Status:** Proposed (Phase 6.0 stop gate)
+- **Status:** Accepted 2026-12-23 (Phase 6.0 stop gate)
 - **Date:** 2026-12-23
 - **Deciders:** Heptgon maintainers
 - **Requirements:** FR-U02, FR-U09, FR-M05, NFR-06
