@@ -125,7 +125,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -203,6 +203,13 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `port` | 48898 | |
 | `target_port` | 851 | 801 for TwinCAT 2 |
 | `source_net_id` | own IPv4 + `.1.1` | must match the route entered on the PLC |
+
+**`iec104`** (no commands)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `common_address` | required | address of the station and its common (ASDU) address |
+| `port` | 2404 | |
 
 ### `sim` options
 

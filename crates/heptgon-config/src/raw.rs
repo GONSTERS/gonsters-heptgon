@@ -175,6 +175,9 @@ pub(crate) struct RawConnection {
     /// `ads` connections only.
     #[serde(default)]
     pub(crate) ads: Option<RawAds>,
+    /// `iec104` connections only.
+    #[serde(default)]
+    pub(crate) iec104: Option<RawIec104>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -369,6 +372,19 @@ pub(crate) struct RawAds {
     /// Own AMS net id as entered in the PLC's route (default: own IPv4 address and `.1.1`).
     #[serde(default)]
     pub(crate) source_net_id: Option<String>,
+}
+
+/// IEC 60870-5-104 controlled station.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawIec104 {
+    pub(crate) host: Option<String>,
+    /// Default 2404.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Common (ASDU) address of the station, 1 to 65534.
+    #[serde(default)]
+    pub(crate) common_address: Option<u16>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

@@ -12,6 +12,7 @@ use heptgon_config::model::{ConnectorKind, TransformSettings};
 use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_eip::{EipConnector, EipOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
+use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
 use heptgon_connector_mqtt::{
     MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
@@ -100,6 +101,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
         ConnectorKind::Ads => build_ads(conn, specs).map(AnyConnector::Ads),
+        ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -222,6 +224,27 @@ fn build_ads(
         timeout: conn.schedule.timeout,
     };
     AdsConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_iec104(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<Iec104Connector, ConnectorError> {
+    let s = conn.iec104.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing iec104 settings", conn.id))
+    })?;
+    let options = Iec104Options {
+        host: s.host.clone(),
+        port: s.port,
+        common_address: s.common_address,
+        timeout: conn.schedule.timeout,
+    };
+    Iec104Connector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

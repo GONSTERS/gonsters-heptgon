@@ -75,6 +75,13 @@ services:
     ports:
       - "127.0.0.1:14898:48898"
 
+  iec104-sim:
+    profiles: ["sims"]
+    build: ../simulators/iec104
+    image: heptgon-iec104-sim:local
+    ports:
+      - "127.0.0.1:12404:2404"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

@@ -238,6 +238,8 @@ pub enum ConnectorKind {
     Eip,
     /// Beckhoff TwinCAT (ADS).
     Ads,
+    /// IEC 60870-5-104.
+    Iec104,
 }
 
 impl ConnectorKind {
@@ -254,6 +256,7 @@ impl ConnectorKind {
             Self::Fins => "fins",
             Self::Eip => "eip",
             Self::Ads => "ads",
+            Self::Iec104 => "iec104",
         }
     }
 }
@@ -489,6 +492,17 @@ pub struct AdsSettings {
     pub source_net_id: Option<[u8; 6]>,
 }
 
+/// Settings of an IEC 60870-5-104 connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Iec104Settings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Common address of the station.
+    pub common_address: u16,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -520,6 +534,8 @@ pub struct ConnectionConfig {
     pub eip: Option<EipSettings>,
     /// Settings of `connector: ads`.
     pub ads: Option<AdsSettings>,
+    /// Settings of `connector: iec104`.
+    pub iec104: Option<Iec104Settings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

@@ -7,6 +7,7 @@
 use heptgon_connector_ads::AdsConnector;
 use heptgon_connector_eip::EipConnector;
 use heptgon_connector_fins::FinsConnector;
+use heptgon_connector_iec104::Iec104Connector;
 use heptgon_connector_modbus::ModbusConnector;
 use heptgon_connector_mqtt::MqttIngestConnector;
 use heptgon_connector_opcua::OpcUaConnector;
@@ -28,6 +29,7 @@ pub(crate) enum AnyConnector {
     Fins(FinsConnector),
     Eip(EipConnector),
     Ads(AdsConnector),
+    Iec104(Iec104Connector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -43,6 +45,7 @@ macro_rules! delegate {
             AnyConnector::Fins($c) => $call,
             AnyConnector::Eip($c) => $call,
             AnyConnector::Ads($c) => $call,
+            AnyConnector::Iec104($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }

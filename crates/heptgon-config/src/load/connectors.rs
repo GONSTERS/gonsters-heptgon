@@ -7,12 +7,13 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    AdsSettings, ConnectorKind, EipSettings, Endian, FinsSettings, ModbusSettings, ModbusTransport,
-    MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity,
-    S7Settings, SlmpSettings,
+    AdsSettings, ConnectorKind, EipSettings, Endian, FinsSettings, Iec104Settings, ModbusSettings,
+    ModbusTransport, MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy,
+    OpcUaSettings, Parity, S7Settings, SlmpSettings,
 };
 use crate::raw::{
-    RawAds, RawConnection, RawEip, RawFins, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp,
+    RawAds, RawConnection, RawEip, RawFins, RawIec104, RawModbus, RawMqttIngest, RawOpcUa, RawS7,
+    RawSlmp,
 };
 use crate::secret::SecretRef;
 
@@ -29,6 +30,7 @@ pub(super) struct Blocks {
     pub(super) fins: Option<FinsSettings>,
     pub(super) eip: Option<EipSettings>,
     pub(super) ads: Option<AdsSettings>,
+    pub(super) iec104: Option<Iec104Settings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -53,6 +55,7 @@ pub(super) fn validate(
         (ConnectorKind::Fins, raw.fins.is_some()),
         (ConnectorKind::Eip, raw.eip.is_some()),
         (ConnectorKind::Ads, raw.ads.is_some()),
+        (ConnectorKind::Iec104, raw.iec104.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -79,6 +82,7 @@ pub(super) fn validate(
         ConnectorKind::Fins => out.fins = fins(base, raw.fins.as_ref(), problems),
         ConnectorKind::Eip => out.eip = eip(base, raw.eip.as_ref(), problems),
         ConnectorKind::Ads => out.ads = ads(base, raw.ads.as_ref(), problems),
+        ConnectorKind::Iec104 => out.iec104 = iec104(base, raw.iec104.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -90,6 +94,7 @@ pub(super) fn validate(
         ConnectorKind::Fins => out.fins.is_some(),
         ConnectorKind::Eip => out.eip.is_some(),
         ConnectorKind::Ads => out.ads.is_some(),
+        ConnectorKind::Iec104 => out.iec104.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -832,6 +837,44 @@ fn ads(base: &str, raw: Option<&RawAds>, problems: &mut Problems) -> Option<AdsS
         target_net_id: target?,
         target_port: raw.target_port.unwrap_or(851),
         source_net_id: source,
+    };
+    ok.then_some(settings)
+}
+
+fn iec104(base: &str, raw: Option<&RawIec104>, problems: &mut Problems) -> Option<Iec104Settings> {
+    let Some(raw) = raw else {
+        missing_block(base, "iec104", problems);
+        return None;
+    };
+    let b = format!("{base}.iec104");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let common_address = raw.common_address.filter(|a| (1..=65534).contains(a));
+    if common_address.is_none() {
+        add(
+            problems,
+            format!("{b}.common_address"),
+            "common_address is required, 1 to 65534",
+        );
+    }
+    let settings = Iec104Settings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(2404),
+        common_address: common_address?,
     };
     ok.then_some(settings)
 }

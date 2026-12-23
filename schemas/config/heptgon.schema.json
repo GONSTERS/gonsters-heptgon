@@ -139,6 +139,17 @@
         "id": {
           "type": "string"
         },
+        "iec104": {
+          "description": "`iec104` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawIec104"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "interval_ms": {
           "type": [
             "integer",
@@ -401,6 +412,41 @@
             "null"
           ],
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawIec104": {
+      "description": "IEC 60870-5-104 controlled station.",
+      "type": "object",
+      "properties": {
+        "common_address": {
+          "description": "Common (ASDU) address of the station, 1 to 65534.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 2404.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false

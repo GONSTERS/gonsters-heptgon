@@ -3,7 +3,7 @@
 **Connect Anything. Unify Everything.**
 
 Heptgon is an industrial edge connectivity gateway for Linux (x86_64 and aarch64).
-It reads data from southbound industrial sources (OPC UA, Siemens S7, Mitsubishi SLMP, Beckhoff ADS, EtherNet/IP, Omron FINS, Modbus TCP/RTU,
+It reads data from southbound industrial sources (OPC UA, Siemens S7, Mitsubishi SLMP, IEC 60870-5-104, Beckhoff ADS, EtherNet/IP, Omron FINS, Modbus TCP/RTU,
 MQTT and future connectors), normalises it into a canonical model, maps it into an
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
@@ -30,7 +30,7 @@ UNS consumers are separate software.
 ## Architecture
 
 ```
-OPC UA | S7 | SLMP | ADS | EtherNet/IP | FINS | Modbus | MQTT | simulator
+OPC UA | S7 | SLMP | 60870-5-104 | ADS | EtherNet/IP | FINS | Modbus | MQTT | simulator
    -> connector runtime -> canonical samples -> mapping / processing
    -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink
    -> external MQTT broker (UNS) -> separate consumer products
@@ -49,7 +49,7 @@ is claimed until hardware testing has been done and documented.
 | Path | Contents |
 |---|---|
 | `crates/` | Rust workspace crates (`heptgon-*`), the daemon `heptgond` and the CLI `heptgonctl` |
-| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
+| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
 | `schemas/` | JSON UNS and configuration schemas, and the Sparkplug field numbers the encoder is checked against |
 | `testenv/` | Docker Compose test environment (Mosquitto, simulators) |
 | `deploy/` | systemd and container packaging |
