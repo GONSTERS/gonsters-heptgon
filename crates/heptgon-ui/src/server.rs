@@ -34,6 +34,7 @@ use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use crate::assets;
 use crate::daemon::{DaemonClient, DaemonError};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
@@ -629,7 +630,8 @@ async fn not_found() -> Failure {
 
 /// All routes. Requests need the client's address as [`ConnectInfo`], which [`serve`] adds.
 pub fn app(state: AppState) -> Router {
-    let mut router = Router::new().route(HEALTH_PATH, get(async || "ok"));
+    let router = Router::new().route(HEALTH_PATH, get(async || "ok"));
+    let mut router = assets::add(router, assets::FILES);
     for route in ROUTES {
         let mut handler = (route.handler)();
         if route.session {

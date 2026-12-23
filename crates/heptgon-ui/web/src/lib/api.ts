@@ -1,0 +1,88 @@
+import { untrack } from 'svelte';
+import { session, type SignedIn } from './session.svelte';
+
+/** Longer than the server waits for anything. */
+const REQUEST_LIMIT = 30_000;
+const ACTIVE_FOR = 60_000;
+
+let lastInput = -Infinity;
+for (const kind of ['keydown', 'click', 'touchstart']) {
+  const options = { capture: true, passive: true };
+  addEventListener(kind, () => (lastInput = performance.now()), options);
+}
+
+export class ApiError extends Error {
+  /**
+   * @param status HTTP status, 0 when there was no answer
+   * @param code `code` of the server, or `no_connection`, or the status when the answer has no code
+   * @param retryAfter seconds to wait, 0 if the server did not say
+   */
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly retryAfter = 0,
+  ) {
+    super(code);
+  }
+}
+
+async function request(method: string, path: string, body?: unknown): Promise<unknown> {
+  const user = untrack(() => session.user);
+  const headers: Record<string, string> = {};
+  if (performance.now() - lastInput < ACTIVE_FOR) headers['X-Heptgon-Active'] = '1';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_LIMIT),
+    });
+    text = await response.text();
+  } catch {
+    throw new ApiError(0, 'no_connection');
+  }
+  let json: unknown;
+  try {
+    json = text ? JSON.parse(text) : undefined;
+  } catch {
+    throw new ApiError(response.status, String(response.status));
+  }
+  if (response.ok) return json;
+  const code = (json as { code?: unknown } | null | undefined)?.code;
+  const error = new ApiError(
+    response.status,
+    typeof code === 'string' ? code : String(response.status),
+    Number(response.headers.get('Retry-After')) || 0,
+  );
+  // Only for the session the request was sent in: a late answer does not end the next one.
+  if (error.status === 401 && code === 'signed_out' && user && session.user === user) {
+    session.ended = true;
+    session.user = null;
+  }
+  throw error;
+}
+
+/** Reads from the server. Throws only `ApiError`. The end of the session leads to sign-in by itself. */
+export function get<T>(path: string): Promise<T> {
+  return request('GET', path) as Promise<T>;
+}
+
+/** Takes up the session of the cookie. */
+export async function resume() {
+  session.user = await get<SignedIn>('/api/session');
+  session.ended = false;
+}
+
+export async function signIn(user: string, password: string) {
+  await request('POST', '/api/login', { user, password });
+  await resume();
+}
+
+export async function signOut() {
+  await request('POST', '/api/logout');
+  session.user = null;
+  session.ended = false;
+}

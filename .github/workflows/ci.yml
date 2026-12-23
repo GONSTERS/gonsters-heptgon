@@ -107,6 +107,26 @@ jobs:
           target/${{ matrix.target }}/debug/heptgond --version
           target/${{ matrix.target }}/debug/heptgonctl --version
 
+  # Same steps as `just web-ci`. The Rust jobs work without Node.js (ADR-0030).
+  web:
+    name: web (licences, audit, types, tests, build)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: crates/heptgon-ui/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: npm ci --ignore-scripts
+      - run: node scripts/licenses.mjs
+      - run: npm audit --audit-level=high
+      - run: npm run check
+      # Also refuses {@html}, style="..." and http addresses in the sources (src/rules.test.ts).
+      - run: npm test
+      - run: npm run build
+
   chaos:
     name: chaos (broker outage, kill -9, overflow, disk full, reload, slow broker)
     runs-on: ubuntu-24.04

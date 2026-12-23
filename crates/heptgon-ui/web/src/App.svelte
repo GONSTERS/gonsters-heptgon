@@ -1,0 +1,104 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import Language from './components/Language.svelte';
+  import Menu from './components/Menu.svelte';
+  import { ApiError, get, resume } from './lib/api';
+  import { t } from './lib/i18n';
+  import { parse, SCREENS, type Route } from './lib/route';
+  import { session } from './lib/session.svelte';
+  import Heading from './screens/Heading.svelte';
+  import Login from './screens/Login.svelte';
+
+  let starting = $state(true);
+  let startError = $state.raw<ApiError>();
+  let route = $state.raw(current());
+  let main = $state<HTMLElement>();
+  let lastUser = $state('');
+  let shown = false;
+
+  function current(): Route {
+    const route = parse(location.hash);
+    if (route) return route;
+    history.replaceState(null, '', '#overview');
+    return { name: 'overview' };
+  }
+
+  function title(): string {
+    if (!session.user) return t('sign_in');
+    return route.name === 'connection' ? route.id : t(`nav_${route.name}`);
+  }
+
+  resume()
+    .catch((e: ApiError) => {
+      if (e.code !== 'signed_out') startError = e;
+    })
+    .finally(() => (starting = false));
+
+  $effect(() => {
+    if (!session.user) return;
+    lastUser = session.user.user;
+    startError = undefined;
+    // Asked again with each screen, in case the daemon did not answer the first time.
+    void route;
+    if (untrack(() => session.node)) return;
+    get<{ node: string }>('/api/status').then(
+      (status) => (session.node = status.node),
+      () => {},
+    );
+  });
+
+  // A new screen: from its top, with the focus on its heading. Not when the page was just opened.
+  $effect(() => {
+    void route;
+    if (starting) return;
+    const opened = !shown;
+    shown = true;
+    if (!session.user || opened) return;
+    scrollTo(0, 0);
+    const heading = document.querySelector<HTMLElement>('main h1');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  });
+
+  function skip(event: MouseEvent) {
+    // The address names the screen, so the link must not change it.
+    event.preventDefault();
+    main?.focus();
+  }
+</script>
+
+<svelte:head><title>{title()} - Heptgon</title></svelte:head>
+<svelte:window onhashchange={() => (route = current())} />
+
+{#if !starting}
+  <a class="skip" href="#main" onclick={skip}>{t('skip')}</a>
+  <header>
+    <b>Heptgon</b>
+    {#if session.user}
+      {#if session.node}<span class="m">{session.node}</span>{/if}
+      <nav aria-label={t('nav')}>
+        {#each SCREENS as screen (screen)}
+          <a
+            href="#{screen}"
+            aria-current={route.name === screen
+              ? 'page'
+              : route.name === 'connection' && screen === 'connections'
+                ? 'true'
+                : undefined}>{t(`nav_${screen}`)}</a
+          >
+        {/each}
+      </nav>
+      <Menu user={session.user} />
+    {/if}
+  </header>
+  <main id="main" tabindex="-1" bind:this={main}>
+    {#if !session.user}
+      <Login name={session.ended ? lastUser : ''} error={startError} />
+      <div class="language"><Language /></div>
+    {:else}
+      <Heading title={title()} />
+    {/if}
+  </main>
+{/if}

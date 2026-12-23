@@ -1,0 +1,19 @@
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig(({ mode }) => ({
+  plugins: [svelte({ configFile: false })],
+  build: {
+    // The content security policy allows neither data: addresses nor inline scripts.
+    assetsInlineLimit: 0,
+    modulePreload: { polyfill: false },
+  },
+  // Otherwise the tests get Svelte's server build.
+  resolve: mode === 'test' ? { conditions: ['browser'] } : {},
+  test: {
+    environment: 'happy-dom',
+    // Otherwise style sheets are empty in the tests.
+    css: true,
+    environmentOptions: { happyDOM: { url: 'https://gw.example:8443/' } },
+  },
+}));

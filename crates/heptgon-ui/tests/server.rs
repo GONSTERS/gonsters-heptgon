@@ -507,7 +507,9 @@ async fn security_headers_are_on_every_answer() {
         (401, get("/api/session").body(empty()).unwrap()),
         (404, get("/api/nothing").body(empty()).unwrap()),
         (404, get("/api/login").body(empty()).unwrap()),
-        (404, get("/").body(empty()).unwrap()),
+        (200, get("/").body(empty()).unwrap()),
+        (404, get("/overview").body(empty()).unwrap()),
+        (404, post("/").body(empty()).unwrap()),
         (
             403,
             Request::post("/api/login")
@@ -527,8 +529,11 @@ async fn security_headers_are_on_every_answer() {
         assert_eq!(answer.header("content-security-policy"), Some(CSP));
         assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(answer.header("referrer-policy"), Some("no-referrer"));
-        let store = path.starts_with("/api").then_some("no-store");
-        assert_eq!(answer.header("cache-control"), store, "{path}");
+        let cache = match (path.as_str(), status) {
+            ("/", 200) => Some("no-cache"),
+            _ => path.starts_with("/api").then_some("no-store"),
+        };
+        assert_eq!(answer.header("cache-control"), cache, "{path}");
         assert_eq!(answer.header("strict-transport-security"), None);
         if status == 404 {
             answer.is(404, "not_found");

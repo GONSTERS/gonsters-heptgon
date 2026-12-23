@@ -31,3 +31,6 @@ soak-out-*/
 /docs/release-checks.md
 /spikes/
 /benches/
+
+# npm packages of the web UI
+node_modules/

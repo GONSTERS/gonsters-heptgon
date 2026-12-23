@@ -1,0 +1,298 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import App from './App.svelte';
+import { ApiError, get } from './lib/api';
+import { setLang } from './lib/prefs.svelte';
+import { session } from './lib/session.svelte';
+
+type Answer = [status: number, body?: unknown, headers?: Record<string, string>];
+type Request = { method: string; path: string; headers: Headers; body: unknown };
+
+const ANA = { user: 'ana', role: 'viewer' };
+const SIGNED_OUT: Answer = [401, { code: 'signed_out' }];
+
+let answers: Record<string, () => Answer | Promise<Answer>>;
+let requests: Request[];
+let app: object | undefined;
+
+beforeEach(() => {
+  requests = [];
+  answers = {
+    'GET /api/session': () => [200, ANA],
+    'GET /api/status': () => [200, { node: 'edge-01' }],
+    'POST /api/login': () => [204],
+    'POST /api/logout': () => [204],
+  };
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET';
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ method, path, headers: new Headers(init.headers), body });
+    const [status, json, headers] = await answers[`${method} ${path}`]!();
+    return new Response(json === undefined ? null : JSON.stringify(json), { status, headers });
+  });
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  document.body.innerHTML = '';
+  history.replaceState(null, '', '/');
+  session.user = null;
+  session.ended = false;
+  session.node = '';
+  setLang('en');
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
+const text = (selector: string) => $(selector)?.textContent?.trim();
+
+async function settle() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await new Promise((done) => setTimeout(done));
+  flushSync();
+}
+
+async function open(hash = '') {
+  history.replaceState(null, '', `/${hash}`);
+  // Unlike a browser, happy-dom fires `hashchange` after that.
+  await settle();
+  app = mount(App, { target: document.body });
+  await settle();
+}
+
+async function go(hash: string) {
+  history.replaceState(null, '', `/${hash}`);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await settle();
+}
+
+async function signIn(user: string, password: string) {
+  for (const [name, value] of [['username', user], ['password', password]]) {
+    const field = $<HTMLInputElement>(`[name=${name}]`)!;
+    field.value = value!;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  $('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  await settle();
+}
+
+const poll = () => get('/api/events').catch((e: unknown) => e as ApiError);
+
+test('a 401 shows sign-in with the reason and returns to the same hash', async () => {
+  await open('#connection/press-01');
+  expect(text('h1')).toBe('press-01');
+  expect($('[role=alert]')).toBeNull();
+
+  answers['GET /api/events'] = () => SIGNED_OUT;
+  await poll();
+  await settle();
+  expect(text('[role=alert]')).toBe('Your session has ended. Sign in again.');
+  expect(location.hash).toBe('#connection/press-01');
+  expect($('nav')).toBeNull();
+  // The name is known, so the password is the first empty field.
+  expect($<HTMLInputElement>('[name=username]')!.value).toBe('ana');
+  expect(document.activeElement).toBe($('[name=password]'));
+
+  await signIn('ana', 'correct horse battery');
+  expect(location.hash).toBe('#connection/press-01');
+  expect(text('h1')).toBe('press-01');
+  expect(document.activeElement).toBe($('h1'));
+});
+
+test('many 401 at once lead to sign-in once, and a late one does not end the next session', async () => {
+  await open();
+  const waiting: (() => void)[] = [];
+  answers['GET /api/events'] = () => new Promise((done) => waiting.push(() => done(SIGNED_OUT)));
+  const polls = [poll(), poll(), poll()];
+  await settle();
+  waiting[0]!();
+  waiting[1]!();
+  await settle();
+  const field = $<HTMLInputElement>('[name=password]')!;
+  field.value = 'half';
+  await signIn('ana', 'correct horse battery');
+  expect($('nav')).not.toBeNull();
+  waiting[2]!();
+  const errors = await Promise.all(polls);
+  await settle();
+  expect(errors.map((e) => (e as ApiError).code)).toEqual(Array(3).fill('signed_out'));
+  expect($('nav')).not.toBeNull();
+});
+
+test('other errors do not sign out', async () => {
+  await open();
+  for (const [status, code] of [
+    [502, 'daemon_refused'],
+    [403, 'forbidden'],
+    [401, 'bad_credentials'],
+    [500, 'internal'],
+  ] as const) {
+    answers['GET /api/events'] = () => [status, { code }];
+    expect(await poll()).toMatchObject({ status, code });
+  }
+  answers['GET /api/events'] = () => Promise.reject(new TypeError('failed'));
+  expect(await poll()).toMatchObject({ status: 0, code: 'no_connection' });
+  await settle();
+  expect($('nav')).not.toBeNull();
+});
+
+test('the first visit asks for a sign-in without a reason', async () => {
+  answers['GET /api/session'] = () => SIGNED_OUT;
+  await open();
+  expect(text('h1')).toBe('Sign in');
+  expect(document.title).toBe('Sign in - Heptgon');
+  expect($('[role=alert]')).toBeNull();
+  expect(document.activeElement).toBe($('[name=username]'));
+  expect($('[name=username]')!.getAttribute('autocomplete')).toBe('username');
+  expect($('[name=password]')!.getAttribute('autocomplete')).toBe('current-password');
+
+  await signIn('', '');
+  expect(text('[role=alert]')).toBe('Enter your user name and password.');
+  expect(requests.some((r) => r.method === 'POST')).toBe(false);
+
+  answers['GET /api/session'] = () => [200, ANA];
+  await signIn(' ana ', ' correct horse battery ');
+  expect(requests.find((r) => r.method === 'POST')).toMatchObject({
+    path: '/api/login',
+    body: { user: 'ana', password: ' correct horse battery ' },
+  });
+  expect(text('h1')).toBe('Overview');
+});
+
+test.each<[Answer | null, string, string]>([
+  [[401, { code: 'bad_credentials' }], 'name or password is wrong', 'kata sandi salah'],
+  [[429, { code: 'too_many_attempts' }, { 'Retry-After': '45' }], 'in 45 seconds', '45 detik'],
+  [[429, { code: 'too_many_attempts' }, { 'Retry-After': '61' }], 'in 2 minutes', '2 menit'],
+  [[503, { code: 'busy' }], 'busy', 'sibuk'],
+  [null, 'No connection to the gateway', 'Tidak ada sambungan ke gateway'],
+  [[403, { code: 'bad_origin' }], '(bad_origin)', '(bad_origin)'],
+  [[502, 'not our JSON'], '(502)', '(502)'],
+])('a refused sign-in says what to do: %j', async (answer, english, indonesian) => {
+  answers['GET /api/session'] = () => SIGNED_OUT;
+  answers['POST /api/login'] = () => answer ?? Promise.reject(new TypeError('failed'));
+  await open();
+  await signIn('ana', 'wrong');
+  expect(text('[role=alert]')).toContain(english);
+  expect(document.activeElement).toBe($('[name=password]'));
+  const language = $<HTMLSelectElement>('select')!;
+  language.value = 'id';
+  language.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  expect(text('[role=alert]')).toContain(indonesian);
+});
+
+test('a page that cannot start says why, and only once', async () => {
+  answers['GET /api/session'] = () => [500, { code: 'internal' }];
+  await open();
+  expect(text('[role=alert]')).toContain('(internal)');
+  answers['GET /api/session'] = () => [200, ANA];
+  await signIn('ana', 'correct horse battery');
+  $('details button')!.click();
+  await settle();
+  expect(text('h1')).toBe('Sign in');
+  expect($('[role=alert]')).toBeNull();
+});
+
+test('a browser that drops the cookie is told so', async () => {
+  answers['GET /api/session'] = () => SIGNED_OUT;
+  await open();
+  await signIn('ana', 'correct horse battery');
+  expect(text('[role=alert]')).toContain('cookies');
+});
+
+test('the frame shows the gateway, the user and where one is', async () => {
+  await open('#overview');
+  expect(text('header')).toContain('edge-01');
+  expect(text('summary')).toBe('ana, Viewer');
+  const entries = [...document.querySelectorAll('nav a')].map((a) => a.textContent);
+  expect(entries).toEqual(['Overview', 'Connections', 'Assets', 'Outputs', 'Activity']);
+  expect(text('nav [aria-current]')).toBe('Overview');
+  // Nobody moved yet, so the focus stays at the top.
+  expect(document.activeElement).toBe(document.body);
+
+  await go('#outputs');
+  expect(text('nav [aria-current=page]')).toBe('Outputs');
+  expect(document.title).toBe('Outputs - Heptgon');
+  expect(document.activeElement).toBe($('h1'));
+  await go('#connection/press-01');
+  expect(text('nav [aria-current]')).toBe('Connections');
+  expect(document.title).toBe('press-01 - Heptgon');
+});
+
+test('an unknown address leads to the overview', async () => {
+  await open('#nonsense');
+  expect(location.hash).toBe('#overview');
+  await go('#connection/%');
+  expect(location.hash).toBe('#overview');
+  expect(text('h1')).toBe('Overview');
+});
+
+test('without an answer of the daemon the frame has no gateway name', async () => {
+  answers['GET /api/status'] = () => [502, { code: 'daemon_unreachable' }];
+  await open();
+  expect($('header .m')).toBeNull();
+  expect($('nav')).not.toBeNull();
+});
+
+test('the skip link leads to the content and keeps the address', async () => {
+  await open('#assets');
+  $('.skip')!.click();
+  await settle();
+  expect(document.activeElement).toBe($('main'));
+  expect(location.hash).toBe('#assets');
+});
+
+test('the menu closes with Escape and when the focus leaves', async () => {
+  await open();
+  const menu = $<HTMLDetailsElement>('details')!;
+  menu.open = true;
+  $('details select')!.focus();
+  $('details select')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle();
+  expect(menu.open).toBe(false);
+  expect(document.activeElement).toBe($('summary'));
+  menu.open = true;
+  $('nav a')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+  await settle();
+  expect(menu.open).toBe(false);
+});
+
+test('sign out shows sign-in without a reason, or says that it failed', async () => {
+  await open();
+  const button = $('details button')!;
+  answers['POST /api/logout'] = () => Promise.reject(new TypeError('failed'));
+  button.click();
+  await settle();
+  expect(text('details [role=alert]')).toContain('You are still signed in.');
+
+  answers['POST /api/logout'] = () => [204];
+  button.click();
+  await settle();
+  expect(text('h1')).toBe('Sign in');
+  expect($('[role=alert]')).toBeNull();
+  expect($<HTMLInputElement>('[name=username]')!.value).toBe('');
+});
+
+test('only requests within a minute of a key, click or touch count as active', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  answers['GET /api/events'] = () => [200, {}];
+  const active = async () => {
+    await get('/api/events');
+    return requests.at(-1)!.headers.get('x-heptgon-active');
+  };
+  vi.advanceTimersByTime(3_600_000);
+  expect(await active()).toBeNull();
+  for (const kind of ['keydown', 'click', 'touchstart']) {
+    window.dispatchEvent(new Event(kind));
+    expect(await active(), kind).toBe('1');
+    vi.advanceTimersByTime(59_000);
+    expect(await active(), kind).toBe('1');
+    vi.advanceTimersByTime(1_001);
+    expect(await active(), kind).toBeNull();
+  }
+  window.dispatchEvent(new Event('mousemove'));
+  window.dispatchEvent(new Event('scroll'));
+  expect(await active()).toBeNull();
+});

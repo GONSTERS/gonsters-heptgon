@@ -1,0 +1,26 @@
+{
+  "name": "heptgon-ui-web",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "check": "svelte-check --fail-on-warnings",
+    "test": "vitest run",
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-mono": "5.3.1",
+    "@fontsource-variable/atkinson-hyperlegible-next": "5.3.1",
+    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "happy-dom": "21.0.4",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "typescript": "6.0.3",
+    "vite": "7.3.8",
+    "vitest": "5.1.2"
+  }
+}

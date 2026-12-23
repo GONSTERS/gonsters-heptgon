@@ -1,0 +1,98 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { ApiError, signIn } from '../lib/api';
+  import { duration, t } from '../lib/i18n';
+  import { session } from '../lib/session.svelte';
+
+  /** `name`: who was signed in before. `error`: why the start of the page failed. */
+  let { name = '', error }: { name?: string; error?: ApiError } = $props();
+
+  // svelte-ignore state_referenced_locally
+  let user = $state(name);
+  let password = $state('');
+  let busy = $state(false);
+  // svelte-ignore state_referenced_locally
+  let problem = $state.raw<ApiError | 'empty' | undefined>(error);
+  let userField: HTMLInputElement;
+  let passwordField: HTMLInputElement;
+
+  const focusEmpty = () => (user.trim() ? passwordField : userField).focus();
+  onMount(focusEmpty);
+
+  function message(): string {
+    if (!problem) return session.ended ? t('session_ended') : '';
+    if (problem === 'empty') return t('empty_fields');
+    switch (problem.code) {
+      case 'too_many_attempts':
+        return t('too_many_attempts', { wait: duration(problem.retryAfter) });
+      case 'bad_credentials':
+      case 'busy':
+      case 'no_connection':
+        return t(problem.code);
+      // The password was right, but the next request had no cookie.
+      case 'signed_out':
+        return t('no_cookie');
+      default:
+        return t('sign_in_failed', { code: problem.code });
+    }
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!user.trim() || !password) {
+      problem = 'empty';
+      focusEmpty();
+      return;
+    }
+    busy = true;
+    try {
+      await signIn(user.trim(), password);
+    } catch (e) {
+      problem = e as ApiError;
+      passwordField.focus();
+      passwordField.select();
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<h1>{t('sign_in')}</h1>
+<form onsubmit={submit}>
+  <!-- Filled in anew for each message, so that the same one is announced again. -->
+  {#key problem}
+    {#if message()}<p role="alert" class={{ f: problem }}>{message()}</p>{/if}
+  {/key}
+  <label class="field">
+    {t('user_name')}
+    <input
+      name="username"
+      autocomplete="username"
+      autocapitalize="none"
+      spellcheck="false"
+      bind:value={user}
+      bind:this={userField}
+    />
+  </label>
+  <label class="field">
+    {t('password')}
+    <input
+      name="password"
+      type="password"
+      autocomplete="current-password"
+      bind:value={password}
+      bind:this={passwordField}
+    />
+  </label>
+  <button class="b p" disabled={busy}>{t('sign_in')}</button>
+</form>
+
+<style>
+  form {
+    display: grid;
+    gap: 18px;
+    max-width: 340px;
+    margin-top: 24px;
+  }
+</style>

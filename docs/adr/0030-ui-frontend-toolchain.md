@@ -44,5 +44,7 @@ which is not on the ADR-0003 list; accepting this ADR allows OFL-1.1 for bundled
 
 ## Evidence
 
-npm registry, 2026-12-23: svelte 5.63.0 MIT, vite 8.4.5 MIT, typescript 7.1.2 Apache-2.0, @playwright/test 1.66.1
-Apache-2.0, @axe-core/playwright 4.14.1 MPL-2.0. Transitive licences were not checked yet; the CI gate in Phase 6.1 does.
+npm registry, 2026-12-23: svelte 5.63.0 MIT, @playwright/test 1.66.1 Apache-2.0, @axe-core/playwright 4.14.1 MPL-2.0.
+Vite 7.3.8 (MIT) is used, not 8, because Vite 8 depends on `lightningcss` (MPL-2.0), which has no approval. TypeScript
+6.0.3 (Apache-2.0) is used, not 7, because `svelte-check` 4.8.2 supports 7 only experimentally. Every transitive licence
+is allowed, checked 2026-12-24; CI checks it on each change.
