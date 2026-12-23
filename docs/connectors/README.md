@@ -20,9 +20,13 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 
 Rules that hold for every connector:
 
-- **Read-only.** There is no write, method call or control path. Each crate has a test that fails
-  if a write function code appears in its source, and the test servers log every write or control
-  request they receive (`testenv/check-no-writes.sh`).
+- **Read-only.** There is no write, method call or control path. The Modbus, S7 and SLMP crates
+  have a test that fails if a write function code appears in their source; the other clients only
+  have builders for read requests. The test servers that can log requests record every write or
+  control request (`testenv/check-no-writes.sh`); the SNMP agent cannot.
+- **Protect the plant network.** Except OPC UA, SNMPv3 and MQTT over TLS, these protocols carry no
+  authentication or encryption. Anyone on the path can read or forge values. Put the devices and
+  Heptgon on a separate, firewalled network.
 - **Bad is bad.** When a source is down or refuses a point, the sample has quality `bad`, no value
   and a reason. A value is never invented or kept from before.
 - **Simulators only.** Nothing here claims compatibility with a real PLC, gateway or server

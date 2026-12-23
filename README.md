@@ -3,14 +3,15 @@
 **Connect Anything. Unify Everything.**
 
 Heptgon is an industrial edge connectivity gateway for Linux (x86_64 and aarch64).
-It reads data from southbound industrial sources (OPC UA, Siemens S7, Mitsubishi SLMP, SNMP, BACnet/IP, IEC 60870-5-104, Beckhoff ADS, EtherNet/IP, Omron FINS, Modbus TCP/RTU,
-MQTT and future connectors), normalises it into a canonical model, maps it into an
+It reads data from southbound industrial sources (OPC UA, Modbus TCP/RTU, Siemens S7, Mitsubishi SLMP,
+Omron FINS, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP and MQTT), normalises it into a canonical model, maps it into an
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
 > **Status: v1.0.0.** Modbus TCP/RTU, MQTT ingest, OPC UA and Siemens S7 read into both sinks
 > (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot reload,
-> a local REST API and `heptgonctl`. The Mitsubishi SLMP connector is on `main` and not yet released. All connectors are read-only and have been tested against
+> a local REST API and `heptgonctl`. The connectors for Mitsubishi SLMP, Omron FINS, EtherNet/IP,
+> Beckhoff ADS, IEC 60870-5-104, BACnet/IP and SNMP are not yet released. All connectors are read-only and have been tested against
 > **simulators only**, never against real PLCs ([`docs/connectors/`](docs/connectors/) lists what
 > each test server cannot show). The 30-day soak (NFR-05) is still running and is not claimed.
 > See [`docs/quickstart.md`](docs/quickstart.md) to run it, [`docs/operations.md`](docs/operations.md) to operate it,

@@ -1,5 +1,7 @@
 //! The subset of BER that SNMP uses.
 
+use std::fmt::Write as _;
+
 pub(crate) const INTEGER: u8 = 0x02;
 pub(crate) const OCTETS: u8 = 0x04;
 pub(crate) const NULL: u8 = 0x05;
@@ -134,7 +136,11 @@ pub(crate) fn oid_text(content: &[u8]) -> Option<String> {
         40..80 => format!("1.{}", first - 40),
         _ => format!("2.{}", first - 80),
     };
-    Some(subs[1..].iter().fold(head, |a, s| format!("{a}.{s}")))
+    // Appended in place: an agent chooses the length, so this must stay linear.
+    Some(subs[1..].iter().fold(head, |mut a, s| {
+        let _ = write!(a, ".{s}");
+        a
+    }))
 }
 
 #[cfg(test)]

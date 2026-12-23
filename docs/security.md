@@ -5,8 +5,12 @@ What Heptgon protects, how, and what it does not do. For the reporting process s
 ## Model
 
 Heptgon runs next to machines, on a plant network. It reads from devices and publishes to a broker. It never writes to a device
-(no write method exists in the connector SDK; the Modbus, S7 and SLMP crates have source tests that fail on a write function code, and the test servers count write and control requests).
+(no write method exists in the connector SDK; the Modbus, S7 and SLMP crates have source tests that fail on a write function code, the other protocol clients can only build read requests, and most test servers count write and control requests).
 The things worth attacking are the broker credentials, the device credentials, the management API token and the data in flight.
+
+Most fieldbus protocols here (Modbus, S7, SLMP, FINS, EtherNet/IP, ADS, IEC 104, BACnet/IP, SNMPv2c) have **no
+authentication or encryption**: anyone on the path can read or forge values, and Heptgon cannot detect it. Segment and
+firewall the plant network. SNMPv3 support is our own implementation and has had no independent security audit.
 
 | Asset | Protection | Where checked |
 |---|---|---|
