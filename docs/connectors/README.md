@@ -12,6 +12,7 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `slmp` (Mitsubishi) | [slmp.md](slmp.md) | read (poll) | own code ([ADR-0019](../adr/0019-slmp-client.md)) | a Python test server, an in-process server |
 | `fins` (Omron) | [fins.md](fins.md) | read (poll) | own code ([ADR-0020](../adr/0020-fins-client.md)) | a Python test server, an in-process server |
 | `eip` (EtherNet/IP) | [eip.md](eip.md) | read (poll) | own code ([ADR-0021](../adr/0021-ethernet-ip-client.md)) | a Python test server, an in-process server |
+| `ads` (Beckhoff) | [ads.md](ads.md) | read (poll) | own code ([ADR-0022](../adr/0022-ads-client.md)) | a Python test server, an in-process server, the `pyads` test server |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 
 Rules that hold for every connector:

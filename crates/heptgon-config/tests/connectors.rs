@@ -89,7 +89,9 @@ fn block_of_another_connector_is_rejected() {
 
 #[test]
 fn connector_without_its_block_is_rejected() {
-    for k in ["modbus", "mqtt", "opcua", "s7", "slmp", "eip", "fins"] {
+    for k in [
+        "modbus", "mqtt", "opcua", "s7", "slmp", "ads", "eip", "fins",
+    ] {
         let conn = format!(
             "  - id: c\n    connector: {k}\n    asset: a/b/c\n    interval_ms: 1000\n    points:\n      - {{ path: p, address: 'x', type: int32 }}\n"
         );

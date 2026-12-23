@@ -172,6 +172,9 @@ pub(crate) struct RawConnection {
     /// `eip` connections only.
     #[serde(default)]
     pub(crate) eip: Option<RawEip>,
+    /// `ads` connections only.
+    #[serde(default)]
+    pub(crate) ads: Option<RawAds>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -348,6 +351,24 @@ pub(crate) struct RawEip {
     /// CPU slot behind a `ControlLogix` Ethernet module, usually 0. Leave out otherwise.
     #[serde(default)]
     pub(crate) slot: Option<u8>,
+}
+
+/// Beckhoff TwinCAT over ADS.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawAds {
+    pub(crate) host: Option<String>,
+    /// Default 48898.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// AMS net id of the PLC, such as `5.12.34.56.1.1`.
+    pub(crate) target_net_id: Option<String>,
+    /// Default 851 (first `TwinCAT` 3 runtime); 801 for `TwinCAT` 2.
+    #[serde(default)]
+    pub(crate) target_port: Option<u16>,
+    /// Own AMS net id as entered in the PLC's route (default: own IPv4 address and `.1.1`).
+    #[serde(default)]
+    pub(crate) source_net_id: Option<String>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

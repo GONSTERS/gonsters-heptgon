@@ -20,6 +20,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `slmp-sim` | 15007 | own Python server (standard library) | `slmp/server.py`: D, M and X devices; any command but batch read is logged as a write |
 | `fins-sim` | 19600 (TCP and UDP) | own Python server (standard library) | `fins/server.py`: D, CIO, W, H areas; any command but memory area read is logged as a write |
 | `eip-sim` | 14818 | own Python server (standard library) | `eip/server.py`: scripted tags; any service but tag read and its envelopes is logged as a write |
+| `ads-sim` | 14898 | own Python server (standard library) | `ads/server.py`: scripted variables; anything but symbol lookup and sum read is logged as a write |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 
 Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
@@ -45,6 +46,7 @@ python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/tty
   real Mitsubishi or Keyence device.
 - **FINS:** our own server, same author as the connector. It says nothing about a real Omron device.
 - **EtherNet/IP:** our own server, same author as the connector. It says nothing about a real controller.
+- **ADS:** our own server (cross-checked with the pyads test server). It says nothing about a real TwinCAT system.
 - **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
 
 ## Licences

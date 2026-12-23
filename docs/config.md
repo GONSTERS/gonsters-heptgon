@@ -125,7 +125,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -194,6 +194,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | |
 | `port` | 44818 | |
 | `slot` | none | CPU slot behind a ControlLogix Ethernet module (usually 0); leave out for CompactLogix and Omron |
+
+**`ads`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `target_net_id` | required | address and AMS net id of the PLC |
+| `port` | 48898 | |
+| `target_port` | 851 | 801 for TwinCAT 2 |
+| `source_net_id` | own IPv4 + `.1.1` | must match the route entered on the PLC |
 
 ### `sim` options
 

@@ -24,6 +24,56 @@
     "node"
   ],
   "$defs": {
+    "RawAds": {
+      "description": "Beckhoff TwinCAT over ADS.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 48898.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "source_net_id": {
+          "description": "Own AMS net id as entered in the PLC's route (default: own IPv4 address and `.1.1`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "target_net_id": {
+          "description": "AMS net id of the PLC, such as `5.12.34.56.1.1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_port": {
+          "description": "Default 851 (first `TwinCAT` 3 runtime); 801 for `TwinCAT` 2.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "RawApi": {
       "type": "object",
       "properties": {
@@ -47,6 +97,17 @@
     "RawConnection": {
       "type": "object",
       "properties": {
+        "ads": {
+          "description": "`ads` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawAds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "asset": {
           "type": "string"
         },

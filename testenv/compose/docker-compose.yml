@@ -68,6 +68,13 @@ services:
     ports:
       - "127.0.0.1:14818:44818"
 
+  ads-sim:
+    profiles: ["sims"]
+    build: ../simulators/ads
+    image: heptgon-ads-sim:local
+    ports:
+      - "127.0.0.1:14898:48898"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

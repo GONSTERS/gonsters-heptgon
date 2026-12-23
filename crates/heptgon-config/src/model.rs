@@ -236,6 +236,8 @@ pub enum ConnectorKind {
     Fins,
     /// EtherNet/IP (CIP).
     Eip,
+    /// Beckhoff TwinCAT (ADS).
+    Ads,
 }
 
 impl ConnectorKind {
@@ -251,6 +253,7 @@ impl ConnectorKind {
             Self::Slmp => "slmp",
             Self::Fins => "fins",
             Self::Eip => "eip",
+            Self::Ads => "ads",
         }
     }
 }
@@ -471,6 +474,21 @@ pub struct EipSettings {
     pub slot: Option<u8>,
 }
 
+/// Settings of an ADS connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdsSettings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// AMS net id of the PLC.
+    pub target_net_id: [u8; 6],
+    /// ADS port of the PLC runtime.
+    pub target_port: u16,
+    /// Own AMS net id; derived from the IP address when not set.
+    pub source_net_id: Option<[u8; 6]>,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -500,6 +518,8 @@ pub struct ConnectionConfig {
     pub fins: Option<FinsSettings>,
     /// Settings of `connector: eip`.
     pub eip: Option<EipSettings>,
+    /// Settings of `connector: ads`.
+    pub ads: Option<AdsSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

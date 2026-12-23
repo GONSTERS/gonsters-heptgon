@@ -508,6 +508,20 @@ fn eip_case() -> Option<Case> {
     })
 }
 
+fn ads_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_ADS", None)?;
+    Some(Case {
+        name: "ads01",
+        block: "    connector: ads\n    ads: { host: 127.0.0.1, port: PORT, target_net_id: '5.1.2.3.1.1' }\n".into(),
+        points: vec![
+            ("MAIN.Real".into(), "real", "float32"),
+            ("MAIN.Int".into(), "int", "int16"),
+            ("MAIN.Flag".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -595,6 +609,11 @@ fn eip_broker_outage_is_replayed() {
 }
 
 #[test]
+fn ads_broker_outage_is_replayed() {
+    ads_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -627,6 +646,11 @@ fn fins_survives_20_server_outages() {
 #[test]
 fn eip_survives_20_server_outages() {
     eip_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn ads_survives_20_server_outages() {
+    ads_case().iter().for_each(server_outages);
 }
 
 #[test]

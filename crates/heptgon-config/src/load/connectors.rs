@@ -7,12 +7,12 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    ConnectorKind, EipSettings, Endian, FinsSettings, ModbusSettings, ModbusTransport,
+    AdsSettings, ConnectorKind, EipSettings, Endian, FinsSettings, ModbusSettings, ModbusTransport,
     MqttIngestSettings, MqttVersion, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity,
     S7Settings, SlmpSettings,
 };
 use crate::raw::{
-    RawConnection, RawEip, RawFins, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp,
+    RawAds, RawConnection, RawEip, RawFins, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp,
 };
 use crate::secret::SecretRef;
 
@@ -28,6 +28,7 @@ pub(super) struct Blocks {
     pub(super) slmp: Option<SlmpSettings>,
     pub(super) fins: Option<FinsSettings>,
     pub(super) eip: Option<EipSettings>,
+    pub(super) ads: Option<AdsSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -51,6 +52,7 @@ pub(super) fn validate(
         (ConnectorKind::Slmp, raw.slmp.is_some()),
         (ConnectorKind::Fins, raw.fins.is_some()),
         (ConnectorKind::Eip, raw.eip.is_some()),
+        (ConnectorKind::Ads, raw.ads.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -76,6 +78,7 @@ pub(super) fn validate(
         ConnectorKind::Slmp => out.slmp = slmp(base, raw.slmp.as_ref(), problems),
         ConnectorKind::Fins => out.fins = fins(base, raw.fins.as_ref(), problems),
         ConnectorKind::Eip => out.eip = eip(base, raw.eip.as_ref(), problems),
+        ConnectorKind::Ads => out.ads = ads(base, raw.ads.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -86,6 +89,7 @@ pub(super) fn validate(
         ConnectorKind::Slmp => out.slmp.is_some(),
         ConnectorKind::Fins => out.fins.is_some(),
         ConnectorKind::Eip => out.eip.is_some(),
+        ConnectorKind::Ads => out.ads.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -768,6 +772,66 @@ fn eip(base: &str, raw: Option<&RawEip>, problems: &mut Problems) -> Option<EipS
         host: host?.to_owned(),
         port: raw.port.unwrap_or(44818),
         slot: raw.slot,
+    };
+    ok.then_some(settings)
+}
+
+fn net_id(text: &str, path: String, problems: &mut Problems) -> Option<[u8; 6]> {
+    let parts: Option<Vec<u8>> = text.split('.').map(|p| p.parse().ok()).collect();
+    let id = parts.and_then(|p| <[u8; 6]>::try_from(p).ok());
+    if id.is_none() {
+        add(
+            problems,
+            path,
+            format!("'{text}' is not an AMS net id such as 5.12.34.56.1.1"),
+        );
+    }
+    id
+}
+
+fn ads(base: &str, raw: Option<&RawAds>, problems: &mut Problems) -> Option<AdsSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "ads", problems);
+        return None;
+    };
+    let b = format!("{base}.ads");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let target = required(
+        raw.target_net_id.as_ref(),
+        format!("{b}.target_net_id"),
+        "target_net_id",
+        problems,
+    )
+    .and_then(|t| net_id(t, format!("{b}.target_net_id"), problems));
+    let source = match &raw.source_net_id {
+        None => None,
+        Some(t) => {
+            let id = net_id(t, format!("{b}.source_net_id"), problems);
+            ok &= id.is_some();
+            id
+        }
+    };
+    let settings = AdsSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(48898),
+        target_net_id: target?,
+        target_port: raw.target_port.unwrap_or(851),
+        source_net_id: source,
     };
     ok.then_some(settings)
 }
