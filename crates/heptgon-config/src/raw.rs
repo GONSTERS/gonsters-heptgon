@@ -163,6 +163,9 @@ pub(crate) struct RawConnection {
     /// `s7` connections only.
     #[serde(default)]
     pub(crate) s7: Option<RawS7>,
+    /// `slmp` connections only.
+    #[serde(default)]
+    pub(crate) slmp: Option<RawSlmp>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
 }
@@ -279,6 +282,28 @@ pub(crate) struct RawOpcUa {
     /// Queue size of each monitored item (default 1).
     #[serde(default)]
     pub(crate) queue_size: Option<u32>,
+}
+
+/// Mitsubishi MELSEC over SLMP (MC protocol 3E, binary).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSlmp {
+    pub(crate) host: Option<String>,
+    /// The port opened in the device's Ethernet settings. No default.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Network number (default 0).
+    #[serde(default)]
+    pub(crate) network: Option<u8>,
+    /// Station (PC) number (default 255).
+    #[serde(default)]
+    pub(crate) station: Option<u8>,
+    /// Destination module I/O number (default 1023, the CPU).
+    #[serde(default)]
+    pub(crate) module_io: Option<u16>,
+    /// Numbering of X and Y: `hex` (default) or `octal` (iQ-F).
+    #[serde(default)]
+    pub(crate) xy_radix: Option<String>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

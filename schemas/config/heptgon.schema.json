@@ -152,6 +152,17 @@
             }
           ]
         },
+        "slmp": {
+          "description": "`slmp` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSlmp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "start_jitter_ms": {
           "type": [
             "integer",
@@ -1026,6 +1037,71 @@
         "type",
         "url"
       ]
+    },
+    "RawSlmp": {
+      "description": "Mitsubishi MELSEC over SLMP (MC protocol 3E, binary).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "module_io": {
+          "description": "Destination module I/O number (default 1023, the CPU).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "network": {
+          "description": "Network number (default 0).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "port": {
+          "description": "The port opened in the device's Ethernet settings. No default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "station": {
+          "description": "Station (PC) number (default 255).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "xy_radix": {
+          "description": "Numbering of X and Y: `hex` (default) or `octal` (iQ-F).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

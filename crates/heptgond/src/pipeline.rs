@@ -21,6 +21,7 @@ use heptgon_connector_opcua::{
 use heptgon_connector_s7::{S7Connector, S7Options};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
+use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -94,6 +95,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
+        ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
 }
 
@@ -113,6 +115,34 @@ fn build_s7(
         timeout: conn.schedule.timeout,
     };
     S7Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_slmp(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SlmpConnector, ConnectorError> {
+    let s = conn.slmp.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing slmp settings", conn.id))
+    })?;
+    let options = SlmpOptions {
+        host: s.host.clone(),
+        port: s.port,
+        network: s.network,
+        station: s.station,
+        module_io: s.module_io,
+        xy_radix: if s.xy_octal {
+            XyRadix::Octal
+        } else {
+            XyRadix::Hex
+        },
+        timeout: conn.schedule.timeout,
+    };
+    SlmpConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

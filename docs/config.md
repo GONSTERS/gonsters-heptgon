@@ -125,7 +125,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -168,6 +168,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | |
 | `port`, `rack`, `slot` | 102, 0, 1 | rack 0 to 7, slot 0 to 31 |
 | `pdu_size` | 480 | 240 to 960 |
+
+**`slmp`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `port` | required | the port opened for SLMP in the device |
+| `network`, `station` | 0, 255 | network number and station (PC) number |
+| `module_io` | 1023 (`0x03FF`, the CPU) | destination module I/O number |
+| `xy_radix` | `hex` | `octal` for `X` and `Y` on iQ-F |
 
 ### `sim` options
 

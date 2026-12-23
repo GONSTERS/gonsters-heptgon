@@ -230,6 +230,8 @@ pub enum ConnectorKind {
     OpcUa,
     /// Siemens S7.
     S7,
+    /// Mitsubishi MELSEC (SLMP / MC protocol).
+    Slmp,
 }
 
 impl ConnectorKind {
@@ -242,6 +244,7 @@ impl ConnectorKind {
             Self::Mqtt => "mqtt",
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
+            Self::Slmp => "slmp",
         }
     }
 }
@@ -415,6 +418,23 @@ pub struct S7Settings {
     pub pdu_size: u16,
 }
 
+/// Settings of an SLMP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlmpSettings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Network number.
+    pub network: u8,
+    /// Station (PC) number.
+    pub station: u8,
+    /// Destination module I/O number.
+    pub module_io: u16,
+    /// `X` and `Y` are numbered in octal (iQ-F) instead of hexadecimal.
+    pub xy_octal: bool,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -438,6 +458,8 @@ pub struct ConnectionConfig {
     pub opcua: Option<OpcUaSettings>,
     /// Settings of `connector: s7`.
     pub s7: Option<S7Settings>,
+    /// Settings of `connector: slmp`.
+    pub slmp: Option<SlmpSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

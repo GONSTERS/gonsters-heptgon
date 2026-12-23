@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 use crate::model::{
     ConnectorKind, Endian, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
-    OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
+    OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings,
 };
-use crate::raw::{RawConnection, RawModbus, RawMqttIngest, RawOpcUa, RawS7};
+use crate::raw::{RawConnection, RawModbus, RawMqttIngest, RawOpcUa, RawS7, RawSlmp};
 use crate::secret::SecretRef;
 
 use super::{Problems, parse_url};
@@ -22,6 +22,7 @@ pub(super) struct Blocks {
     pub(super) mqtt: Option<MqttIngestSettings>,
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
+    pub(super) slmp: Option<SlmpSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -42,6 +43,7 @@ pub(super) fn validate(
         (ConnectorKind::Mqtt, raw.mqtt.is_some()),
         (ConnectorKind::OpcUa, raw.opcua.is_some()),
         (ConnectorKind::S7, raw.s7.is_some()),
+        (ConnectorKind::Slmp, raw.slmp.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -64,6 +66,7 @@ pub(super) fn validate(
         ConnectorKind::Mqtt => out.mqtt = mqtt(base, raw, problems),
         ConnectorKind::OpcUa => out.opcua = opcua(base, raw.opcua.as_ref(), problems),
         ConnectorKind::S7 => out.s7 = s7(base, raw.s7.as_ref(), problems),
+        ConnectorKind::Slmp => out.slmp = slmp(base, raw.slmp.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -71,6 +74,7 @@ pub(super) fn validate(
         ConnectorKind::Mqtt => out.mqtt.is_some(),
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
+        ConnectorKind::Slmp => out.slmp.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -626,6 +630,56 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         sampling_ms: raw.sampling_ms.unwrap_or(1000),
         publishing_ms: raw.publishing_ms.unwrap_or(1000),
         queue_size,
+    };
+    ok.then_some(settings)
+}
+
+fn slmp(base: &str, raw: Option<&RawSlmp>, problems: &mut Problems) -> Option<SlmpSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "slmp", problems);
+        return None;
+    };
+    let b = format!("{base}.slmp");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    let port = raw.port.filter(|p| *p != 0);
+    if port.is_none() {
+        add(
+            problems,
+            format!("{b}.port"),
+            "port is required (the port opened in the device) and not 0",
+        );
+    }
+    let xy_octal = match raw.xy_radix.as_deref() {
+        None | Some("hex") => false,
+        Some("octal") => true,
+        Some(other) => {
+            add(
+                problems,
+                format!("{b}.xy_radix"),
+                format!("'{other}' is not hex or octal"),
+            );
+            ok = false;
+            false
+        }
+    };
+    let settings = SlmpSettings {
+        host: host?.to_owned(),
+        port: port?,
+        network: raw.network.unwrap_or(0),
+        station: raw.station.unwrap_or(0xFF),
+        module_io: raw.module_io.unwrap_or(0x03FF),
+        xy_octal,
     };
     ok.then_some(settings)
 }

@@ -5,7 +5,7 @@ What Heptgon protects, how, and what it does not do. For the reporting process s
 ## Model
 
 Heptgon runs next to machines, on a plant network. It reads from devices and publishes to a broker. It never writes to a device
-(no write method exists in the connector SDK; the Modbus and S7 crates have source tests that fail on a write function code, and the test servers count write and control requests).
+(no write method exists in the connector SDK; the Modbus, S7 and SLMP crates have source tests that fail on a write function code, and the test servers count write and control requests).
 The things worth attacking are the broker credentials, the device credentials, the management API token and the data in flight.
 
 | Asset | Protection | Where checked |
@@ -54,6 +54,6 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 
 - No authentication of the broker beyond TLS and username/password (client certificates for MQTT are not supported in v1.0).
 - No encryption of the queue files on disk. Protect the state directory (`0700`, owned by `heptgon`) and use disk encryption if the device can be stolen.
-- Modbus TCP, S7 and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
+- Modbus TCP, S7, SLMP and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
 - No remote management API and no write-back. Both need a separate decision.
 - No compatibility claim with real PLCs: all device tests run against simulators (see [connectors/](connectors/README.md)).

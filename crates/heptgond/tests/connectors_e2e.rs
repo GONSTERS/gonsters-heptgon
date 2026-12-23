@@ -12,7 +12,7 @@
 //! servers, not with any real device.
 //!
 //! Environment: `HEPTGON_TEST_MODBUS=host:port`, `HEPTGON_TEST_OPCUA=host` (ports 14840), and
-//! `HEPTGON_TEST_S7=host:port`, plus the broker (`HEPTGON_REQUIRE_BROKER`, `HEPTGON_REQUIRE_SIMS`
+//! `HEPTGON_TEST_S7=host:port`, `HEPTGON_TEST_SLMP=host:port`, plus the broker (`HEPTGON_REQUIRE_BROKER`, `HEPTGON_REQUIRE_SIMS`
 //! turn a missing server into a failure).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
@@ -381,6 +381,37 @@ fn s7_reaches_both_sinks_and_survives_a_server_outage() {
             ),
             (
                 "I0.1".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn slmp_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_SLMP", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "slmp01",
+        block: "    connector: slmp\n    slmp: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "D0".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "D2".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "D8/8".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "X1F".into(),
                 expect("in1", "bool", datatype::BOOLEAN, true.into()),
             ),
         ],

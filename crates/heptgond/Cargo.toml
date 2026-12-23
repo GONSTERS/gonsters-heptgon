@@ -30,6 +30,7 @@ heptgon-connector-modbus = { path = "../connectors/modbus" }
 heptgon-connector-mqtt = { path = "../connectors/mqtt" }
 heptgon-connector-opcua = { path = "../connectors/opcua" }
 heptgon-connector-s7 = { path = "../connectors/s7" }
+heptgon-connector-slmp = { path = "../connectors/slmp" }
 heptgon-connector-sim = { path = "../connectors/sim" }
 heptgon-core.workspace = true
 thiserror.workspace = true
@@ -45,7 +46,7 @@ name = "heptgon"
 maintainer = "GONSTERS Lab UG and Heptgon contributors <barlian.gumay@gonsters.com>"
 section = "net"
 priority = "optional"
-extended-description = "Read-only industrial edge connectivity gateway: Modbus, OPC UA, S7 and MQTT in, JSON UNS and Sparkplug B out."
+extended-description = "Read-only industrial edge connectivity gateway: Modbus, OPC UA, S7, SLMP and MQTT in, JSON UNS and Sparkplug B out."
 depends = "$auto, ca-certificates, adduser"
 assets = [
     ["target/release/heptgond", "usr/bin/", "755"],

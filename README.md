@@ -3,14 +3,14 @@
 **Connect Anything. Unify Everything.**
 
 Heptgon is an industrial edge connectivity gateway for Linux (x86_64 and aarch64).
-It reads data from southbound industrial sources (OPC UA, Siemens S7, Modbus TCP/RTU,
+It reads data from southbound industrial sources (OPC UA, Siemens S7, Mitsubishi SLMP, Modbus TCP/RTU,
 MQTT and future connectors), normalises it into a canonical model, maps it into an
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
 > **Status: v1.0.0.** Modbus TCP/RTU, MQTT ingest, OPC UA and Siemens S7 read into both sinks
 > (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot reload,
-> a local REST API and `heptgonctl`. All connectors are read-only and have been tested against
+> a local REST API and `heptgonctl`. The Mitsubishi SLMP connector is on `main` and not yet released. All connectors are read-only and have been tested against
 > **simulators only**, never against real PLCs ([`docs/connectors/`](docs/connectors/) lists what
 > each test server cannot show). The 30-day soak (NFR-05) is still running and is not claimed.
 > See [`docs/quickstart.md`](docs/quickstart.md) to run it, [`docs/operations.md`](docs/operations.md) to operate it,
@@ -30,7 +30,7 @@ UNS consumers are separate software.
 ## Architecture
 
 ```
-OPC UA | S7 | Modbus | MQTT | simulator
+OPC UA | S7 | SLMP | Modbus | MQTT | simulator
    -> connector runtime -> canonical samples -> mapping / processing
    -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink
    -> external MQTT broker (UNS) -> separate consumer products
@@ -49,7 +49,7 @@ is claimed until hardware testing has been done and documented.
 | Path | Contents |
 |---|---|
 | `crates/` | Rust workspace crates (`heptgon-*`), the daemon `heptgond` and the CLI `heptgonctl` |
-| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `modbus`, `mqtt` |
+| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `modbus`, `mqtt` |
 | `schemas/` | JSON UNS and configuration schemas, and the Sparkplug field numbers the encoder is checked against |
 | `testenv/` | Docker Compose test environment (Mosquitto, simulators) |
 | `deploy/` | systemd and container packaging |

@@ -17,6 +17,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `modbus-sim` | 15020 (TCP) | `pymodbus` | `modbus/registers.json`: holding, input, coils, discrete inputs; a holding address that answers exception 2; `--delay-ms`, `--bad-frame` for fault tests; `--mode rtu` for a serial device |
 | `opcua-sim` | 14840 (none), 14841 (Basic256Sha256) | `asyncua` | Folder `Plant` with `Temp`, `Counter`, `Flag`, `Name`, `Array`, `Fixed`; the secure endpoint trusts only `certs/trusted/` |
 | `s7-sim` | 11102 | Snap7 server via `python-snap7` | DB1 (real, int, word, dint, dword, bits), merker word MW0, inputs, outputs |
+| `slmp-sim` | 15007 | own Python server (standard library) | `slmp/server.py`: D, M and X devices; any command but batch read is logged as a write |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 
 Modbus RTU: the same server behind a pseudo-terminal pair, no hardware needed:
@@ -38,6 +39,8 @@ python server.py --mode rtu --device /tmp/ttyHEPT1      # Heptgon opens /tmp/tty
   so a refused point is scripted as a node id that does not exist. Certificates are self-signed and valid for 30 days.
 - **S7:** Snap7 emulates S7comm on a server. It says nothing about S7-1200/1500 PUT/GET access settings, optimised block
   access, PDU limits of real CPUs, or firmware behaviour.
+- **SLMP:** our own server, written from the protocol description by the author of the connector. It says nothing about a
+  real Mitsubishi or Keyence device.
 - **MQTT:** synthetic payloads on one broker (Mosquitto); no broker-specific features.
 
 ## Licences

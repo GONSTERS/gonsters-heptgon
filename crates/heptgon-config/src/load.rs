@@ -1139,11 +1139,14 @@ fn validate_connection(
         "mqtt" => Some(ConnectorKind::Mqtt),
         "opcua" => Some(ConnectorKind::OpcUa),
         "s7" => Some(ConnectorKind::S7),
+        "slmp" => Some(ConnectorKind::Slmp),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
-                format!("unknown connector '{other}'; expected sim, modbus, mqtt, opcua or s7"),
+                format!(
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7 or slmp"
+                ),
             );
             None
         }
@@ -1230,7 +1233,8 @@ fn validate_connection(
         modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
         mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
         opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
-        s7: blocks.and_then(|b| b.s7),
+        s7: blocks.as_ref().and_then(|b| b.s7.clone()),
+        slmp: blocks.and_then(|b| b.slmp),
         points,
     })
 }

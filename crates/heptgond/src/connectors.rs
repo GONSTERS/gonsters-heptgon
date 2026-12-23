@@ -13,6 +13,7 @@ use heptgon_connector_sdk::{
     BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
 };
 use heptgon_connector_sim::SimConnector;
+use heptgon_connector_slmp::SlmpConnector;
 
 /// A connector of any kind.
 #[derive(Debug)]
@@ -22,6 +23,7 @@ pub(crate) enum AnyConnector {
     Mqtt(MqttIngestConnector),
     OpcUa(OpcUaConnector),
     S7(S7Connector),
+    Slmp(SlmpConnector),
 }
 
 /// Calls `$method` on whichever connector `$self` holds.
@@ -33,6 +35,7 @@ macro_rules! delegate {
             AnyConnector::Mqtt($c) => $call,
             AnyConnector::OpcUa($c) => $call,
             AnyConnector::S7($c) => $call,
+            AnyConnector::Slmp($c) => $call,
         }
     };
 }

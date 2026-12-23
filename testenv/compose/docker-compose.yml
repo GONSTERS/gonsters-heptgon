@@ -46,6 +46,13 @@ services:
     ports:
       - "127.0.0.1:11102:1102"
 
+  slmp-sim:
+    profiles: ["sims"]
+    build: ../simulators/slmp
+    image: heptgon-slmp-sim:local
+    ports:
+      - "127.0.0.1:15007:5007"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

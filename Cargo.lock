@@ -1190,6 +1190,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-slmp"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-core"
 version = "1.0.0"
 dependencies = [
@@ -1272,6 +1282,7 @@ dependencies = [
  "heptgon-connector-s7",
  "heptgon-connector-sdk",
  "heptgon-connector-sim",
+ "heptgon-connector-slmp",
  "heptgon-core",
  "heptgon-obs",
  "heptgon-sink-json",
