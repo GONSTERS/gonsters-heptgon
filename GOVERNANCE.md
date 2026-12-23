@@ -18,7 +18,7 @@ the copyright and the project name.
   requirements are made by amending the PRD in a reviewed pull request.
 - Architecture and dependency decisions are recorded as ADRs in
   [`docs/adr/`](docs/adr/). An ADR is accepted when a maintainer approves its pull request.
-- Work is delivered in phases with stop gates (see [`docs/plans/`](docs/plans/)). A phase
+- Work is delivered in phases with stop gates. A phase
   starts only after its plan is approved.
 - Expanding scope beyond the v1.0 non-goals (device write-back, web UI, historian or
   other UNS consumers, Windows) requires an explicit maintainer decision recorded in
@@ -27,8 +27,7 @@ the copyright and the project name.
 ## Releases
 
 Heptgon follows [Semantic Versioning](https://semver.org/). Releases include an SBOM
-and signed artifacts, and follow the checklist in
-[`docs/release-checks.md`](docs/release-checks.md).
+and signed artifacts, and follow [`docs/release-process.md`](docs/release-process.md).
 
 ## Code of conduct
 

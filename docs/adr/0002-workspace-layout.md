@@ -54,8 +54,8 @@ let a sink or connector be replaced without touching the others.
 
 ## Compatibility and licensing impact
 
-Crate names are prefixed `heptgon-`. Name availability on crates.io is an open release
-check (`docs/release-checks.md`).
+Crate names are prefixed `heptgon-`. Name availability on crates.io was an open release
+check.
 
 ## Evidence
 

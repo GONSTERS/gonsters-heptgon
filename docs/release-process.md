@@ -4,10 +4,10 @@ For the maintainer. Nothing here runs by itself except the build; **the tag, the
 
 ## Before the tag
 
-1. Every row of [release-checks.md](release-checks.md) is either closed with evidence or accepted as a known limit in the release notes.
+1. Every open release check (maintainer's list) is closed with evidence or accepted as a known limit in the release notes.
 2. `main` is green: lint, tests on both architectures, chaos, coverage, `cargo deny`, `cargo audit`, SBOM, package checks.
 3. The version is set in `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` is committed. `CHANGELOG` or the release notes list the changes.
-4. The numbers in `docs/testing/phase-4/` were measured on the hardware you name in the notes (NFR-01, 02, 03, 04, 05).
+4. The benchmark numbers quoted were measured on the hardware you name in the notes (NFR-01, 02, 03, 04, 05).
 
 ## Tag and build
 
@@ -36,4 +36,4 @@ Install the packages in clean machines (`deploy/packaging/smoke.sh` does it in c
 
 - Publishing the OCI image to a registry (add a push step and a registry decision when you want it).
 - Publishing crates (all crates are `publish = false`).
-- Announcing, and the legal checks R1 to R5 and R15 in `release-checks.md`.
+- Announcing, and the legal checks (name, trademark, licences).

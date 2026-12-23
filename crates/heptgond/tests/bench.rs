@@ -19,7 +19,7 @@
 //! NFR-04 (see its comment).
 //!
 //! It reports what it measured. It does not decide pass or fail, and a run on other hardware than
-//! the reference one is not evidence for the NFRs (docs/testing/phase-4/).
+//! the reference one is not evidence for the NFRs.
 
 #![allow(
     clippy::unwrap_used,
