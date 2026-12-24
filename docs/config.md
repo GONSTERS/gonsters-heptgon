@@ -17,6 +17,9 @@ A secret field (`password`, and any future one) must be a reference, never a lit
 A literal value is a validation error. Secrets are never logged or echoed in errors.
 `--check-secrets` also resolves the references.
 
+Every file that the config names and `heptgond` reads (secret files, `ca_file`, certificates, keys, trust store) must be a regular
+file, or a link to one, of at most 1 MiB. A trust store directory holds at most 1024 certificates and 1 MiB in all.
+
 ## `node`
 
 | Key | Required | Meaning |
@@ -321,3 +324,7 @@ What happens to each part, matched by `id`:
 | Unchanged | Not touched. |
 
 `node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
+
+No two sinks may use the same queue directory, and a reload cannot swap the directories of two running sinks, because each still has
+its own open. Do it in two reloads: first move one sink to a third directory, then make the swap. Records stay in the directory
+where they were queued, so they are delivered by the sink that uses that directory next.
