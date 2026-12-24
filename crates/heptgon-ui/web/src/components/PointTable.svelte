@@ -124,8 +124,9 @@
 {/if}
 
 <style>
+  /* The name, quality and address leave room for a number with all its digits at a width of 768 px. */
   .name {
-    min-width: 11rem;
+    min-width: 9rem;
   }
   .name .l {
     /* So that the browser does not put a focused row behind the details. */
@@ -163,7 +164,7 @@
     background: var(--add);
   }
   .q {
-    min-width: 9rem;
+    min-width: 8rem;
   }
   /* A time with its date may take more than one line. */
   .time {
@@ -171,7 +172,7 @@
     overflow-wrap: normal;
   }
   .adr {
-    min-width: 7rem;
+    min-width: 5rem;
   }
   .pick {
     margin-top: 20px;

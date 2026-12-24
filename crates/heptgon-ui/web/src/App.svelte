@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
   import { ApiError, checkUser, resume } from './lib/api';
@@ -78,6 +79,9 @@
     }
   });
 
+  // The same width as in base.css. There the menu stands before the navigation, also for the keyboard.
+  const narrow = new MediaQuery('max-width: 960px', false);
+
   let checked = -Infinity;
   function seen() {
     // A change of tabs gives two events, a change of windows only the focus.
@@ -98,12 +102,17 @@
 <svelte:window onhashchange={() => (route = current())} onfocus={seen} />
 <svelte:document onvisibilitychange={seen} />
 
+{#snippet menu()}
+  {#key session.user}<Menu user={session.user!} />{/key}
+{/snippet}
+
 {#if !starting}
   <a class="skip" href="#main" onclick={skip}>{t('skip')}</a>
   <header>
     <b>Heptgon</b>
     {#if session.user}
       {#if session.node}<span class="m">{session.node}</span>{/if}
+      {#if narrow.current}{@render menu()}{/if}
       <nav aria-label={t('nav')}>
         {#each SCREENS as screen (screen)}
           <a
@@ -116,7 +125,7 @@
           >
         {/each}
       </nav>
-      {#key session.user}<Menu user={session.user} />{/key}
+      {#if !narrow.current}{@render menu()}{/if}
     {/if}
   </header>
   <p class="unseen" role="status">{said}</p>

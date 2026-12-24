@@ -215,7 +215,7 @@
     {#each days as { key, entries } (key)}
       <section>
         <h2>{day(entries[0]!.ts, prefs.lang)}</h2>
-        <table>
+        <table aria-label={day(entries[0]!.ts, prefs.lang)}>
           <thead class="unseen">
             <tr><th>{t('time')}</th><th>{t('event')}</th></tr>
           </thead>
