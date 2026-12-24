@@ -1,7 +1,8 @@
 # Troubleshooting
 
 Start with `heptgonctl status` (exit 0 ok, 3 degraded, 1 unreachable) and the log (`journalctl -u heptgond`, or `docker logs`).
-Exit codes of `heptgond`: 0 clean stop, 2 configuration or start-up error (a restart cannot fix it), 1 runtime failure.
+Exit codes of `heptgond`: 0 clean stop, 2 configuration or connector error (a restart cannot fix it), 1 any other failure (systemd starts it again).
+For the web UI see [ui.md](ui.md#when-it-does-not-start).
 
 ## The daemon does not start
 
@@ -9,7 +10,8 @@ Exit codes of `heptgond`: 0 clean stop, 2 configuration or start-up error (a res
 |---|---|---|
 | exit 2, message names a key | the config is invalid; every problem is listed | `heptgonctl validate /etc/heptgon/heptgon.yaml --check-secrets` |
 | exit 2, "secret ... not set" or "file must not be readable by group or others" | a `${env:...}` is unset, or the secret file mode is wider than `0600` | set the variable (systemd: `Environment=` or `EnvironmentFile=`), `chmod 600` the file |
-| exit 2, "Address already in use" for the API | another process holds `api.bind` | change `node.api.bind` |
+| exit 1, "cannot start the management API", "Address already in use" | another process holds `api.bind` | change `node.api.bind`, or stop the other process |
+| exit 1, "cannot start the management API", "HEPTGON_SHARED_TOKEN_FILE" | the token copy for the web UI cannot be written | check the directory in the message; the package `heptgon-ui` sets it up ([ui.md](ui.md)) |
 | systemd: unit does not start, "ConditionPathExists" | `/etc/heptgon/heptgon.yaml` is missing | create it from `/etc/heptgon/heptgon.yaml.example` |
 | systemd: "Permission denied" on the config or a certificate | the file is not readable by user `heptgon` | `chown root:heptgon`, mode `0640` |
 | container exits at once | no config mounted | mount it at `/etc/heptgon/heptgon.yaml` |
