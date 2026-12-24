@@ -118,6 +118,8 @@ asked() { [ "$(sort /tmp/systemctl.log)" = "$1" ] || fail "asked systemd for: $(
 chown root:root /etc/heptgon-ui; chmod 0755 /etc/heptgon-ui
 chmod 0750 /var/lib/heptgon-ui; chmod 0600 /etc/heptgon-ui/heptgon-ui.yaml
 chown heptgon-ui /etc/heptgon-ui/heptgon-ui.yaml
+# Root must not act on settings that the service can write.
+! heptgon-ui setup --undo >/tmp/setup.log 2>&1 && grep -q 'only root' /tmp/setup.log && handed || fail "setup trusted settings of the service"
 before="$(snapshot)"
 reinstall >/tmp/pkg.log 2>&1 || { cat /tmp/pkg.log; fail "upgrade"; }
 diff <(echo "$before") <(snapshot) || fail "an upgrade changed files of the operator"

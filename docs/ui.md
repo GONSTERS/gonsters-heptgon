@@ -61,7 +61,7 @@ sudo systemctl try-restart heptgon-ui
 
 The file moves to `/etc/heptgon/managed/heptgon.yaml`, owned by `heptgon-ui` and readable by the group `heptgon`, and a link stays at
 `/etc/heptgon/heptgon.yaml`. `heptgond` and `heptgonctl` use it as before. `sudo heptgon-ui setup --undo` puts the file back with its
-old owner and mode. Removing the package keeps the link and the file. Both commands can be run again after an interruption.
+old owner and mode. Stop the UI first (`sudo systemctl stop heptgon-ui`). Both commands want settings that only root can write. Removing the package keeps the link and the file. Both commands can be run again after an interruption.
 
 To edit by hand, edit `/etc/heptgon/managed/heptgon.yaml` as root. An editor that replaces the link with a plain file makes
 `heptgond` read that one. `setup` again takes it over. Another path: `config_file` in the settings (the unit then needs

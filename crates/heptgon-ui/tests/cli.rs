@@ -765,9 +765,13 @@ fn files_created_by_root_belong_to_the_owner_of_the_state_dir() {
 #[test]
 fn setup_is_for_root() {
     let env = Env::new("config_file: /nonexistent/heptgon.yaml\n");
-    // Run by root it fails too: the directory does not exist.
+    let root = std::fs::metadata(env.dir.path()).unwrap().uid() == 0;
     for args in [&["setup"][..], &["setup", "--undo"]] {
         let o = env.run(args, "");
+        // Run by root it fails too: there are no accounts or no such directory.
         assert_eq!(code(&o), 1, "{}", stderr(&o));
+        if !root {
+            assert!(stderr(&o).contains("run it as root"), "{}", stderr(&o));
+        }
     }
 }

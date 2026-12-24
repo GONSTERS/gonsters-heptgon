@@ -195,15 +195,17 @@ fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
     }
 }
 
-fn hand_over(config_file: &Path, undo: bool) -> Result<String, Failure> {
+fn hand_over(config: &Path, undo: bool) -> Result<String, Failure> {
     if effective_uid() != Some(0) {
         return Err(failed(
             "setup changes owners of files: run it as root, with sudo",
         ));
     }
+    // Root does what `config_file` says, so nobody else may be able to write it.
+    let settings = Settings::load_trusted(config, 0).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
     let ids = setup::Ids::of_the_packages().map_err(failed)?;
     let step = if undo { setup::undo } else { setup::setup };
-    step(config_file, ids).map_err(failed)
+    step(&settings.config_file, ids).map_err(failed)
 }
 
 fn init_logging() {
@@ -292,11 +294,11 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
 }
 
 fn run(config: &Path, command: Command) -> Result<String, Failure> {
-    let settings = Settings::load(config).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
     // The one command that works as root.
     if let Command::Setup { undo } = command {
-        return hand_over(&settings.config_file, undo);
+        return hand_over(config, undo);
     }
+    let settings = Settings::load(config).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
     become_owner(&settings.state_dir)?;
     match command {
         Command::Setup { .. } => Ok(String::new()),

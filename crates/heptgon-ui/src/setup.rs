@@ -166,6 +166,32 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// A name for an earlier version in `managed/` that nothing has yet.
+    fn free_name(&self) -> Result<PathBuf, String> {
+        let mut base = self.file.clone().into_os_string();
+        base.push(".before-setup");
+        let mut name = PathBuf::from(&base);
+        let mut number = 0_u32;
+        while look(&name)?.is_some() {
+            number += 1;
+            let mut next = base.clone();
+            next.push(format!(".{number}"));
+            name = next.into();
+        }
+        Ok(name)
+    }
+
+    /// The link is there but not the file it points to.
+    fn lost(&self) -> String {
+        let config = self.config.display();
+        format!(
+            "{}: is gone, and {config} is a link to it. Remove the link (`sudo rm {config}`), \
+             write the config to {config} (from a backup, or from the example beside it), then run \
+             `heptgon-ui setup` or `heptgon-ui setup --undo` again",
+            self.file.display()
+        )
+    }
+
     fn setup(&self) -> Result<String, String> {
         let found = self.config()?;
         let done = |what: &str| format!("{}: {what}\n", self.config.display());
@@ -173,6 +199,10 @@ impl<'a> Layout<'a> {
             return Err(format!("{}: does not exist", self.config.display()));
         };
         if meta.is_symlink() {
+            let held = look(&self.held)?.is_some();
+            if !held && look(&self.file)?.is_none() {
+                return Err(self.lost());
+            }
             if !look(&self.file)?.is_some_and(|m| m.is_file()) {
                 return Err(format!(
                     "{}: not a regular file; run `heptgon-ui setup --undo`",
@@ -190,8 +220,11 @@ impl<'a> Layout<'a> {
             ));
         }
         let text = fs::read(self.config).map_err(cannot(self.config))?;
-        let original = format!("{} {} {}\n", meta.uid(), meta.gid(), meta.mode() & 0o7777);
-        files::replace(&self.record, original.as_bytes()).map_err(cannot(&self.record))?;
+        // Only once: a later run sees what a hand edit left, not what the operator had.
+        if look(&self.record)?.is_none() {
+            let original = format!("{} {} {}\n", meta.uid(), meta.gid(), meta.mode() & 0o7777);
+            files::replace(&self.record, original.as_bytes()).map_err(cannot(&self.record))?;
+        }
         if look(&self.managed)?.is_none() {
             let mut builder = fs::DirBuilder::new();
             builder
@@ -204,9 +237,7 @@ impl<'a> Layout<'a> {
         if let Some(old) = look(&self.file)?
             && (!old.is_file() || fs::read(&self.file).map_err(cannot(&self.file))? != text)
         {
-            let mut kept = self.file.clone().into_os_string();
-            kept.push(".before-setup");
-            fs::rename(&self.file, kept).map_err(cannot(&self.file))?;
+            fs::rename(&self.file, self.free_name()?).map_err(cannot(&self.file))?;
         }
         let temp = files::write_temp(&self.file, 0o640, &text).map_err(cannot(&self.file))?;
         File::open(&temp)
@@ -284,6 +315,9 @@ impl<'a> Layout<'a> {
             }
         } else {
             if !held {
+                if look(&self.file)?.is_none() {
+                    return Err(self.lost());
+                }
                 self.reclaim()?;
                 fs::rename(&self.file, &self.held).map_err(cannot(&self.file))?;
             }
@@ -553,14 +587,48 @@ mod tests {
         assert_eq!(fs::read(&e.file).unwrap(), TEXT);
 
         let e = env();
+        let original = stat(&e.config);
         e.setup().unwrap();
         edit(&e);
+        // What `sed -i` or an editor as root may leave: the service as owner, another mode.
+        fs::set_permissions(&e.config, Permissions::from_mode(0o666)).unwrap();
+        chown(&e.config, Some(e.ids.service), Some(e.ids.group)).unwrap();
         e.setup().unwrap();
         assert_eq!(fs::read(&e.config).unwrap(), b"by hand");
-        assert_eq!(
-            fs::read(e.path("managed/heptgon.yaml.before-setup")).unwrap(),
-            TEXT
-        );
+        let kept = |name: &str| fs::read(e.path(&format!("managed/heptgon.yaml.{name}"))).unwrap();
+        assert_eq!(kept("before-setup"), TEXT);
+
+        // A second edit does not overwrite the first copy.
+        edit(&e);
+        fs::write(&e.config, b"again").unwrap();
+        e.setup().unwrap();
+        assert_eq!(kept("before-setup"), TEXT);
+        assert_eq!(kept("before-setup.1"), b"by hand");
+
+        e.undo().unwrap();
+        assert_eq!(fs::read(&e.config).unwrap(), b"again");
+        assert_eq!(stat(&e.config), original);
+    }
+
+    #[test]
+    fn a_lost_managed_file_is_explained() {
+        let e = env();
+        let original = stat(&e.config);
+        e.setup().unwrap();
+        fs::remove_file(&e.file).unwrap();
+        for result in [e.setup(), e.undo()] {
+            let message = result.unwrap_err();
+            assert!(
+                message.contains("is gone") && message.contains("sudo rm"),
+                "{message}"
+            );
+        }
+        // The steps of the message.
+        fs::remove_file(&e.config).unwrap();
+        fs::write(&e.config, TEXT).unwrap();
+        e.undo().unwrap();
+        assert_eq!(fs::read(&e.config).unwrap(), TEXT);
+        assert_eq!(stat(&e.config), original);
     }
 
     #[test]
