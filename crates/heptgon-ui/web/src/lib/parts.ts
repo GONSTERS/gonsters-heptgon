@@ -53,10 +53,10 @@ export function parts(status: Status, found: Finding[], rates: Rates, old: boole
     return { state, pipe: old || (pipe === 'flow' && !filled) ? 'held' : pipe, finding };
   };
   // Of all connections, also of those that are not drawn.
-  const any = !old && status.connections.some(delivers);
+  const any = !old && status.connections.some((c) => delivers(c, rates));
 
   const all: Source[] = status.connections.map((connection) => ({
-    ...part(find(connection.id, 'connection_down', 'connection_degraded'), delivers(connection)),
+    ...part(find(connection.id, 'connection_down', 'connection_degraded'), delivers(connection, rates)),
     connection,
   }));
   const ranked = (['fault', 'warn', 'ok'] as const).flatMap((s) => all.filter((p) => p.state === s));
@@ -71,6 +71,7 @@ export function parts(status: Status, found: Finding[], rates: Rates, old: boole
     const full = max_bytes ? Math.min(100, Math.max(LOWEST, (bytes / max_bytes) * 100)) : null;
     return { ...own, sink, tank: { state, finding: trouble, waiting, level: waiting ? full : 0 } };
   });
+  const sends = outputs.some((o) => o.pipe === 'flow');
   return {
     sources: all.length > MOST ? ranked.slice(0, MOST) : all,
     /** Connections that are not drawn. */
@@ -79,6 +80,8 @@ export function parts(status: Status, found: Finding[], rates: Rates, old: boole
     /** Whether values come from any machine. */
     delivers: any,
     /** Whether values come from a machine or leave a tank. */
-    moves: any || outputs.some((o) => o.pipe === 'flow'),
+    moves: any || sends,
+    /** Whether values reach any broker. */
+    sends,
   };
 }

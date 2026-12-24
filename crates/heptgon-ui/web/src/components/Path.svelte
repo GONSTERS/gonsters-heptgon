@@ -31,10 +31,10 @@
 
   function trouble({ connection, finding }: Source): string {
     if (finding?.kind === 'connection_degraded') {
-      if (connection.state !== 'online') return t('node_degraded');
-      const { good = 0, uncertain = 0, bad = 0 } = connection.points_now ?? {};
-      if (!good && !uncertain) return t('node_all_bad');
-      const [n, total] = [bad, connection.points].map((x) => formatNumber(x, prefs.lang));
+      const now = connection.points_now;
+      if (now && !now.good && !now.uncertain) return t('node_all_bad');
+      if (!now || connection.state !== 'online') return t('node_degraded');
+      const [n, total] = [now.bad, connection.points].map((x) => formatNumber(x, prefs.lang));
       return t('node_some_bad', { n: n!, total: total! });
     }
     if (connection.state === 'stopped') return t('node_stopped');
@@ -123,8 +123,8 @@
       <li class="none">{t('nothing_waits')}</li>
     {/each}
   </ul>
-  <h2 class={{ dry: !drawn.moves }}>{t('nav_outputs')}</h2>
-  <ul class={{ dry: !drawn.moves }}>
+  <h2 class={{ dry: !drawn.sends }}>{t('nav_outputs')}</h2>
+  <ul class={{ dry: !drawn.sends }}>
     {#each drawn.outputs as output (output.sink.id)}
       {const { sink, state, pipe } = $derived(output)}
       {const url = $derived(gateway.config?.sinks.find((s) => s.id === sink.id)?.url)}

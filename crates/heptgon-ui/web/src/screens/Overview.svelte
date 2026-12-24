@@ -1,17 +1,14 @@
 <script lang="ts">
   import Mark from '../components/Mark.svelte';
   import Path from '../components/Path.svelte';
-  import { get } from '../lib/api';
   import { eventText } from '../lib/events';
   import { clock, formatNumber, moment, plain } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
   import type { Finding } from '../lib/health';
   import { t } from '../lib/i18n';
   import { stateOf } from '../lib/parts';
-  import { poll } from '../lib/poll';
   import { prefs } from '../lib/prefs.svelte';
   import { connectionHash } from '../lib/route';
-  import type { EventPage } from '../lib/types';
 
   /** Further findings that are listed. */
   const FINDINGS = 3;
@@ -31,22 +28,6 @@
   });
   const rest = $derived(others.filter((f) => !listed.includes(f)));
   const page = (f: Finding) => (isConnection(f) ? connectionHash(f.target!) : '#outputs');
-
-  let log = $state.raw<EventPage>();
-
-  async function readEvents(): Promise<void> {
-    let before = log?.events ?? [];
-    let page = await get<EventPage>(`/api/events?after=${before.at(-1)?.id ?? 0}`);
-    // After a restart the numbers start again.
-    if (log && page.epoch !== log.epoch) {
-      before = [];
-      page = await get<EventPage>('/api/events?after=0');
-    }
-    gateway.sawEvents(page.events);
-    log = { ...page, events: [...before, ...page.events].slice(-EVENTS) };
-  }
-
-  $effect(() => poll(readEvents, 5000).stop);
 </script>
 
 {#snippet more(n: number, screen: 'outputs' | 'connections')}
@@ -98,11 +79,12 @@
       <p class="seen">{t('seen', { time: moment(gateway.status.now, prefs.lang) })}</p>
     {/if}
     <Path status={gateway.status} />
-    {#if log}
+    {#if gateway.log}
+      {const log = $derived(gateway.log)}
       <section id="log">
         <h2>{t('recent')}</h2>
         <ol>
-          {#each log.events.toReversed() as event (event.id)}
+          {#each log.events.slice(-EVENTS).toReversed() as event (event.id)}
             <li>
               <time datetime={event.ts}>{clock(event.ts, log.now, prefs.lang)}</time>
               <span>{eventText(event, prefs.lang)}</span>

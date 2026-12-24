@@ -53,6 +53,12 @@
     said = first && last ? gateway.say(first).title : '';
     last = next;
   });
+  // Spoken by then. Who reads through the page later must not find an old text.
+  $effect(() => {
+    if (!said) return;
+    const timer = setTimeout(() => (said = ''), 10_000);
+    return () => clearTimeout(timer);
+  });
 
   // A new screen: from its top, with the focus on its heading. Not when the page was just opened.
   $effect(() => {

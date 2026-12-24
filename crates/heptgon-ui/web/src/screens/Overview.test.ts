@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { events, status } from '../fixtures';
 import { gateway } from '../lib/gateway.svelte';
 import { setLang } from '../lib/prefs.svelte';
-import type { Config, EventPage, Status } from '../lib/types';
+import type { Config, Status } from '../lib/types';
 import Overview from './Overview.svelte';
 
 const START = Date.parse('2026-12-24T07:30:00.000Z');
@@ -20,18 +20,10 @@ const CONFIG: Config = {
 };
 
 let app: object | undefined;
-let page: EventPage;
-let asked: string[];
 
 beforeEach(() => {
-  page = structuredClone(events);
-  asked = [];
-  vi.stubGlobal('fetch', async (path: string) => {
-    asked.push(path);
-    const after = Number(new URL(path, location.href).searchParams.get('after'));
-    return new Response(JSON.stringify({ ...page, events: page.events.filter((e) => e.id > after) }));
-  });
   gateway.config = CONFIG;
+  gateway.takeEvents(events);
 });
 
 afterEach(async () => {
@@ -40,7 +32,6 @@ afterEach(async () => {
   document.body.innerHTML = '';
   gateway.reset();
   setLang('en');
-  vi.unstubAllGlobals();
 });
 
 const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector);
@@ -344,6 +335,33 @@ test('stored values still flow out when no machine delivers any more', async () 
   expect($$('#path h2').map((e) => e.classList.contains('dry'))).toEqual([true, false, false]);
 });
 
+const awaiting = (s: Status) => (s.sinks[1]!.sparkplug!.awaiting_host = true);
+const away = (s: Status) => s.sinks.forEach((k) => (k.connected = false));
+test.each<[string, (s: Status) => void, string]>([
+  ['the only output is down', (s) => (away(s), (s.sinks = [s.sinks[0]!])), 'cut'],
+  ['the only output waits for its host', (s) => (awaiting(s), (s.sinks = [s.sinks[1]!])), 'held'],
+  ['both outputs are down', away, 'cut cut'],
+])('machines deliver, but %s: the rail is dry beside the outputs only', async (_, change, looks) => {
+  watch('allFine', change);
+  await open();
+  const look = (e: Element) => [...e.classList].find((c) => ['cut', 'held', 'flow'].includes(c));
+  expect($$('.dst').map(look).join(' ')).toBe(looks);
+  expect($$('#path h2').map((e) => e.classList.contains('dry'))).toEqual([false, false, true]);
+  expect($$('#path ul').map((e) => e.classList.contains('dry'))).toEqual([false, false, true]);
+  expect($$('.tank.dry')).toHaveLength(0);
+});
+
+test('a connection whose reads fail says so when no point has a valid value', async () => {
+  watch('allFine', (s) => {
+    s.connections[0]!.state = s.connections[1]!.state = 'degraded';
+    s.connections[1]!.points_now = { good: 0, uncertain: 0, bad: 12, unread: 0 };
+  });
+  await open();
+  expect(nodes('src')[0]).toContain('filler-01 Some reads fail');
+  expect(nodes('src')[1]).toContain('oven-02 No valid value');
+  expect(pipes()).toMatch(/^pipe dashed pipe /);
+});
+
 test('an answer from before a pause of the page is shown as old, without a claim that the gateway is lost', async () => {
   watch('deviceDown');
   await open();
@@ -363,7 +381,9 @@ test('an answer from before a pause of the page is shown as old, without a claim
 
 test('the last events, the newest first, with a link to the others', async () => {
   watch('deviceDown');
-  page.events = [page.events[0]!, page.events[0]!, ...page.events].map((e, i) => ({ ...e, id: i + 1 }));
+  const first = events.events[0]!;
+  const six = [first, first, ...events.events].map((e, i) => ({ ...e, id: i + 1 }));
+  gateway.takeEvents({ ...events, epoch: 'next', events: six });
   await open();
   expect($$('#log li')).toHaveLength(5);
   expect(words($('#log li span'))).toBe(
@@ -373,36 +393,6 @@ test('the last events, the newest first, with a link to the others', async () =>
   expect(time.getAttribute('datetime')).toBe('2026-12-24T07:24:00.000Z');
   expect(words(time)).toMatch(/\d\d:24$/);
   expect($('#log a')!.getAttribute('href')).toBe('#activity');
-});
-
-test('new events are asked for by number, and a restart begins again', async () => {
-  vi.useFakeTimers();
-  try {
-    const later = async (ms: number) => {
-      await vi.advanceTimersByTimeAsync(ms);
-      flushSync();
-    };
-    watch('allFine');
-    app = mount(Overview, { target: document.body });
-    await later(10);
-    page.events.push({ id: 5, ts: page.now, kind: 'sink', target: 'json-uns', state: 'connected', code: null });
-    await later(6000);
-    expect(asked).toContain('/api/events?after=4');
-    expect(words($('#log li span'))).toBe('Output json-uns is connected to its broker again');
-    page = { ...page, epoch: 'next', events: [{ ...page.events[0]!, id: 1 }] };
-    const [section, link] = [$('#log'), $<HTMLElement>('#log a')!];
-    link.focus();
-    // Every moment in between: the section stays, and with it the focus.
-    for (let ms = 0; ms < 12_000; ms += 100) {
-      await later(100);
-      expect($('#log')).toBe(section);
-      expect($$('#log li').length).toBeGreaterThan(0);
-    }
-    expect(document.activeElement).toBe(link);
-    expect($$('#log li span').map(words)).toEqual(['Gateway started']);
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 test('a tank says in words that values are lost or late', async () => {

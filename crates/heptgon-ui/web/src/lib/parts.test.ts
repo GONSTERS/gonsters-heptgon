@@ -66,7 +66,26 @@ test('values flow only from a connection that has some', () => {
   expect(press({ state: 'degraded', ...now(0, 0, 20, 0) })).toBe('warn held');
   // An older daemon only counts since its start.
   expect(press({ points_now: null, samples: { good: 5, uncertain: 0, bad: 0 } })).toBe('ok flow');
-  expect(press({ points_now: null, samples: { good: 5, uncertain: 0, bad: 1 } })).toBe('ok held');
+  const once = { points_now: null, samples: { good: 5, uncertain: 0, bad: 1 } };
+  expect(press(once)).toBe('ok flow');
+  expect(press({ state: 'degraded', ...once })).toBe('warn held');
+});
+
+test('an older daemon with a bad value since its start: the rate tells whether values flow', () => {
+  const after = (state: string, step: number) => {
+    const rates = new Rates();
+    const s = status('allFine');
+    for (let second = 0; second <= 20; second += 2) {
+      s.now = new Date(Date.parse(s.now) + 2000).toISOString();
+      const samples = { good: 100 + step * second, uncertain: 0, bad: 1 };
+      Object.assign(s.connections[2]!, { state, points_now: null, samples });
+      rates.add(structuredClone(s));
+    }
+    return parts(s, findings(s, rates), rates, false).sources[2]!.pipe;
+  };
+  expect(after('online', 15)).toBe('flow');
+  expect(after('degraded', 15)).toBe('flow');
+  expect(after('online', 0)).toBe('held');
 });
 
 test('an output sends what the machines deliver, or what is stored', () => {

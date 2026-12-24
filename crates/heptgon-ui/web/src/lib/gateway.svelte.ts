@@ -4,13 +4,15 @@ import { poll } from './poll';
 import { prefs } from './prefs.svelte';
 import { Rates } from './rates';
 import { session } from './session.svelte';
-import type { Config, EventRecord, Status } from './types';
+import type { Config, EventPage, Status } from './types';
 
 /** The web service gives the daemon 5 s, so after this the gateway itself is away. */
 const STATUS_LIMIT = 10_000;
 /** From this age on, the last answer is shown as old. */
 const OLD = 10_000;
 const CONFIG_RETRY = 30_000;
+/** As many as the gateway itself keeps. */
+const EVENTS = 500;
 
 /** What the gateway last said. All screens read it from here, only the frame asks. */
 class Gateway {
@@ -23,6 +25,8 @@ class Gateway {
   /** Set when the page rested, for example in a hidden tab: the last answer is old, and no newer one came. */
   stale = $state.raw(false);
   config = $state.raw<Config>();
+  /** The last events, the oldest first, with the gateway's clock at the last answer. */
+  log = $state.raw<EventPage>();
   rates = new Rates();
   /** By the clock of the browser: when the last answer came. */
   #at = 0;
@@ -72,9 +76,12 @@ class Gateway {
     );
   }
 
-  /** A new config that keeps all ids and numbers of points shows only in the events. */
-  sawEvents(events: EventRecord[]) {
-    const applied = events.some(
+  /** Adds new events, or begins again when the gateway service has started again. */
+  takeEvents(page: EventPage) {
+    const before = this.log?.epoch === page.epoch ? this.log.events : [];
+    this.log = { ...page, events: [...before, ...page.events].slice(-EVENTS) };
+    // A new config that keeps all ids and numbers of points shows only here.
+    const applied = page.events.some(
       (e) =>
         e.kind === 'reload' &&
         e.state === 'applied' &&
@@ -88,7 +95,7 @@ class Gateway {
   }
 
   reset() {
-    this.status = this.down = this.config = undefined;
+    this.status = this.down = this.config = this.log = undefined;
     this.found = [];
     this.stale = false;
     this.rates = new Rates();
@@ -105,10 +112,10 @@ class Gateway {
 
 export const gateway = new Gateway();
 
-/** Asks for the status every 2 s until the returned function is called. */
+/** Asks for the status every 2 s and for new events every 5 s until the returned function is called. */
 export function watchGateway(): () => void {
   let over = false;
-  const { stop } = poll(async () => {
+  const state = poll(async () => {
     try {
       const status = await get<Status>('/api/status', STATUS_LIMIT);
       if (over) return;
@@ -120,12 +127,20 @@ export function watchGateway(): () => void {
       throw e;
     }
   }, 2000);
+  const events = poll(async () => {
+    const { log } = gateway;
+    let page = await get<EventPage>(`/api/events?after=${log?.events.at(-1)?.id ?? 0}`);
+    // After a restart the numbers start again.
+    if (log && page.epoch !== log.epoch) page = await get<EventPage>('/api/events?after=0');
+    if (!over) gateway.takeEvents(page);
+  }, 5000);
   const check = () => gateway.checkAge();
   const timer = setInterval(check, 2000);
   document.addEventListener('visibilitychange', check);
   return () => {
     over = true;
-    stop();
+    state.stop();
+    events.stop();
     clearInterval(timer);
     document.removeEventListener('visibilitychange', check);
     gateway.reset();

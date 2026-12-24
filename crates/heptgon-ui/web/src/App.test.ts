@@ -6,6 +6,7 @@ import { ApiError, get } from './lib/api';
 import { gateway } from './lib/gateway.svelte';
 import { setLang } from './lib/prefs.svelte';
 import { session } from './lib/session.svelte';
+import type { EventPage } from './lib/types';
 
 type Answer = [status: number, body?: unknown, headers?: Record<string, string>];
 type Request = { method: string; path: string; headers: Headers; body: unknown };
@@ -101,6 +102,7 @@ test('a 401 shows sign-in with the reason and returns to the same hash', async (
   expect($<HTMLInputElement>('[name=username]')!.value).toBe('ana');
   expect(document.activeElement).toBe($('[name=password]'));
 
+  answers['GET /api/events'] = () => [200, events];
   await signIn('ana', 'correct horse battery');
   expect(location.hash).toBe('#connection/press-01');
   expect(text('h1')).toBe('press-01');
@@ -356,6 +358,53 @@ async function visit(hash: string, later: (ms: number) => Promise<void>) {
   await later(100);
 }
 
+test('a reload is noticed on every screen by its event', async () => {
+  const page: EventPage = structuredClone(events);
+  answers['GET /api/events'] = () => [200, page];
+  const { later, asked } = await clocked('#outputs');
+  await later(5000);
+  expect(asked('/api/config')).toBe(1);
+  const ts = new Date(Date.parse(status('allFine').now) + 1000).toISOString();
+  page.events = [{ id: 5, ts, kind: 'reload', target: 'edge-01', state: 'applied', code: null }];
+  await later(8000);
+  expect(asked('/api/config')).toBe(2);
+});
+
+test('events are asked for by number, the last 500 are kept, and a restart begins again', async () => {
+  let page: EventPage = structuredClone(events);
+  answers['GET /api/events'] = () => {
+    const after = Number(requests.at(-1)!.path.split('=')[1]);
+    return [200, { ...page, events: page.events.filter((e) => e.id > after) }];
+  };
+  const { later, asked } = await clocked('#assets');
+  await visit('#overview', later);
+  const rows = () => [...document.querySelectorAll('#log li span')].map((e) => e.textContent);
+  expect(rows()).toHaveLength(4);
+  const sink = { ts: page.now, kind: 'sink', target: 'json-uns', state: 'connected', code: null };
+  page.events.push({ ...sink, id: 5 });
+  await later(5000);
+  expect(asked('/api/events?after=4')).toBe(1);
+  expect(rows()[0]).toBe('Output json-uns is connected to its broker again');
+  page.events = Array.from({ length: 499 }, (_, i) => ({ ...sink, id: 6 + i }));
+  await later(5000);
+  expect(gateway.log!.events).toHaveLength(500);
+  expect(gateway.log!.events[0]!.id).toBe(5);
+  expect(rows()).toHaveLength(5);
+
+  page = { ...page, epoch: 'next', events: [{ ...events.events[0]!, id: 1 }] };
+  const section = $('#log');
+  const link = $('#log a')!;
+  link.focus();
+  // Every moment in between: the section stays, and with it the focus.
+  for (let ms = 0; ms < 6000; ms += 100) {
+    await later(100);
+    expect($('#log')).toBe(section);
+    expect(rows().length).toBeGreaterThan(0);
+  }
+  expect(document.activeElement).toBe(link);
+  expect(rows()).toEqual(['Gateway started']);
+});
+
 test('a config that did not come is asked for again after 30 seconds, not faster', async () => {
   answers['GET /api/config'] = () => [502, { code: 'daemon_refused' }];
   const { later, asked } = await clocked('#outputs');
@@ -392,10 +441,11 @@ test('answers that were on their way at sign-out are not kept', async () => {
   const slow = (body: unknown) => () =>
     new Promise<Answer>((done) => waiting.push(() => done([200, body])));
   answers['GET /api/config'] = slow({ sinks: [broker], connections: [] });
+  answers['GET /api/events'] = slow(events);
   const { later } = await clocked('#overview');
   answers['GET /api/status'] = slow(status('bothDown'));
   await later(2000);
-  expect(waiting).toHaveLength(2);
+  expect(waiting).toHaveLength(3);
   $('details button')!.click();
   await later(100);
   expect(text('h1')).toBe('Sign in');
@@ -405,6 +455,7 @@ test('answers that were on their way at sign-out are not kept', async () => {
   expect(gateway.status).toBeUndefined();
   expect(gateway.found).toEqual([]);
   expect(gateway.config).toBeUndefined();
+  expect(gateway.log).toBeUndefined();
   expect(session.node).toBe('');
 });
 
@@ -432,8 +483,20 @@ test('a new fault is said once to a screen reader, not at the start and not with
   await later(2000);
   expect(said()).toBe('The gateway service is not answering');
   answers['GET /api/status'] = () => [200, status('allFine')];
-  await later(10_000);
+  await later(8000);
   expect(said()).toBe(FINE);
+  // Who reads through the page later does not find it. When the fault returns, it is said again.
+  await later(12_000);
+  expect(said()).toBe('');
+  for (let i = 0; i < 2; i++) {
+    answers['GET /api/status'] = () => [200, status('deviceDown')];
+    await later(2000);
+    expect(said()).toBe('press-01 has not answered for 6 minutes');
+    await later(12_000);
+    expect(said()).toBe('');
+    answers['GET /api/status'] = () => [200, status('allFine')];
+    await later(2000);
+  }
   $('details button')!.click();
   await later(100);
   expect(said()).toBe('');

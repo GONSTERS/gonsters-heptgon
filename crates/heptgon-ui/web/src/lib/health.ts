@@ -59,9 +59,12 @@ const works = (c: ConnectionReport) =>
   c.state === 'online' && (c.points_now ? c.points_now.good > 0 : !isUnclear(c));
 
 /** Whether valid values come from a connection, uncertain ones too. Also when only some reads fail. */
-export const delivers = (c: ConnectionReport) =>
-  (c.state === 'online' || c.state === 'degraded') &&
-  (c.points_now ? c.points_now.good + c.points_now.uncertain > 0 : !isUnclear(c));
+export function delivers(c: ConnectionReport, rates: Rates): boolean {
+  if (c.state !== 'online' && c.state !== 'degraded') return false;
+  if (c.points_now) return c.points_now.good + c.points_now.uncertain > 0;
+  const rate = rates.perSecond(c.id);
+  return !isUnclear(c) || (rate === null ? c.state === 'online' : rate > 0);
+}
 
 /** Whether a device gave no answer at all. */
 export const isSilent = (code?: string | null) => code === 'timeout' || code === 'connect_failed';
