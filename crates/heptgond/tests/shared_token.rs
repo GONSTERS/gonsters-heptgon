@@ -131,13 +131,18 @@ fn mode(path: &Path) -> u32 {
 fn the_shared_copy_is_0640_and_the_main_file_stays_0600() {
     let dir = temp_dir();
     let shared = dir.join("shared-token");
-    let daemon = start(&dir, Some(shared.as_os_str()));
+    let mut daemon = start(&dir, Some(shared.as_os_str()));
     wait_listening(&daemon);
     assert_eq!(mode(&shared), 0o640);
     assert_eq!(mode(&dir.join("token")), 0o600);
     let token = std::fs::read_to_string(dir.join("token")).unwrap();
     assert_eq!(std::fs::read_to_string(&shared).unwrap(), token);
-    drop(daemon);
+    daemon.child.kill().unwrap();
+    let mut log = String::new();
+    let mut stderr = daemon.child.stderr.take().unwrap();
+    stderr.read_to_string(&mut log).unwrap();
+    assert!(log.contains(shared.to_str().unwrap()), "{log}");
+    assert!(!log.contains(token.trim()), "the log holds the token");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

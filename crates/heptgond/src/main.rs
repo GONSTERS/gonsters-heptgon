@@ -1,6 +1,7 @@
 //! `heptgond`: the Heptgon edge connectivity daemon.
 //!
-//! Exit codes: 0 clean stop, 2 configuration or start-up error, 1 runtime failure.
+//! Exit codes: 0 clean stop, 2 configuration or connector error, 1 any other failure, for example an
+//! API address in use.
 
 mod connectors;
 mod control;
@@ -140,12 +141,18 @@ async fn start_api(
     backend: Arc<control::Backend>,
     mut stop: watch::Receiver<bool>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    // Before the token is made: if another program has the port, no reader of the file sends it a valid token.
     let listener = tokio::net::TcpListener::bind(config.node.api.bind).await?;
     let token = heptgon_api::generate_token()?;
     let path = config.node.api.token_path();
     let shared = shared_token_path(std::env::var_os(SHARED_TOKEN_VAR).as_deref())?;
     write_token_files(&path, shared.as_deref(), &token)?;
-    tracing::info!(bind = %config.node.api.bind, token_file = %path.display(), "management API listening");
+    tracing::info!(
+        bind = %config.node.api.bind,
+        token_file = %path.display(),
+        shared_token_file = shared.as_ref().map(|p| tracing::field::display(p.display())),
+        "management API listening"
+    );
     Ok(tokio::spawn(async move {
         let shutdown = async move {
             let _ = stop.wait_for(|s| *s).await;
