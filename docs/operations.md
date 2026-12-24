@@ -195,6 +195,9 @@ just ui-e2e                                                          # the pages
 The dev image has no browser. `just ui-e2e` needs these two commands once, in `crates/heptgon-ui/web` after `npm ci`:
 `npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
 
+`testenv/ui-load.sh` (inside the dev container) measures throughput, latency, memory and CPU of `heptgond` without the UI, and with
+the UI and one and ten browsers. Its numbers count for the machine it ran on.
+
 ## Connectors in operation
 
 - **A source is down.** Every point of that connection is published with quality `bad`, no value and
