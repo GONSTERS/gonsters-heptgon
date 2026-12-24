@@ -210,13 +210,15 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
 
 /**
  * Title and next step of a finding, both plain text. `status` is the one the finding comes from;
- * for `daemon_down` the last one, if the page still shows it.
+ * for `daemon_down` the last one, if the page still shows it. `here`: they stand on the page of the
+ * connection, so they do not send the reader there.
  */
 export function describe(
   finding: Finding,
   status: Status | undefined,
   rates: Rates,
   lang: Lang,
+  here = false,
 ): Words {
   const { kind, target = '', since, code = rates.lastCode(target) } = finding;
   const id = plain(target);
@@ -302,11 +304,11 @@ export function describe(
     const uncertain = uncertainPoints(connection, lang);
     if (!good && !uncertain) {
       // Unread points have no reason.
-      const page = say(unread > 0 ? 'page_some' : 'page_each');
+      const page = !here && say(unread > 0 ? 'page_some' : 'page_each');
       return words(say('title_all_bad'), say('all_bad'), page, othersWork);
     }
     // Unread points have no valid value either, so they are named beside the bad ones.
-    const page = uncertain ? say('page_both') : count(lang, 'page_bad', bad);
+    const page = !here && (uncertain ? say('page_both') : count(lang, 'page_bad', bad));
     const rest = [uncertain, page, unread > 0 && count(lang, 'unread', unread), othersWork];
     if (!good) return words(say('title_unreliable'), count(lang, 'unreliable', bad), ...rest);
     const total = formatNumber(connection.points, lang);
@@ -314,7 +316,9 @@ export function describe(
     return words(title, count(lang, 'some_bad', bad), ...rest);
   }
   if (kind === 'connection_degraded') {
-    return words(say('title_degraded'), code && what, check, othersWork);
+    const now = connection?.points_now;
+    const title = now && !now.good && !now.uncertain ? 'title_all_bad' : 'title_degraded';
+    return words(say(title), code && what, check, othersWork);
   }
   if (connection?.state === 'stopped') {
     const parts = code ? [what, check, say('no_retry')] : [say('stopped')];

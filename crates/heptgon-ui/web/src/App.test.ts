@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App.svelte';
-import { events, status } from './fixtures';
+import { events, status, values } from './fixtures';
 import { ApiError, get } from './lib/api';
 import { gateway } from './lib/gateway.svelte';
 import { setLang } from './lib/prefs.svelte';
@@ -27,6 +27,7 @@ beforeEach(() => {
     'GET /api/status': () => [200, status('allFine')],
     'GET /api/events': () => [200, { ...events, events: requests.at(-1)!.path.endsWith('=0') ? events.events : [] }],
     'GET /api/config': () => [200, { sinks: [], connections: [] }],
+    'GET /api/connections/press-01/values': () => [200, values],
     'POST /api/login': () => [204],
     'POST /api/logout': () => [204],
   };
@@ -368,6 +369,45 @@ test('a reload is noticed on every screen by its event', async () => {
   page.events = [{ id: 5, ts, kind: 'reload', target: 'edge-01', state: 'applied', code: null }];
   await later(8000);
   expect(asked('/api/config')).toBe(2);
+});
+
+test('events that were missed may have been a reload', async () => {
+  let page: EventPage = structuredClone(events);
+  answers['GET /api/events'] = () => [200, page];
+  const { later, asked } = await clocked('#outputs');
+  const last = page.events.at(-1)!;
+  // The next one is the oldest that is left, so nothing is missing.
+  page = { ...page, oldest: last.id + 1, events: [{ ...last, id: last.id + 1 }] };
+  await later(8000);
+  expect(asked('/api/config')).toBe(1);
+  page = { ...page, oldest: last.id + 3, events: [{ ...last, id: last.id + 3 }] };
+  await later(8000);
+  expect(asked('/api/config')).toBe(2);
+});
+
+test('each screen shows its own content', async () => {
+  answers['GET /api/config'] = () => [
+    200,
+    {
+      sinks: [],
+      connections: [
+        { id: 'press-01', connector: 'modbus', asset: 'line1/press01', points: [{ path: 'oil/level', topic: 't' }] },
+      ],
+    },
+  ];
+  await open('#connections');
+  expect(document.querySelectorAll('tbody tr')).toHaveLength(3);
+  await go('#assets');
+  expect(text('main button[aria-expanded]')).toContain('line1');
+  await go('#connection/press-01');
+  await settle();
+  expect(document.querySelectorAll('tbody tr')).toHaveLength(15);
+  await go('#connection/press-01?q=oil%2Flevel');
+  expect($<HTMLInputElement>('input[type=search]')!.value).toBe('oil/level');
+  expect(document.title).toBe('press-01 - Heptgon');
+  await settle();
+  expect(requests.at(-1)!.path).toContain('q=oil%2Flevel');
+  expect(requests.every((r) => r.method === 'GET')).toBe(true);
 });
 
 test('events are asked for by number, the last 500 are kept, and a restart begins again', async () => {

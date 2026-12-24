@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { values } from '../fixtures';
-import { age, amount, clock, formatValue, moment, plain, roughly, span } from './format';
+import { age, amount, clock, formatValue, moment, plain, roughly, shortAge, span } from './format';
 import type { PointValue } from './types';
 
 const point = (data_type: string, value: string | null): PointValue => ({
@@ -64,6 +64,20 @@ test('an age is counted in seconds and never negative', () => {
   expect(age('2026-12-24T07:24:00Z', '2026-12-24T07:30:00.000Z')).toBe(360);
   expect(age('2026-12-24T07:30:01Z', '2026-12-24T07:30:00.000Z')).toBe(0);
   expect(age('2026-12-24T07:24:00Z', '')).toBeNaN();
+});
+
+test('the age in a table is short and rounded down', () => {
+  const said = (seconds: number) => [shortAge(seconds, 'en'), shortAge(seconds, 'id')];
+  expect(said(0)).toEqual(['0.0 s', '0,0 dtk']);
+  expect(said(0.39)).toEqual(['0.3 s', '0,3 dtk']);
+  expect(said(9.99)).toEqual(['9.9 s', '9,9 dtk']);
+  expect(said(10)).toEqual(['10 s', '10 dtk']);
+  expect(said(59.9)).toEqual(['59 s', '59 dtk']);
+  expect(said(60)).toEqual(['1 min', '1 mnt']);
+  expect(said(3599)).toEqual(['59 min', '59 mnt']);
+  expect(said(7200)).toEqual(['2 h', '2 jam']);
+  expect(said(86_400 * 2000)).toEqual(['2,000 d', '2.000 hari']);
+  expect(said(NaN)).toEqual(['–', '–']);
 });
 
 test('a past time is said in words, rounded down', () => {

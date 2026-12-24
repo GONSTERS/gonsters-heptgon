@@ -4,8 +4,8 @@
   import { stateOf } from '../lib/parts';
   import Mark from './Mark.svelte';
 
-  let { finding }: { finding: Finding } = $props();
-  const words = $derived(gateway.say(finding));
+  let { finding, here = false }: { finding: Finding; here?: boolean } = $props();
+  const words = $derived(gateway.say(finding, here));
 </script>
 
 <div class="notice">

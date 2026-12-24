@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { age, formatNumber, plain, span } from '../lib/format';
+  import { protocol, rateText, stateText } from '../lib/connections';
+  import { age, plain, span } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
-  import { isSilent } from '../lib/health';
   import { count, t } from '../lib/i18n';
   import { parts, type Output, type Source } from '../lib/parts';
   import { pipes, type Box, type Line } from '../lib/pipes';
@@ -13,34 +13,7 @@
 
   let { status }: { status: Status } = $props();
 
-  const PROTOCOLS = new Map([
-    ['sim', 'Simulator'],
-    ['modbus', 'Modbus'],
-    ['mqtt', 'MQTT'],
-    ['opcua', 'OPC UA'],
-    ['s7', 'S7'],
-  ]);
-
   const drawn = $derived(parts(status, gateway.found, gateway.rates, gateway.old));
-
-  function rate(id: string): string {
-    const n = gateway.rates.perSecond(id);
-    if (n === null) return '';
-    return t('rate', { n: formatNumber(n >= 10 ? Math.round(n) : Math.round(n * 10) / 10, prefs.lang) });
-  }
-
-  function trouble({ connection, finding }: Source): string {
-    if (finding?.kind === 'connection_degraded') {
-      const now = connection.points_now;
-      if (now && !now.good && !now.uncertain) return t('node_all_bad');
-      if (!now || connection.state !== 'online') return t('node_degraded');
-      const [n, total] = [now.bad, connection.points].map((x) => formatNumber(x, prefs.lang));
-      return t('node_some_bad', { n: n!, total: total! });
-    }
-    if (connection.state === 'stopped') return t('node_stopped');
-    const code = finding?.code ?? gateway.rates.lastCode(connection.id);
-    return t(isSilent(code) ? 'node_no_answer' : 'node_not_read');
-  }
 
   /** How long a cut has lasted. */
   function lasts(part: Source | Output, stopped = false): string {
@@ -96,12 +69,13 @@
       <li class={['node', 'src', state, pipe]}>
         <div class="r">
           <a class="l" href={connectionHash(connection.id)}>{plain(connection.id)}</a>
-          {#if state === 'ok'}<span class="n">{rate(connection.id)}</span>
-          {:else}<span class={state === 'fault' ? 'f' : 'w'}><Mark {state} />{trouble(source)}</span>{/if}
+          {#if state === 'ok'}<span class="n">{rateText(connection.id, gateway.rates, prefs.lang)}</span>
+          {:else}<span class={state === 'fault' ? 'f' : 'w'}><Mark {state} />{stateText(source, gateway.rates, prefs.lang)}</span
+            >{/if}
         </div>
         <!-- The line keeps its place until the config is there. -->
         <p class="soft">
-          {#if known}{PROTOCOLS.get(known.connector) ?? plain(known.connector)}
+          {#if known}{protocol(known.connector)}
             <span class="m">{plain(known.asset)}</span>{:else}&nbsp;{/if}
         </p>
         {#if lasts(source)}<p>{lasts(source, connection.state === 'stopped')}</p>{/if}

@@ -6,6 +6,9 @@
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
   import { session } from './lib/session.svelte';
+  import Assets from './screens/Assets.svelte';
+  import Connection from './screens/Connection.svelte';
+  import Connections from './screens/Connections.svelte';
   import Heading from './screens/Heading.svelte';
   import Login from './screens/Login.svelte';
   import Outputs from './screens/Outputs.svelte';
@@ -115,6 +118,12 @@
       <Overview />
     {:else if route.name === 'outputs'}
       <Outputs />
+    {:else if route.name === 'connections'}
+      <Connections />
+    {:else if route.name === 'connection'}
+      {#key route}<Connection id={route.id} search={route.search} />{/key}
+    {:else if route.name === 'assets'}
+      <Assets />
     {:else}
       <Heading title={title()} />
     {/if}

@@ -25,6 +25,8 @@ class Gateway {
   /** Set when the page rested, for example in a hidden tab: the last answer is old, and no newer one came. */
   stale = $state.raw(false);
   config = $state.raw<Config>();
+  /** Why the last request for the config failed. It is asked for again by itself. */
+  configError = $state.raw<string>();
   /** The last events, the oldest first, with the gateway's clock at the last answer. */
   log = $state.raw<EventPage>();
   rates = new Rates();
@@ -66,10 +68,13 @@ class Gateway {
     const turn = ++this.#turn;
     get<Config>('/api/config').then(
       (config) => {
-        if (turn === this.#turn) this.config = config;
-      },
-      () => {
         if (turn !== this.#turn) return;
+        this.config = config;
+        this.configError = undefined;
+      },
+      (e: ApiError) => {
+        if (turn !== this.#turn) return;
+        this.configError = e.code;
         this.#configFailed = performance.now();
         this.#configOf = '';
       },
@@ -78,7 +83,10 @@ class Gateway {
 
   /** Adds new events, or begins again when the gateway service has started again. */
   takeEvents(page: EventPage) {
-    const before = this.log?.epoch === page.epoch ? this.log.events : [];
+    const same = this.log?.epoch === page.epoch;
+    const before = same ? this.log!.events : [];
+    // The gateway keeps only the last events, so one that is missing here may have been a reload.
+    const missed = same && page.oldest > (before.at(-1)?.id ?? 0) + 1;
     this.log = { ...page, events: [...before, ...page.events].slice(-EVENTS) };
     // A new config that keeps all ids and numbers of points shows only here.
     const applied = page.events.some(
@@ -87,7 +95,7 @@ class Gateway {
         e.state === 'applied' &&
         Date.parse(e.ts) > Date.parse(this.#configAt),
     );
-    if (applied) this.#configOf = '';
+    if (applied || missed) this.#configOf = '';
   }
 
   fail(code: string) {
@@ -95,7 +103,7 @@ class Gateway {
   }
 
   reset() {
-    this.status = this.down = this.config = this.log = undefined;
+    this.status = this.down = this.config = this.configError = this.log = undefined;
     this.found = [];
     this.stale = false;
     this.rates = new Rates();
@@ -104,9 +112,9 @@ class Gateway {
     this.#turn++;
   }
 
-  /** Title and next step of a finding in the chosen language. */
-  say(finding: Finding): Words {
-    return describe(finding, this.status, this.rates, prefs.lang);
+  /** Title and next step of a finding in the chosen language. `here`: on the page of its connection. */
+  say(finding: Finding, here = false): Words {
+    return describe(finding, this.status, this.rates, prefs.lang, here);
   }
 }
 

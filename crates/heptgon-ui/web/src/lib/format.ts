@@ -10,13 +10,15 @@ export function age(ts: string, now: string): number {
   return Math.max(0, (Date.parse(now) - Date.parse(ts)) / 1000);
 }
 
+export const isNumber = (dataType: string): boolean => /^(u?int|float)\d+$/.test(dataType);
+
 /**
  * The value with the separators of the language and every digit the daemon sent; never through a
  * JavaScript number, which has only 53 bits. Ready for one line, see `plain`.
  */
 export function formatValue(p: PointValue, lang: Lang): string {
   if (p.value === null) return '–';
-  if (!/^(u?int|float)\d+$/.test(p.data_type)) {
+  if (!isNumber(p.data_type)) {
     return plain(p.value) + (p.truncated ? '…' : '');
   }
   const decimals = /^-?\d+(?:\.(\d+))?$/.exec(p.value)?.[1]?.length ?? 0;
@@ -41,6 +43,20 @@ export function plain(value: string): string {
 
 export function formatNumber(value: number, lang: Lang): string {
   return new Intl.NumberFormat(lang).format(value);
+}
+
+/** An age for a table, "0.3 s" or "6 min", rounded down. */
+export function shortAge(seconds: number, lang: Lang): string {
+  if (Number.isNaN(seconds)) return '–';
+  if (seconds < 10) {
+    const digits = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+    const n = new Intl.NumberFormat(lang, digits).format(Math.floor(seconds * 10) / 10);
+    return text(lang, 'age_s', { n });
+  }
+  const [key, unit] = (
+    [['age_s', 1], ['age_min', 60], ['age_h', 3600], ['age_d', 86_400]] as const
+  ).findLast(([, unit]) => seconds >= unit)!;
+  return text(lang, key, { n: formatNumber(Math.floor(seconds / unit), lang) });
 }
 
 /** Time of an event with 24 hours, in the time zone of the browser. With its date if `now` is on another day. */

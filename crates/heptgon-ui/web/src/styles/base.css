@@ -116,7 +116,8 @@ a.b {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.b:disabled {
+.b:disabled,
+.b[aria-disabled='true'] {
   border-color: var(--rule);
   color: var(--soft);
   background: none;
@@ -149,6 +150,40 @@ select {
   background: var(--well);
   border: 1px solid var(--pipe);
   border-radius: 3px;
+}
+
+/* tables */
+.scroll {
+  position: relative;
+  overflow-x: auto;
+}
+td .l {
+  display: inline-block;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  background: var(--plate);
+}
+th {
+  text-align: start;
+  font-weight: 600;
+  color: var(--soft);
+  font-size: 15px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.num {
+  text-align: end;
+}
+td.num {
+  white-space: nowrap;
 }
 
 /* frame */
@@ -237,6 +272,23 @@ main {
   }
 }
 @media (max-width: 760px) {
+  /* Each row becomes a block. The head stays for screen readers. */
+  .stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .stack tbody tr {
+    display: grid;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .stack td {
+    border: 0;
+    padding: 2px 0;
+  }
   header {
     column-gap: 16px;
   }

@@ -31,6 +31,7 @@ async function request(
   path: string,
   body?: unknown,
   limit = REQUEST_LIMIT,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const user = untrack(() => session.user);
   const headers: Record<string, string> = {};
@@ -43,7 +44,7 @@ async function request(
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(limit),
+      signal: AbortSignal.any([AbortSignal.timeout(limit), ...(signal ? [signal] : [])]),
     });
     text = await response.text();
   } catch {
@@ -70,9 +71,12 @@ async function request(
   throw error;
 }
 
-/** Reads from the server. Throws only `ApiError`. The end of the session leads to sign-in by itself. */
-export function get<T>(path: string, limit?: number): Promise<T> {
-  return request('GET', path, undefined, limit) as Promise<T>;
+/**
+ * Reads from the server. Throws only `ApiError`, also when `signal` ends the request. The end of the
+ * session leads to sign-in by itself.
+ */
+export function get<T>(path: string, limit?: number, signal?: AbortSignal): Promise<T> {
+  return request('GET', path, undefined, limit, signal) as Promise<T>;
 }
 
 /** Takes up the session of the cookie. */

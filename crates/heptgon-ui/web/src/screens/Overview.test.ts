@@ -13,9 +13,9 @@ const CONFIG: Config = {
     { id: 'scada-spb', url: 'mqtt://scada.plant.example:1883', sparkplug: { primary_host_id: null } },
   ],
   connections: [
-    { id: 'filler-01', connector: 'opcua', asset: 'line1/filler01' },
-    { id: 'oven-02', connector: 's7', asset: 'line1/oven02' },
-    { id: 'press-01', connector: 'modbus', asset: 'line1/press01' },
+    { id: 'filler-01', connector: 'opcua', asset: 'line1/filler01', points: [] },
+    { id: 'oven-02', connector: 's7', asset: 'line1/oven02', points: [] },
+    { id: 'press-01', connector: 'modbus', asset: 'line1/press01', points: [] },
   ],
 };
 

@@ -73,6 +73,8 @@ export function parts(status: Status, found: Finding[], rates: Rates, old: boole
   });
   const sends = outputs.some((o) => o.pipe === 'flow');
   return {
+    /** All connections, in the order of `status`. */
+    connections: all,
     sources: all.length > MOST ? ranked.slice(0, MOST) : all,
     /** Connections that are not drawn. */
     more: Math.max(0, all.length - MOST),

@@ -16,3 +16,18 @@ test('an id survives the way through the address', () => {
     expect(parse(connectionHash(id))).toEqual({ name: 'connection', id });
   }
 });
+
+test('a link to a connection can carry a search', () => {
+  for (const search of ['spindle/speed', 'a&b=c', '50 %?', '#', 'ü']) {
+    expect(parse(connectionHash('press-01', search))).toEqual({
+      name: 'connection',
+      id: 'press-01',
+      search,
+    });
+  }
+  expect(connectionHash('press-01', '')).toBe('#connection/press-01');
+  expect(parse('#connection/a?q=')).toEqual({ name: 'connection', id: 'a' });
+  for (const hash of ['#connection/?q=a', '#connection/a?q=%', '#connection/a?x=1', '#overview?q=a']) {
+    expect(parse(hash), hash).toBeNull();
+  }
+});

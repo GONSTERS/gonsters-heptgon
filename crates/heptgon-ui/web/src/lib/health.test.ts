@@ -510,7 +510,9 @@ test('connection_down: the others are only called working when all of them are',
 });
 
 test('connection_degraded: some reads fail', () => {
-  const { found, texts } = shown('degraded');
+  const { found, texts } = shown('degraded', (s) => {
+    s.connections[1]!.points_now = { good: 3, uncertain: 0, bad: 9, unread: 0 };
+  });
   expect(found).toEqual([
     {
       kind: 'connection_degraded',
@@ -529,6 +531,42 @@ test('connection_degraded: some reads fail', () => {
       text: 'Perangkat tidak menjawab tepat waktu. Periksa jaringan ke perangkat dan apakah perangkat terlalu sibuk. Kalau memang lambat, naikkan timeout_ms di config. 2 koneksi lain tetap berfungsi.',
     },
   ]);
+});
+
+test('connection_degraded: some reads fail and no point has a valid value', () => {
+  const [en, id] = shown('degraded').texts[0]!;
+  expect([en.title, id.title]).toEqual([
+    'No point of oven-02 has a valid value',
+    'Tidak ada point oven-02 yang nilainya valid',
+  ]);
+  expect(en.text).toContain('did not answer in time');
+  const uncertain = shown('degraded', (s) => {
+    s.connections[1]!.points_now = { good: 0, uncertain: 1, bad: 11, unread: 0 };
+  });
+  expect(uncertain.texts[0]![0].title).toBe('Some reads from oven-02 are failing');
+  // An older daemon does not tell.
+  const older = shown('degraded', (s) => (s.connections[1]!.points_now = null));
+  expect(older.texts[0]![0].title).toBe('Some reads from oven-02 are failing');
+});
+
+test('the page of a connection does not send the reader to itself', () => {
+  for (const now of [
+    { good: 18, uncertain: 0, bad: 2, unread: 0 },
+    { good: 17, uncertain: 1, bad: 2, unread: 0 },
+    { good: 0, uncertain: 1, bad: 19, unread: 0 },
+    { good: 0, uncertain: 0, bad: 20, unread: 0 },
+    { good: 0, uncertain: 0, bad: 19, unread: 1 },
+  ]) {
+    const s = at('allFine', 0, (s) => (press(s).points_now = now));
+    const rates = new Rates();
+    const [finding] = findings(s, rates);
+    expect(describe(finding!, s, rates, 'en').text).toContain('The page of this connection');
+    for (const lang of ['en', 'id'] as const) {
+      const { text } = describe(finding!, s, rates, lang, true);
+      expect(text).not.toMatch(/The page of this connection|Halaman koneksi ini/);
+      expect(text).not.toBe('');
+    }
+  }
 });
 
 /** The last reading of `bad` of the 20 points of `press-01` was bad, `unread` had none. */
@@ -801,7 +839,8 @@ test('no combination says that all values arrive when they do not', SLOW, () => 
                 const good = 20 - bad! - unread! - uncertain!;
                 const online = state === 'online';
                 const none = said.some((t) => /No point of press-01 has a valid value/.test(t));
-                expect(none, name).toBe(online && !good && bad! > 0 && !uncertain);
+                const failing = (online && bad! > 0) || state === 'degraded';
+                expect(none, name).toBe(failing && !good && !uncertain);
                 const unreliable = said.some((t) => /No point of press-01 has a reliable value/.test(t));
                 expect(unreliable, name).toBe(online && !good && bad! > 0 && uncertain! > 0);
                 const named = said.filter((t) => /uncertain, old or missing|tidak pasti, sudah lama/.test(t));
