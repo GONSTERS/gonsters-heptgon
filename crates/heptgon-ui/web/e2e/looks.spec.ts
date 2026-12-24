@@ -71,10 +71,12 @@ async function accessible(page: Page) {
   expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join('\n')}`)).toEqual([]);
 }
 
-async function check(page: Page, what: string) {
+/** `ready` runs at each width before the checks. */
+async function check(page: Page, what: string, ready?: (width: number) => Promise<void>) {
   for (const width of [390, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await test.step(`${what}, ${width} px`, async () => {
+      await ready?.(width);
       await fits(page);
       if (width !== 768) await accessible(page);
     });
@@ -101,8 +103,14 @@ async function checkAll(page: Page, gateway: Gateway) {
     await page.getByRole('button', { name: point }).click();
     await check(page, `${screen} with details`);
   }
-  await page.locator('header summary').click();
-  await check(page, 'menu');
+  await check(page, 'menu', async (width) => {
+    // At 960 px another menu takes its place, a closed one.
+    await expect(page.locator(width > 960 ? 'nav + details' : 'details + nav')).toBeVisible();
+    const menu = page.locator('header details');
+    if ((await menu.getAttribute('open')) === null) await menu.locator('summary').click();
+    await expect(menu).toHaveAttribute('open');
+    await expect(menu.getByRole('button')).toBeVisible();
+  });
   await page.keyboard.press('Escape');
 }
 
