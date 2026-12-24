@@ -76,7 +76,10 @@ jobs:
       - run: cargo test --workspace --locked --target ${{ matrix.target }}
       # Without root these tests skip that a command of root continues as the service user (FR-U02).
       - name: heptgon-ui command line as root
-        run: cargo test -p heptgon-ui --test cli --locked --target ${{ matrix.target }} --config "target.'cfg(unix)'.runner = 'sudo -E'"
+        run: |
+          # The service user must reach the program, and a home on Ubuntu is closed to others (0750).
+          chmod o+x "$HOME"
+          cargo test -p heptgon-ui --test cli --locked --target ${{ matrix.target }} --config "target.'cfg(unix)'.runner = 'sudo -E'"
       # The Sparkplug end-to-end tests keep what the broker saw; the independent decoder (official
       # Tahu definition, testenv/sparkplug) replays every capture and must find no violation.
       - name: Sparkplug captures through the independent decoder

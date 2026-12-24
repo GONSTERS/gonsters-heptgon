@@ -18,7 +18,8 @@ fail() {
 show() { systemctl show -P "$2" "$1"; }
 wait_for() { for _ in $(seq 50); do ! "$@" >/dev/null 2>&1 || return 0; sleep 0.2; done; return 1; }
 install_deb() { apt-get install -y -qq "$@" >"$work/apt.log" 2>&1 || { cat "$work/apt.log"; fail "apt-get install $*"; }; }
-daemon_answers() { local code=0; heptgonctl status --config /etc/heptgon/heptgon.yaml || code=$?; [ "$code" = 0 ] || [ "$code" = 3 ]; }
+# Exit 3 is `degraded`: there is no broker here. The shell of root has no $STATE_DIRECTORY, so the token file has to be named.
+daemon_answers() { local code=0; heptgonctl status --config /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token || code=$?; [ "$code" = 0 ] || [ "$code" = 3 ]; }
 modes() { [ "$(stat -c %a:%U:%G /run/heptgon /run/heptgon/ui-token | xargs)" = "750:heptgon:heptgon 640:heptgon:heptgon" ] || fail "$(ls -la /run/heptgon)"; }
 
 echo "-- heptgond alone"
@@ -109,7 +110,7 @@ apt-get remove -y -qq heptgon-ui >"$work/apt.log" 2>&1 || { cat "$work/apt.log";
 same_daemon
 ! pgrep -x heptgon-ui >/dev/null || fail "heptgon-ui still runs"
 [ "$before" = "$(stat -c '%n %a %U:%G' /etc/heptgon-ui /etc/heptgon-ui/heptgon-ui.yaml /var/lib/heptgon-ui /var/lib/heptgon-ui/*)" ] || fail "files of the operator changed"
-[ -z "$(show heptgond DropInPaths)" ] || fail "the drop-in is still there"
+[[ "$(show heptgond DropInPaths)" != *ui-token.conf* ]] || fail "the drop-in is still there"
 systemctl restart heptgond
 wait_for daemon_answers || fail "heptgond does not answer without heptgon-ui"
 [ ! -e /run/heptgon/ui-token ] || fail "heptgond still writes the token copy"

@@ -95,7 +95,15 @@ echo "without users: exit 2 and the command: ok"
 password="smoke test $$ password"
 echo "$password" | compose run --rm -T heptgon-ui user add admin --role engineer --password-stdin
 compose run --rm -T heptgon-ui cert create --host localhost | grep 'SHA-256 fingerprint' || fail "no certificate"
-compose up -d --wait || fail "not healthy"
+compose up -d || fail "compose up"
+# Not `up --wait`: it also waits for heptgond, which is unhealthy without a broker, and BROKER_HOST may be right for
+# the network of the first part only. The UI has to work without a broker.
+for _ in $(seq 60); do
+  health="$(docker inspect -f '{{.State.Health.Status}}' "$(compose ps -q heptgon-ui)")"
+  [ "$health" != healthy ] || break
+  sleep 1
+done
+[ "$health" = healthy ] || fail "heptgon-ui is $health"
 echo "healthy (the health check of the image)"
 
 in_ui() { compose exec -T heptgon-ui "$@"; }
