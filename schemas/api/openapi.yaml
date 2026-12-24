@@ -148,7 +148,7 @@ paths:
   /v1/events:
     get:
       summary: Recent events
-      description: The newest 500 events of this daemon run, kept in memory. Ids start again when `epoch` changes.
+      description: The newest 500 events of this daemon run, kept in memory. Ids start again when `epoch` changes. For 60 seconds after a connection became `degraded`, changes between `degraded` and `online` make no event; after that its state then is recorded, if it is another one.
       parameters:
         - name: after
           in: query

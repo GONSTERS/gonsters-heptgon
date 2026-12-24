@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use heptgon_api::{
     ConnectionReport, EventPage, QueueReport, Report, SampleCounts, SinkReport, SparkplugReport,
@@ -15,8 +16,13 @@ use heptgon_obs::{Counter, Histogram, Page};
 use heptgon_sink_json::sink::{QueueStatus, SinkStatus};
 use heptgon_sink_sparkplug::sink::SinkStatus as SparkplugStatus;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::events::EventLog;
+
+/// For this long after a `degraded` event, changes between degraded and online make no event.
+/// Otherwise one partly failing device would push everything else out of the log.
+const FLAPPING: Duration = Duration::from_secs(60);
 
 /// Where a sink's status comes from. The two kinds have their own status types; what they share
 /// is what the API and the common metrics show.
@@ -96,9 +102,23 @@ pub(crate) struct ConnectionStatus {
     down_since: Option<UtcTime>,
     /// State and code of the last event, so that reconnect attempts make no more of them.
     logged: Option<Logged>,
+    /// Until then changes between degraded and online make no event.
+    calm_until: Option<Instant>,
 }
 
 type Logged = (&'static str, Option<&'static str>);
+
+/// The state of a connection as an event names it.
+fn event_state(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Online => "online",
+        ConnectionState::Degraded => "degraded",
+        ConnectionState::Stopped => "stopped",
+        ConnectionState::Disconnected | ConnectionState::Connecting | ConnectionState::Retrying => {
+            "down"
+        }
+    }
+}
 
 /// One registered sink.
 #[derive(Debug)]
@@ -168,7 +188,10 @@ impl DaemonStatus {
         };
         if let Ok(mut map) = self.connections.lock() {
             let now = UtcTime::now();
-            let logged = map.get(id).and_then(|c| c.logged);
+            let (logged, calm_until) = map
+                .get(id)
+                .map(|c| (c.logged, c.calm_until))
+                .unwrap_or_default();
             map.insert(
                 id.to_owned(),
                 ConnectionStatus {
@@ -178,6 +201,7 @@ impl DaemonStatus {
                     points,
                     down_since: Some(now),
                     logged,
+                    calm_until,
                 },
             );
         }
@@ -328,35 +352,54 @@ impl DaemonStatus {
         true
     }
 
-    pub(crate) fn connection_changed(&self, change: &StateChange) {
+    pub(crate) fn connection_changed(self: &Arc<Self>, change: &StateChange) {
+        let id = change.connection.as_str();
         if let Ok(mut map) = self.connections.lock()
-            && let Some(entry) = map.get_mut(change.connection.as_str())
+            && let Some(entry) = map.get_mut(id)
         {
             entry.state = change.state;
             entry.since = change.since;
             entry.error_code = change.error_code;
-            let state = match change.state {
-                ConnectionState::Online => "online",
-                ConnectionState::Degraded => "degraded",
-                ConnectionState::Stopped => "stopped",
-                ConnectionState::Disconnected
-                | ConnectionState::Connecting
-                | ConnectionState::Retrying => "down",
-            };
-            entry.down_since = (state == "down").then(|| entry.down_since.unwrap_or(change.since));
-            // Trying again without a new error says nothing, and neither does the first
-            // successful connect.
-            let quiet = (state == "down" && change.error_code.is_none())
-                || (state == "online" && entry.logged.is_none());
-            let now_logged = (state, change.error_code);
-            if !quiet && entry.logged.replace(now_logged) != Some(now_logged) {
-                self.event(
-                    "connection",
-                    change.connection.as_str(),
-                    Some(state),
-                    change.error_code,
-                );
-            }
+            entry.down_since = (event_state(change.state) == "down")
+                .then(|| entry.down_since.unwrap_or(change.since));
+            self.log_connection(id, entry);
+        }
+    }
+
+    /// Records the state of a connection if the last event does not say it already.
+    fn log_connection(self: &Arc<Self>, id: &str, entry: &mut ConnectionStatus) {
+        let (state, code) = (event_state(entry.state), entry.error_code);
+        // Trying again without a new error says nothing, and neither does the first
+        // successful connect.
+        let quiet =
+            (state == "down" && code.is_none()) || (state == "online" && entry.logged.is_none());
+        if quiet || entry.logged == Some((state, code)) {
+            return;
+        }
+        let now = Instant::now();
+        let partly = |state| matches!(state, "online" | "degraded");
+        if partly(state)
+            && entry.logged.is_some_and(|(last, _)| partly(last))
+            && entry.calm_until.is_some_and(|until| now < until)
+        {
+            return;
+        }
+        entry.logged = Some((state, code));
+        self.event("connection", id, Some(state), code);
+        if state == "degraded" {
+            let until = now + FLAPPING;
+            entry.calm_until = Some(until);
+            // The last word must be true also when nothing changes any more.
+            let status = Arc::clone(self);
+            let id = id.to_owned();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(until).await;
+                if let Ok(mut map) = status.connections.lock()
+                    && let Some(entry) = map.get_mut(&id)
+                {
+                    status.log_connection(&id, entry);
+                }
+            });
         }
     }
 
@@ -790,13 +833,15 @@ impl DaemonStatus {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use heptgon_core::names::Segment;
 
     use super::*;
 
     #[test]
     fn report_reflects_connections_and_sinks() {
-        let s = DaemonStatus::new("edge-01".into(), "abcd".into());
+        let s = status();
         s.register_connection("c1", 3);
         let (tx, rx) = watch::channel(SinkStatus::default());
         s.register_sink("json", rx, (0, 0));
@@ -881,6 +926,76 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn flapping_makes_two_events_a_minute_and_the_last_one_is_true() {
+        use ConnectionState::{Degraded, Online};
+        let s = status();
+        s.register_connection("c1", 1);
+        for _ in 0..20 {
+            s.connection_changed(&change(Degraded, Some("timeout")));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            s.connection_changed(&change(Online, None));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let degraded = event("c1", "degraded", Some("timeout"));
+        assert_eq!(seen(&s), std::slice::from_ref(&degraded), "40 s");
+        assert_eq!(s.report().connections[0].state, "online");
+        // Nothing changes any more.
+        tokio::time::sleep(Duration::from_secs(19)).await;
+        assert_eq!(seen(&s).len(), 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(seen(&s), [degraded.clone(), event("c1", "online", None)]);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(seen(&s).len(), 2);
+        // The next fault is not held back.
+        s.connection_changed(&change(Degraded, Some("timeout")));
+        assert_eq!(seen(&s).last(), Some(&degraded));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_held_back_as_flapping_is_recorded_and_an_outage_is_never_held_back() {
+        use ConnectionState::{Degraded, Online, Retrying};
+        let s = status();
+        s.register_connection("c1", 1);
+        let mut expected = Vec::new();
+        for (state, code, name) in [
+            (Degraded, Some("timeout"), "degraded"),
+            (Retrying, Some("refused"), "down"),
+            (Online, None, "online"),
+        ] {
+            s.connection_changed(&change(state, code));
+            expected.push(event("c1", name, code));
+            assert_eq!(seen(&s), expected);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        s.connection_changed(&change(Degraded, Some("decode")));
+        assert_eq!(seen(&s), expected, "held back");
+        // A reload that restarts the connection does not forget it.
+        s.register_connection("c1", 1);
+        s.connection_changed(&change(Degraded, Some("decode")));
+        assert_eq!(seen(&s), expected, "still held back");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        expected.push(event("c1", "degraded", Some("decode")));
+        assert_eq!(seen(&s), expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_removed_while_flapping_ends_with_removed() {
+        let s = status();
+        s.register_connection("c1", 1);
+        s.connection_changed(&change(ConnectionState::Degraded, Some("timeout")));
+        s.connection_changed(&change(ConnectionState::Online, None));
+        s.unregister_connection("c1");
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert_eq!(
+            seen(&s),
+            [
+                event("c1", "degraded", Some("timeout")),
+                event("c1", "removed", None)
+            ]
+        );
+    }
+
     #[test]
     fn a_different_error_while_down_is_a_new_event() {
         let s = status();
@@ -897,8 +1012,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn down_since_survives_reconnect_attempts_and_clears_when_online() {
+    #[tokio::test]
+    async fn down_since_survives_reconnect_attempts_and_clears_when_online() {
         use ConnectionState::{Connecting, Degraded, Online, Retrying, Stopped};
         let s = status();
         s.register_connection("c1", 1);
