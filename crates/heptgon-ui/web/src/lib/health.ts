@@ -1,7 +1,7 @@
 import { age, formatNumber, plain, roughly, span } from './format';
 import { tables, text, type Key } from './i18n';
 import type { Lang } from './prefs.svelte';
-import { WINDOW, type Rates } from './rates';
+import { losses, type Rates } from './rates';
 import type { ConnectionReport, SinkReport, Status } from './types';
 
 /** From the worst to the best. */
@@ -32,16 +32,6 @@ const DAY = 86_400;
 /** From this age on, values of a connected output wait longer than they should. */
 const PROMPT_MS = 10_000;
 
-/** Counters of values that will never arrive. Ignored commands and rebirths are no values. */
-function losses(sink: SinkReport): Record<string, number> {
-  return {
-    ...sink.queue.dropped,
-    corrupt_records: sink.queue.corrupt_records,
-    rejected: sink.rejected,
-    unmapped: sink.sparkplug?.unmapped ?? 0,
-  };
-}
-
 /** Why values were lost since the earlier answer: the counter that grew most. */
 function losing(sink: SinkReport, rates: Rates): string | undefined {
   const before = rates.earlier?.sinks.find((s) => s.id === sink.id);
@@ -58,26 +48,13 @@ function losing(sink: SinkReport, rates: Rates): string | undefined {
   return worst;
 }
 
-/**
- * What an online connection delivers. The daemon calls it online also when it answers for single
- * points with an error. `unknown`: there were bad values, and nobody knows yet if there still are.
- */
-function delivers(c: ConnectionReport, rates: Rates): 'valid' | 'some' | 'none' | 'unknown' {
-  const { valid = 0, bad = 0, seconds = 0 } = rates.samples(c.id) ?? {};
-  if (bad > 0) {
-    const never = c.samples.good + c.samples.uncertain === 0;
-    return never || (valid === 0 && seconds >= WINDOW) ? 'none' : 'some';
-  }
-  return c.samples.bad === 0 || seconds >= WINDOW ? 'valid' : 'unknown';
-}
-
 const works = (c: ConnectionReport, rates: Rates) =>
-  c.state === 'online' && delivers(c, rates) === 'valid';
+  c.state === 'online' && rates.delivers(c) === 'valid';
 
 function connectionFinding(c: ConnectionReport, rates: Rates): Finding[] {
   const target = c.id;
   if (c.state === 'online') {
-    const bad = ['some', 'none'].includes(delivers(c, rates));
+    const bad = ['some', 'none'].includes(rates.delivers(c));
     return bad ? [{ kind: 'connection_degraded', target }] : [];
   }
   // `since` starts again with each attempt to connect, so it is no replacement for `down_since`.
@@ -96,7 +73,8 @@ function connectionFinding(c: ConnectionReport, rates: Rates): Finding[] {
 function isWaiting(sink: SinkReport, rates: Rates): boolean {
   const trend = rates.queue(sink.id);
   // The backlog of an outage may be old, but it has to become shorter.
-  if (sink.queue.replaying) return trend !== null && !trend.falls;
+  if (trend?.falls) return false;
+  if (sink.queue.replaying) return trend !== null;
   if ((sink.queue.oldest_age_ms ?? 0) >= PROMPT_MS) return true;
   // Growth that fills the queue only after days is the normal up and down.
   return (rates.fullInSeconds(sink.id) ?? Infinity) < DAY;
@@ -184,7 +162,9 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
       ? count(lang, 'sending', connections.length, { rate: count(lang, 'per_second', rounded) })
       : count(lang, 'working', connections.length));
 
-  const late = sinks.find((s) => s.queue.replaying);
+  const late = sinks.find(
+    ({ queue }) => queue.replaying || (queue.oldest_age_ms ?? 0) >= PROMPT_MS,
+  );
   if (late) {
     // Values that become older although the queue becomes shorter may still reach the age limit.
     const trend = rates.queue(late.id);
@@ -197,10 +177,8 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
       working,
     );
   }
-  // Values were lost at some time: only a minute without a new loss shows that this is over.
-  const lost = sinks.some((s) => Object.values(losses(s)).some((n) => n > 0));
-  if (!allWork || (lost && rates.seconds < WINDOW)) {
-    return words(say('title_connected'), say('needs_time'));
+  if (!allWork || !sinks.every((s) => rates.isLossless(s))) {
+    return words(say('title_connected'), say('not_sure'));
   }
   const title = (['title_ok_one', 'title_ok_two'] as const)[sinks.length - 1] ?? 'title_ok';
   return words(say(title, { n: formatNumber(sinks.length, lang) }), working, say('prompt'));
@@ -250,7 +228,7 @@ export function describe(
   if (kind === 'sink_down') {
     const online = status.connections.filter((c) => c.state === 'online');
     const working = online.filter((c) => works(c, rates)).length;
-    const unclear = online.some((c) => delivers(c, rates) === 'unknown');
+    const unclear = online.some((c) => rates.delivers(c) === 'unknown');
     const all = working === status.connections.length;
     const read = working > 0 && !unclear && (all ? say('still_read') : count(lang, 'working', working));
     return words(timed('title_sink_down'), read, ...waiting('stored'), say('check_broker'));
@@ -298,9 +276,10 @@ export function describe(
     count(lang, 'others', others.length);
   const connection = status.connections.find((c) => c.id === target);
   if (kind === 'connection_degraded' && connection?.state === 'online') {
-    const all = delivers(connection, rates) === 'none';
+    const all = rates.delivers(connection) === 'none';
     if (all) return words(say('title_all_bad'), say('all_bad'), othersWork);
-    return words(say('title_some_bad'), say('some_bad'), othersWork);
+    const only = rates.onlyBad(target) && say('only_bad');
+    return words(say('title_some_bad'), say('some_bad'), only, say('see_points'), othersWork);
   }
   if (kind === 'connection_degraded') {
     return words(say('title_degraded'), code && what, check, othersWork);

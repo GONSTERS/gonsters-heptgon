@@ -187,18 +187,65 @@ test('the age limit also comes closer when nothing new arrives', () => {
   expect(rates.fullInSeconds('json-uns')).toBeNull();
 });
 
-test('new values of a connection are counted by quality, since its state last changed', () => {
-  const count = (s: Status, second: number) => {
-    press(s).samples = { good: 1000 + 15 * second, uncertain: 5 * second, bad: 7 * second };
+test('growth of a queue whose values leave within a second does not count', () => {
+  const fresh = (ms: number) => (s: Status, second: number) => {
+    growing(s, second);
+    queue(s).oldest_age_ms = ms;
   };
-  expect(rates.samples('press-01')).toBeNull();
-  run('allFine', 0, 20, count);
-  expect(rates.samples('press-01')).toEqual({ valid: 400, bad: 140, seconds: 20 });
-  run('degraded', 22, 22, (s, second) => {
-    count(s, second);
-    press(s).state = 'degraded';
-  });
-  expect(rates.samples('press-01')).toEqual({ valid: 0, bad: 0, seconds: 0 });
+  run('allFine', -60, 0, fresh(999));
+  expect(rates.queue('json-uns')).toMatchObject({ grows: false });
+  expect(rates.fullInSeconds('json-uns')).toBeNull();
+  rates = new Rates();
+  run('allFine', -60, 0, fresh(1000));
+  expect(rates.queue('json-uns')).toMatchObject({ grows: true });
+  expect(rates.fullInSeconds('json-uns')).not.toBeNull();
+});
+
+test('a backlog that becomes shorter is seen through the bursts of the reads', () => {
+  // 2,000 values at once every 10 or 5 s, 500 per second leave.
+  for (const every of [10, 5]) {
+    rates = new Rates();
+    for (let second = 0; second <= 300; second += 2.01) {
+      run('allFine', second, second, (s) => {
+        queue(s).depth = 200_000 + 2000 * Math.floor(second / every) - 500 * second;
+        queue(s).bytes = 230 * queue(s).depth;
+        queue(s).oldest_age_ms = 900_000 - 100 * second;
+      });
+      if (second > 62) expect(rates.queue('json-uns'), `${every} ${second}`).toMatchObject({ falls: true });
+    }
+  }
+});
+
+test('what is remembered of a connection is bounded and ends with it', () => {
+  const bad = (s: Status, second: number) => (press(s).samples.bad = 60 + second);
+  type Change = (s: Status, second: number) => unknown;
+  const verdict = (name: Parameters<typeof status>[0], second: number, change?: Change) => {
+    run(name, second, second, change);
+    const s = status(name);
+    change?.(s, second);
+    return rates.delivers(press(s));
+  };
+  expect(verdict('allFine', 0, bad)).toBe('unknown');
+  expect(verdict('allFine', 2, bad)).toBe('some');
+  // Kept while nothing new is read, also over a time in which the page did not ask.
+  expect(verdict('allFine', 4, (s) => (press(s).samples.bad = 62))).toBe('some');
+  expect(verdict('allFine', 900, (s) => (press(s).samples.bad = 62))).toBe('some');
+  // Gone with a new state, with the connection, and with the epoch.
+  const online = (s: Status) => {
+    press(s).samples.bad = 82;
+    press(s).since = '2026-12-24T07:45:01.000Z';
+  };
+  expect(verdict('allFine', 902, online)).toBe('unknown');
+  expect(verdict('allFine', 904, (s) => (online(s), (press(s).samples.bad = 84)))).toBe('some');
+  run('allFine', 906, 906, (s) => s.connections.pop());
+  expect(verdict('allFine', 908, (s) => (online(s), (press(s).samples.bad = 84)))).toBe('unknown');
+  expect(verdict('allFine', 910, (s) => (online(s), (press(s).samples.bad = 86)))).toBe('some');
+  const restarted = (s: Status) => {
+    online(s);
+    s.epoch = 'other';
+    press(s).samples.bad = 88;
+  };
+  expect(verdict('allFine', 912, restarted)).toBe('unknown');
 });
 
 test('growth is not diluted by the time before the broker went away', () => {
