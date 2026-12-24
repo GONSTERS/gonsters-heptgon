@@ -1,7 +1,9 @@
 //! `heptgonctl`: the Heptgon command-line management tool.
 //!
-//! `validate` and `schema` work offline (FR-M01). The other commands call the daemon's local
+//! `validate`, `schema` and `import` work offline (FR-M01). The other commands call the daemon's local
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
+
+mod import;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -32,6 +34,12 @@ enum Command {
     },
     /// Print the JSON Schema of the config file.
     Schema,
+    /// Turn a CSV point list into the `points:` block of a connection, on standard output.
+    Import {
+        /// CSV file with a header row: path, address, type and optional columns (docs/config.md).
+        #[arg(long, value_name = "FILE")]
+        csv: PathBuf,
+    },
     /// Ask the running daemon for its status. Exit 0 if ok, 3 if degraded, 1 if unreachable.
     Status {
         #[command(flatten)]
@@ -540,6 +548,19 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             let _ = out.write_all(heptgon_config::json_schema().as_bytes());
             0
         }
+        Command::Import { csv } => match std::fs::read_to_string(csv)
+            .map_err(|e| e.kind().to_string())
+            .and_then(|text| import::points(&text))
+        {
+            Ok(block) => {
+                let _ = out.write_all(block.as_bytes());
+                0
+            }
+            Err(e) => {
+                let _ = writeln!(err, "{}: {e}", csv.display());
+                EXIT_CONFIG
+            }
+        },
         Command::Validate {
             file,
             check_secrets,

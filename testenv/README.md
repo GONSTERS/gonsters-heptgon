@@ -28,7 +28,7 @@ Stop with `docker compose -f testenv/compose/docker-compose.yml down`.
 
 ## Simulators
 
-Phase 3 servers (Modbus, OPC UA, S7, MQTT publisher) are described in `simulators/README.md`, with their fidelity limits.
+The protocol test servers (Modbus, OPC UA, S7, SLMP, MQTT publisher) are described in `simulators/README.md`, with their fidelity limits.
 
 | Simulator | Phase | Fidelity limits (to be documented) |
 |---|---|---|

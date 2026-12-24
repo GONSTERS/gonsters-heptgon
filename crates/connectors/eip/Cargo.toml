@@ -1,0 +1,22 @@
+[package]
+name = "heptgon-connector-eip"
+description = "EtherNet/IP (CIP) connector for Logix and compatible controllers: tag reads only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+tokio = { workspace = true, features = ["net", "time", "io-util", "sync"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "io-util"] }

@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Spanned;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +13,16 @@ pub(crate) struct RawConfig {
     pub(crate) sinks: Vec<RawSink>,
     #[serde(default)]
     pub(crate) connections: Vec<RawConnection>,
+    /// Named point lists that connections reuse (ADR-0029).
+    #[serde(default)]
+    pub(crate) templates: BTreeMap<String, RawTemplate>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTemplate {
+    /// `{name}` in `path`, `address` and `description` is replaced by the connection's parameter.
+    pub(crate) points: Vec<RawPoint>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -163,8 +174,45 @@ pub(crate) struct RawConnection {
     /// `s7` connections only.
     #[serde(default)]
     pub(crate) s7: Option<RawS7>,
+    /// `slmp` connections only.
+    #[serde(default)]
+    pub(crate) slmp: Option<RawSlmp>,
+    /// `fins` connections only.
+    #[serde(default)]
+    pub(crate) fins: Option<RawFins>,
+    /// `eip` connections only.
+    #[serde(default)]
+    pub(crate) eip: Option<RawEip>,
+    /// `ads` connections only.
+    #[serde(default)]
+    pub(crate) ads: Option<RawAds>,
+    /// `iec104` connections only.
+    #[serde(default)]
+    pub(crate) iec104: Option<RawIec104>,
+    /// `bacnet` connections only.
+    #[serde(default)]
+    pub(crate) bacnet: Option<RawBacnet>,
+    /// `snmp` connections only.
+    #[serde(default)]
+    pub(crate) snmp: Option<RawSnmp>,
+    /// `dnp3` connections only.
+    #[serde(default)]
+    pub(crate) dnp3: Option<RawDnp3>,
+    /// `mtconnect` connections only.
+    #[serde(default)]
+    pub(crate) mtconnect: Option<RawMtconnect>,
+    /// `mbus` connections only.
+    #[serde(default)]
+    pub(crate) mbus: Option<RawMbus>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
+    /// Template whose points are added to this connection.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) template: Option<Spanned<String>>,
+    /// Values for the `{name}` placeholders of the template.
+    #[serde(default)]
+    pub(crate) params: BTreeMap<String, String>,
 }
 
 /// Modbus TCP or RTU. `byte_order`, `word_order` and `address_base` have no default on purpose.
@@ -281,6 +329,171 @@ pub(crate) struct RawOpcUa {
     pub(crate) queue_size: Option<u32>,
 }
 
+/// Mitsubishi MELSEC over SLMP (MC protocol 3E, binary).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSlmp {
+    pub(crate) host: Option<String>,
+    /// The port opened in the device's Ethernet settings. No default.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Network number (default 0).
+    #[serde(default)]
+    pub(crate) network: Option<u8>,
+    /// Station (PC) number (default 255).
+    #[serde(default)]
+    pub(crate) station: Option<u8>,
+    /// Destination module I/O number (default 1023, the CPU).
+    #[serde(default)]
+    pub(crate) module_io: Option<u16>,
+    /// Numbering of X and Y: `hex` (default) or `octal` (iQ-F).
+    #[serde(default)]
+    pub(crate) xy_radix: Option<String>,
+}
+
+/// Omron FINS.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFins {
+    pub(crate) host: Option<String>,
+    /// Default 9600.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// `tcp` (default) or `udp`.
+    #[serde(default)]
+    pub(crate) transport: Option<String>,
+    /// Destination network number (default 0).
+    #[serde(default)]
+    pub(crate) dest_network: Option<u8>,
+    /// Destination node (default: from the TCP handshake or the IP address).
+    #[serde(default)]
+    pub(crate) dest_node: Option<u8>,
+    /// Destination unit (default 0, the CPU).
+    #[serde(default)]
+    pub(crate) dest_unit: Option<u8>,
+    /// Own node (default: assigned by the PLC or from the IP address).
+    #[serde(default)]
+    pub(crate) source_node: Option<u8>,
+}
+
+/// EtherNet/IP (CIP) tag reads.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawEip {
+    pub(crate) host: Option<String>,
+    /// Default 44818.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// CPU slot behind a `ControlLogix` Ethernet module, usually 0. Leave out otherwise.
+    #[serde(default)]
+    pub(crate) slot: Option<u8>,
+}
+
+/// Beckhoff TwinCAT over ADS.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawAds {
+    pub(crate) host: Option<String>,
+    /// Default 48898.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// AMS net id of the PLC, such as `5.12.34.56.1.1`.
+    pub(crate) target_net_id: Option<String>,
+    /// Default 851 (first `TwinCAT` 3 runtime); 801 for `TwinCAT` 2.
+    #[serde(default)]
+    pub(crate) target_port: Option<u16>,
+    /// Own AMS net id as entered in the PLC's route (default: own IPv4 address and `.1.1`).
+    #[serde(default)]
+    pub(crate) source_net_id: Option<String>,
+}
+
+/// IEC 60870-5-104 controlled station.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawIec104 {
+    pub(crate) host: Option<String>,
+    /// Default 2404.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Common (ASDU) address of the station, 1 to 65534.
+    #[serde(default)]
+    pub(crate) common_address: Option<u16>,
+}
+
+/// BACnet/IP device.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawBacnet {
+    pub(crate) host: Option<String>,
+    /// Default 47808.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+}
+
+/// SNMP agent (GET only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSnmp {
+    pub(crate) host: Option<String>,
+    /// Default 161.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// `v3` (default) or `v2c`.
+    #[serde(default)]
+    pub(crate) version: Option<String>,
+    /// `v2c` only: a secret reference.
+    #[serde(default)]
+    pub(crate) community: Option<String>,
+    /// `v3` user name.
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// `sha256` (default) or `sha1`.
+    #[serde(default)]
+    pub(crate) auth_protocol: Option<String>,
+    /// `v3`: a secret reference.
+    #[serde(default)]
+    pub(crate) auth_password: Option<String>,
+    /// `v3` with encryption: a secret reference.
+    #[serde(default)]
+    pub(crate) priv_password: Option<String>,
+}
+
+/// DNP3 outstation (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawDnp3 {
+    pub(crate) host: Option<String>,
+    /// Default 20000.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// 0 to 65519.
+    pub(crate) outstation_address: Option<u16>,
+    /// Default 1.
+    #[serde(default)]
+    pub(crate) master_address: Option<u16>,
+}
+
+/// MTConnect agent (GET only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMtconnect {
+    pub(crate) host: Option<String>,
+    /// Default 5000.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+}
+
+/// M-Bus meters behind a TCP gateway (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMbus {
+    pub(crate) host: Option<String>,
+    /// Gateways differ: there is no default.
+    pub(crate) port: Option<u16>,
+}
+
 /// Siemens S7 over ISO-on-TCP.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -321,7 +534,7 @@ pub(crate) struct RawSim {
     pub(crate) read_timeout_for_s: Option<Spanned<u32>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPoint {
     #[schemars(with = "String")]
@@ -355,7 +568,7 @@ pub(crate) struct RawPoint {
     pub(crate) bit: Option<Spanned<u8>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawScale {
     #[serde(default)]
@@ -364,7 +577,7 @@ pub(crate) struct RawScale {
     pub(crate) offset: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawDeadband {
     #[serde(default)]
@@ -373,7 +586,7 @@ pub(crate) struct RawDeadband {
     pub(crate) percent: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawRange {
     #[serde(default)]

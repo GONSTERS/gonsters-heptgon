@@ -1,0 +1,27 @@
+[package]
+name = "heptgon-connector-mtconnect"
+description = "MTConnect agent client: HTTP GET of current values only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+roxmltree = "0.21"
+time.workspace = true
+tokio = { workspace = true, features = ["net", "time", "io-util", "sync"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "io-util"] }

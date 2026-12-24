@@ -26,6 +26,7 @@ use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, 
 use crate::secret::SecretRef;
 
 mod connectors;
+mod template;
 
 use connectors::split_mqtt_address;
 
@@ -55,8 +56,10 @@ impl Config {
         if text.len() as u64 > MAX_CONFIG_BYTES {
             return Err(too_large());
         }
-        let raw = parse_raw(text)?;
-        validate(&raw)
+        let mut raw = parse_raw(text)?;
+        let mut problems = Problems::default();
+        template::expand(&mut raw, &mut problems);
+        validate(&raw, problems)
     }
 }
 
@@ -141,9 +144,7 @@ impl Problems {
     }
 }
 
-fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
-    let mut problems = Problems::default();
-
+fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigError> {
     let node = validate_node(&raw.node, &mut problems);
 
     if raw.sinks.is_empty() {
@@ -1139,11 +1140,23 @@ fn validate_connection(
         "mqtt" => Some(ConnectorKind::Mqtt),
         "opcua" => Some(ConnectorKind::OpcUa),
         "s7" => Some(ConnectorKind::S7),
+        "slmp" => Some(ConnectorKind::Slmp),
+        "fins" => Some(ConnectorKind::Fins),
+        "eip" => Some(ConnectorKind::Eip),
+        "ads" => Some(ConnectorKind::Ads),
+        "iec104" => Some(ConnectorKind::Iec104),
+        "bacnet" => Some(ConnectorKind::Bacnet),
+        "snmp" => Some(ConnectorKind::Snmp),
+        "dnp3" => Some(ConnectorKind::Dnp3),
+        "mtconnect" => Some(ConnectorKind::Mtconnect),
+        "mbus" => Some(ConnectorKind::Mbus),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
-                format!("unknown connector '{other}'; expected sim, modbus, mqtt, opcua or s7"),
+                format!(
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect or mbus"
+                ),
             );
             None
         }
@@ -1230,7 +1243,17 @@ fn validate_connection(
         modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
         mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
         opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
-        s7: blocks.and_then(|b| b.s7),
+        s7: blocks.as_ref().and_then(|b| b.s7.clone()),
+        slmp: blocks.as_ref().and_then(|b| b.slmp.clone()),
+        fins: blocks.as_ref().and_then(|b| b.fins.clone()),
+        eip: blocks.as_ref().and_then(|b| b.eip.clone()),
+        ads: blocks.as_ref().and_then(|b| b.ads.clone()),
+        iec104: blocks.as_ref().and_then(|b| b.iec104.clone()),
+        bacnet: blocks.as_ref().and_then(|b| b.bacnet.clone()),
+        snmp: blocks.as_ref().and_then(|b| b.snmp.clone()),
+        dnp3: blocks.as_ref().and_then(|b| b.dnp3.clone()),
+        mtconnect: blocks.as_ref().and_then(|b| b.mtconnect.clone()),
+        mbus: blocks.as_ref().and_then(|b| b.mbus.clone()),
         points,
     })
 }
