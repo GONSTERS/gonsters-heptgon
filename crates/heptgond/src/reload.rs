@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use heptgon_api::{ApiError, ReloadResult};
@@ -117,6 +117,7 @@ pub(crate) fn prepare_reload(
         .into_iter()
         .map(|p| (p.id.to_string(), p))
         .collect();
+    check_shared_queues(&config, state_dir).map_err(invalid)?;
     for sink in &config.sinks {
         let id = sink.id.to_string();
         if !(changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id)) {
@@ -141,6 +142,34 @@ pub(crate) fn prepare_reload(
     })
 }
 
+/// Two sinks on one queue directory: the second could not open it, after other parts of the
+/// reload were already applied.
+fn check_shared_queues(config: &Config, state_dir: &Path) -> Result<(), String> {
+    let mut used = HashMap::new();
+    for sink in &config.sinks {
+        let dir = canonical(&queue_dir(state_dir, sink));
+        if let Some(first) = used.insert(dir, &sink.id) {
+            return Err(format!(
+                "sink '{}': queue: the directory is also used by sink '{first}'",
+                sink.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `dir` with links and relative parts resolved, as far as it exists.
+fn canonical(dir: &Path) -> PathBuf {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    for existing in dir.ancestors() {
+        if let (Ok(real), Ok(rest)) = (std::fs::canonicalize(existing), dir.strip_prefix(existing))
+        {
+            return real.join(rest);
+        }
+    }
+    dir
+}
+
 /// Whether the queue of an added or changed sink can be opened, without opening it: opening
 /// creates the directory and repairs the queue.
 fn check_queue(
@@ -151,7 +180,7 @@ fn check_queue(
     let dir = queue_dir(state_dir, sink);
     let mut old = running.sinks.iter().filter(|s| s.id == sink.id);
     // The sink keeps its own queue, which is open and locked by itself.
-    if old.any(|s| queue_dir(state_dir, s) == dir) {
+    if old.any(|s| canonical(&queue_dir(state_dir, s)) == canonical(&dir)) {
         return Ok(());
     }
     probe_dir(&dir).map_err(|e| queue_error(sink, e.into()))
@@ -174,6 +203,8 @@ fn probe_dir(dir: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+    // shortcut: the lock is held for an instant, so a reload that opens this directory in that
+    // instant fails with "in use". Run checks on the reload loop if that ever happens.
     if existing == dir {
         match std::fs::File::open(dir)?.try_lock() {
             Ok(()) => {}

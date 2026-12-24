@@ -794,6 +794,8 @@ pub(crate) fn prepare(config: &Config) -> Result<(Mapper, Vec<ConnectionPlan>), 
 mod tests {
     use std::time::Duration;
 
+    use std::os::unix::fs::PermissionsExt as _;
+
     use heptgon_api::StatusSource as _;
     use heptgon_sink_json::client::LinkEvent;
     use heptgon_sink_json::message::Message;
@@ -1569,12 +1571,31 @@ connections:
             "queue: {{ overflow: drop_oldest, dir: '{}' }}",
             d.state_dir.join("queues/json-uns").display()
         );
+        let shared = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}/shared' }}",
+            d.state_dir.display()
+        );
+        let two_new = with_sink(&shared).replace(
+            "connections:\n",
+            &format!("  - {{ id: three, type: mqtt-json, url: 'mqtt://h:1883', {shared} }}\nconnections:\n"),
+        );
+        // Another process holds the lock of this one.
+        let held_dir = d.state_dir.join("held");
+        std::fs::create_dir_all(&held_dir).unwrap();
+        let held = std::fs::File::open(&held_dir).unwrap();
+        held.try_lock().unwrap();
+        let held_queue = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}' }}",
+            held_dir.display()
+        );
         let secret = "password: '${file:/nonexistent/heptgon-secret}', username: u, queue: { overflow: drop_oldest }";
         let cases = [
             ("parse error", "node: {\n  id: [".to_owned()),
             ("node.site", YAML.replace("site: demo", "site: other")),
             ("queue directory", with_sink(&queue)),
-            ("queue in use", with_sink(&running_queue)),
+            ("queue of the running sink", with_sink(&running_queue)),
+            ("two new sinks, one queue", two_new),
+            ("queue in use", with_sink(&held_queue)),
             ("secret", with_sink(secret)),
         ];
         for (what, yaml) in cases {
@@ -1608,6 +1629,7 @@ connections:
         std::fs::create_dir_all(&d.state_dir).unwrap();
         let file = d.state_dir.join("secret");
         std::fs::write(&file, "hunter2-value").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let reference = format!(
             "username: u, password: '${{file:{}}}', queue: {{ overflow: drop_oldest }}",
             file.display()
@@ -1619,8 +1641,102 @@ connections:
             "password: { v: hunter2-value }, queue: { overflow: drop_oldest }",
         ] {
             let check = api.check(with_sink(extra).as_bytes());
+            if extra == reference {
+                assert!(check.diagnostics.is_empty(), "{check:?}");
+                assert_eq!(check.added, ["sink:two"]);
+            }
             let json = serde_json::to_string(&check).unwrap();
             assert!(!json.contains("hunter2"), "{extra}: {json}");
+        }
+        d.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sink_keeps_its_queue_however_the_directory_is_spelled() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let api = d.backend(YAML);
+        let alias = d.state_dir.join("alias");
+        std::os::unix::fs::symlink(d.state_dir.join("queues/json-uns"), &alias).unwrap();
+        let yaml = YAML.replace(
+            "queue: { overflow: drop_oldest }",
+            &format!(
+                "queue: {{ overflow: drop_oldest, dir: '{}' }}",
+                alias.display()
+            ),
+        );
+        let check = api.check(yaml.as_bytes());
+        assert!(check.diagnostics.is_empty(), "{check:?}");
+        assert_eq!(check.restarted, ["sink:json-uns"]);
+        d.reload(&yaml).await.unwrap();
+        d.finish().await;
+    }
+
+    /// The config names files the daemon reads; a check must not read just anything.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_reads_only_small_regular_files() {
+        let d = Reloading::start(YAML).await;
+        let api = d.backend(YAML);
+        std::fs::create_dir_all(&d.state_dir).unwrap();
+        let small = d.state_dir.join("small");
+        std::fs::write(&small, "x").unwrap();
+        std::fs::set_permissions(&small, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let big = d.state_dir.join("big.pem");
+        std::fs::write(&big, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        std::fs::set_permissions(&big, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // A trust store of files that are each small enough, but not together.
+        let store = d.state_dir.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        for name in ["a.pem", "b.pem"] {
+            std::fs::write(store.join(name), vec![b'x'; 600 * 1024]).unwrap();
+        }
+        let (small, big, store) = (
+            small.display().to_string(),
+            big.display().to_string(),
+            store.display().to_string(),
+        );
+        let sink_ca = |path: &str| {
+            YAML.replace(
+                "url: 'mqtt://broker.test:1883'",
+                &format!("url: 'mqtts://broker.test:8883', ca_file: '{path}'"),
+            )
+        };
+        let password = |path: &str| {
+            YAML.replace(
+                "qos: 1",
+                &format!("qos: 1, username: u, password: '${{file:{path}}}'"),
+            )
+        };
+        let ingest = |path: &str| {
+            format!(
+                "{YAML}  - id: i\n    connector: mqtt\n    asset: line1/in\n    mqtt: {{ url: 'mqtts://src:8883', ca_file: '{path}' }}\n    points:\n      - {{ path: t, address: 'plant/temp', type: float64 }}\n"
+            )
+        };
+        let opcua = |cert: &str, key: &str, trust: &str| {
+            format!(
+                "{YAML}  - id: o\n    connector: opcua\n    asset: line1/ua\n    opcua: {{ endpoint: 'opc.tcp://srv:4840', security_policy: basic256sha256, security_mode: sign, client_certificate: '{cert}', private_key: '{key}', trust_store: '{trust}' }}\n    points:\n      - {{ path: p, address: 'ns=2;s=Temp', type: float64 }}\n"
+            )
+        };
+        let mut cases = vec![("trust store total", opcua(&small, &small, &store), &store)];
+        let device = "/dev/null".to_owned();
+        // A device as password file fails the permission check before it is read.
+        cases.push(("password file", password(&big), &big));
+        for bad in [&big, &device] {
+            cases.push(("sink ca_file", sink_ca(bad), bad));
+            cases.push(("ingest ca_file", ingest(bad), bad));
+            cases.push(("client_certificate", opcua(bad, &small, &small), bad));
+            cases.push(("private_key", opcua(&small, bad, &small), bad));
+            cases.push(("trust_store", opcua(&small, &small, bad), bad));
+        }
+        for (what, yaml, path) in cases {
+            let check = api.check(yaml.as_bytes());
+            let message = check.diagnostics.first().map_or("", |d| d.message.as_str());
+            assert!(
+                message.contains("cannot")
+                    && message.contains(path.as_str())
+                    && (message.contains("too large") || message.contains("invalid input")),
+                "{what} {path}: {check:?}"
+            );
         }
         d.finish().await;
     }

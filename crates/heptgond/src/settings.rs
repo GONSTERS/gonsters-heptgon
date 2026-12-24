@@ -131,11 +131,15 @@ fn credentials(sink: &SinkConfig) -> Result<(Option<Password>, Option<TlsSetting
     let tls = if sink.url.tls {
         let ca_pem = match &sink.ca_file {
             None => None,
-            Some(path) => Some(std::fs::read(path).map_err(|e| StartError::CaFile {
-                sink: sink.id.to_string(),
-                path: path.display().to_string(),
-                reason: e.kind().to_string(),
-            })?),
+            Some(path) => {
+                Some(
+                    heptgon_config::read_small_file(path).map_err(|e| StartError::CaFile {
+                        sink: sink.id.to_string(),
+                        path: path.display().to_string(),
+                        reason: e.kind().to_string(),
+                    })?,
+                )
+            }
         };
         Some(TlsSettings { ca_pem })
     } else {

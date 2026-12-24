@@ -43,6 +43,8 @@ good edit should not disturb connections and sinks it does not touch.
    sinks, restart changed connections, then remove. A sink restart that fails to open its queue
    is rolled back by restarting the previous config and the reload is reported failed. Connection
    starts cannot fail at apply time, because connect errors are runtime state, not start errors.
+   Two sinks on one queue directory are refused, and so is a sink that takes the directory
+   another sink has open: swapping queue directories between sinks needs two reloads.
 6. **One reload at a time.** A second request while one runs gets HTTP 409.
 7. **Result and audit.** The reload returns and logs `{result, added, removed, restarted,
    unchanged, refused, errors}`. Each reload writes a structured audit event with the trigger

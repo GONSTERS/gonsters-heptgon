@@ -790,19 +790,29 @@ async fn config_check<S: StatusSource>(
         let actor = token_id(&app.token);
         match body {
             Ok(body) => {
-                let check = app.source.check(&body);
-                let ok = check.diagnostics.is_empty() && check.refused.is_none();
+                // It parses the file and reads the files it names: not on an async worker.
+                let source = Arc::clone(&app.source);
+                let check = tokio::task::spawn_blocking(move || source.check(&body)).await;
+                let ok = check
+                    .as_ref()
+                    .is_ok_and(|c| c.diagnostics.is_empty() && c.refused.is_none());
                 audit(&actor, "config-check", "", if ok { "ok" } else { "failed" });
-                axum::Json(check).into_response()
+                match check {
+                    Ok(check) => axum::Json(check).into_response(),
+                    Err(_) => {
+                        ApiError::new(500, "internal", "the check did not finish").into_response()
+                    }
+                }
             }
             Err(rejection) => {
                 audit(&actor, "config-check", "", "failed");
-                ApiError::new(
-                    rejection.status().as_u16(),
-                    "invalid_request",
-                    format!("the body must be at most {MAX_CONFIG_BYTES} bytes"),
-                )
-                .into_response()
+                let status = rejection.status();
+                let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                    format!("the body must be at most {MAX_CONFIG_BYTES} bytes")
+                } else {
+                    "cannot read the body".to_owned()
+                };
+                ApiError::new(status.as_u16(), "invalid_request", message).into_response()
             }
         }
     })
@@ -1005,6 +1015,12 @@ mod tests {
             ))
         }
         fn check(&self, yaml: &[u8]) -> ConfigCheck {
+            if yaml == b"thread" {
+                return ConfigCheck {
+                    refused: Some(format!("{:?}", std::thread::current().id())),
+                    ..ConfigCheck::default()
+                };
+            }
             ConfigCheck {
                 refused: Some(format!("{} bytes", yaml.len())),
                 ..ConfigCheck::default()
@@ -1122,6 +1138,34 @@ mod tests {
             }),
             "the only POST routes are reload, config check and test-read"
         );
+    }
+
+    #[tokio::test]
+    async fn a_config_check_does_not_run_on_an_async_worker() {
+        let (addr, _stop) = start("secret").await;
+        let (_, _, body) =
+            post_raw(addr, "/v1/config/check", Some("Bearer secret"), "thread").await;
+        let check: ConfigCheck = serde_json::from_str(&body).unwrap();
+        // This test's runtime has one worker: the current thread.
+        let worker = format!("{:?}", std::thread::current().id());
+        assert_ne!(check.refused, Some(worker));
+    }
+
+    #[tokio::test]
+    async fn a_broken_body_is_not_called_too_large() {
+        let (addr, _stop) = start("secret").await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"POST /v1/config/check HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+              Authorization: Bearer secret\r\nContent-Length: 10\r\n\r\nab",
+        )
+        .await
+        .unwrap();
+        s.shutdown().await.unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        assert!(!answer.contains("at most"), "{answer}");
     }
 
     #[tokio::test]
