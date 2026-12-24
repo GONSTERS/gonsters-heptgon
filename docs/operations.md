@@ -182,6 +182,19 @@ HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos_sparkplug
 The end-to-end tests with the independent decoder run from the host with
 `testenv/sparkplug/run-e2e.sh` (see `testenv/sparkplug/README.md`).
 
+## Running the tests of the web UI
+
+They need the test broker and `mosquitto_sub` too. Inside the dev container:
+
+```
+cargo build -p heptgond
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgon-ui --test isolation   # kill -9 of the web UI loses no sample
+just ui-e2e                                                          # the pages in Chromium, with both services
+```
+
+The dev image has no browser. `just ui-e2e` needs these two commands once, in `crates/heptgon-ui/web` after `npm ci`:
+`npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
+
 ## Connectors in operation
 
 - **A source is down.** Every point of that connection is published with quality `bad`, no value and

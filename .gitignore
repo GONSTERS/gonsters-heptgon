@@ -34,3 +34,5 @@ soak-out-*/
 
 # npm packages of the web UI
 node_modules/
+# Traces and pictures of failed browser tests
+/crates/heptgon-ui/web/test-results/

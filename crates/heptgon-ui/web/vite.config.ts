@@ -13,6 +13,8 @@ export default defineConfig(({ mode }) => ({
   // Tests compare the error codes with the documentation, the rest with the source of the services.
   server: mode === 'test' ? { fs: { allow: ['.', '../src', '../../../docs', '../../heptgon-core/src'] } } : {},
   test: {
+    // The browser tests in `e2e` need the real services.
+    exclude: ['e2e/**', 'node_modules/**'],
     environment: 'happy-dom',
     // Otherwise style sheets are empty in the tests.
     css: true,

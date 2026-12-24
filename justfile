@@ -44,6 +44,12 @@ web-ci:
     npm test
     npm run build
 
+# The pages in a browser against the real services; needs the test broker. The dev image has no browser.
+# Once, in crates/heptgon-ui/web: `npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
+ui-e2e: web-build
+    HEPTGON_UI_REQUIRE_WEB=1 cargo build -p heptgond -p heptgon-ui --locked
+    cd crates/heptgon-ui/web && npm run e2e
+
 # Run on the host, not in the dev container.
 testenv-up:
     testenv/compose/gen-certs.sh
