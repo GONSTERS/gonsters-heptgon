@@ -470,6 +470,77 @@ fn serve_refuses_tls_files_it_cannot_use() {
     refused(&cert, "certificate");
 }
 
+/// Settings with a port that is free now, because `health` reads it from there.
+fn with_port(env: &Env, tls: bool) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let state = env.state.display();
+    let mut text = format!("state_dir: {state}\nlisten: 0.0.0.0:{port}\nhosts: [gw]\n");
+    if tls {
+        text += &format!("tls: {{cert: {state}/tls/cert.pem, key: {state}/tls/key.pem}}\n");
+    } else {
+        text = text.replace("0.0.0.0", "127.0.0.1");
+    }
+    std::fs::write(&env.config, text).unwrap();
+}
+
+#[test]
+fn health_asks_the_running_service() {
+    for tls in [false, true] {
+        let env = Env::new("");
+        with_port(&env, tls);
+        assert_eq!(code(&env.add("ana", PASSWORD)), 0);
+        let create = ["cert", "create", "--host", "gw"];
+        assert_eq!(code(&env.run(&create, "")), 0);
+
+        let o = env.run(&["health"], "");
+        assert_eq!(code(&o), 1, "nothing runs: {}", stderr(&o));
+
+        let served = Served::start(&env);
+        let o = env.run(&["health"], "");
+        assert_eq!(code(&o), 0, "tls {tls}: {}", stderr(&o));
+
+        if tls {
+            // Another service with another certificate at this address is not this one.
+            std::fs::remove_dir_all(env.state.join("tls")).unwrap();
+            assert_eq!(code(&env.run(&create, "")), 0);
+            let o = env.run(&["health"], "");
+            assert_eq!(code(&o), 1, "{}", stderr(&o));
+            assert!(stderr(&o).contains("certificate"), "{}", stderr(&o));
+        }
+        served.stop("-TERM");
+    }
+}
+
+#[test]
+fn health_fails_when_the_answer_does_not_come_or_is_not_200() {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let env = Env::new(&format!("listen: {}\n", taken.local_addr().unwrap()));
+    let answers = std::thread::spawn(move || {
+        let (mut stream, _) = taken.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\n\r\n")
+            .unwrap();
+        drop(stream);
+        // The second one gets no answer.
+        let (stream, _) = taken.accept().unwrap();
+        std::thread::sleep(Duration::from_secs(8));
+        drop(stream);
+    });
+    let o = env.run(&["health"], "");
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert!(stderr(&o).contains("500"), "{}", stderr(&o));
+    let started = Instant::now();
+    let o = env.run(&["health"], "");
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    assert!(started.elapsed() < Duration::from_secs(6));
+    answers.join().unwrap();
+}
+
 /// An administrator's shell has no `$STATE_DIRECTORY`, so the printed command needs the key.
 #[test]
 fn serve_says_when_state_dir_is_known_only_to_the_service() {

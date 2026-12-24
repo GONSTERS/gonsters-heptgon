@@ -13,10 +13,18 @@ use rcgen::{
 };
 use sha2::{Digest as _, Sha256};
 use time::{Duration, OffsetDateTime};
+use tokio_rustls::rustls::client::danger::{
+    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+};
+use tokio_rustls::rustls::crypto::{
+    CryptoProvider, verify_tls12_signature, verify_tls13_signature,
+};
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use tokio_rustls::rustls::version::{TLS12, TLS13};
-use tokio_rustls::rustls::{self, ServerConfig};
+use tokio_rustls::rustls::{
+    self, CertificateError, ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme,
+};
 
 use crate::files::{sync_parent, write_temp};
 use crate::settings::{Settings, TlsFiles};
@@ -158,33 +166,113 @@ pub fn create(settings: &Settings, hosts: &[String]) -> Result<Created, TlsError
     Ok(Created { files, fingerprint })
 }
 
+fn pem_error<E>(path: &Path, what: &'static str) -> impl FnOnce(E) -> TlsError {
+    let path = path.to_owned();
+    move |_| TlsError::Pem { path, what }
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    // Deliberate: ring needs no C build (ADR-0004). rustls marks it deprecated only because it
+    // lacks post-quantum key exchange.
+    #[allow(deprecated)]
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn read_chain(cert: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
+    let text = fs::read(cert).map_err(io_error(cert))?;
+    CertificateDer::pem_slice_iter(&text)
+        .collect::<Result<_, _>>()
+        .map_err(pem_error(cert, "certificate"))
+}
+
+/// Accepts exactly one certificate: the service of these settings, and no other.
+#[derive(Debug)]
+struct Only(CertificateDer<'static>, Arc<CryptoProvider>);
+
+impl ServerCertVerifier for Only {
+    fn verify_server_cert(
+        &self,
+        shown: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if *shown == self.0 {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(CertificateError::ApplicationVerificationFailure.into())
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.1.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.1.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.1.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// For a client that accepts only the certificate of these files.
+///
+/// # Errors
+/// The certificate file is missing or not valid.
+pub fn client_config(files: &TlsFiles) -> Result<Arc<ClientConfig>, TlsError> {
+    let own = read_chain(&files.cert)?.into_iter().next();
+    let own = own.ok_or_else(|| pem_error(&files.cert, "certificate")(()))?;
+    let provider = provider();
+    let config = ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&TLS13])
+        .map_err(|source| TlsError::Pair {
+            files: files.clone(),
+            source,
+        })?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Only(own, provider)))
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 /// Loads certificate and key for serving HTTP/1.1 over TLS 1.2 or 1.3.
 ///
 /// # Errors
 /// A file is missing or not valid, others can access the key, or the two do not belong together.
 pub fn server_config(files: &TlsFiles) -> Result<Arc<ServerConfig>, TlsError> {
-    let pem = |path: &Path, what| {
-        let path = path.to_owned();
-        move |_| TlsError::Pem { path, what }
-    };
-    let text = fs::read(&files.cert).map_err(io_error(&files.cert))?;
-    let chain: Vec<_> = CertificateDer::pem_slice_iter(&text)
-        .collect::<Result<_, _>>()
-        .map_err(pem(&files.cert, "certificate"))?;
-
+    let chain = read_chain(&files.cert)?;
     let mut file = File::open(&files.key).map_err(io_error(&files.key))?;
     if file.metadata().map_err(io_error(&files.key))?.mode() & 0o007 != 0 {
         return Err(TlsError::KeyMode(files.key.clone()));
     }
     let mut text = Vec::new();
     file.read_to_end(&mut text).map_err(io_error(&files.key))?;
-    let key = PrivateKeyDer::from_pem_slice(&text).map_err(pem(&files.key, "private key"))?;
+    let key = PrivateKeyDer::from_pem_slice(&text).map_err(pem_error(&files.key, "private key"))?;
 
-    // Deliberate: ring needs no C build (ADR-0004). rustls marks it deprecated only because it
-    // lacks post-quantum key exchange.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = ServerConfig::builder_with_provider(provider)
+    let mut config = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&TLS13, &TLS12])
         .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
         .map_err(|source| TlsError::Pair {
