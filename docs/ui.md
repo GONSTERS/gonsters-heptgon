@@ -200,7 +200,8 @@ sudo systemctl restart heptgond
 ```
 
 The package `heptgon` stops `heptgond` for its upgrade and does not start it again, so the second command is needed. A running UI
-restarts by itself. Settings, users, certificate, modes and owners stay as they are.
+restarts by itself. Settings, users and certificate stay, and so do modes and owners that you set in `/etc/heptgon-ui`. The directory
+`/var/lib/heptgon-ui` always belongs to the service: systemd sets it to mode `0700` at each start.
 
 ## Remove
 

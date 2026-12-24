@@ -9,10 +9,11 @@ fi
 if ! getent passwd heptgon-ui >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/heptgon-ui --no-create-home --shell /usr/sbin/nologin heptgon-ui
 fi
+first_installation() { [ "$1" = 1 ] || { [ "$1" = configure ] && [ -z "$2" ]; }; }
 # Modes and owners that are there already stay as they are.
 [ -d /var/lib/heptgon-ui ] || install -d -o heptgon-ui -g heptgon-ui -m 0700 /var/lib/heptgon-ui
-# This is how the package manager creates the directory of the example.
-if [ "$(stat -c %U:%G:%a /etc/heptgon-ui)" = root:root:755 ]; then
+# The package manager has just created the directory of the example like this. Later it is the operator's choice.
+if first_installation "$@" && [ "$(stat -c %U:%G:%a /etc/heptgon-ui)" = root:root:755 ]; then
     chgrp heptgon-ui /etc/heptgon-ui
     chmod 0750 /etc/heptgon-ui
 fi
@@ -21,7 +22,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     # After an upgrade. Does nothing if the UI is not running.
     systemctl try-restart heptgon-ui.service || true
 fi
-if [ "$1" = 1 ] || { [ "$1" = configure ] && [ -z "$2" ]; }; then
+if first_installation "$@"; then
     cat <<'TEXT'
 heptgon-ui is installed but not started. Next steps:
   1. Settings:

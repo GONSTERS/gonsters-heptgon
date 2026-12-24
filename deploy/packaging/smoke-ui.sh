@@ -98,8 +98,9 @@ chmod +x /usr/bin/systemctl
 mkdir -p /run/systemd/system
 # In any order: deb and rpm run the scripts of the old and the new version in a different one.
 asked() { [ "$(sort /tmp/systemctl.log)" = "$1" ] || fail "asked systemd for: $(cat /tmp/systemctl.log)"; : >/tmp/systemctl.log; }
-# What an operator may have changed.
-chmod 0710 /etc/heptgon-ui; chmod 0750 /var/lib/heptgon-ui; chmod 0600 /etc/heptgon-ui/heptgon-ui.yaml
+# What an operator may have changed. The directory looks as if the package manager had just created it.
+chown root:root /etc/heptgon-ui; chmod 0755 /etc/heptgon-ui
+chmod 0750 /var/lib/heptgon-ui; chmod 0600 /etc/heptgon-ui/heptgon-ui.yaml
 chown heptgon-ui /etc/heptgon-ui/heptgon-ui.yaml
 before="$(snapshot)"
 reinstall >/tmp/pkg.log 2>&1 || { cat /tmp/pkg.log; fail "upgrade"; }
