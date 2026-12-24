@@ -1,0 +1,334 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { events, status } from '../fixtures';
+import { day, moment, time } from '../lib/format';
+import { gateway } from '../lib/gateway.svelte';
+import { setLang } from '../lib/prefs.svelte';
+import { session } from '../lib/session.svelte';
+import type { Config, EventPage, EventRecord } from '../lib/types';
+import Activity from './Activity.svelte';
+
+const START = Date.parse(events.now);
+const at = (minute: number) => new Date(START + minute * 60_000).toISOString();
+const CONFIG = {
+  sinks: [{ id: 'json-uns', type: 'mqtt-json', url: 'mqtt://b', sparkplug: null }],
+  connections: [{ id: 'press-01', connector: 'modbus', asset: 'line1/press01', points: [] }],
+} satisfies Config;
+
+const entry = (id: number, minute: number, kind: string, target: string, state: string | null, code: string | null = null): EventRecord =>
+  ({ id, ts: at(minute), kind, target, state, code });
+const page = (epoch: string, entries: EventRecord[], oldest = entries[0]?.id ?? 0): EventPage =>
+  ({ epoch, now: at(0), oldest, events: entries });
+/** Events of outputs, one each minute, the last one just now. */
+const many = (n: number) => Array.from({ length: n }, (_, i) => entry(i + 1, i + 1 - n, 'sink', `out-${i + 1}`, 'connected'));
+
+let app: object | undefined;
+let asked: string[];
+/** What the web service has. Its answers follow `after`, like the real ones. */
+let audit: EventPage;
+let refuse: [status: number, code: string] | undefined;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  asked = [];
+  refuse = undefined;
+  audit = page('ui-1', [
+    entry(1, -200, 'login', 'ana', 'denied', '10.0.0.7'),
+    entry(2, -199, 'login', 'ana', 'ok', '10.0.0.7'),
+  ]);
+  vi.stubGlobal('fetch', async (path: string) => {
+    asked.push(path);
+    if (refuse) return new Response(JSON.stringify({ code: refuse[1] }), { status: refuse[0] });
+    const after = Number(new URL(path, 'https://gw.example').searchParams.get('after'));
+    return new Response(JSON.stringify({ ...audit, events: audit.events.filter((e) => e.id > after) }));
+  });
+  gateway.config = CONFIG;
+  session.user = { user: 'ana', role: 'engineer' };
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  document.body.innerHTML = '';
+  gateway.reset();
+  session.user = null;
+  setLang('en');
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector);
+const $$ = <T extends Element>(selector: string) => [...document.querySelectorAll<T>(selector)];
+const words = (e?: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim();
+const rows = () => $$<HTMLTableRowElement>('tbody tr').map((tr) => [...tr.cells].map(words).filter(Boolean).join(' '));
+const button = (name: string) => $$<HTMLButtonElement>('button').find((b) => words(b) === name);
+
+async function later(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  flushSync();
+}
+
+async function open(log: EventPage | null = events) {
+  gateway.take(status('allFine'));
+  if (log) gateway.takeEvents(log);
+  app = mount(Activity, { target: document.body });
+  await later(1);
+}
+
+const t = (minute: number, lang: 'en' | 'id' = 'en') => time(at(minute), lang);
+
+test('one list of events and sign-ins, the newest first, under the name of the day', async () => {
+  await open();
+  expect(words($('h1'))).toBe('Activity');
+  expect(rows()).toEqual([
+    `${t(-6)} No answer from press-01. The gateway could not connect to the device.`,
+    `${t(-190)} Output json-uns has no connection to its broker`,
+    `${t(-199)} ana signed in. Address: 10.0.0.7`,
+    `${t(-200)} Sign-in as ana failed: the password was wrong. Address: 10.0.0.7`,
+    expect.stringMatching(/The new config was not loaded\. The config file has a mistake\.$/),
+    `${t(-390)} Gateway started`,
+  ]);
+  // A sign beside the words, only where something went wrong.
+  expect($$('tbody tr').map((tr) => tr.querySelector('svg.mark path')?.classList[0] ?? '')).toEqual(['fault', 'fault', '', 'warn', 'warn', '']);
+  expect($$('h2').map(words)).toEqual([...new Set([-6, -190, -199, -200, -258, -390].map((m) => day(at(m), 'en')))]);
+  expect($$('table').every((table) => table.querySelectorAll('th').length === 2)).toBe(true);
+  setLang('id');
+  await later(1);
+  expect(rows()[2]).toBe(`${t(-199, 'id')} ana masuk. Alamat: 10.0.0.7`);
+  expect(words($('h2'))).toBe(day(at(-6), 'id'));
+});
+
+test('each day has its heading once, also when new entries come', async () => {
+  audit = page('ui-1', []);
+  const DAY = 1440;
+  const days = [entry(1, -2 * DAY, 'started', 'e', null), entry(2, -DAY, 'reload', 'e', 'applied'), entry(3, -DAY + 1, 'reload', 'e', 'applied')];
+  await open(page('A', days));
+  const headings = [-DAY, -2 * DAY].map((m) => day(at(m), 'en'));
+  expect($$('h2').map(words)).toEqual(headings);
+  expect($$('table').map((table) => table.querySelectorAll('tbody tr').length)).toEqual([2, 1]);
+  const old = $$('h2');
+  gateway.takeEvents(page('A', [entry(4, 0, 'reload', 'e', 'applied')], 1));
+  await later(1);
+  expect($$('h2').map(words)).toEqual([day(at(0), 'en'), ...headings]);
+  expect($$('h2').slice(1)).toEqual(old);
+});
+
+test('names lead to their pages while they are in the config', async () => {
+  await open(
+    page('A', [
+      entry(1, -5, 'connection', 'press-01', 'online'),
+      entry(2, -4, 'connection', 'oven-02', 'removed'),
+      entry(3, -3, 'sink', 'json-uns', 'connected'),
+      entry(4, -2, 'sink', 'press-01', 'removed'),
+      entry(5, -1, 'pump', 'press-01', 'full'),
+    ]),
+  );
+  const links = () => $$('tbody a').map((a) => [words(a), a.getAttribute('href')]);
+  expect(links()).toEqual([['json-uns', '#outputs'], ['press-01', '#connection/press-01']]);
+  expect(rows()).toContain(`${t(-4)} oven-02 was removed from the config`);
+  // A user can have the name of a connection.
+  audit = { ...audit, events: [...audit.events, entry(3, 0, 'login', 'press-01', 'ok')] };
+  gateway.config = undefined;
+  await later(5000);
+  expect(links()).toEqual([]);
+  gateway.config = CONFIG;
+  await later(1);
+  expect(links()).toHaveLength(2);
+});
+
+test('the web service is asked every 5 s for what is new, the gateway not at all', async () => {
+  await open();
+  expect(asked).toEqual(['/api/audit?after=0']);
+  audit.events.push(entry(3, 1, 'logout', 'bo', 'ok', '::1'));
+  await later(5000);
+  await later(5000);
+  expect(asked).toEqual(['/api/audit?after=0', '/api/audit?after=2', '/api/audit?after=3']);
+  expect(rows()[0]).toBe(`${t(1)} bo signed out. Address: ::1`);
+  expect(rows()).toHaveLength(7);
+  await unmount(app!);
+  app = undefined;
+  await later(60_000);
+  expect(asked).toHaveLength(3);
+  // The next visit goes on where this one ended.
+  await open(null);
+  expect(asked.at(-1)).toBe('/api/audit?after=3');
+  expect(rows()).toHaveLength(7);
+});
+
+test('a Viewer sees the events, and that sign-ins are for Engineers', async () => {
+  session.user = { user: 'bo', role: 'viewer' };
+  await open();
+  await later(20_000);
+  expect(asked).toEqual([]);
+  expect(rows()).toHaveLength(4);
+  expect(words(document.body)).toContain('Only Engineers see sign-ins and sign-outs here.');
+  setLang('id');
+  await later(1);
+  expect(words(document.body)).toContain('Hanya Engineer yang melihat siapa yang masuk dan keluar di sini.');
+});
+
+test('an Engineer who has become a Viewer meanwhile sees what a Viewer sees', async () => {
+  await open();
+  expect(rows()).toHaveLength(6);
+  expect(words(document.body)).not.toContain('Only Engineers');
+  refuse = [403, 'forbidden'];
+  await later(5000);
+  expect(rows()).toHaveLength(4);
+  expect(words(document.body)).toContain('Only Engineers see sign-ins and sign-outs here.');
+  expect(session.user!.role).toBe('viewer');
+  const before = asked.length;
+  await later(60_000);
+  expect(asked).toHaveLength(before);
+});
+
+test('when only the sign-ins fail, a sentence says so and everything else stays', async () => {
+  await open();
+  refuse = [500, 'internal'];
+  await later(5000);
+  expect(rows()).toHaveLength(6);
+  expect(words(document.body)).toContain('New sign-ins cannot be shown now. The web service on the gateway had an error of its own.');
+  gateway.takeEvents(page(events.epoch, [entry(5, 1, 'connection', 'press-01', 'online')], 1));
+  await later(1);
+  expect(rows()).toHaveLength(7);
+  refuse = undefined;
+  await later(10_000);
+  expect(words(document.body)).not.toContain('New sign-ins cannot be shown now.');
+});
+
+test('when only the events fail, a sentence says so', async () => {
+  gateway.logError = 'daemon_invalid';
+  await open(null);
+  expect(words(document.body)).toContain('New events cannot be shown now.');
+  expect(words(document.body)).not.toContain('Loading');
+  expect(rows()).toHaveLength(2);
+  gateway.takeEvents(events);
+  await later(1);
+  expect(words(document.body)).not.toContain('New events cannot be shown now.');
+});
+
+test('without an answer of the gateway its events are from before, the sign-ins are not', async () => {
+  await open();
+  gateway.fail('daemon_unreachable');
+  await later(1);
+  expect(words($('.notice strong'))).toBe('The gateway service is not answering');
+  expect(words(document.body)).toContain(`Last seen ${moment(status('allFine').now, 'en')}`);
+  expect($$('tbody tr').map((tr) => tr.classList.contains('old'))).toEqual([true, true, false, false, true, true]);
+  // Without a network the web service does not answer either.
+  refuse = [500, 'internal'];
+  await later(5000);
+  expect($$('tbody tr:not(.old)')).toHaveLength(0);
+  refuse = undefined;
+  await later(10_000);
+  gateway.take(status('allFine'));
+  await later(1);
+  expect($('.old, .notice')).toBeNull();
+});
+
+test('before the first answers it is loading, not empty', async () => {
+  refuse = [500, 'internal'];
+  app = mount(Activity, { target: document.body });
+  flushSync();
+  expect(words(document.body)).toBe('Activity Loading …');
+  gateway.fail('no_connection');
+  refuse = [0, 'x'];
+  await later(1);
+  expect(words(document.body)).not.toContain('Loading');
+  expect(words($('.notice strong'))).toBe('No connection to the gateway');
+});
+
+test('an empty list says what will be here and since when it counts', async () => {
+  audit = page('ui-1', []);
+  await open(page('A', []));
+  const text = words(document.body)!;
+  expect(text).toContain('No events yet.');
+  expect(text).toContain(moment(status('allFine').started, 'en'));
+  expect(text).toContain('journalctl -u heptgond');
+  expect(text).toContain('journalctl -u heptgon-ui');
+  expect($('table')).toBeNull();
+  setLang('id');
+  await later(1);
+  expect(words(document.body)).toContain('Belum ada kejadian.');
+});
+
+test('a restart is visible, and what was before it stays', async () => {
+  await open();
+  gateway.takeEvents(page('next', [entry(1, 1, 'started', 'edge-01', null), entry(2, 2, 'connection', 'press-01', 'down', 'timeout')]));
+  await later(1);
+  expect(rows().slice(0, 4)).toEqual([
+    `${t(2)} No answer from press-01. The device did not answer in time.`,
+    `${t(1)} Gateway started`,
+    'The gateway service has started again. Its older events are only on this page, and the last ones before the start may be missing.',
+    `${t(-6)} No answer from press-01. The gateway could not connect to the device.`,
+  ]);
+  expect($$('tbody time')).toHaveLength(8);
+  audit = page('ui-2', [entry(1, 3, 'login', 'bo', 'ok')]);
+  await later(5000);
+  expect(asked.slice(-2)).toEqual(['/api/audit?after=2', '/api/audit?after=0']);
+  expect(rows().slice(0, 2)).toEqual([
+    `${t(3)} bo signed in`,
+    'The web service has started again. Older sign-ins are only on this page, and the last ones before the start may be missing.',
+  ]);
+  expect($$('tbody time')).toHaveLength(9);
+});
+
+test('a gap is named where it is, in both languages', async () => {
+  audit = page('ui-1', [entry(7, -300, 'login', 'ana', 'ok')]);
+  await open(page('A', [entry(1, -10, 'started', 'e', null)]));
+  gateway.takeEvents(page('A', [entry(5, -1, 'reload', 'e', 'applied')]));
+  await later(1);
+  const [events, signIns] = [
+    'Older events are no longer kept. The log on the gateway goes back further: journalctl -u heptgond.',
+    'Older sign-ins are no longer kept. The log on the gateway goes back further: journalctl -u heptgon-ui.',
+  ];
+  expect(rows()).toEqual([`${t(-1)} New config loaded`, events, `${t(-10)} Gateway started`, `${t(-300)} ana signed in`, signIns]);
+  setLang('id');
+  await later(1);
+  expect(rows()[1]).toMatch(/^Kejadian yang lebih lama sudah tidak disimpan\./);
+  expect(rows()[4]).toMatch(/^Catatan masuk yang lebih lama sudah tidak disimpan\./);
+});
+
+test('100 entries at first, 100 more with each step, and the focus goes to the first of them', async () => {
+  audit = page('ui-1', []);
+  await open(page('A', many(250)));
+  expect(rows()).toHaveLength(100);
+  expect(rows().at(-1)).toContain('out-151 ');
+  button('Show older')!.click();
+  await later(1);
+  expect(rows()).toHaveLength(200);
+  expect(words(document.querySelector('tr:focus'))).toContain('out-150 ');
+  button('Show older')!.click();
+  await later(1);
+  expect(rows()).toHaveLength(250);
+  expect(words(document.querySelector('tr:focus'))).toContain('out-50 ');
+  expect(button('Show older')).toBeUndefined();
+});
+
+test('new entries leave rows and focus alone, also in the last row, and are not announced', async () => {
+  gateway.config = { ...CONFIG, sinks: many(250).map((e) => ({ ...CONFIG.sinks[0]!, id: e.target })) };
+  audit = page('ui-1', []);
+  await open(page('A', many(250)));
+  const before = $$('tbody tr');
+  const link = before.at(-1)!.querySelector('a')!;
+  link.focus();
+  gateway.takeEvents(page('A', [entry(251, 1, 'sink', 'out-1', 'connected'), entry(252, 2, 'sink', 'out-2', 'connected')], 1));
+  audit.events.push(entry(1, 3, 'login', 'bo', 'ok'));
+  await later(5000);
+  expect(rows()).toHaveLength(103);
+  expect($$('tbody tr').slice(3)).toEqual(before);
+  expect(document.activeElement).toBe(link);
+  expect($('[aria-live], [role=status], [role=log], [role=alert]')).toBeNull();
+});
+
+test('markup and very long names from outside are only text', async () => {
+  const name = `<img src=x onerror=alert(1)>\u202e${'n'.repeat(227)}`;
+  audit = page('ui-1', [entry(1, -1, '<b>act</b>', name, '<i>done</i>', '<u>\u202e')]);
+  await open(page('A', [entry(1, -3, 'connection', name, 'online'), entry(2, -2, '<b>kind</b>', name, '<i>\u202e')]));
+  expect($$('tbody img, tbody b, tbody i, tbody u')).toHaveLength(0);
+  expect($$('tbody bdi').map(words)).toEqual(Array(3).fill(name.replace('\u202e', '\ufffd')));
+  expect(document.body.textContent).not.toContain('\u202e');
+});
+
+test('nothing on the page can change anything', async () => {
+  await open(page('A', many(250)));
+  expect($$('button, input, select, form').map(words)).toEqual(['Show older']);
+});

@@ -1,5 +1,6 @@
 import { untrack } from 'svelte';
 import { session, type SignedIn } from './session.svelte';
+import type { EventPage } from './types';
 
 /** Longer than the server waits for anything. */
 const REQUEST_LIMIT = 30_000;
@@ -77,6 +78,15 @@ async function request(
  */
 export function get<T>(path: string, limit?: number, signal?: AbortSignal): Promise<T> {
   return request('GET', path, undefined, limit, signal) as Promise<T>;
+}
+
+/**
+ * What a log has after its entry `last`, or all of it when its service has started again: then the
+ * numbers begin again.
+ */
+export async function getNews(path: string, last?: { epoch: string; id: number }): Promise<EventPage> {
+  const page = await get<EventPage>(`${path}?after=${last?.id ?? 0}`);
+  return last && page.epoch !== last.epoch ? get<EventPage>(`${path}?after=0`) : page;
 }
 
 /** Takes up the session of the cookie. */

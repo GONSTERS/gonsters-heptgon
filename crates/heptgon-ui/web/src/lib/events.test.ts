@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
+import server from '../../../src/server.rs?raw';
 import { events } from '../fixtures';
-import { eventText } from './events';
+import { auditParts, eventParts, eventState, eventText } from './events';
 import type { EventRecord } from './types';
 
 const event = (kind: string, state: string | null, code: string | null = null, target = 'press-01') =>
@@ -54,4 +55,80 @@ test('an unknown event and an unknown code are shown themselves, as harmless tex
   expect(eventText(event('connection', 'down', 'new_code'), 'en')).toBe(
     'press-01 could not be read. The gateway reports the code new_code.',
   );
+});
+
+test('the name stands apart from the text, so that it can be a link', () => {
+  expect(eventParts(event('sink', 'connected'), 'en')).toEqual({
+    before: 'Output ',
+    name: 'press-01',
+    after: ' is connected to its broker again',
+  });
+  expect(eventParts(event('connection', 'down', 'timeout', 'a\u202e'), 'id')).toEqual({
+    before: '',
+    name: 'a\ufffd',
+    after: ' tidak menjawab. Perangkat tidak menjawab tepat waktu.',
+  });
+  expect(eventParts(event('started', null), 'en')).toEqual({ before: 'Gateway started', name: '', after: '' });
+  expect(eventParts(event('disk', 'full'), 'en')).toEqual({ before: 'disk ', name: 'press-01', after: ' full' });
+});
+
+test('an event has the mark of the fault that begins with it', () => {
+  const state = (...args: Parameters<typeof event>) => eventState(event(...args));
+  expect(state('connection', 'down', 'timeout')).toBe('fault');
+  expect(state('connection', 'degraded', 'timeout')).toBe('warn');
+  expect(state('connection', 'stopped', 'auth')).toBe('fault');
+  // As before a restart: nothing went wrong.
+  expect(state('connection', 'stopped')).toBe('ok');
+  expect(state('sink', 'disconnected')).toBe('fault');
+  expect(state('reload', 'failed', 'reload_invalid')).toBe('warn');
+  expect(state('login', 'denied', '10.0.0.7')).toBe('warn');
+  for (const [kind, name] of [['connection', 'online'], ['connection', 'removed'], ['sink', 'connected'], ['started', null], ['reload', 'applied'], ['login', 'ok'], ['disk', 'full']] as const) {
+    expect(state(kind, name), `${kind} ${name}`).toBe('ok');
+  }
+});
+
+const audit = (action: string, result: string | null, actor = 'ana', address: string | null = '10.0.0.7') => {
+  const say = (lang: 'en' | 'id') => {
+    const { before, name, after } = auditParts(event(action, result, address, actor), lang);
+    return before + name + after;
+  };
+  return [say('en'), say('id')];
+};
+
+test('the entries of the web service say who did what from where', () => {
+  expect(audit('login', 'ok')).toEqual(['ana signed in. Address: 10.0.0.7', 'ana masuk. Alamat: 10.0.0.7']);
+  expect(audit('logout', 'ok')).toEqual(['ana signed out. Address: 10.0.0.7', 'ana keluar. Alamat: 10.0.0.7']);
+  expect(audit('login', 'denied')).toEqual([
+    'Sign-in as ana failed: the password was wrong. Address: 10.0.0.7',
+    'Gagal masuk sebagai ana: kata sandinya salah. Alamat: 10.0.0.7',
+  ]);
+  expect(audit('login', 'denied', 'unknown')).toEqual([
+    'Sign-in failed: no user has the name that was typed. Address: 10.0.0.7',
+    'Gagal masuk: tidak ada pengguna dengan nama yang diketik. Alamat: 10.0.0.7',
+  ]);
+  expect(audit('login', 'ok', 'ana', null)[0]).toBe('ana signed in');
+  // The address is no error code.
+  expect(auditParts(event('login', 'ok', '::1', 'ana'), 'en')).toEqual({ before: '', name: 'ana', after: ' signed in. Address: ::1' });
+});
+
+test('every action and result in the source of the web service has a text in both languages', () => {
+  const code = server.split('#[cfg(test)]')[0]!;
+  const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length);
+  const found = calls.map(([, , action, result]) => `${action} ${result}`);
+  expect(found.sort()).toEqual(['login denied', 'login ok', 'logout ok']);
+  for (const name of found) {
+    const [action, result] = name.split(' ');
+    const [en, id] = audit(action!, result!);
+    expect(en, name).not.toBe(id);
+    expect(en, name).not.toBe(`${action} ana ${result}. Address: 10.0.0.7`);
+  }
+  // The word for a name that is not kept.
+  expect(calls.filter(([, actor]) => actor!.includes('else { "unknown" }'))).toHaveLength(1);
+});
+
+test('an unknown action or result is shown itself', () => {
+  expect(audit('export', 'ok')[0]).toBe('export ana ok. Address: 10.0.0.7');
+  expect(audit('login', 'locked', 'a\nb', null)[0]).toBe('login a\u240ab locked');
+  expect(audit('constructor', null, 'ana', null)[1]).toBe('constructor ana');
 });

@@ -10,8 +10,8 @@ export default defineConfig(({ mode }) => ({
   },
   // Otherwise the tests get Svelte's server build.
   resolve: mode === 'test' ? { conditions: ['browser'] } : {},
-  // Tests compare the error codes with the documentation and the reasons with the daemon.
-  server: mode === 'test' ? { fs: { allow: ['.', '../../../docs', '../../heptgon-core/src'] } } : {},
+  // Tests compare the error codes with the documentation, the rest with the source of the services.
+  server: mode === 'test' ? { fs: { allow: ['.', '../src', '../../../docs', '../../heptgon-core/src'] } } : {},
   test: {
     environment: 'happy-dom',
     // Otherwise style sheets are empty in the tests.

@@ -628,3 +628,33 @@ test('only requests within a minute of a key, click or touch count as active', a
   window.dispatchEvent(new Event('scroll'));
   expect(await active()).toBeNull();
 });
+
+test('the web service is asked for sign-ins only on Activity, and nothing of them is left for the next user', async () => {
+  answers['GET /api/session'] = () => [200, { user: 'ana', role: 'engineer' }];
+  const login = { id: 1, ts: events.now, kind: 'login', target: 'bo', state: 'ok', code: '10.0.0.7' };
+  answers['GET /api/audit'] = () => [200, { ...events, epoch: 'ui', events: [login] }];
+  const { later } = await clocked('#overview');
+  const audits = () => requests.filter((r) => r.path.startsWith('/api/audit')).length;
+  await later(20_000);
+  expect(audits()).toBe(0);
+  await visit('#activity', later);
+  expect(audits()).toBe(1);
+  expect($('main')!.textContent).toContain('signed in');
+  expect(gateway.timeline.some((e) => e.source === 'ui')).toBe(true);
+
+  answers['GET /api/status'] = () => SIGNED_OUT;
+  await later(2000);
+  expect(text('h1')).toBe('Sign in');
+  expect(gateway.timeline).toEqual([]);
+});
+
+test('a gateway service without events is an older one, and the page says what to check', async () => {
+  answers['GET /api/events'] = () => [404, { code: 'not_found' }];
+  const { later } = await clocked('#activity');
+  await later(5000);
+  expect($('main')!.textContent).toContain('New events cannot be shown now.');
+  expect($('main')!.textContent).toContain('have the same version');
+  answers['GET /api/events'] = () => [200, events];
+  await later(10_000);
+  expect($('main')!.textContent).not.toContain('New events cannot be shown now.');
+});

@@ -1,9 +1,10 @@
-import { ApiError, get } from './api';
+import { ApiError, get, getNews } from './api';
 import { daemonDown, describe, findings, type Finding, type Words } from './health';
 import { poll } from './poll';
 import { prefs } from './prefs.svelte';
 import { Rates } from './rates';
 import { session } from './session.svelte';
+import { isGap, merge, type Entry } from './timeline';
 import type { Config, EventPage, Status } from './types';
 
 /** The web service gives the daemon 5 s, so after this the gateway itself is away. */
@@ -29,6 +30,13 @@ class Gateway {
   configError = $state.raw<string>();
   /** The last events, the oldest first, with the gateway's clock at the last answer. */
   log = $state.raw<EventPage>();
+  /** Why the last request for the events failed. */
+  logError = $state.raw<string>();
+  /**
+   * The events, also those from before a restart that this page has seen, and the sign-ins that the
+   * screen Activity asks for. The oldest first.
+   */
+  timeline = $state.raw<Entry[]>([]);
   rates = new Rates();
   /** By the clock of the browser: when the last answer came. */
   #at = 0;
@@ -86,8 +94,10 @@ class Gateway {
     const same = this.log?.epoch === page.epoch;
     const before = same ? this.log!.events : [];
     // The gateway keeps only the last events, so one that is missing here may have been a reload.
-    const missed = same && page.oldest > (before.at(-1)?.id ?? 0) + 1;
+    const missed = same && isGap(page, before.at(-1)?.id ?? 0);
     this.log = { ...page, events: [...before, ...page.events].slice(-EVENTS) };
+    this.logError = undefined;
+    this.timeline = merge(page, undefined, this.timeline);
     // A new config that keeps all ids and numbers of points shows only here.
     const applied = page.events.some(
       (e) =>
@@ -98,13 +108,20 @@ class Gateway {
     if (applied || missed) this.#configOf = '';
   }
 
+  /** Adds new sign-ins from `/api/audit`. */
+  takeAudit(page: EventPage) {
+    this.timeline = merge(undefined, page, this.timeline);
+  }
+
   fail(code: string) {
     this.down = daemonDown(code, this.status);
   }
 
   reset() {
-    this.status = this.down = this.config = this.configError = this.log = undefined;
+    this.status = this.down = this.config = this.configError = undefined;
+    this.log = this.logError = undefined;
     this.found = [];
+    this.timeline = [];
     this.stale = false;
     this.rates = new Rates();
     this.#configOf = this.#configAt = '';
@@ -137,10 +154,16 @@ export function watchGateway(): () => void {
   }, 2000);
   const events = poll(async () => {
     const { log } = gateway;
-    let page = await get<EventPage>(`/api/events?after=${log?.events.at(-1)?.id ?? 0}`);
-    // After a restart the numbers start again.
-    if (log && page.epoch !== log.epoch) page = await get<EventPage>('/api/events?after=0');
-    if (!over) gateway.takeEvents(page);
+    try {
+      const last = log && { epoch: log.epoch, id: log.events.at(-1)?.id ?? 0 };
+      const page = await getNews('/api/events', last);
+      if (!over) gateway.takeEvents(page);
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : 'daemon_invalid';
+      // An older gateway service has no events.
+      if (!over) gateway.logError = code === 'not_found' ? 'daemon_invalid' : code;
+      throw e;
+    }
   }, 5000);
   const check = () => gateway.checkAge();
   const timer = setInterval(check, 2000);

@@ -81,6 +81,16 @@ export function moment(ts: string, lang: Lang): string {
   return new Intl.DateTimeFormat(lang, format).format(new Date(ts));
 }
 
+/** The day in words, for a heading. */
+export function day(ts: string, lang: Lang): string {
+  return new Intl.DateTimeFormat(lang, { dateStyle: 'full' }).format(new Date(ts));
+}
+
+/** Time to the second, with 24 hours. */
+export function time(ts: string, lang: Lang): string {
+  return new Intl.DateTimeFormat(lang, { timeStyle: 'medium', hourCycle: 'h23' }).format(new Date(ts));
+}
+
 /** Bytes in the unit of their limit: "98 of 256 MiB". Without a limit (0) only the bytes. */
 export function amount(bytes: number, max: number, lang: Lang): string {
   const power = Math.min(3, Math.floor(Math.log2(max || bytes || 1) / 10));

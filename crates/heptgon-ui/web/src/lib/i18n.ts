@@ -205,6 +205,28 @@ const en = {
   event_not_reloaded: 'The new config was not loaded',
   event_see_log: 'The log of the gateway service says why.',
 
+  time: 'Time',
+  event: 'Event',
+  audit_signed_in: '{id} signed in',
+  audit_signed_out: '{id} signed out',
+  audit_denied: 'Sign-in as {id} failed: the password was wrong',
+  audit_no_user: 'Sign-in failed: no user has the name that was typed',
+  audit_address: 'Address: {address}',
+  only_engineers: 'Only Engineers see sign-ins and sign-outs here.',
+  events_failed: 'New events cannot be shown now.',
+  audit_failed: 'New sign-ins cannot be shown now.',
+  no_events:
+    'No events yet. This list shows when a connection or an output fails or works again and when a new config is loaded. It is kept in memory only, since the start of the gateway service ({time}). The full log is on the gateway: journalctl -u heptgond, and for sign-ins journalctl -u heptgon-ui.',
+  events_gone:
+    'Older events are no longer kept. The log on the gateway goes back further: journalctl -u heptgond.',
+  audit_gone:
+    'Older sign-ins are no longer kept. The log on the gateway goes back further: journalctl -u heptgon-ui.',
+  events_restart:
+    'The gateway service has started again. Its older events are only on this page, and the last ones before the start may be missing.',
+  audit_restart:
+    'The web service has started again. Older sign-ins are only on this page, and the last ones before the start may be missing.',
+  show_older: 'Show older',
+
   counters:
     'Counted since the gateway service started ({time}) or the config of the output last changed.',
   connection: 'Connection',
@@ -569,6 +591,28 @@ const id: Record<Key, string> = {
   event_reloaded: 'Config baru dimuat',
   event_not_reloaded: 'Config baru tidak dimuat',
   event_see_log: 'Sebabnya ada di log layanan gateway.',
+
+  time: 'Waktu',
+  event: 'Kejadian',
+  audit_signed_in: '{id} masuk',
+  audit_signed_out: '{id} keluar',
+  audit_denied: 'Gagal masuk sebagai {id}: kata sandinya salah',
+  audit_no_user: 'Gagal masuk: tidak ada pengguna dengan nama yang diketik',
+  audit_address: 'Alamat: {address}',
+  only_engineers: 'Hanya Engineer yang melihat siapa yang masuk dan keluar di sini.',
+  events_failed: 'Kejadian terbaru tidak bisa ditampilkan sekarang.',
+  audit_failed: 'Catatan masuk terbaru tidak bisa ditampilkan sekarang.',
+  no_events:
+    'Belum ada kejadian. Daftar ini menunjukkan kapan koneksi atau tujuan gagal atau berfungsi lagi, dan kapan config baru dimuat. Daftar ini hanya ada di memori, sejak layanan gateway dimulai ({time}). Log lengkap ada di gateway: journalctl -u heptgond, dan untuk catatan masuk journalctl -u heptgon-ui.',
+  events_gone:
+    'Kejadian yang lebih lama sudah tidak disimpan. Log di gateway mencatat lebih jauh ke belakang: journalctl -u heptgond.',
+  audit_gone:
+    'Catatan masuk yang lebih lama sudah tidak disimpan. Log di gateway mencatat lebih jauh ke belakang: journalctl -u heptgon-ui.',
+  events_restart:
+    'Layanan gateway sudah dimulai lagi. Kejadian yang lebih lama hanya ada di halaman ini, dan yang terakhir sebelum layanan dimulai mungkin tidak tercatat.',
+  audit_restart:
+    'Layanan web sudah dimulai lagi. Catatan masuk yang lebih lama hanya ada di halaman ini, dan yang terakhir sebelum layanan dimulai mungkin tidak tercatat.',
+  show_older: 'Tampilkan yang lebih lama',
 
   counters:
     'Dihitung sejak layanan gateway dimulai ({time}) atau config tujuan terakhir berubah.',

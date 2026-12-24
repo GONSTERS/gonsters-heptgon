@@ -1,6 +1,18 @@
 import { expect, test } from 'vitest';
 import { values } from '../fixtures';
-import { age, amount, clock, formatValue, moment, plain, roughly, shortAge, span } from './format';
+import {
+  age,
+  amount,
+  clock,
+  day,
+  formatValue,
+  moment,
+  plain,
+  roughly,
+  shortAge,
+  span,
+  time,
+} from './format';
 import type { PointValue } from './types';
 
 const point = (data_type: string, value: string | null): PointValue => ({
@@ -118,6 +130,12 @@ test('a time has 24 hours, and the date only if it is not the day of the gateway
   expect(clock(local(16, 24, 2025), now, 'en')).toBe('Dec 24, 2025, 16:04');
   expect(moment(local(16), 'en')).toBe('Dec 24, 2026, 16:04:09');
   expect(moment(local(16), 'id')).toBe('24 Des 2026, 16.04.09');
+});
+
+test('a list of events has the day in words and the time to the second', () => {
+  expect(day(local(16), 'en')).toBe('Thursday, December 24, 2026');
+  expect(day(local(0, 23), 'id')).toBe('Rabu, 23 Desember 2026');
+  expect([time(local(0), 'en'), time(local(16), 'id')]).toEqual(['00:04:09', '16.04.09']);
 });
 
 test('stored bytes are said in the unit of their limit', () => {
