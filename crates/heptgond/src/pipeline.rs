@@ -519,7 +519,8 @@ impl Mapper {
     pub(crate) fn tick(&mut self, now: Instant, edge_ts: UtcTime) -> Result<Vec<Sample>, MapError> {
         let mut due = Vec::new();
         for (index, p) in self.points.iter_mut().enumerate() {
-            if !p.transform.needs_ticks() {
+            // A removed point keeps its slot, but nothing reads it any more.
+            if !p.configured || !p.transform.needs_ticks() {
                 continue;
             }
             let online = self.online.get(&p.connection).copied().unwrap_or(false);
@@ -1018,6 +1019,56 @@ connections:
         assert!(m.last(&id).is_some());
         m.register(&plan[0]);
         assert!(m.last(&id).is_none());
+    }
+
+    /// A config of one connection with these points.
+    fn one_connection(points: &str) -> Vec<ConnectionPlan> {
+        let yaml = format!(
+            "\
+node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections: [{{ id: c1, connector: sim, asset: a1, points: [{points}] }}]
+"
+        );
+        build_plan(&Config::parse(&yaml).unwrap()).unwrap()
+    }
+
+    fn a_point_removed_by_a_reload_is_silent(setting: &str) {
+        let kept = format!("{{ path: a, address: sine, type: float64, {setting}: 10 }}");
+        let removed = format!("{{ path: b, address: sine, type: float64, {setting}: 10 }}");
+        let before = one_connection(&format!("{kept}, {removed}"));
+        let mut m = Mapper::new(&before).unwrap();
+        let n = Instant::now();
+        let c1 = Segment::new("c1").unwrap();
+        m.set_online(&c1, true, n);
+        for slot in 0..2 {
+            m.map(slot, Reading::good(Value::F64(1.0), None), now(), n)
+                .unwrap();
+        }
+        let a = id_of(&m, 0);
+
+        m.register(&one_connection(&kept)[0]);
+        m.set_online(&c1, true, n);
+        m.map(0, Reading::good(Value::F64(1.0), None), now(), n)
+            .unwrap();
+        let later = n + std::time::Duration::from_secs(11);
+        let ticked: Vec<PointId> = m
+            .tick(later, now())
+            .unwrap()
+            .iter()
+            .map(|s| s.point().clone())
+            .collect();
+        assert_eq!(ticked, [a], "only the point that is still configured");
+    }
+
+    #[test]
+    fn a_removed_point_has_no_heartbeat() {
+        a_point_removed_by_a_reload_is_silent("heartbeat_s");
+    }
+
+    #[test]
+    fn a_removed_point_does_not_become_stale() {
+        a_point_removed_by_a_reload_is_silent("stale_after_s");
     }
 
     /// Three configs that a reload can switch between. `s` becomes stale and beats; it is gone in
