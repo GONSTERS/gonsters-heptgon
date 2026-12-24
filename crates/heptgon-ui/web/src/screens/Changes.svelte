@@ -4,7 +4,7 @@
   import Mark from '../components/Mark.svelte';
   import { ApiError, get } from '../lib/api';
   import { diff, hunks } from '../lib/diff';
-  import { draftOf, isDirty, loadMessage, useVersion, type Draft } from '../lib/draft.svelte';
+  import { draftOf, keeps, loadMessage, useVersion, type Draft } from '../lib/draft.svelte';
   import { moment, plain } from '../lib/format';
   import { t } from '../lib/i18n';
   import { prefs } from '../lib/prefs.svelte';
@@ -28,7 +28,7 @@
 
   async function load() {
     const mine = ++asked;
-    loadError = chosen = undefined;
+    loadError = undefined;
     try {
       const [list, now] = await Promise.all([
         get<{ versions: Version[] }>('/api/config/versions'),
@@ -42,9 +42,17 @@
     }
   }
 
+  // Also when an apply ends: it changes the file and the versions.
   $effect(() => {
+    void d.round;
     if (engineer) untrack(load);
   });
+
+  /** By hand: also leaves what was chosen, which may be gone. */
+  function reload() {
+    chosen = undefined;
+    load();
+  }
 
   async function compare(id: number) {
     const mine = { id };
@@ -71,8 +79,8 @@
 
   /** Only opens a draft. The config page checks and applies it like any other. */
   function use(text: string) {
-    // The unapplied draft takes the place of the kept copy.
-    if (isDirty(d) && d.kept !== null && !confirm(t('yaml_replace_kept'))) return;
+    // The draft that is open now would take the place of the kept copy.
+    if (keeps(d) && d.kept !== null && !confirm(t('yaml_replace_kept'))) return;
     if (useVersion(user, text)) location.hash = '#yaml';
   }
 </script>
@@ -83,14 +91,17 @@
     {#if engineer}<p class="soft">{t('changes_intro')}</p>{/if}
   </div>
   {#if engineer}
-    <button class="b" type="button" onclick={load}>{t('yaml_reload')}</button>
+    <button class="b" type="button" onclick={reload}>{t('changes_reload')}</button>
   {/if}
 </div>
 
 {#if !engineer}
   <p>{t('changes_engineers')}</p>
 {:else if loadError}
-  <p class="f" role="alert"><Mark state="fault" />{loadMessage(loadError)}</p>
+  <p class="f" role="alert">
+    <!-- That message of the config page names its own button. -->
+    <Mark state="fault" />{loadError.code === 'not_active' ? t('changes_not_active') : loadMessage(loadError)}
+  </p>
 {:else if !versions}
   <p>{t('changes_loading')}</p>
 {:else if !versions.length}
@@ -115,7 +126,7 @@
           <td>{#if v.user}<bdi>{plain(v.user)}</bdi>{:else}<span class="soft">{t('changes_disk')}</span>{/if}</td>
           <td><bdi>{plain(v.note)}</bdi></td>
           <td>
-            <button class="b" type="button" aria-pressed={chosen?.id === v.id} onclick={() => compare(v.id)}
+            <button class="b" type="button" aria-current={chosen?.id === v.id ? 'true' : undefined} onclick={() => compare(v.id)}
               >{t('changes_compare', { id: String(v.id) })}</button
             >
           </td>
@@ -156,6 +167,12 @@
 {/if}
 
 <style>
+  /* Which one is compared, also without colour. */
+  button[aria-current] {
+    border-width: 4px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   section {
     display: grid;
     gap: 10px;

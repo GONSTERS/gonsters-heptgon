@@ -44,6 +44,8 @@ export type Draft = {
   kept: string | null;
   note: string;
   busy: '' | 'check' | 'apply';
+  /** The text of an earlier version that was opened last. */
+  version: string | null;
   /** The last check, of this text against this file. */
   checked: { text: string; sha256: string; result: ConfigCheck } | null;
   problem: { action: 'check' | 'apply'; error: ApiError } | null;
@@ -72,6 +74,7 @@ export function draftOf(user: string): Draft {
     kept: null,
     note: '',
     busy: '',
+    version: null,
     checked: null,
     problem: null,
     done: null,
@@ -122,6 +125,11 @@ export function discardDraft(draft: Draft) {
   draft.round++;
 }
 
+/** `useVersion` would keep the text: it was typed, not just opened from a version. */
+export function keeps(draft: Draft): boolean {
+  return isDirty(draft) && draft.text !== draft.version;
+}
+
 /**
  * Makes `text`, for example an earlier version, the draft of `user`; an unapplied draft is kept
  * beside it. Nothing is sent. `false` while an apply runs: then nothing changes.
@@ -129,8 +137,8 @@ export function discardDraft(draft: Draft) {
 export function useVersion(user: string, text: string): boolean {
   const draft = draftOf(user);
   if (draft.busy === 'apply') return false;
-  if (isDirty(draft)) draft.kept = draft.text;
-  draft.text = text;
+  if (keeps(draft)) draft.kept = draft.text;
+  draft.text = draft.version = text;
   draft.base = null;
   draft.unsure = draft.stale = false;
   draft.checked = draft.problem = draft.done = null;

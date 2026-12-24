@@ -88,6 +88,11 @@ async function open(hash = '#changes') {
   app = mount(App, { target: document.body });
   await settle();
 }
+async function go(hash: string) {
+  history.replaceState(null, '', `/${hash}`);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await settle();
+}
 async function click(name: string) {
   button(name)!.click();
   await settle();
@@ -170,7 +175,7 @@ test('a list and a version that cannot be read are told', async () => {
   await click('Compare version 1');
   expect(main()).toContain('no longer there');
   answers['GET /api/config/versions'] = () => [403, { code: 'tls_required' }];
-  await click('Load the file again');
+  await click('Load the versions again');
   expect(main()).toContain('TLS');
 });
 
@@ -181,4 +186,70 @@ test('a viewer has no link and nothing is asked for; Indonesian is there', async
   expect($('nav a[href="#changes"]')).toBeNull();
   expect(main()).toContain('Hanya Engineer');
   expect(requests.some((r) => r.path.startsWith('/api/config/versions'))).toBe(false);
+});
+
+test('the page is read again when an apply ends, and the chosen version stays', async () => {
+  const d = draftOf('eve');
+  d.busy = 'apply';
+  await open();
+  await click('Compare version 2');
+  answers['GET /api/config/versions'] = () => [200, { versions: [version(4, { current: true }), version(2)] }];
+  answers['GET /api/config/file'] = () => [200, { ...file, text: OLD }];
+  // As `applyDraft` ends.
+  d.busy = '';
+  d.round++;
+  await settle();
+  expect(main()).toContain('Version 4');
+  expect(main()).toContain('same as the current file');
+});
+
+test('the chosen version is marked as current, not as a pressed button', async () => {
+  await open();
+  await click('Compare version 2');
+  expect(button('Compare version 2')!.getAttribute('aria-current')).toBe('true');
+  expect(button('Compare version 3')!.hasAttribute('aria-current')).toBe(false);
+  expect($('[aria-pressed]')).toBeNull();
+});
+
+test('an unedited version does not take the place of the kept copy', async () => {
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal('confirm', confirm);
+  Object.assign(draftOf('eve'), { text: 'mine\n', base: { text: NOW, sha256: file.sha256 } });
+  await open();
+  await click('Compare version 2');
+  // A dirty draft and no kept copy: nothing to ask.
+  await click('Use this version');
+  expect(confirm).not.toHaveBeenCalled();
+  expect(draftOf('eve').kept).toBe('mine\n');
+  await go('#changes');
+  await click('Compare version 3');
+  await click('Use this version');
+  expect(confirm).not.toHaveBeenCalled();
+  expect(draftOf('eve').kept).toBe('mine\n');
+  expect(draftOf('eve').text).toBe(NOW);
+});
+
+test('the question names the draft that is open now', async () => {
+  const confirm = vi.fn((_: string) => false);
+  vi.stubGlobal('confirm', confirm);
+  Object.assign(draftOf('eve'), { text: 'mine\n', base: { text: NOW, sha256: file.sha256 }, kept: 'older\n' });
+  await open();
+  await click('Compare version 2');
+  await click('Use this version');
+  expect(confirm.mock.calls[0]![0]).toContain('The draft that is open now');
+});
+
+test('an unreadable current file is told, and the version can still be opened', async () => {
+  answers['GET /api/config/file'] = () => [200, { ...file, text: null, sha256: null, reason: 'not_utf8' }];
+  await open();
+  await click('Compare version 2');
+  expect(main()).toContain('nothing to compare with');
+  expect($('.diff')).toBeNull();
+  expect(button('Use this version')!.disabled).toBe(false);
+});
+
+test('a stale sign of input names the button of this page', async () => {
+  answers['GET /api/config/versions'] = () => [403, { code: 'not_active' }];
+  await open();
+  expect(main()).toContain('Select Load the versions again');
 });
