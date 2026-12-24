@@ -712,11 +712,11 @@ async fn a_client_that_never_finishes_its_body_is_closed() {
 }
 
 #[tokio::test]
-async fn at_most_256_connections_are_open() {
+async fn at_most_1024_connections_are_open() {
     let running = Running::start(false).await;
     // All from one loopback address, which may be a reverse proxy.
     let mut open = Vec::new();
-    for _ in 0..256 {
+    for _ in 0..1024 {
         open.push(running.connect().await);
     }
     let mut waiting = tokio::spawn(ask(running.connect().await));
@@ -747,7 +747,7 @@ async fn an_address_has_at_most_64_connections() {
             open.push(running.connect_from(b).await);
         }
         // More than the total limit: refused ones do not use it up.
-        for _ in 0..150 {
+        for _ in 0..600 {
             assert!(refused(running.connect_from(a).await).await);
             assert!(refused(running.connect_from(b).await).await);
         }

@@ -191,6 +191,11 @@ fn names_are_checked_and_unique() {
     for bad in ["", "Ana", "a b", "a/b", "é", &"a".repeat(33)] {
         assert_eq!(code(&env.add(bad, PASSWORD)), 1, "{bad}");
     }
+    // The audit trail writes this for a name that nobody has.
+    let o = env.add("unknown", PASSWORD);
+    assert_eq!(code(&o), 1);
+    assert!(stderr(&o).contains("`unknown`"), "{}", stderr(&o));
+    assert_eq!(code(&env.add("unknown2", PASSWORD)), 0);
     let ok = "a.b_c-9".to_owned() + &"a".repeat(25);
     assert_eq!(code(&env.add(&ok, PASSWORD)), 0);
     let o = env.add(&ok, PASSWORD);

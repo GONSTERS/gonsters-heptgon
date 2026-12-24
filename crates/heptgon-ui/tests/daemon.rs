@@ -267,6 +267,29 @@ async fn after_a_401_the_token_is_read_again_once() {
 }
 
 #[tokio::test]
+async fn a_restart_of_the_daemon_that_was_noticed_costs_no_refused_request() {
+    let running = Arc::new(Mutex::new(Some("one")));
+    let now = Arc::clone(&running);
+    let fake = Fake::start(move |head| match *now.lock().unwrap() {
+        Some(token) if head.contains(&format!("Bearer {token}\r\n")) => http(200, "{}"),
+        Some(_) => http(401, "{}"),
+        None => Reply::Bytes(Vec::new()),
+    })
+    .await;
+    fake.write_token("one");
+    let client = fake.client();
+    assert_eq!(status(client.get("/v1/a").await), Ok(200));
+    *running.lock().unwrap() = None;
+    let stopped = client.get("/v1/b").await;
+    assert_eq!(status(stopped), Err(DaemonError::Unreachable));
+    fake.write_token("two");
+    *running.lock().unwrap() = Some("two");
+    assert_eq!(status(client.get("/v1/c").await), Ok(200));
+    // The daemon writes an audit line for each request with a wrong token.
+    assert_eq!(fake.requests(), 3);
+}
+
+#[tokio::test]
 async fn a_missing_or_empty_token_file_is_tried_again_at_the_next_request() {
     let fake = Fake::start(|_| http(200, "{}")).await;
     let client = fake.client();
@@ -294,10 +317,15 @@ async fn an_unusable_token_file_is_refused() {
     }
     fake.write_token(&"x".repeat(4095));
     assert_eq!(status(client.get("/v1/a").await), Ok(200));
-    // It exists and cannot be read, also for root.
-    let client = DaemonClient::new(fake.address, fake.dir.path().to_owned());
-    let result = client.get("/v1/a").await;
-    assert_eq!(status(result), Err(DaemonError::Refused));
+    // Reading a pipe would wait for somebody who writes.
+    let pipe = fake.dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    for other in [fake.dir.path().to_owned(), pipe] {
+        let client = DaemonClient::new(fake.address, other);
+        let result = client.get("/v1/a").await;
+        assert_eq!(status(result), Err(DaemonError::Refused));
+    }
     assert_eq!(fake.requests(), 1);
 }
 
@@ -701,6 +729,18 @@ async fn trouble_is_logged_once_and_the_token_never() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("INFO"), "{lines:?}");
 
+    // Which request it was, without the search text.
+    *code.lock().unwrap() = 503;
+    pages.push(ui.get("/api/connections/c1/values?q=secret").await);
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("/v1/connections/c1/values"), "{lines:?}");
+    assert!(!lines[0].contains("secret"), "{lines:?}");
+    *code.lock().unwrap() = 200;
+    later(Duration::from_secs(10)).await;
+    pages.push(ui.get("/api/status").await);
+    assert_eq!(log.lines().len(), 1);
+
     // One route that always fails between others that work.
     for _ in 0..5 {
         pages.push(ui.get("/api/config").await);
@@ -710,6 +750,24 @@ async fn trouble_is_logged_once_and_the_token_never() {
     let lines = log.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("500"), "{lines:?}");
+
+    // It does not hide an outage, nor the end of one.
+    later(Duration::from_secs(1)).await;
+    let token = std::fs::read(fake.token_file()).unwrap();
+    std::fs::remove_file(fake.token_file()).unwrap();
+    *code.lock().unwrap() = 401;
+    pages.push(ui.get("/api/status").await);
+    assert_eq!(log.lines().len(), 1);
+    std::fs::write(fake.token_file(), token).unwrap();
+    *code.lock().unwrap() = 200;
+    for _ in 0..6 {
+        later(Duration::from_secs(2)).await;
+        pages.push(ui.get("/api/config").await);
+        pages.push(ui.get("/api/status").await);
+    }
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("INFO"), "{lines:?}");
 
     for page in pages {
         assert!(!page.text.contains(TOKEN));

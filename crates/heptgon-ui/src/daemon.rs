@@ -1,7 +1,7 @@
 //! Reading from the daemon's API (ADR-0029). Only `GET`: nothing here can send another method.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -72,7 +72,9 @@ struct Inner {
     turns: Semaphore,
     /// Calls that run or have just ended, by path and query.
     shared: Mutex<HashMap<String, watch::Receiver<Option<Outcome>>>>,
-    logged: Mutex<Logged>,
+    /// About a daemon that cannot be reached, and about everything else. Apart, so that a route
+    /// that always fails does not hide the end of an outage.
+    logged: Mutex<[Logged; 2]>,
 }
 
 /// What the log says about the daemon since it last worked.
@@ -129,18 +131,29 @@ impl DaemonClient {
     }
 }
 
+/// Removes a shared call at its end, also when the task panics: nobody would ask again.
+struct Shared {
+    inner: Arc<Inner>,
+    path: String,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        lock(&self.inner.shared).remove(&self.path);
+    }
+}
+
 impl Inner {
     /// Runs a call for everybody who waits for it, and removes it from the shared ones.
     async fn share(self: Arc<Self>, path: String, done: watch::Sender<Option<Outcome>>) {
-        let outcome = self.call(&path).await;
-        let keep = matches!(&outcome, Ok(answer) if answer.status == StatusCode::OK);
-        if !keep {
-            lock(&self.shared).remove(&path);
-        }
-        done.send_replace(Some(outcome));
-        if keep {
+        let shared = Shared { inner: self, path };
+        let outcome = shared.inner.call(&shared.path).await;
+        if matches!(&outcome, Ok(answer) if answer.status == StatusCode::OK) {
+            done.send_replace(Some(outcome));
             sleep(SHARED_FOR).await;
-            lock(&self.shared).remove(&path);
+        } else {
+            drop(shared);
+            done.send_replace(Some(outcome));
         }
     }
 
@@ -150,7 +163,11 @@ impl Inner {
             let reason = format!("no answer within {} seconds", CALL_LIMIT.as_secs());
             Err((DaemonError::Unreachable, reason))
         });
-        self.log(fetched.as_ref().err());
+        self.log(path, fetched.as_ref().err());
+        // It may start again, with a new token, and it writes an audit line for each wrong one.
+        if matches!(&fetched, Err((DaemonError::Unreachable, _))) {
+            *lock(&self.token) = None;
+        }
         fetched.map_err(|(error, _)| error)
     }
 
@@ -170,16 +187,23 @@ impl Inner {
     }
 
     /// The token in memory, or the one in the file if there is none or it is the `refused` one.
-    /// Of parallel requests with the same refused token only the first reads the file.
+    /// Parallel requests may each read the file, without waiting for each other, and then use the
+    /// token that was read first.
     fn token(&self, refused: Option<&Arc<HeaderValue>>) -> Result<Arc<HeaderValue>, Trouble> {
-        let mut token = lock(&self.token);
-        if let Some(known) = &*token
-            && refused.is_none_or(|refused| !Arc::ptr_eq(known, refused))
+        let usable =
+            |known: &&Arc<HeaderValue>| refused.is_none_or(|refused| !Arc::ptr_eq(known, refused));
         {
+            let mut token = lock(&self.token);
+            if let Some(known) = token.as_ref().filter(usable) {
+                return Ok(Arc::clone(known));
+            }
+            *token = None;
+        }
+        let read = Arc::new(read_token(&self.token_file)?);
+        let mut token = lock(&self.token);
+        if let Some(known) = token.as_ref().filter(usable) {
             return Ok(Arc::clone(known));
         }
-        *token = None;
-        let read = Arc::new(read_token(&self.token_file)?);
         *token = Some(Arc::clone(&read));
         Ok(read)
     }
@@ -211,18 +235,29 @@ impl Inner {
     }
 
     /// Writes one line for each new reason, and one when the daemon works again.
-    fn log(&self, trouble: Option<&Trouble>) {
+    fn log(&self, path: &str, trouble: Option<&Trouble>) {
         let mut logged = lock(&self.logged);
         let now = Instant::now();
         if let Some((error, reason)) = trouble {
+            let logged = &mut logged[usize::from(*error != DaemonError::Unreachable)];
             logged.last_failure = Some(now);
             if !logged.reasons.contains(reason) {
-                tracing::warn!("{error}: {reason}");
+                // The query may hold a search text.
+                let path = path.split('?').next();
+                tracing::warn!(path, "{error}: {reason}");
                 logged.reasons.push(reason.clone());
             }
-        } else if logged.last_failure.is_some_and(|last| now >= last + CALM) {
+            return;
+        }
+        let mut again = false;
+        for logged in logged.iter_mut() {
+            if logged.last_failure.is_some_and(|last| now >= last + CALM) {
+                *logged = Logged::default();
+                again = true;
+            }
+        }
+        if again {
             tracing::info!("the daemon answers again");
-            *logged = Logged::default();
         }
     }
 }
@@ -238,7 +273,12 @@ fn read_token(path: &Path) -> Result<HeaderValue, Trouble> {
         (DaemonError::Refused, reason)
     };
     let mut text = Vec::new();
-    File::open(path)
+    // Before it is opened: opening a pipe waits for somebody who writes.
+    fs::metadata(path)
+        .and_then(|m| match m.is_file() {
+            true => File::open(path),
+            false => Err(io::Error::other("not a regular file")),
+        })
         .and_then(|f| f.take(MAX_TOKEN_FILE as u64 + 1).read_to_end(&mut text))
         .map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => unreachable("does not exist"),
@@ -300,7 +340,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parallel_requests_with_a_refused_token_read_the_file_once() {
+    fn requests_with_the_same_refused_token_get_the_same_new_one() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("token");
         std::fs::write(&file, "one\n").unwrap();
@@ -311,10 +351,34 @@ mod tests {
         // Also when the file still has the same text.
         let first = client.0.token(Some(&old)).unwrap();
         assert!(!Arc::ptr_eq(&first, &old));
+        std::fs::remove_file(&file).unwrap();
+        assert!(client.0.token(Some(&first)).is_err());
+        assert!(
+            client.0.token(None).is_err(),
+            "a refused token is forgotten"
+        );
+        std::fs::write(&file, "one").unwrap();
+        let first = client.0.token(None).unwrap();
         std::fs::write(&file, "two\n").unwrap();
         let second = client.0.token(Some(&old)).unwrap();
         assert!(Arc::ptr_eq(&second, &first));
         assert_eq!(*client.0.token(Some(&first)).unwrap(), "Bearer two");
+    }
+
+    #[tokio::test]
+    async fn a_call_that_breaks_off_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("token");
+        std::fs::write(&file, "one").unwrap();
+        // Accepts and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = DaemonClient::new(listener.local_addr().unwrap(), file);
+        let (done, call) = watch::channel(None);
+        lock(&client.0.shared).insert("/a".into(), call);
+        // Dropped while it waits, as after a panic.
+        let share = Arc::clone(&client.0).share("/a".into(), done);
+        assert!(timeout(Duration::from_millis(50), share).await.is_err());
+        assert!(lock(&client.0.shared).is_empty());
     }
 
     #[tokio::test]

@@ -40,11 +40,12 @@ use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::stream::WriteLimit;
-use crate::users::{Role, User, UserStore};
+use crate::users::{Role, UNKNOWN, User, UserStore};
 
 const MAX_BODY: usize = 16 * 1024;
 const MAX_HEAD: usize = 32 * 1024;
-const MAX_CONNECTIONS: usize = 256;
+/// So that it takes many addresses to shut everybody else out.
+const MAX_CONNECTIONS: usize = 1024;
 const MAX_CONNECTIONS_PER_CLIENT: usize = 64;
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
 /// For the headers of a request, and again for its body.
@@ -487,12 +488,8 @@ impl PendingLogin {
             let known = matches!(users.get(user), Ok(Some(_)));
             // It stays counted.
             self.attempt = None;
-            self.state.audit(
-                if known { user } else { "unknown" },
-                "login",
-                "denied",
-                peer,
-            );
+            self.state
+                .audit(if known { user } else { UNKNOWN }, "login", "denied", peer);
             return Err(Failure::BadCredentials);
         };
         if let Some(attempt) = self.attempt.take() {

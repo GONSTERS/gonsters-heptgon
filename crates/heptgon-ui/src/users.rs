@@ -16,6 +16,8 @@ use crate::files;
 
 const FILE: &str = "users.json";
 const LOCK_FILE: &str = "users.lock";
+/// Stands in the audit trail for every name that is not a user's.
+pub(crate) const UNKNOWN: &str = "unknown";
 const MIN_PASSWORD_CHARS: usize = 12;
 const MAX_PASSWORD_BYTES: usize = 1024;
 
@@ -50,6 +52,9 @@ pub enum UserError {
     /// The name does not match the allowed pattern.
     #[error("a user name has 1 to 32 characters of a-z, 0-9, `.`, `_` and `-`")]
     Name,
+    /// The audit trail uses the name for attempts with a name that nobody has.
+    #[error("the name `{UNKNOWN}` is reserved")]
+    Reserved,
     /// The password is too short.
     #[error("a password has at least {MIN_PASSWORD_CHARS} characters")]
     TooShort,
@@ -122,9 +127,11 @@ fn valid_name(name: &str) -> bool {
 /// Checks that a name is allowed for a user.
 ///
 /// # Errors
-/// [`UserError::Name`] if it is not.
+/// [`UserError::Name`] or [`UserError::Reserved`] if it is not.
 pub fn check_name(name: &str) -> Result<(), UserError> {
-    if valid_name(name) {
+    if name == UNKNOWN {
+        Err(UserError::Reserved)
+    } else if valid_name(name) {
         Ok(())
     } else {
         Err(UserError::Name)
