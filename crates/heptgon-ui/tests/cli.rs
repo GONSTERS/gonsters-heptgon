@@ -761,3 +761,13 @@ fn files_created_by_root_belong_to_the_owner_of_the_state_dir() {
         assert_eq!((m.uid(), m.gid()), (owner, gid), "{name}");
     }
 }
+
+#[test]
+fn setup_is_for_root() {
+    let env = Env::new("config_file: /nonexistent/heptgon.yaml\n");
+    // Run by root it fails too: the directory does not exist.
+    for args in [&["setup"][..], &["setup", "--undo"]] {
+        let o = env.run(args, "");
+        assert_eq!(code(&o), 1, "{}", stderr(&o));
+    }
+}

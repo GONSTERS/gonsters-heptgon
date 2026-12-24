@@ -7,6 +7,7 @@ mod limiter;
 pub mod server;
 mod sessions;
 pub mod settings;
+pub mod setup;
 mod stream;
 pub mod tls;
 pub mod users;

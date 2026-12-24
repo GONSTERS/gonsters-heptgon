@@ -95,6 +95,23 @@ modes
 daemon="$(show heptgond MainPID)"
 [ "$(show heptgon-ui MainPID)" = "$ui" ] || fail "heptgon-ui was restarted"
 
+echo "-- setup hands the config to the UI, and back (FR-U05)"
+config=/etc/heptgon/heptgon.yaml
+sum="$(sha256sum <"$config")"
+heptgon-ui setup
+heptgon-ui setup --undo
+[ ! -L "$config" ] && [ "$(stat -c %a:%U:%G "$config")" = 640:root:heptgon ] && [ "$(sha256sum <"$config")" = "$sum" ] || fail "undo: $(ls -la /etc/heptgon)"
+heptgon-ui setup
+systemctl restart heptgond
+wait_for daemon_answers || fail "heptgond does not start through the link"
+daemon="$(show heptgond MainPID)"
+systemctl restart heptgon-ui
+wait_for heptgon-ui health || fail "heptgon-ui does not answer after setup"
+ui="$(show heptgon-ui MainPID)"
+# Inside the mounts of the unit, where ProtectSystem=strict counts.
+nsenter --target "$ui" --mount setpriv --reuid heptgon-ui --regid heptgon-ui --groups heptgon \
+  sh -c 'touch /etc/heptgon/managed/x && rm /etc/heptgon/managed/x' || fail "the service cannot write managed/"
+
 echo "-- an upgrade restarts only the UI"
 before="$(stat -c '%n %a %U:%G' /etc/heptgon-ui /etc/heptgon-ui/heptgon-ui.yaml /var/lib/heptgon-ui /var/lib/heptgon-ui/*)"
 install_deb --reinstall "$root"/dist/heptgon-ui_*.deb
@@ -110,6 +127,7 @@ apt-get remove -y -qq heptgon-ui >"$work/apt.log" 2>&1 || { cat "$work/apt.log";
 same_daemon
 ! pgrep -x heptgon-ui >/dev/null || fail "heptgon-ui still runs"
 [ "$before" = "$(stat -c '%n %a %U:%G' /etc/heptgon-ui /etc/heptgon-ui/heptgon-ui.yaml /var/lib/heptgon-ui /var/lib/heptgon-ui/*)" ] || fail "files of the operator changed"
+[ "$(readlink "$config")" = managed/heptgon.yaml ] && [ "$(sha256sum <"$config")" = "$sum" ] || fail "the config is not at its path any more"
 [[ "$(show heptgond DropInPaths)" != *ui-token.conf* ]] || fail "the drop-in is still there"
 systemctl restart heptgond
 wait_for daemon_answers || fail "heptgond does not answer without heptgon-ui"

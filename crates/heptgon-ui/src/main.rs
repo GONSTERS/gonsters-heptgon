@@ -14,6 +14,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use heptgon_ui::server::{self, AppState};
 use heptgon_ui::settings::{DEFAULT_PATH, Settings};
+use heptgon_ui::setup;
 use heptgon_ui::tls;
 use heptgon_ui::users::{self, Role, UserStore};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -49,6 +50,12 @@ enum Command {
     /// Manage the TLS certificate.
     #[command(subcommand)]
     Cert(CertCommand),
+    /// Let the web UI change the daemon's config file (`config_file` in the settings). Run as root.
+    Setup {
+        /// Put the file back, with its original owner and mode.
+        #[arg(long)]
+        undo: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -188,6 +195,17 @@ fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
     }
 }
 
+fn hand_over(config_file: &Path, undo: bool) -> Result<String, Failure> {
+    if effective_uid() != Some(0) {
+        return Err(failed(
+            "setup changes owners of files: run it as root, with sudo",
+        ));
+    }
+    let ids = setup::Ids::of_the_packages().map_err(failed)?;
+    let step = if undo { setup::undo } else { setup::setup };
+    step(config_file, ids).map_err(failed)
+}
+
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
@@ -275,8 +293,13 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
 
 fn run(config: &Path, command: Command) -> Result<String, Failure> {
     let settings = Settings::load(config).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
+    // The one command that works as root.
+    if let Command::Setup { undo } = command {
+        return hand_over(&settings.config_file, undo);
+    }
     become_owner(&settings.state_dir)?;
     match command {
+        Command::Setup { .. } => Ok(String::new()),
         Command::Serve => {
             let store = UserStore::open(&settings.state_dir).map_err(failed)?;
             if store.list().map_err(failed)?.is_empty() {

@@ -50,6 +50,23 @@ If other people have accounts on the gateway or on your computer, set `tls` also
 ([certificate](#reach-it-from-another-machine), with `--host localhost`), and open `https://localhost:8443`. Without it, the browser gives
 the session cookie also to another program on `localhost` whose page you open, on any port.
 
+## Let the UI own the config file
+
+The UI will save configuration changes itself; the pages do not yet. For that, `heptgon.yaml` has to belong to it:
+
+```
+sudo heptgon-ui setup
+sudo systemctl try-restart heptgon-ui
+```
+
+The file moves to `/etc/heptgon/managed/heptgon.yaml`, owned by `heptgon-ui` and readable by the group `heptgon`, and a link stays at
+`/etc/heptgon/heptgon.yaml`. `heptgond` and `heptgonctl` use it as before. `sudo heptgon-ui setup --undo` puts the file back with its
+old owner and mode. Removing the package keeps the link and the file. Both commands can be run again after an interruption.
+
+To edit by hand, edit `/etc/heptgon/managed/heptgon.yaml` as root. An editor that replaces the link with a plain file makes
+`heptgond` read that one. `setup` again takes it over. Another path: `config_file` in the settings (the unit then needs
+`ReadWritePaths=` for its `managed` directory).
+
 ## Users and roles
 
 | Role | May |

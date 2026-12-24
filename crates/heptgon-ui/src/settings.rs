@@ -29,6 +29,8 @@ pub struct Settings {
     pub state_dir: PathBuf,
     /// `state_dir` is not in the file but came from `$STATE_DIRECTORY`.
     pub state_dir_from_env: bool,
+    /// Config file of the daemon, the one `setup` hands to this service.
+    pub config_file: PathBuf,
 }
 
 /// Paths of the certificate and its key, both PEM.
@@ -58,6 +60,7 @@ struct Raw {
     api: Option<String>,
     token_file: Option<PathBuf>,
     state_dir: Option<PathBuf>,
+    config_file: Option<PathBuf>,
 }
 
 impl Settings {
@@ -146,6 +149,9 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
     let token_file = raw
         .token_file
         .unwrap_or_else(|| "/run/heptgon/ui-token".into());
+    let config_file = raw
+        .config_file
+        .unwrap_or_else(|| "/etc/heptgon/heptgon.yaml".into());
     Ok(Settings {
         listen,
         hosts,
@@ -154,6 +160,7 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         token_file: absolute("token_file", token_file)?,
         state_dir,
         state_dir_from_env,
+        config_file: absolute("config_file", config_file)?,
     })
 }
 
@@ -172,6 +179,7 @@ mod tests {
         assert_eq!(s.state_dir, Path::new("/s"));
         assert!(!s.state_dir_from_env);
         assert_eq!(s.tls, None);
+        assert_eq!(s.config_file, Path::new("/etc/heptgon/heptgon.yaml"));
     }
 
     #[test]

@@ -26,6 +26,8 @@ TimeoutStopSec=30s
 StateDirectory=heptgon-ui
 StateDirectoryMode=0700
 UMask=0077
+# The config file, after `heptgon-ui setup`. Without that the directory is absent, hence the `-`.
+ReadWritePaths=-/etc/heptgon/managed
 
 # Least privilege (NFR-06): the same options as heptgond.service, compared by check.sh.
 NoNewPrivileges=true
