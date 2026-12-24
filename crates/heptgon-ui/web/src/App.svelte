@@ -3,6 +3,7 @@
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
   import { ApiError, checkUser, resume } from './lib/api';
+  import { drafts, unsaved } from './lib/draft.svelte';
   import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
@@ -14,6 +15,7 @@
   import Login from './screens/Login.svelte';
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
+  import Yaml from './screens/Yaml.svelte';
 
   let starting = $state(true);
   let startError = $state.raw<ApiError>();
@@ -99,7 +101,13 @@
 </script>
 
 <svelte:head><title>{title()} - Heptgon</title></svelte:head>
-<svelte:window onhashchange={() => (route = current())} onfocus={seen} />
+<svelte:window
+  onhashchange={() => (route = current())}
+  onfocus={seen}
+  onbeforeunload={(event) => {
+    if (Object.values(drafts).some(unsaved)) event.preventDefault();
+  }}
+/>
 <svelte:document onvisibilitychange={seen} />
 
 {#snippet menu()}
@@ -114,7 +122,8 @@
       {#if session.node}<span class="m">{session.node}</span>{/if}
       {#if narrow.current}{@render menu()}{/if}
       <nav aria-label={t('nav')}>
-        {#each SCREENS as screen (screen)}
+        <!-- The config file is for Engineers only. -->
+        {#each SCREENS.filter((s) => s !== 'yaml' || session.user?.role === 'engineer') as screen (screen)}
           <a
             href="#{screen}"
             aria-current={route.name === screen
@@ -133,7 +142,11 @@
     <!-- Another user begins with new screens. -->
     {#key session.user}
       {#if !session.user}
-        <Login name={session.ended ? lastUser : ''} error={startError} />
+        <Login
+          name={session.ended ? lastUser : ''}
+          draft={session.ended && unsaved(drafts[lastUser])}
+          error={startError}
+        />
         <div class="language"><Language /></div>
       {:else if route.name === 'overview'}
         <Overview />
@@ -145,6 +158,8 @@
         {#key route}<Connection id={route.id} search={route.search} />{/key}
       {:else if route.name === 'assets'}
         <Assets />
+      {:else if route.name === 'yaml'}
+        <Yaml />
       {:else}
         <Activity />
       {/if}

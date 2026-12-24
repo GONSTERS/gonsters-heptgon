@@ -133,3 +133,24 @@ export type EventRecord = {
   state: string | null;
   code: string | null;
 };
+
+export type Diagnostic = { path: string; line: number | null; column: number | null; message: string };
+/** What a reload of a text would do. */
+export type ConfigCheck = {
+  diagnostics: Diagnostic[];
+  refused: string | null;
+  added: string[];
+  removed: string[];
+  restarted: string[];
+  unchanged: string[];
+};
+export type ReloadResult = { result: 'applied' | 'unchanged' };
+/** `GET /api/config/file`. */
+export type ConfigFile = {
+  text: string | null;
+  sha256: string | null;
+  managed: boolean;
+  writable: boolean;
+  reason: 'not_managed' | 'missing' | 'not_regular' | 'not_utf8' | 'too_large' | 'io' | null;
+  running: { state: 'same' | 'differs' | 'unknown'; check: ConfigCheck | null };
+};

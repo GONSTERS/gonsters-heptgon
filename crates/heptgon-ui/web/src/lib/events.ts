@@ -34,6 +34,15 @@ const AUDIT = new Map<string, Key>([
   ['logout ok', 'audit_signed_out'],
 ]);
 
+/** Actions on the config: the text when it worked, and when it did not. */
+const CONFIG = new Map<string, [Key, Key]>([
+  ['config-file', ['audit_file', 'audit_file_not']],
+  ['config-check', ['audit_check', 'audit_check_not']],
+  ['config-apply', ['audit_apply', 'audit_apply_not']],
+  ['config-restore', ['audit_restore', 'audit_restore_not']],
+  ['config-versions', ['audit_versions', 'audit_versions_not']],
+]);
+
 /** A text with the name in it apart, both harmless. `name` is empty if the text has none. */
 export type Parts = { before: string; name: string; after: string };
 
@@ -75,7 +84,11 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
   let key = AUDIT.get(nameOf(entry));
   // The service does not keep a name that no user has: it may be a password in the wrong field.
   if (key === 'audit_denied' && entry.target === 'unknown') key = 'audit_no_user';
-  const what = key ? around(text(lang, key), entry.target) : unknown(entry);
+  const config = CONFIG.get(entry.kind);
+  if (config && entry.state) key = config[entry.state === 'ok' ? 0 : 1];
+  const what = key
+    ? around(text(lang, key, { result: plain(entry.state ?? '') }), entry.target)
+    : unknown(entry);
   if (!entry.code) return what;
   const from = `. ${text(lang, 'audit_address', { address: plain(entry.code) })}`;
   return what.name ? { ...what, after: what.after + from } : { ...what, before: what.before + from };
