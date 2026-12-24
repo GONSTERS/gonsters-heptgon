@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import Diff from '../components/Diff.svelte';
   import Mark from '../components/Mark.svelte';
   import { ApiError, get } from '../lib/api';
   import { diff, hunks } from '../lib/diff';
@@ -10,6 +11,7 @@
     draftOf,
     follow,
     isDirty,
+    loadMessage,
     takeFile,
     UNTOUCHED,
     type Draft,
@@ -23,8 +25,6 @@
   /** Longer than the server takes to compare the file with what runs. */
   const LOAD_LIMIT = 30_000;
   const MAX_NOTE = 500;
-  /** Lines of the diff that are drawn. */
-  const MOST_ROWS = 2000;
   const REASONS = {
     not_managed: 'yaml_not_managed',
     missing: 'yaml_missing',
@@ -136,14 +136,6 @@
     area.scrollTop = Math.max(0, (at - 3) * height);
   }
 
-  /** A changed line with what the eye cannot see of it. */
-  function visible(line: string, op: string): string {
-    const body = line.replace(/[\r\n]+$/, '');
-    if (op === ' ') return body;
-    const end = line.endsWith('\r\n') ? '␍' : /[\r\n]$/.test(line) ? '' : ' ∅';
-    return body.replace(/\t/g, '→\t') + end;
-  }
-
   type Body = {
     reason?: string;
     references?: string[];
@@ -192,13 +184,6 @@
     return [t(certain ? 'yaml_nothing_changed' : 'yaml_not_known'), why];
   }
 
-  function loadMessage(error: ApiError): string {
-    if (error.code === 'no_connection') return t('no_connection');
-    if (error.code === 'forbidden') return t('yaml_err_forbidden');
-    if (error.code === 'tls_required') return t('yaml_err_tls_required');
-    if (error.code === 'not_active') return t('yaml_err_not_active');
-    return t('yaml_err_other', { code: error.code });
-  }
 </script>
 
 {#snippet diagnostics(found: Diagnostic[], link: boolean)}
@@ -345,24 +330,7 @@
 
   {#if rows.length}
     <h2 id="changes">{t('yaml_changes')}</h2>
-    <p class="soft">{t('yaml_marks')}</p>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls) -->
-    <div class="diff" tabindex="0" role="region" aria-labelledby="changes">
-      {#each rows.slice(0, MOST_ROWS) as row, i (i)}
-        {#if 'skipped' in row}
-          <div class="soft">⋯ {count(prefs.lang, 'yaml_skipped', row.skipped)}</div>
-        {:else}
-          <div class={{ a: row.op === '+', d: row.op === '-' }}
-            >{#if row.op !== ' '}<span class="unseen"
-                >{t(row.op === '+' ? 'yaml_added_line' : 'yaml_removed_line')}</span
-              >{/if}{`${row.op} ${visible(row.line, row.op)}`}</div
-          >
-        {/if}
-      {/each}
-      {#if rows.length > MOST_ROWS}
-        <div class="soft">{count(prefs.lang, 'yaml_more', rows.length - MOST_ROWS)}</div>
-      {/if}
-    </div>
+    <Diff {rows} labelledby="changes" added={t('yaml_added_line')} removed={t('yaml_removed_line')} />
   {/if}
 
   {#if valid && (dirty || differs) && !d.stale && file?.writable}
@@ -433,28 +401,6 @@
     background: var(--well);
     resize: vertical;
     white-space: pre;
-  }
-  .diff {
-    font:
-      15px/1.6 var(--mono);
-    background: var(--well);
-    border: 1px solid var(--rule);
-    overflow: auto;
-    max-height: 70vh;
-    padding: 10px 0;
-    margin-block: 10px;
-    tab-size: 4;
-  }
-  .diff div {
-    white-space: pre;
-    padding: 0 14px;
-    min-width: max-content;
-  }
-  .diff .a {
-    background: var(--add);
-  }
-  .diff .d {
-    background: var(--del);
   }
   .apply {
     display: grid;

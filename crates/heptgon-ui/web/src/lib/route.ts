@@ -1,4 +1,4 @@
-export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml'] as const;
+export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes'] as const;
 export type Screen = (typeof SCREENS)[number];
 export type Route = { name: Screen } | { name: 'connection'; id: string; search?: string };
 

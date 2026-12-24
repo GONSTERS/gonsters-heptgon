@@ -145,6 +145,8 @@ export type ConfigCheck = {
   unchanged: string[];
 };
 export type ReloadResult = { result: 'applied' | 'unchanged' };
+/** One of `GET /api/config/versions`, newest first. `ts` in seconds; an empty `user` means found on disk. */
+export type Version = { id: number; ts: number; user: string; note: string; current: boolean };
 /** `GET /api/config/file`. */
 export type ConfigFile = {
   text: string | null;

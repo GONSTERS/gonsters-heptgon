@@ -30,7 +30,7 @@ ${Array.from({ length: 12 }, (_, i) => `      - { path: c${i}, address: 'counter
       - { path: temperature, address: 'hr:1', type: uint16 }`;
 test.use({ connections: CONNECTIONS });
 
-const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml'];
+const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes'];
 /** With a point whose details are opened. */
 const POINTS = [
   ['connection/press-01', 'spindle/speed'],

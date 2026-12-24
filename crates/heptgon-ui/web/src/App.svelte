@@ -10,6 +10,7 @@
   import { session } from './lib/session.svelte';
   import Activity from './screens/Activity.svelte';
   import Assets from './screens/Assets.svelte';
+  import Changes from './screens/Changes.svelte';
   import Connection from './screens/Connection.svelte';
   import Connections from './screens/Connections.svelte';
   import Login from './screens/Login.svelte';
@@ -123,7 +124,7 @@
       {#if narrow.current}{@render menu()}{/if}
       <nav aria-label={t('nav')}>
         <!-- The config file is for Engineers only. -->
-        {#each SCREENS.filter((s) => s !== 'yaml' || session.user?.role === 'engineer') as screen (screen)}
+        {#each SCREENS.filter((s) => (s !== 'yaml' && s !== 'changes') || session.user?.role === 'engineer') as screen (screen)}
           <a
             href="#{screen}"
             aria-current={route.name === screen
@@ -160,6 +161,8 @@
         <Assets />
       {:else if route.name === 'yaml'}
         <Yaml />
+      {:else if route.name === 'changes'}
+        <Changes />
       {:else}
         <Activity />
       {/if}
