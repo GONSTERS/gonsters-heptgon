@@ -88,7 +88,7 @@ YAML
 chmod 0644 "$dir/heptgon-ui.yaml"
 fail() { echo "FAIL: $*"; compose logs | tail -30; exit 1; }
 
-if docker run --rm --entrypoint sh "$UI_IMAGE" -c 'command -v node npm heptgond' ; then fail "the image has more than heptgon-ui"; fi
+if docker run --rm --entrypoint sh "$UI_IMAGE" -c 'command -v node || command -v npm || command -v heptgond'; then fail "the image has more than heptgon-ui"; fi
 code=0; out="$(compose run --rm -T heptgon-ui serve 2>&1)" || code=$?
 [ "$code" = 2 ] && [[ "$out" == *"heptgon-ui user add"* ]] || fail "without users: exit $code: $out"
 echo "without users: exit 2 and the command: ok"
