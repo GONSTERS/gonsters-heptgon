@@ -78,9 +78,13 @@
     }
   });
 
+  let checked = -Infinity;
   function seen() {
+    // A change of tabs gives two events, a change of windows only the focus.
+    if (document.hidden || performance.now() - checked < 1000) return;
+    checked = performance.now();
     // When that fails, the usual requests tell why.
-    if (!document.hidden) checkUser().catch(() => {});
+    checkUser().catch(() => {});
   }
 
   function skip(event: MouseEvent) {
@@ -91,7 +95,7 @@
 </script>
 
 <svelte:head><title>{title()} - Heptgon</title></svelte:head>
-<svelte:window onhashchange={() => (route = current())} />
+<svelte:window onhashchange={() => (route = current())} onfocus={seen} />
 <svelte:document onvisibilitychange={seen} />
 
 {#if !starting}

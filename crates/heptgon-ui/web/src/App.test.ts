@@ -783,12 +783,14 @@ test('a session that ended meanwhile leads to sign-in, and a late answer does no
   await later(1);
   const first = late;
   answers['GET /api/session'] = () => SIGNED_OUT;
+  await later(1000);
   hide(true);
   hide(false);
   await later(1);
   expect(text('[role=alert]')).toBe('Your session has ended. Sign in again.');
 
   // Nobody is signed in here, so there is nothing to compare.
+  await later(1000);
   const before = asked('/api/session');
   hide(true);
   hide(false);
@@ -797,4 +799,51 @@ test('a session that ended meanwhile leads to sign-in, and a late answer does no
   first([200, { user: 'bo', role: 'viewer' }]);
   await later(1);
   expect(text('h1')).toBe('Sign in');
+});
+
+test('two windows side by side: the one that gets the focus asks who is signed in, once', async () => {
+  engineer();
+  const { later, asked } = await clocked('#activity');
+  const hide = tab();
+  const focus = () => window.dispatchEvent(new Event('focus'));
+  const before = asked('/api/session');
+  // A change of tabs gives both, in one order or the other.
+  hide(true);
+  hide(false);
+  focus();
+  await later(100);
+  focus();
+  await later(2000);
+  expect(asked('/api/session')).toBe(before + 1);
+  focus();
+  hide(true);
+  hide(false);
+  await later(2000);
+  expect(asked('/api/session')).toBe(before + 2);
+  expect(text('summary')).toBe('ana, Engineer');
+
+  answers['GET /api/session'] = () => [200, { user: 'bo', role: 'viewer' }];
+  answers['GET /api/audit'] = () => new Promise(() => {});
+  focus();
+  await later(100);
+  expect(asked('/api/session')).toBe(before + 3);
+  expect(text('summary')).toBe('bo, Viewer');
+  expect($('main')!.textContent).not.toContain('10.0.0.7');
+});
+
+test('the place in the list is not kept for another user', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(4300);
+  engineer();
+  const { later } = await clocked('#activity');
+  const hide = tab();
+  hide(true);
+  await later(1);
+  expect($('main')!.innerHTML).toContain('4300px');
+  answers['GET /api/session'] = () => [200, { user: 'cy', role: 'engineer' }];
+  answers['GET /api/audit'] = () => new Promise(() => {});
+  hide(false);
+  await later(100);
+  expect(text('summary')).toBe('cy, Engineer');
+  expect($('main')!.innerHTML).not.toContain('4300px');
+  expect(document.activeElement).toBe($('h1'));
 });

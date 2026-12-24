@@ -373,23 +373,182 @@ test('a page left open does not grow by itself, except while somebody reads furt
   expect(await more(1)).toBe(200);
 });
 
-test('in a hidden tab nothing of the sign-ins is kept, and a late answer does not bring them back', async () => {
+/** Hides the tab, or shows it again. */
+function tab() {
   let hidden = false;
   vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
-  const turn = async (to: boolean) => {
+  return async (to: boolean) => {
     hidden = to;
     document.dispatchEvent(new Event('visibilitychange'));
     await later(1);
   };
-  const signIns = () => gateway.timeline.filter((e) => e.source === 'ui').length;
-  // The oldest rows are sign-ins.
-  audit = page('ui-1', Array.from({ length: 150 }, (_, i) => entry(i + 1, i - 700, 'login', `user-${i + 1}`, 'ok')));
+}
+/** The list keeps its height, so that the page stays where it is. */
+const held = () => $$<HTMLElement>('div').map((e) => e.style.minHeight).find(Boolean);
+const rowOf = (name: string) => $$<HTMLElement>('tr.entry').find((tr) => words(tr)!.includes(`${name} `));
+const focusOn = (name: string) => {
+  const row = rowOf(name)!;
+  row.tabIndex = -1;
+  row.focus();
+};
+const signIns = (n: number) => page('ui-1', Array.from({ length: n }, (_, i) => entry(i + 1, i - 700, 'login', `user-${i + 1}`, 'ok')));
+
+test('after a change of tabs the reader is at the same place, with the focus on the same row', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(4300);
+  const turn = tab();
+  audit = signIns(150);
   await open();
-  expect([rows().length, signIns()]).toEqual([100, 150]);
+  focusOn('user-90');
+  const before = rows();
+  let answer = () => {};
+  const real = globalThis.fetch;
+  vi.stubGlobal('fetch', async (path: string) => {
+    await new Promise<void>((done) => (answer = done));
+    return real(path);
+  });
+  await turn(true);
+  expect(held()).toBe('4300px');
+  expect(document.body.innerHTML).not.toContain('user-');
+  expect(button('Show older')).toBeDefined();
+  await turn(false);
+  // Away again before the answer: the first place counts.
+  await turn(true);
+  await turn(false);
+  await later(3000);
+  expect(held()).toBe('4300px');
+  expect(document.body.innerHTML).not.toContain('user-');
+  button('Show older')!.click();
+  await later(1);
+  answer();
+  await later(1);
+  expect(rows()).toEqual(before);
+  expect(held()).toBeUndefined();
+  expect(document.activeElement).toBe(rowOf('user-90'));
+});
+
+test('the place is kept over a failed answer, but not for ever', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(4300);
+  const turn = tab();
+  audit = signIns(150);
+  await open();
+  focusOn('user-90');
+  const before = rows();
+  await turn(true);
+  await later(600_000);
+  expect(held()).toBe('4300px');
+  // For example a computer that wakes up before its network does.
+  refuse = [503, 'busy'];
+  await turn(false);
+  expect(held()).toBe('4300px');
+  refuse = undefined;
+  await later(10_000);
+  expect(rows()).toEqual(before);
+  expect(held()).toBeUndefined();
+  expect(document.activeElement).toBe(rowOf('user-90'));
+
+  await turn(true);
+  await turn(false);
+  await turn(true);
+  // Each time another error.
+  let n = 0;
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ code: `error_${++n}` }), { status: 500 }));
+  await turn(false);
+  await later(19_000);
+  expect(held()).toBe('4300px');
+  await later(2000);
+  expect(held()).toBeUndefined();
+  expect(rows()).toHaveLength(4);
+});
+
+test('the focus is not taken from where the reader has put it meanwhile', async () => {
+  const turn = tab();
+  audit = signIns(5);
+  await open();
+  focusOn('user-3');
+  refuse = [503, 'busy'];
+  await turn(true);
+  await turn(false);
+  const link = $<HTMLElement>('tbody a')!;
+  link.focus();
+  refuse = undefined;
+  await later(10_000);
+  expect(rowOf('user-3')).toBeDefined();
+  expect(document.activeElement).toBe(link);
+});
+
+test('who has become a Viewer in a hidden tab finds no empty place', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(4300);
+  const turn = tab();
+  audit = signIns(5);
+  await open();
+  await turn(true);
+  expect(held()).toBe('4300px');
+  refuse = [403, 'forbidden'];
+  await turn(false);
+  expect(held()).toBeUndefined();
+  expect(rows()).toHaveLength(4);
+});
+
+test('a list of sign-ins alone keeps its place too, and one that has grown keeps its rows', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(4300);
+  const turn = tab();
+  audit = signIns(150);
+  await open(page('A', []));
+  const scrolled = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(900);
+  audit.events.push(...signIns(170).events.slice(150));
+  await later(5000);
+  expect(rows()).toHaveLength(120);
+  scrolled.mockReturnValue(0);
+  await turn(true);
+  expect(held()).toBe('4300px');
+  expect(rows()).toHaveLength(0);
+  expect(words(document.body)).toContain('Loading');
+  await turn(false);
+  expect(rows()).toHaveLength(120);
+});
+
+test('entries that came meanwhile do not move the text, unless the reader is at the top or has scrolled', async () => {
+  const turn = tab();
+  const scrolled = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(900);
+  const by = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+  // Each row is 40 px high.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, $$('tr.entry').indexOf(this) * 40 - 900);
+  });
+  audit = signIns(80);
+  await open();
+  focusOn('user-50');
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  const away = async (more: number, y = 900) => {
+    by.mockClear();
+    await turn(true);
+    audit = signIns(audit.events.length + more);
+    scrolled.mockReturnValue(y);
+    await turn(false);
+  };
+  await away(0);
+  expect(by.mock.calls.filter(([, y]) => y)).toEqual([]);
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  await away(2);
+  expect(by.mock.calls).toEqual([[0, 80]]);
+  await away(2, 700);
+  expect(by).not.toHaveBeenCalled();
+  scrolled.mockReturnValue(0);
+  await away(2, 0);
+  expect(by).not.toHaveBeenCalled();
+});
+
+test('in a hidden tab nothing of the sign-ins is kept, and a late answer does not bring them back', async () => {
+  const turn = tab();
+  const kept = () => gateway.timeline.filter((e) => e.source === 'ui').length;
+  // The oldest rows are sign-ins.
+  audit = signIns(150);
+  await open();
+  expect([rows().length, kept()]).toEqual([100, 150]);
   const before = rows();
   const daemon = $$('tbody tr').slice(0, 4);
   await turn(true);
-  expect([rows().length, signIns()]).toEqual([4, 0]);
+  expect([rows().length, kept()]).toEqual([4, 0]);
   await turn(false);
   expect(asked).toEqual(['/api/audit?after=0', '/api/audit?after=0']);
   expect(rows()).toEqual(before);
@@ -405,13 +564,13 @@ test('in a hidden tab nothing of the sign-ins is kept, and a late answer does no
   await turn(true);
   answer();
   await later(1);
-  expect(signIns()).toBe(0);
+  expect(kept()).toBe(0);
   await turn(false);
   await unmount(app!);
   app = undefined;
   answer();
   await later(1);
-  expect(signIns()).toBe(0);
+  expect(kept()).toBe(0);
 });
 
 test('markup and very long names from outside are only text', async () => {

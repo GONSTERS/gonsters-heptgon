@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Mark from '../components/Mark.svelte';
   import Notice from '../components/Notice.svelte';
   import { ApiError, getNews } from '../lib/api';
@@ -16,6 +16,17 @@
 
   /** Entries that are shown at first, and added with each step. */
   const STEP = 100;
+  /** How long the place of a reader who has come back is kept without the sign-ins. */
+  const PATIENCE = 20_000;
+
+  /** Where the reader was when the tab was hidden. Of the entries only keys, which name nobody. */
+  interface Place {
+    height: number;
+    button: boolean;
+    scrolled: number;
+    top?: { key: string; y: number };
+    focused?: string;
+  }
 
   let table = $state<HTMLElement>();
   let auditError = $state('');
@@ -26,12 +37,17 @@
   let wanted = $state(STEP);
   /** Keys of the entries that are shown, the oldest first. */
   let shown = $state.raw<string[]>([]);
+  let place = $state.raw<Place>();
 
   const engineer = $derived(session.user?.role === 'engineer');
   const entries = $derived(
     engineer ? gateway.timeline : gateway.timeline.filter((e) => e.source === 'daemon'),
   );
-  const complete = $derived((!!gateway.log || !!gateway.logError || !!gateway.down) && (audited || !engineer));
+  const complete = $derived(
+    (!!gateway.log || !!gateway.logError || !!gateway.down) &&
+      (audited || !engineer) &&
+      (!place || (visible && !auditError)),
+  );
   const beyond = $derived(Math.max(0, entries.length - wanted));
   /** How many of the oldest are not shown. The oldest one shown that is still there stays the last row. */
   const hidden = $derived.by(() => {
@@ -43,7 +59,7 @@
     // Without the sign-ins, which come again, the last row is not the right one.
     if (!complete) return;
     // The list grows with new entries only while somebody may read further down.
-    const atTop = scrollY <= 0 && !table?.contains(document.activeElement);
+    const atTop = !untrack(() => place) && scrollY <= 0 && !table?.contains(document.activeElement);
     shown = entries.slice(atTop ? Math.max(hidden, beyond) : hidden).map(keyOf);
   });
 
@@ -91,7 +107,10 @@
         auditError = e instanceof ApiError ? e.code : 'internal';
         audited = true;
         // Somebody has changed the role. The end of this effect stops the requests.
-        if (auditError === 'forbidden' && session.user) session.user.role = 'viewer';
+        if (auditError === 'forbidden' && session.user) {
+          session.user.role = 'viewer';
+          place = undefined;
+        }
         throw e;
       }
     }, 5000);
@@ -104,7 +123,52 @@
     };
   });
 
+  /** The rows on the page by the keys of their entries. */
+  function rows(): [string, HTMLElement][] {
+    const keys = days.flatMap(({ entries }) => entries.map(keyOf));
+    return [...(table?.querySelectorAll<HTMLElement>('tr.entry') ?? [])].map((row, i) => [keys[i]!, row]);
+  }
+
+  function turned() {
+    // Before the sign-ins go. While they are still away, the first place counts.
+    if (document.hidden && engineer && complete) {
+      const all = rows();
+      const top = all.find(([, row]) => row.getBoundingClientRect().top >= 0);
+      place = {
+        height: table?.offsetHeight ?? 0,
+        button: hidden > 0,
+        scrolled: scrollY,
+        top: top && { key: top[0], y: top[1].getBoundingClientRect().top },
+        focused: all.find(([, row]) => row.contains(document.activeElement))?.[0],
+      };
+    }
+    visible = !document.hidden;
+  }
+
+  $effect(() => {
+    if (!place || !complete) return;
+    const { scrolled, top, focused } = place;
+    const now = new Map(rows());
+    const row = top && now.get(top.key);
+    // New entries above have moved it. At the very top the reader wants to see them.
+    if (row && scrolled > 0 && scrollY === scrolled) scrollBy(0, row.getBoundingClientRect().top - top.y);
+    const last = focused && now.get(focused);
+    if (last && document.activeElement === document.body) {
+      last.tabIndex = -1;
+      last.focus({ preventScroll: true });
+    }
+    place = undefined;
+  });
+
+  $effect(() => {
+    if (!place || !visible) return;
+    const timer = setTimeout(() => (place = undefined), PATIENCE);
+    return () => clearTimeout(timer);
+  });
+
   async function older() {
+    // The answer with the sign-ins brings back the list as it was.
+    if (place) return;
     const before = table!.querySelectorAll('tr.entry').length;
     wanted += STEP;
     shown = entries.slice(Math.max(0, hidden - STEP)).map(keyOf);
@@ -117,7 +181,7 @@
   }
 </script>
 
-<svelte:document onvisibilitychange={() => (visible = !document.hidden)} />
+<svelte:document onvisibilitychange={turned} />
 
 {#snippet failed(key: Key, code: string)}
   {const { what, check } = $derived(explain(code, prefs.lang))}
@@ -140,8 +204,14 @@
   {@render failed('audit_failed', auditError)}
 {/if}
 
-{#if entries.length}
-  <div bind:this={table}>
+{#if entries.length || place}
+  <!-- The browser must not scroll while the sign-ins go and come. -->
+  <div
+    bind:this={table}
+    style:min-height={place && `${place.height}px`}
+    style:overflow-anchor={place && 'none'}
+  >
+    {#if !entries.length}<p class="note">{t('loading')}</p>{/if}
     {#each days as { key, entries } (key)}
       <section>
         <h2>{day(entries[0]!.ts, prefs.lang)}</h2>
@@ -171,7 +241,7 @@
       </section>
     {/each}
   </div>
-  {#if hidden}<button class="b" type="button" onclick={older}>{t('show_older')}</button>{/if}
+  {#if place ? place.button : hidden}<button class="b" type="button" onclick={older}>{t('show_older')}</button>{/if}
 {:else if !complete}
   <p class="note">{t('loading')}</p>
 {:else if gateway.log && gateway.status}
