@@ -19,6 +19,9 @@ services:
     ports: ["${HEPTGON_UI_PORT:-8443}:8443"]
 
   heptgon-ui:
+    # The UI keeps up to 1024 connections open; Docker 29 gives a container 1024 open files.
+    ulimits:
+      nofile: 65536
     image: ${HEPTGON_UI_IMAGE:-heptgon-ui:dev}
     restart: unless-stopped
     read_only: true
