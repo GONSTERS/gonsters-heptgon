@@ -19,6 +19,7 @@ use heptgon_ui::users::{Role, UserStore};
 use hyper::service::Service as _;
 use hyper_util::service::TowerToHyperService;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -35,6 +36,8 @@ struct Daemon {
     check: Mutex<Option<Value>>,
     /// Taken from the front; then every reload is applied.
     reloads: Mutex<Vec<(u16, Value)>>,
+    /// The file that a reload reads.
+    file: OnceLock<PathBuf>,
     /// Closed means that a reload waits.
     gate: OnceLock<Semaphore>,
 }
@@ -73,11 +76,20 @@ async fn answer(State(daemon): State<Arc<Daemon>>, uri: Uri, body: Bytes) -> imp
             drop(gate.acquire().await.unwrap());
         }
         let mut reloads = daemon.reloads.lock().unwrap();
-        if reloads.is_empty() {
+        let (status, mut body) = if reloads.is_empty() {
             (200, applied())
         } else {
             reloads.remove(0)
+        };
+        if body.is_object() && status == 200 && body["config_sha256_after"].is_null() {
+            let read = std::fs::read(daemon.file.get().unwrap()).unwrap();
+            let sha: String = Sha256::digest(read)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            body["config_sha256_after"] = json!(sha);
         }
+        (status, body)
     };
     (StatusCode::from_u16(status).unwrap(), body.to_string())
 }
@@ -152,6 +164,7 @@ impl Ui {
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
+        daemon.file.set(path.join("managed/heptgon.yaml")).unwrap();
         std::fs::create_dir(path.join("managed")).unwrap();
         std::fs::write(path.join("managed/heptgon.yaml"), OLD).unwrap();
         symlink("managed/heptgon.yaml", path.join("heptgon.yaml")).unwrap();
@@ -507,7 +520,7 @@ async fn a_refused_reload_puts_the_old_file_back() {
     let page = ui.get("/api/config/versions").await;
     assert_eq!(page.body["versions"].as_array().unwrap().len(), 3);
 
-    // The daemon fails half way: its message is still shown.
+    // The daemon fails half way: its message is still shown, and nobody knows what runs.
     *ui.daemon.reloads.lock().unwrap() = vec![(
         500,
         json!({"error": "sink did not start", "code": "internal"}),
@@ -515,6 +528,14 @@ async fn a_refused_reload_puts_the_old_file_back() {
     let page = ui.apply(NEW).await;
     page.is(422, "reload_failed");
     assert_eq!(page.body["reason"], "sink did not start");
+    assert_eq!(
+        (
+            &page.body["restored"],
+            &page.body["reloaded"],
+            &page.body["restart_needed"]
+        ),
+        (&json!(true), &json!(false), &json!(true))
+    );
     assert_eq!(ui.on_disk(), OLD);
 
     // Another reload runs: it is waited for.
@@ -570,6 +591,58 @@ async fn a_hand_edit_during_the_reload_is_not_overwritten() {
     page.is(500, "restore_failed");
     assert_eq!(ui.on_disk(), "by: hand");
     ui.audited("config-restore", "failed").await;
+}
+
+#[tokio::test]
+async fn an_apply_counts_only_if_the_daemon_read_that_text() {
+    // It reads another file.
+    let ui = Ui::new().await;
+    let mut other = applied();
+    other["config_sha256_after"] = json!("0".repeat(64));
+    *ui.daemon.reloads.lock().unwrap() = vec![(200, other)];
+    let page = ui.apply(NEW).await;
+    page.is(409, "not_applied");
+    assert_eq!(page.body["restored"], true);
+    assert_eq!(ui.on_disk(), OLD);
+    ui.audited("config-apply", "not_applied").await;
+
+    // The file is edited by hand just before it is read: the edit stays.
+    let ui = Ui::new().await;
+    ui.daemon.hold();
+    let base = ui.base().await;
+    let apply = ui.apply_from(&base, NEW);
+    let edit = async {
+        while !ui.daemon.requests().contains(&"/v1/reload".to_owned()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::write(ui.file(), "by: hand").unwrap();
+        ui.daemon.release();
+    };
+    let (page, ()) = tokio::join!(apply, edit);
+    page.is(409, "not_applied");
+    assert_eq!(page.body["restored"], false);
+    assert_eq!(ui.on_disk(), "by: hand");
+}
+
+/// systemd and compose must not kill an apply before the old file is back.
+#[test]
+fn the_service_may_take_as_long_as_an_apply() {
+    let deploy = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/");
+    for (file, key) in [
+        ("systemd/heptgon-ui.service", "TimeoutStopSec="),
+        ("containers/compose.yaml", "stop_grace_period: "),
+    ] {
+        let text = std::fs::read_to_string(format!("{deploy}{file}")).unwrap();
+        let value = text.lines().find_map(|l| l.trim().strip_prefix(key));
+        let seconds: u64 = value
+            .and_then(|v| v.strip_suffix('s'))
+            .unwrap_or_else(|| panic!("{file} has no {key}"))
+            .parse()
+            .unwrap();
+        // 5 s for open requests come before the wait.
+        let needed = heptgon_ui::SETTLE_LIMIT.as_secs() + 5;
+        assert!(seconds > needed, "{file}: {seconds} s");
+    }
 }
 
 #[tokio::test]

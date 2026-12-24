@@ -26,7 +26,7 @@ use crate::server::lock;
 const CALL_LIMIT: Duration = Duration::from_secs(5);
 const MAX_CALLS: usize = 8;
 /// A check reads the files the config names, and a reload restarts connections and sinks.
-const POST_LIMIT: Duration = Duration::from_secs(60);
+pub(crate) const POST_LIMIT: Duration = Duration::from_secs(60);
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
 const MAX_TOKEN_FILE: usize = 4 * 1024;
 /// How long an answer is given to equal requests.

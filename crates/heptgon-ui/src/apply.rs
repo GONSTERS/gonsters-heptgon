@@ -15,15 +15,15 @@ use heptgon_config::{MAX_CONFIG_BYTES, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::daemon::{DaemonClient, DaemonError};
 use crate::store::{Store, StoreError, Version};
 
 /// For the page that shows the file, which does not wait longer for a daemon that hangs.
 const COMPARE_LIMIT: Duration = Duration::from_secs(5);
-/// Seconds that another reload is waited for.
-const BUSY_TRIES: u32 = 30;
+/// How long another reload is waited for.
+pub(crate) const BUSY_WAIT: Duration = Duration::from_secs(30);
 
 /// Why a check or an apply was not done.
 pub(crate) enum Refused {
@@ -45,8 +45,16 @@ pub(crate) enum Refused {
         diagnostics: Vec<DiagnosticReport>,
         /// The old text is in the file again.
         restored: bool,
-        /// And the daemon has read it.
+        /// And the daemon runs it.
         reloaded: bool,
+        /// The daemon failed while it changed things, so what runs is not certain.
+        restart_needed: bool,
+    },
+    /// The daemon read another text than the one written here.
+    NotApplied {
+        /// The old text is in the file again. If not, the file was changed by somebody else.
+        restored: bool,
+        result: Box<ReloadResult>,
     },
 }
 
@@ -67,6 +75,7 @@ impl Refused {
             Self::Internal(_) => "internal",
             Self::Reload { restored: true, .. } => "reload_failed",
             Self::Reload { .. } => "restore_failed",
+            Self::NotApplied { .. } => "not_applied",
         }
     }
 }
@@ -74,7 +83,9 @@ impl Refused {
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::NotManaged | Self::Changed | Self::Unreadable(_) => StatusCode::CONFLICT,
+            Self::NotManaged | Self::Changed | Self::Unreadable(_) | Self::NotApplied { .. } => {
+                StatusCode::CONFLICT
+            }
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Daemon(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_)
@@ -94,11 +105,17 @@ impl IntoResponse for Refused {
                 diagnostics,
                 restored,
                 reloaded,
+                restart_needed,
             } => {
+                body["restart_needed"] = json!(restart_needed);
                 body["reason"] = json!(reason);
                 body["diagnostics"] = json!(diagnostics);
                 body["restored"] = json!(restored);
                 body["reloaded"] = json!(reloaded);
+            }
+            Self::NotApplied { restored, result } => {
+                body["restored"] = json!(restored);
+                body["result"] = json!(result);
             }
             _ => {}
         }
@@ -286,25 +303,59 @@ struct Failed {
     diagnostics: Vec<DiagnosticReport>,
 }
 
-/// The reason and the diagnostics of a reload that did not work.
-async fn reload(daemon: &DaemonClient) -> Result<ReloadResult, (String, Vec<DiagnosticReport>)> {
-    let invalid = || (DaemonError::Invalid.to_string(), Vec::new());
-    let mut tries = 0;
+/// A reload that did not work.
+struct NotReloaded {
+    reason: String,
+    diagnostics: Vec<DiagnosticReport>,
+    /// A 5xx: the daemon failed while it did it, not before.
+    half_done: bool,
+}
+
+async fn reload(daemon: &DaemonClient) -> Result<ReloadResult, NotReloaded> {
+    let not = |reason: String| NotReloaded {
+        reason,
+        diagnostics: Vec::new(),
+        half_done: false,
+    };
+    let invalid = || not(DaemonError::Invalid.to_string());
+    let until = Instant::now() + BUSY_WAIT;
     loop {
         let answer = daemon
             .post("/v1/reload", "application/json", Bytes::new())
             .await
-            .map_err(|e| (e.to_string(), Vec::new()))?;
+            .map_err(|e| not(e.to_string()))?;
         if answer.status == StatusCode::OK {
             return serde_json::from_slice(&answer.body).map_err(|_| invalid());
         }
         let failed: Failed = serde_json::from_slice(&answer.body).map_err(|_| invalid())?;
-        if failed.code != "reload_busy" || tries == BUSY_TRIES {
-            return Err((failed.error, failed.diagnostics));
+        if failed.code != "reload_busy" || Instant::now() >= until {
+            return Err(NotReloaded {
+                reason: failed.error,
+                diagnostics: failed.diagnostics,
+                half_done: answer.status.is_server_error(),
+            });
         }
-        tries += 1;
         sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// Whether the daemon read the text with `sha`.
+fn read_it(result: &ReloadResult, sha: &str) -> bool {
+    result.config_sha256_after.as_deref() == Some(sha)
+}
+
+/// Writes `old` again, only over the text written here, so that an edit by hand since then stays.
+async fn put_back(
+    store: &Arc<Store>,
+    written: String,
+    old: String,
+    user: String,
+) -> Result<Version, Refused> {
+    let restored = blocking(store, move |s| {
+        s.write(&written, &old, &user, "restored after a failed reload")
+    })
+    .await?;
+    Ok(restored?)
 }
 
 /// Replaces the config of `base` with `text` and has the daemon read it. If that does not work,
@@ -332,23 +383,28 @@ pub(crate) async fn apply(
     let author = user.clone();
     let written = blocking(store, move |s| s.write(&base, &text, &author, &note));
     let version = written.await??;
-    let (reason, diagnostics) = match reload(daemon).await {
-        Ok(result) => return Ok(Applied { version, result }),
+    let failed = match reload(daemon).await {
+        Ok(result) if read_it(&result, &version.sha256) => {
+            return Ok(Applied { version, result });
+        }
+        // Edited by hand just before, or the daemon has another config file. Not reloaded again:
+        // what it read is not ours to replace.
+        Ok(result) => {
+            let restored = put_back(store, version.sha256, old, user).await.is_ok();
+            return Err(Refused::NotApplied {
+                restored,
+                result: Box::new(result),
+            });
+        }
         Err(failed) => failed,
     };
-    // Only over the text written here, so that an edit by hand since then stays.
-    let restored = blocking(store, move |s| {
-        s.write(
-            &version.sha256,
-            &old,
-            &user,
-            "restored after a failed reload",
-        )
-    })
-    .await
-    .and_then(|written| written.map_err(Refused::from));
+    let restored = put_back(store, version.sha256, old, user).await;
     let reloaded = match &restored {
-        Ok(_) => reload(daemon).await.is_ok(),
+        // Also after a half-done reload: it brings the daemon as near to the file as it can.
+        Ok(old) => {
+            let again = reload(daemon).await;
+            !failed.half_done && again.is_ok_and(|r| read_it(&r, &old.sha256))
+        }
         Err(e) => {
             tracing::error!(
                 code = e.code(),
@@ -358,9 +414,10 @@ pub(crate) async fn apply(
         }
     };
     Err(Refused::Reload {
-        reason,
-        diagnostics,
+        reason: failed.reason,
+        diagnostics: failed.diagnostics,
         restored: restored.is_ok(),
         reloaded,
+        restart_needed: failed.half_done,
     })
 }

@@ -20,7 +20,8 @@ Restart=on-failure
 RestartSec=5s
 # Exit code 2: no user yet, or bad settings or certificate. Restarting cannot fix it; the journal says what to do.
 RestartPreventExitStatus=2
-TimeoutStopSec=30s
+# An apply that runs is finished first (the service waits at most 250 s for it).
+TimeoutStopSec=270s
 
 # State: users and the generated certificate. /var/lib/heptgon-ui, owned by the service user, mode 0700.
 StateDirectory=heptgon-ui

@@ -814,7 +814,9 @@ async fn config_apply(
         let user = writer.user.clone();
         let (store, daemon) = (&state.0.store, &state.0.daemon);
         let outcome = apply::apply(store, daemon, base_sha256, text, user, note).await;
-        if let Err(Refused::Reload { restored, .. }) = &outcome {
+        if let Err(Refused::Reload { restored, .. } | Refused::NotApplied { restored, .. }) =
+            &outcome
+        {
             let result = if *restored { "ok" } else { "failed" };
             state.audit(&writer.user, "config-restore", result, writer.peer);
         }
