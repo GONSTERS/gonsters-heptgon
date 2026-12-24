@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const BROKER: u16 = 11883;
@@ -102,8 +103,9 @@ pub fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool)
 pub struct Proxy {
     pub port: u16,
     upstream: (String, u16),
-    stop: Arc<AtomicBool>,
-    running: Mutex<bool>,
+    /// The stop flag and relay thread of the current run. Every run gets its own flag: a thread
+    /// that is slow to notice a cut must not be revived by the next `restore`.
+    run: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>>,
     udp: bool,
     /// While set, what the server sends is damaged on the way.
     garble: Arc<AtomicBool>,
@@ -125,30 +127,29 @@ impl Proxy {
             garble: Arc::new(AtomicBool::new(false)),
             port: free_port(),
             upstream,
-            stop: Arc::new(AtomicBool::new(false)),
-            running: Mutex::new(false),
+            run: Mutex::new(None),
         });
         p.restore();
         p
     }
 
     pub fn restore(self: &Arc<Self>) {
-        let mut running = self.running.lock().unwrap();
-        if *running {
+        let mut run = self.run.lock().unwrap();
+        if run.is_some() {
             return;
         }
-        self.stop.store(false, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
         if self.udp {
-            *running = true;
             let socket = loop {
                 match std::net::UdpSocket::bind(("127.0.0.1", self.port)) {
                     Ok(s) => break s,
                     Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
             };
-            let (stop, upstream) = (self.stop.clone(), self.upstream.clone());
+            let (flag, upstream) = (stop.clone(), self.upstream.clone());
             let garble = self.garble.clone();
-            std::thread::spawn(move || relay_udp(socket, &upstream, &stop, &garble));
+            let relay = std::thread::spawn(move || relay_udp(socket, &upstream, &flag, &garble));
+            *run = Some((stop, relay));
             return;
         }
         let listener = loop {
@@ -158,29 +159,23 @@ impl Proxy {
             }
         };
         listener.set_nonblocking(true).unwrap();
-        *running = true;
-        let (stop, upstream) = (self.stop.clone(), self.upstream.clone());
+        let (flag, upstream) = (stop.clone(), self.upstream.clone());
         let garble = self.garble.clone();
-        std::thread::spawn(move || {
+        let accept = std::thread::spawn(move || {
+            let stop = flag;
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((down, _)) => {
-                        let Ok(up) = TcpStream::connect((upstream.0.as_str(), upstream.1)) else {
-                            continue;
-                        };
-                        let none = Arc::new(AtomicBool::new(false));
-                        for (a, b, garble) in [
-                            (down.try_clone().unwrap(), up.try_clone().unwrap(), none),
-                            (up, down, garble.clone()),
-                        ] {
-                            let stop = stop.clone();
-                            std::thread::spawn(move || pipe(a, b, &stop, &garble));
-                        }
+                        let (stop, upstream) = (stop.clone(), upstream.clone());
+                        let garble = garble.clone();
+                        // Not here: a slow connect would hold up every later connection.
+                        std::thread::spawn(move || relay_tcp(down, &upstream, &stop, garble));
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
         });
+        *run = Some((stop, accept));
     }
 
     pub fn garble(&self, on: bool) {
@@ -188,10 +183,33 @@ impl Proxy {
     }
 
     pub fn cut(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        *self.running.lock().unwrap() = false;
-        // The accept loop notices within 20 ms, the pipes within their read timeout.
+        if let Some((stop, relay)) = self.run.lock().unwrap().take() {
+            stop.store(true, Ordering::SeqCst);
+            // Once it has ended the port is free for `restore`.
+            relay.join().unwrap();
+        }
+        // The pipes notice within their read timeout.
         std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Connects one accepted client to the server and relays until either side ends or a cut.
+fn relay_tcp(
+    down: TcpStream,
+    upstream: &(String, u16),
+    stop: &Arc<AtomicBool>,
+    garble: Arc<AtomicBool>,
+) {
+    let Ok(up) = TcpStream::connect((upstream.0.as_str(), upstream.1)) else {
+        return;
+    };
+    let none = Arc::new(AtomicBool::new(false));
+    for (a, b, garble) in [
+        (down.try_clone().unwrap(), up.try_clone().unwrap(), none),
+        (up, down, garble),
+    ] {
+        let stop = stop.clone();
+        std::thread::spawn(move || pipe(a, b, &stop, &garble));
     }
 }
 
