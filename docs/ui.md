@@ -78,7 +78,8 @@ In containers this is not set up: `compose.yaml` mounts `heptgon.yaml` read-only
 
 On **Config**, an Engineer edits the whole file as text. **Check** asks `heptgond` whether it would load the text, shows which
 connections and outputs would be added, removed or restarted, and the changed lines. Nothing changes. **Apply** saves the text as
-typed (Windows line ends and comments stay) and has `heptgond` reload it. If that fails, the old file is put back, the page gives the
+typed (Windows line ends and comments stay) and has `heptgond` reload it. If that fails, the old file is put back (not if somebody edited the
+file meanwhile or it cannot be written; the page then says so), the page gives the
 reason, and if `heptgond` may need a restart, the command for it.
 
 - A draft lives in the browser page only. It is gone when you close or reload the page.

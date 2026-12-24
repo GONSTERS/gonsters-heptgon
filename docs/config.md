@@ -326,5 +326,6 @@ What happens to each part, matched by `id`:
 `node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
 
 No two sinks may use the same queue directory, and a reload cannot swap the directories of two running sinks, because each still has
-its own open. Do it in two reloads: first move one sink to a third directory, then make the swap. Records stay in the directory
-where they were queued, so they are delivered by the sink that uses that directory next.
+its own open. To swap those of sinks `a` and `b`, reload three times: move `a` to a third directory; then move `b` to the directory
+that `a` had; then move `a` to the directory that `b` had. Records stay in the directory where they were queued, so they are
+delivered by the sink that uses that directory next.

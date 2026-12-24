@@ -36,7 +36,7 @@ depend on it and runs on when it stops.
 | Sessions | in memory; end after 30 minutes without use, after 12 hours and at a restart; cookie `HttpOnly`, `SameSite=Strict`, and `Secure` with TLS |
 | Guessing passwords | after 5 failures for an account from one address, or 20 from one address, sign-in is blocked for 1 to 15 minutes |
 | Load | 1024 connections in all, 64 from one address (not on loopback), 2 password checks at a time |
-| To the daemon | `GET`, and for an Engineer over TLS `POST /v1/config/check` and `POST /v1/reload` ([changing the config](#changing-the-config)); nothing writes to a device |
+| To the daemon | `GET`; for an Engineer over TLS `POST /v1/config/check` and `POST /v1/reload` ([changing the config](#changing-the-config)); and at its own start, with no session and also without TLS, one `POST /v1/config/check` of the config file, to see whether it differs from what runs; nothing writes to a device |
 | Process | own user, the same systemd sandbox as `heptgond`; container with read-only root and no capabilities |
 
 **The token copy.** The UI needs the API token of `heptgond`. The package makes `heptgond` write a second copy to
@@ -60,10 +60,10 @@ a compromised `heptgon-ui` process can change what the gateway reads and where i
 | What | Protection |
 |---|---|
 | Who | a session with the role `engineer`, over TLS also on loopback, the `Origin` check, recent input; Viewers cannot read the file or its versions |
-| What is written | only a text that `heptgond` checked, only if the file is still the one the draft started from, atomically; a failed reload puts the old text back |
-| Secrets | the file and the versions hold references only; a draft that adds a `${file:...}` or `${env:...}` reference is refused before `heptgond` sees it, on check and on apply |
+| What is written | only a text that `heptgond` checked, only if the file is still the one the draft started from, atomically; a failed reload puts the old text back, unless the file was edited meanwhile or cannot be written, which the page says |
+| Secrets | a config that `heptgond` accepts holds references only, and so do its versions; a password typed into the file by hand is refused, but stays in the file and in a "found on disk" version; a draft that adds a `${file:...}` or `${env:...}` reference is refused before `heptgond` sees it, on check and on apply |
 | Versions | the last 50, in `/var/lib/heptgon-ui/versions` (`0700`) |
-| Trail | `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page |
+| Trail | `config-file` and `config-versions` (reads of the file and of versions), `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page |
 
 What this does **not** prevent. Give `engineer` only to people you would trust with the config file itself.
 
@@ -101,8 +101,8 @@ requests that still had the old one. Lines at other times, or many of them, have
 Read access to status, metrics and lists is not audited (they are polled constantly and change nothing).
 With `--log-format json` filter on `"target":"audit"`; under systemd: `journalctl -u heptgond -o cat | grep '"target":"audit"'`.
 `heptgon-ui` logs sign-ins and sign-outs in the same way, with the user name and the address, but as text: `journalctl -u heptgon-ui | grep audit`.
-It does the same for the config: `config-check`, `config-apply` and `config-restore` with the user and the result, and refused reads
-of the file and its versions. What it asks of `heptgond` carries the same `actor` as every other use of the token.
+It does the same for the config, with the user and the result: `config-file` and `config-versions` for every read of the file and of
+its versions, also a successful one, and `config-check`, `config-apply` and `config-restore`. What it asks of `heptgond` carries the same `actor` as every other use of the token.
 Ship the journal to your log system for retention: Heptgon does not rotate or sign its logs.
 
 ## Hardening checklist
