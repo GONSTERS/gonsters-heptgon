@@ -46,6 +46,77 @@ services:
     ports:
       - "127.0.0.1:11102:1102"
 
+  slmp-sim:
+    profiles: ["sims"]
+    build: ../simulators/slmp
+    image: heptgon-slmp-sim:local
+    ports:
+      - "127.0.0.1:15007:5007"
+
+  fins-sim:
+    profiles: ["sims"]
+    build: ../simulators/fins
+    image: heptgon-fins-sim:local
+    ports:
+      - "127.0.0.1:19600:9600"
+      - "127.0.0.1:19600:9600/udp"
+
+  eip-sim:
+    profiles: ["sims"]
+    build: ../simulators/eip
+    image: heptgon-eip-sim:local
+    ports:
+      - "127.0.0.1:14818:44818"
+
+  ads-sim:
+    profiles: ["sims"]
+    build: ../simulators/ads
+    image: heptgon-ads-sim:local
+    ports:
+      - "127.0.0.1:14898:48898"
+
+  iec104-sim:
+    profiles: ["sims"]
+    build: ../simulators/iec104
+    image: heptgon-iec104-sim:local
+    ports:
+      - "127.0.0.1:12404:2404"
+
+  bacnet-sim:
+    profiles: ["sims"]
+    build: ../simulators/bacnet
+    image: heptgon-bacnet-sim:local
+    ports:
+      - "127.0.0.1:14808:47808/udp"
+
+  snmp-sim:
+    profiles: ["sims"]
+    build: ../simulators/snmp
+    image: heptgon-snmp-sim:local
+    ports:
+      - "127.0.0.1:11161:1161/udp"
+
+  dnp3-sim:
+    profiles: ["sims"]
+    build: ../simulators/dnp3
+    image: heptgon-dnp3-sim:local
+    ports:
+      - "127.0.0.1:12000:20000"
+
+  mtconnect-sim:
+    profiles: ["sims"]
+    build: ../simulators/mtconnect
+    image: heptgon-mtconnect-sim:local
+    ports:
+      - "127.0.0.1:15000:5000"
+
+  mbus-sim:
+    profiles: ["sims"]
+    build: ../simulators/mbus
+    image: heptgon-mbus-sim:local
+    ports:
+      - "127.0.0.1:11001:10001"
+
   opcua-sim:
     profiles: ["sims"]
     build: ../simulators/opcua

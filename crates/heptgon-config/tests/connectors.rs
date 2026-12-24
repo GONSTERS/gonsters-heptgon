@@ -89,13 +89,59 @@ fn block_of_another_connector_is_rejected() {
 
 #[test]
 fn connector_without_its_block_is_rejected() {
-    for k in ["modbus", "mqtt", "opcua", "s7"] {
+    for k in [
+        "modbus",
+        "mqtt",
+        "opcua",
+        "s7",
+        "slmp",
+        "mbus",
+        "mtconnect",
+        "dnp3",
+        "snmp",
+        "bacnet",
+        "iec104",
+        "ads",
+        "eip",
+        "fins",
+    ] {
         let conn = format!(
             "  - id: c\n    connector: {k}\n    asset: a/b/c\n    interval_ms: 1000\n    points:\n      - {{ path: p, address: 'x', type: int32 }}\n"
         );
         let e = err(&conn);
         assert!(e.contains(&format!("needs a '{k}:' block")), "{k}: {e}");
     }
+}
+
+#[test]
+fn slmp_defaults_and_checks() {
+    let conn = "  - id: m\n    connector: slmp\n    asset: a/b/c\n    interval_ms: 1000\n    slmp: { host: plc.local, port: 5007 }\n    points:\n      - { path: p, address: 'D100', type: int16 }\n";
+    let s = Config::parse(&cfg(conn)).unwrap().connections[0]
+        .slmp
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (s.network, s.station, s.module_io, s.xy_octal),
+        (0, 255, 1023, false)
+    );
+    let e = err(&conn.replace(", port: 5007", ""));
+    assert!(e.contains("port"), "{e}");
+    let e = err(&conn.replace("port: 5007", "port: 5007, xy_radix: dec"));
+    assert!(e.contains("not hex or octal"), "{e}");
+}
+
+#[test]
+fn snmp_credentials_must_be_references_and_match_the_version() {
+    let conn = "  - id: u\n    connector: snmp\n    asset: a/b/c\n    interval_ms: 1000\n    snmp: { host: ups, username: ro, auth_password: '${env:A}' }\n    points:\n      - { path: p, address: '1.3.6.1', type: int32 }\n";
+    Config::parse(&cfg(conn)).unwrap();
+    let e = err(&conn.replace("'${env:A}'", "hunter2hunter2"));
+    assert!(
+        !e.contains("hunter2"),
+        "a plain secret is never echoed: {e}"
+    );
+    assert!(err(&conn.replace("username: ro, ", "")).contains("username"));
+    assert!(err(&conn.replace("host: ups", "host: ups, version: v2c")).contains("v3"));
+    assert!(err(&conn.replace("host: ups", "host: ups, version: v1")).contains("v3 or v2c"));
 }
 
 #[test]

@@ -123,9 +123,45 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Asset templates
+
+A template is a named point list. Connections that name it get its points, with their own parameters
+(ADR-0029). Their own `points`, if any, stay.
+
+```yaml
+templates:
+  press:
+    points:
+      - { path: temperature, address: 'D{base}', type: int16, unit: degC }
+      - { path: running,     address: 'M{bit}',  type: bool }
+connections:
+  - { id: press01, connector: slmp, asset: line1/press01, slmp: { host: 192.0.2.10 }, template: press, params: { base: '100', bit: '10' } }
+  - { id: press02, connector: slmp, asset: line1/press02, slmp: { host: 192.0.2.11 }, template: press, params: { base: '200', bit: '20' } }
+```
+
+`{name}` is replaced in `path`, `address` and `description`. A missing or unused parameter is an error.
+A parameter is at most 256 bytes; one file expands to at most 100,000 points. There is no arithmetic.
+An error in a template point names the connection, and the line of the template.
+
+### Importing points from CSV
+
+`heptgonctl import --csv points.csv` prints a `points:` block on standard output. Paste it under a
+connection, then run `heptgonctl validate`.
+
+The first row names the columns: `path`, `address` and `type` are required; `unit`, `description`,
+`interval_ms`, `heartbeat_s`, `stale_after_s`, `bit`, `scale_factor`, `scale_offset`, `deadband_abs`,
+`deadband_percent`, `range_min` and `range_max` are optional. The separator is a comma (spreadsheets in
+some locales save semicolons: choose "CSV, comma delimited"). Quote a field that holds a comma. An empty
+cell leaves the setting out.
+
+```csv
+path,address,type,unit,interval_ms
+spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
+```
+
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -168,6 +204,91 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | |
 | `port`, `rack`, `slot` | 102, 0, 1 | rack 0 to 7, slot 0 to 31 |
 | `pdu_size` | 480 | 240 to 960 |
+
+**`slmp`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `port` | required | the port opened for SLMP in the device |
+| `network`, `station` | 0, 255 | network number and station (PC) number |
+| `module_io` | 1023 (`0x03FF`, the CPU) | destination module I/O number |
+| `xy_radix` | `hex` | `octal` for `X` and `Y` on iQ-F |
+
+**`fins`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | |
+| `port`, `transport` | 9600, `tcp` | `tcp` or `udp` |
+| `dest_network`, `dest_unit` | 0, 0 | FINS destination network and unit |
+| `dest_node`, `source_node` | derived | from the TCP handshake, or the IP addresses for UDP |
+
+**`eip`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | |
+| `port` | 44818 | |
+| `slot` | none | CPU slot behind a ControlLogix Ethernet module (usually 0); leave out for CompactLogix and Omron |
+
+**`ads`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `target_net_id` | required | address and AMS net id of the PLC |
+| `port` | 48898 | |
+| `target_port` | 851 | 801 for TwinCAT 2 |
+| `source_net_id` | own IPv4 + `.1.1` | must match the route entered on the PLC |
+
+**`iec104`** (no commands)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host`, `common_address` | required | address of the station and its common (ASDU) address |
+| `port` | 2404 | |
+
+**`bacnet`** (reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | address of the device |
+| `port` | 47808 | |
+
+**`snmp`** (GET only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | the agent |
+| `port` | 161 | |
+| `version` | `v3` | `v3` or `v2c` |
+| `username`, `auth_password` | required for v3 | the password is a secret reference, at least 8 characters |
+| `auth_protocol` | `sha256` | or `sha1` |
+| `priv_password` | none | secret reference; turns on AES-128 encryption (recommended) |
+| `community` | required for v2c | secret reference |
+
+**`dnp3`** (reads class 0 only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | the outstation or gateway |
+| `port` | 20000 | |
+| `outstation_address` | required | link address, 0 to 65519 |
+| `master_address` | 1 | link address of Heptgon |
+
+**`mtconnect`** (GET only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | the agent |
+| `port` | 5000 | |
+| `device` | all | read one device of the agent |
+
+**`mbus`** (reads meter data only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | the transparent M-Bus to TCP gateway |
+| `port` | required | gateways differ |
 
 ### `sim` options
 

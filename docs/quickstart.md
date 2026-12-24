@@ -72,7 +72,7 @@ instead of skipping (CI sets it on x86_64). When the tests run inside the dev co
 
 ## Real connectors
 
-Four connectors read real protocols, each read-only: `modbus`, `mqtt` (ingest), `opcua` and `s7`.
+Several connectors read real protocols, each read-only: `modbus`, `mqtt` (ingest), `opcua`, `s7`, `slmp` and `fins`.
 Their options are in [config.md](config.md#connection-options), their addressing and limits in
 [connectors/](connectors/). To try them without hardware, start the test servers (they are test
 tooling, not part of Heptgon):
