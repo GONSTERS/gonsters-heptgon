@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Spanned;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +13,16 @@ pub(crate) struct RawConfig {
     pub(crate) sinks: Vec<RawSink>,
     #[serde(default)]
     pub(crate) connections: Vec<RawConnection>,
+    /// Named point lists that connections reuse (ADR-0029).
+    #[serde(default)]
+    pub(crate) templates: BTreeMap<String, RawTemplate>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTemplate {
+    /// `{name}` in `path`, `address` and `description` is replaced by the connection's parameter.
+    pub(crate) points: Vec<RawPoint>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -195,6 +206,13 @@ pub(crate) struct RawConnection {
     pub(crate) mbus: Option<RawMbus>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
+    /// Template whose points are added to this connection.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) template: Option<Spanned<String>>,
+    /// Values for the `{name}` placeholders of the template.
+    #[serde(default)]
+    pub(crate) params: BTreeMap<String, String>,
 }
 
 /// Modbus TCP or RTU. `byte_order`, `word_order` and `address_base` have no default on purpose.
@@ -516,7 +534,7 @@ pub(crate) struct RawSim {
     pub(crate) read_timeout_for_s: Option<Spanned<u32>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPoint {
     #[schemars(with = "String")]
@@ -550,7 +568,7 @@ pub(crate) struct RawPoint {
     pub(crate) bit: Option<Spanned<u8>>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawScale {
     #[serde(default)]
@@ -559,7 +577,7 @@ pub(crate) struct RawScale {
     pub(crate) offset: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawDeadband {
     #[serde(default)]
@@ -568,7 +586,7 @@ pub(crate) struct RawDeadband {
     pub(crate) percent: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawRange {
     #[serde(default)]

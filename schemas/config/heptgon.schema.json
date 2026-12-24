@@ -17,6 +17,13 @@
       "items": {
         "$ref": "#/$defs/RawSink"
       }
+    },
+    "templates": {
+      "description": "Named point lists that connections reuse (ADR-0029).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/RawTemplate"
+      }
     }
   },
   "additionalProperties": false,
@@ -287,6 +294,14 @@
             }
           ]
         },
+        "params": {
+          "description": "Values for the `{name}` placeholders of the template.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
         "points": {
           "type": "array",
           "items": {
@@ -344,6 +359,14 @@
           "format": "uint32",
           "default": null,
           "minimum": 0
+        },
+        "template": {
+          "description": "Template whose points are added to this connection.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "timeout_ms": {
           "type": [
@@ -1592,6 +1615,22 @@
         }
       },
       "additionalProperties": false
+    },
+    "RawTemplate": {
+      "type": "object",
+      "properties": {
+        "points": {
+          "description": "`{name}` in `path`, `address` and `description` is replaced by the connection's parameter.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawPoint"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "points"
+      ]
     }
   }
 }

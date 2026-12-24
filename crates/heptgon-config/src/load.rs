@@ -26,6 +26,7 @@ use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, 
 use crate::secret::SecretRef;
 
 mod connectors;
+mod template;
 
 use connectors::split_mqtt_address;
 
@@ -55,8 +56,10 @@ impl Config {
         if text.len() as u64 > MAX_CONFIG_BYTES {
             return Err(too_large());
         }
-        let raw = parse_raw(text)?;
-        validate(&raw)
+        let mut raw = parse_raw(text)?;
+        let mut problems = Problems::default();
+        template::expand(&mut raw, &mut problems);
+        validate(&raw, problems)
     }
 }
 
@@ -141,9 +144,7 @@ impl Problems {
     }
 }
 
-fn validate(raw: &RawConfig) -> Result<Config, ConfigError> {
-    let mut problems = Problems::default();
-
+fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigError> {
     let node = validate_node(&raw.node, &mut problems);
 
     if raw.sinks.is_empty() {

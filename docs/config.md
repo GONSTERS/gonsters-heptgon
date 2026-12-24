@@ -123,6 +123,26 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Asset templates
+
+A template is a named point list. Connections that name it get its points, with their own parameters
+(ADR-0029). Their own `points`, if any, stay.
+
+```yaml
+templates:
+  press:
+    points:
+      - { path: temperature, address: 'D{base}', type: int16, unit: degC }
+      - { path: running,     address: 'M{bit}',  type: bool }
+connections:
+  - { id: press01, connector: slmp, asset: line1/press01, slmp: { host: 192.0.2.10 }, template: press, params: { base: '100', bit: '10' } }
+  - { id: press02, connector: slmp, asset: line1/press02, slmp: { host: 192.0.2.11 }, template: press, params: { base: '200', bit: '20' } }
+```
+
+`{name}` is replaced in `path`, `address` and `description`. A missing or unused parameter is an error.
+A parameter is at most 256 bytes; one file expands to at most 100,000 points. There is no arithmetic.
+An error in a template point names the connection, and the line of the template.
+
 ### Importing points from CSV
 
 `heptgonctl import --csv points.csv` prints a `points:` block on standard output. Paste it under a
