@@ -408,6 +408,9 @@ fn build_mbus(
     })
 }
 
+/// Most certificate files of an OPC UA trust store directory.
+const MAX_TRUSTED_FILES: usize = 1024;
+
 fn build_opcua(
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
@@ -421,7 +424,7 @@ fn build_opcua(
     };
     // Files are read once at start; errors name the path and the kind of failure, never the content.
     let read = |what: &str, path: &std::path::Path| {
-        std::fs::read(path).map_err(|e| {
+        heptgon_config::read_small_file(path).map_err(|e| {
             fail(
                 what,
                 format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -456,10 +459,25 @@ fn build_opcua(
                             .and_then(|x| x.to_str())
                             .is_some_and(|x| matches!(x, "pem" | "der" | "crt" | "cer"))
                 })
+                .take(MAX_TRUSTED_FILES + 1)
                 .collect();
             names.sort();
+            let too_large = || {
+                let why = format!("cannot read '{}': too large", path.display());
+                fail("trust_store", why)
+            };
+            if names.len() > MAX_TRUSTED_FILES {
+                return Err(too_large());
+            }
+            // The whole store has the limit of one file.
+            let mut total = 0;
             for n in names {
-                trusted_certificates.push(read("trust_store", &n)?);
+                let certificate = read("trust_store", &n)?;
+                total += certificate.len() as u64;
+                if total > heptgon_config::MAX_CONFIG_BYTES {
+                    return Err(too_large());
+                }
+                trusted_certificates.push(certificate);
             }
         } else {
             trusted_certificates.push(read("trust_store", path)?);
@@ -588,7 +606,7 @@ fn build_mqtt(
     let tls = if m.url.tls {
         let ca_pem = match &m.ca_file {
             None => None,
-            Some(path) => Some(std::fs::read(path).map_err(|e| {
+            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
                 fail(
                     "ca_file",
                     format!("cannot read '{}': {}", path.display(), e.kind()),

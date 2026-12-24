@@ -22,6 +22,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     readonly retryAfter = 0,
+    /** The answer of the server, for what it says besides the code. */
+    readonly body?: unknown,
   ) {
     super(code);
   }
@@ -63,6 +65,7 @@ async function request(
     response.status,
     typeof code === 'string' ? code : String(response.status),
     Number(response.headers.get('Retry-After')) || 0,
+    json,
   );
   // Only for the session the request was sent in: a late answer does not end the next one.
   if (error.status === 401 && code === 'signed_out' && user && session.user === user) {
@@ -78,6 +81,11 @@ async function request(
  */
 export function get<T>(path: string, limit?: number, signal?: AbortSignal): Promise<T> {
   return request('GET', path, undefined, limit, signal) as Promise<T>;
+}
+
+/** Sends JSON. Throws only `ApiError`, like `get`. */
+export function post<T>(path: string, body: unknown, limit?: number): Promise<T> {
+  return request('POST', path, body, limit) as Promise<T>;
 }
 
 /**

@@ -27,12 +27,13 @@ use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::control::{diagnostics, sha256_hex};
+use crate::control::sha256_hex;
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
-use crate::reload::{ReloadRequest, diff};
+use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
     StartError, connection_devices, connection_metas, link_settings, node_info, queue_config,
-    queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings, sparkplug_setup,
+    queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings,
+    sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
 use crate::status::DaemonStatus;
@@ -106,6 +107,10 @@ struct ConnHandle {
 
 type SinkExit = (String, u64, Result<(), String>);
 
+/// A sink that is set up and does not run yet: nothing was sent, and dropping it undoes it.
+type Launch<P, E, F> =
+    Box<dyn FnOnce(&mut Daemon<P, E, F>, mpsc::Sender<Input>, mpsc::Receiver<Input>)>;
+
 /// Everything that runs, and how to change it (ADR-0011).
 struct Daemon<P, E, F> {
     connect: F,
@@ -131,37 +136,40 @@ where
     F: Fn(&LinkSettings) -> Result<(P, E), LinkError>,
 {
     fn publish_fanout(&self) {
-        self.publish_fanout_with(None);
+        self.publish_fanout_with(Vec::new());
     }
 
-    /// Publishes the sink channels, plus `extra` (the channel of a sink that is being replaced).
-    fn publish_fanout_with(&self, extra: Option<mpsc::Sender<Input>>) {
+    /// Publishes the sink channels, plus `extra` (those of the sinks that are being replaced).
+    fn publish_fanout_with(&self, extra: Vec<mpsc::Sender<Input>>) {
         let mut all: Vec<_> = self.sinks.values().map(|s| s.tx.clone()).collect();
         all.extend(extra);
         // `send_replace`: `send` keeps the old value when nobody is subscribed yet.
         self.fanout.send_replace(Arc::new(all));
     }
 
-    fn start_sink(
-        &mut self,
-        config: &Config,
-        sink: &SinkConfig,
-        channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
-    ) -> Result<(), RunError> {
+    fn start_sink(&mut self, config: &Config, sink: &SinkConfig) -> Result<(), RunError> {
+        let launch = self.open_sink(config, sink)?;
+        let (tx, rx) = mpsc::channel::<Input>(CHANNEL);
+        launch(self, tx, rx);
+        self.publish_fanout();
+        Ok(())
+    }
+
+    /// Everything of a sink start that can fail.
+    fn open_sink(&self, config: &Config, sink: &SinkConfig) -> Result<Launch<P, E, F>, RunError> {
         match sink.kind {
-            SinkKind::MqttJson => self.start_json_sink(config, sink, channel),
-            SinkKind::MqttSparkplug => self.start_sparkplug_sink(config, sink, channel),
+            SinkKind::MqttJson => self.open_json_sink(config, sink),
+            SinkKind::MqttSparkplug => self.open_sparkplug_sink(config, sink),
         }
     }
 
     /// The Sparkplug B sink: its own queue, encoder and lifecycle (FR-S06). It reads the same
     /// input as every sink through an adapter that knows about devices.
-    fn start_sparkplug_sink(
-        &mut self,
+    fn open_sparkplug_sink(
+        &self,
         config: &Config,
         sink: &SinkConfig,
-        channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
-    ) -> Result<(), RunError> {
+    ) -> Result<Launch<P, E, F>, RunError> {
         let setup = sparkplug_setup(
             config,
             sink,
@@ -171,67 +179,60 @@ where
         let link = sparkplug_link_settings(config, sink, &setup)?;
         let (publisher, events) = (self.connect)(&link)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
-        let (tx, rx) = channel.unwrap_or_else(|| mpsc::channel::<Input>(CHANNEL));
-        let (sp_tx, sp_rx) = mpsc::channel::<SparkplugInput>(CHANNEL);
-        let (keep_alive, sink_stop) = watch::channel(false);
         let (status_tx, status_rx) = watch::channel(SparkplugStatus::default());
-        let queue_dir = sink
-            .queue
-            .dir
-            .clone()
-            .unwrap_or_else(|| self.state_dir.join("queues").join(sink.id.as_str()));
         let queue = DiskQueue::open_dir(
-            &queue_dir,
+            &queue_dir(&self.state_dir, sink),
             queue_config(sink),
             DiskOptions {
                 fsync: queue_fsync(sink),
                 ..DiskOptions::default()
             },
         )
-        .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
-        self.status.register_sparkplug_sink(
-            sink.id.as_str(),
-            status_rx,
-            (sink.queue.max_bytes, sink.queue.max_age.as_secs()),
-        );
-        self.status.watch_sink(sink.id.as_str());
-        let (stop, stop_rx) = watch::channel(false);
-        let generation = self.next_generation;
-        self.next_generation += 1;
-        let id = sink.id.to_string();
-        let exits = self.exits.clone();
+        .map_err(|e| queue_error(sink, e))?;
         let model = Model::new(sparkplug_devices(config), connection_devices(config));
-        let join = tokio::spawn(async move {
-            let feeder = feed(rx, sp_tx, stop_rx, model, keep_alive);
-            let sink_task =
-                run_sparkplug_sink(setup, publisher, events, queue, sp_rx, sink_stop, status_tx);
-            let ((), result) = tokio::join!(feeder, sink_task);
-            let _ = exits.send((id, generation, result.map_err(|e| e.to_string())));
-        });
-        self.sinks.insert(
-            sink.id.to_string(),
-            SinkHandle {
-                generation,
-                stop,
-                join,
-                tx,
-            },
-        );
-        self.publish_fanout();
-        Ok(())
+        let id = sink.id.to_string();
+        let limits = (sink.queue.max_bytes, sink.queue.max_age.as_secs());
+        Ok(Box::new(move |daemon, tx, rx| {
+            let (sp_tx, sp_rx) = mpsc::channel::<SparkplugInput>(CHANNEL);
+            let (keep_alive, sink_stop) = watch::channel(false);
+            daemon
+                .status
+                .register_sparkplug_sink(&id, status_rx, limits);
+            daemon.status.watch_sink(&id);
+            let (stop, stop_rx) = watch::channel(false);
+            let generation = daemon.next_generation;
+            daemon.next_generation += 1;
+            let exits = daemon.exits.clone();
+            let name = id.clone();
+            let join = tokio::spawn(async move {
+                let feeder = feed(rx, sp_tx, stop_rx, model, keep_alive);
+                let sink_task = run_sparkplug_sink(
+                    setup, publisher, events, queue, sp_rx, sink_stop, status_tx,
+                );
+                let ((), result) = tokio::join!(feeder, sink_task);
+                let _ = exits.send((name, generation, result.map_err(|e| e.to_string())));
+            });
+            daemon.sinks.insert(
+                id,
+                SinkHandle {
+                    generation,
+                    stop,
+                    join,
+                    tx,
+                },
+            );
+        }))
     }
 
-    fn start_json_sink(
-        &mut self,
+    fn open_json_sink(
+        &self,
         config: &Config,
         sink: &SinkConfig,
-        channel: Option<(mpsc::Sender<Input>, mpsc::Receiver<Input>)>,
-    ) -> Result<(), RunError> {
+    ) -> Result<Launch<P, E, F>, RunError> {
         let node = node_info(config, sink, self.epoch, self.started);
         let link = link_settings(config, sink, &node)?;
         let (publisher, events) = (self.connect)(&link)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
-        let (tx, rx) = channel.unwrap_or_else(|| mpsc::channel::<Input>(CHANNEL));
         let (status_tx, status_rx) = watch::channel(SinkStatus::default());
         let setup = sink_setup(
             config,
@@ -239,46 +240,40 @@ where
             node,
             Some(self.status.sink_latency(sink.id.as_str())),
         );
-        let queue_dir = sink
-            .queue
-            .dir
-            .clone()
-            .unwrap_or_else(|| self.state_dir.join("queues").join(sink.id.as_str()));
         let queue = DiskQueue::open_dir(
-            &queue_dir,
+            &queue_dir(&self.state_dir, sink),
             queue_config(sink),
             DiskOptions {
                 fsync: queue_fsync(sink),
                 ..DiskOptions::default()
             },
         )
-        .map_err(|e| StartError::Other(format!("sink '{}': queue: {e}", sink.id)))?;
-        self.status.register_sink(
-            sink.id.as_str(),
-            status_rx,
-            (sink.queue.max_bytes, sink.queue.max_age.as_secs()),
-        );
-        self.status.watch_sink(sink.id.as_str());
-        let (stop, stop_rx) = watch::channel(false);
-        let generation = self.next_generation;
-        self.next_generation += 1;
+        .map_err(|e| queue_error(sink, e))?;
         let id = sink.id.to_string();
-        let exits = self.exits.clone();
-        let join = tokio::spawn(async move {
-            let result = run_sink(setup, publisher, events, queue, rx, stop_rx, status_tx).await;
-            let _ = exits.send((id, generation, result.map_err(|e| e.to_string())));
-        });
-        self.sinks.insert(
-            sink.id.to_string(),
-            SinkHandle {
-                generation,
-                stop,
-                join,
-                tx,
-            },
-        );
-        self.publish_fanout();
-        Ok(())
+        let limits = (sink.queue.max_bytes, sink.queue.max_age.as_secs());
+        Ok(Box::new(move |daemon, tx, rx| {
+            daemon.status.register_sink(&id, status_rx, limits);
+            daemon.status.watch_sink(&id);
+            let (stop, stop_rx) = watch::channel(false);
+            let generation = daemon.next_generation;
+            daemon.next_generation += 1;
+            let exits = daemon.exits.clone();
+            let name = id.clone();
+            let join = tokio::spawn(async move {
+                let result =
+                    run_sink(setup, publisher, events, queue, rx, stop_rx, status_tx).await;
+                let _ = exits.send((name, generation, result.map_err(|e| e.to_string())));
+            });
+            daemon.sinks.insert(
+                id,
+                SinkHandle {
+                    generation,
+                    stop,
+                    join,
+                    tx,
+                },
+            );
+        }))
     }
 
     /// Stops a sink and waits until its final status is out and its queue is synced.
@@ -408,6 +403,105 @@ where
         }
     }
 
+    /// Starts the added sinks and replaces the changed ones: all of them, or none. Nothing of
+    /// the new config runs, and so nothing is sent for it, until every one is set up.
+    async fn replace_sinks(
+        &mut self,
+        old: &Config,
+        new: &Config,
+        changes: &Diff,
+    ) -> Result<(), ApiError> {
+        // Input waits in a new channel for the new sink, or for the old one again: the fan-out
+        // points at it before the old sink stops, so nothing is lost and `seq` has no gap.
+        let mut waiting = HashMap::new();
+        let mut stopping = Vec::new();
+        for id in &changes.sinks.changed {
+            waiting.insert(id.clone(), mpsc::channel::<Input>(CHANNEL));
+            stopping.extend(self.sinks.remove(id));
+        }
+        self.publish_fanout_with(waiting.values().map(|(tx, _)| tx.clone()).collect());
+        for sink in &stopping {
+            let _ = sink.stop.send(true);
+        }
+        for sink in stopping {
+            let _ = sink.join.await;
+        }
+
+        let mut opened = Vec::new();
+        // Queue directories that were not there, to remove if this is undone.
+        let mut created = Vec::new();
+        let mut failed = None;
+        for id in changes.sinks.changed.iter().chain(&changes.sinks.added) {
+            let Some(cfg) = new.sinks.iter().find(|s| s.id.as_str() == id) else {
+                continue;
+            };
+            let dir = queue_dir(&self.state_dir, cfg);
+            if !dir.try_exists().unwrap_or(true) {
+                created.push(dir);
+            }
+            match self.open_sink(new, cfg) {
+                Ok(launch) => opened.push((id.clone(), launch)),
+                Err(e) => {
+                    failed = Some(format!("sink '{id}' did not start: {e}"));
+                    break;
+                }
+            }
+        }
+
+        if failed.is_some() {
+            // Closes the queues, so that they can be opened again.
+            opened.clear();
+            for dir in created {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            for id in &changes.sinks.added {
+                self.status.unregister_sink(id);
+            }
+            for cfg in &old.sinks {
+                let id = cfg.id.to_string();
+                if !waiting.contains_key(&id) {
+                    continue;
+                }
+                match self.open_sink(old, cfg) {
+                    Ok(launch) => opened.push((id, launch)),
+                    Err(e) => {
+                        tracing::error!(sink = %id, error = %e, "the old sink did not start again");
+                    }
+                }
+            }
+        }
+        for (id, launch) in opened {
+            let (tx, rx) = waiting
+                .remove(&id)
+                .unwrap_or_else(|| mpsc::channel::<Input>(CHANNEL));
+            launch(self, tx, rx);
+        }
+        self.publish_fanout();
+        // Every old sink that is not running, also one that an earlier reload lost.
+        let lost: Vec<String> = old
+            .sinks
+            .iter()
+            .map(|s| s.id.to_string())
+            .filter(|id| !self.sinks.contains_key(id))
+            .collect();
+        match failed {
+            None => Ok(()),
+            Some(why) if lost.is_empty() => Err(ApiError::new(
+                500,
+                "reload_undone",
+                format!("{why}; nothing was changed"),
+            )),
+            Some(why) => Err(ApiError::new(
+                500,
+                "internal",
+                format!(
+                    "{why}; the previous settings of {} were NOT restored: restart heptgond",
+                    lost.join(", ")
+                ),
+            )),
+        }
+    }
+
     /// Applies a reload (ADR-0011). Everything that can be checked is checked before anything
     /// is touched; the old config keeps running if a check fails.
     async fn reload(&mut self, control: &mut Control) -> Result<ReloadResult, ApiError> {
@@ -427,16 +521,24 @@ where
         })?;
         let after = sha256_hex(&bytes);
         let before = control.initial_hash.clone();
-        let new = Config::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| {
-            let mut err = ApiError::new(422, "reload_invalid", e.to_string());
-            err.diagnostics = diagnostics(&e);
-            fail(&self.status, err)
-        })?;
-        let changes = diff(&self.config, &new)
-            .map_err(|why| fail(&self.status, ApiError::new(409, "reload_refused", why)))?;
-        let names = |prefix: &str, ids: &[String]| -> Vec<String> {
-            ids.iter().map(|i| format!("{prefix}:{i}")).collect()
-        };
+        let Prepared {
+            config: new,
+            changes,
+            mut plan,
+        } = prepare_reload(
+            &self.config,
+            &bytes,
+            &self.state_dir,
+            self.epoch,
+            self.started,
+        )
+        .map_err(|e| fail(&self.status, e))?;
+        let Lists {
+            added,
+            removed,
+            restarted,
+            unchanged,
+        } = changes.lists();
         let mut result = ReloadResult {
             result: if changes.is_empty() {
                 "unchanged"
@@ -444,26 +546,10 @@ where
                 "applied"
             }
             .to_owned(),
-            added: [
-                names("sink", &changes.sinks.added),
-                names("connection", &changes.connections.added),
-            ]
-            .concat(),
-            removed: [
-                names("sink", &changes.sinks.removed),
-                names("connection", &changes.connections.removed),
-            ]
-            .concat(),
-            restarted: [
-                names("sink", &changes.sinks.changed),
-                names("connection", &changes.connections.changed),
-            ]
-            .concat(),
-            unchanged: [
-                names("sink", &changes.sinks.same),
-                names("connection", &changes.connections.same),
-            ]
-            .concat(),
+            added,
+            removed,
+            restarted,
+            unchanged,
             config_sha256_before: Some(before.clone()),
             config_sha256_after: Some(after.clone()),
         };
@@ -473,96 +559,26 @@ where
             return Ok(result);
         }
 
-        // Validate everything that can fail before touching anything.
         let new = Arc::new(new);
-        let mut plan: HashMap<String, ConnectionPlan> = build_plan(&new)
-            .map_err(|e| {
-                fail(
-                    &self.status,
-                    ApiError::new(422, "reload_invalid", e.to_string()),
-                )
-            })?
-            .into_iter()
-            .map(|p| (p.id.to_string(), p))
-            .collect();
-        for sink in &new.sinks {
-            let id = sink.id.to_string();
-            if changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id) {
-                let checked = match sink.kind {
-                    SinkKind::MqttJson => {
-                        let node = node_info(&new, sink, self.epoch, self.started);
-                        link_settings(&new, sink, &node).map(drop)
-                    }
-                    SinkKind::MqttSparkplug => sparkplug_setup(&new, sink, self.epoch, None)
-                        .and_then(|setup| sparkplug_link_settings(&new, sink, &setup))
-                        .map(drop),
-                };
-                checked.map_err(|e| {
-                    fail(
-                        &self.status,
-                        ApiError::new(422, "reload_invalid", e.to_string()),
-                    )
-                })?;
-            }
-        }
-
         let old_config = Arc::clone(&self.config);
-        let internal =
-            |status: &DaemonStatus, msg: String| fail(status, ApiError::new(500, "internal", msg));
-
-        // 1. Added sinks.
-        for id in &changes.sinks.added {
-            if let Some(cfg) = new.sinks.iter().find(|s| s.id.as_str() == id) {
-                self.start_sink(&new, cfg, None).map_err(|e| {
-                    internal(&self.status, format!("sink '{id}' did not start: {e}"))
-                })?;
-            }
-        }
+        // Sinks first: only they can fail, and nothing else was touched then.
+        self.replace_sinks(&old_config, &new, &changes)
+            .await
+            .map_err(|e| fail(&self.status, e))?;
         // 2. Added connections.
         for id in &changes.connections.added {
             if let Some(p) = plan.remove(id) {
                 self.start_connection(p);
             }
         }
-        // 3. Changed sinks: the queue is kept. If the new one does not start, the old comes back.
-        for id in &changes.sinks.changed {
-            let Some(cfg) = new.sinks.iter().find(|s| s.id.as_str() == id) else {
-                continue;
-            };
-            // Samples that arrive while the sink restarts wait in the new channel: the fan-out
-            // points at it before the old sink stops, so nothing is lost and `seq` has no gap.
-            let (tx, rx) = mpsc::channel::<Input>(CHANNEL);
-            if let Some(old) = self.sinks.remove(id) {
-                self.publish_fanout_with(Some(tx.clone()));
-                let _ = old.stop.send(true);
-                let _ = old.join.await;
-            }
-            if let Err(e) = self.start_sink(&new, cfg, Some((tx, rx))) {
-                // The inputs that waited in the failed channel are lost; the old settings
-                // start with a fresh channel.
-                let restored = old_config
-                    .sinks
-                    .iter()
-                    .find(|s| s.id.as_str() == id)
-                    .map(|old| self.start_sink(&old_config, old, None).is_ok())
-                    .unwrap_or(false);
-                return Err(internal(
-                    &self.status,
-                    format!(
-                        "sink '{id}' did not start: {e}; the previous settings were {}",
-                        if restored { "restored" } else { "NOT restored" }
-                    ),
-                ));
-            }
-        }
-        // 4. Changed connections: stop, start with the new settings. Points keep their seq.
+        // 3. Changed connections: stop, start with the new settings. Points keep their seq.
         for id in &changes.connections.changed {
             if let Some(p) = plan.remove(id) {
                 self.stop_connection(id).await;
                 self.start_connection(p);
             }
         }
-        // 5. Removed connections, then removed sinks.
+        // 4. Removed connections, then removed sinks.
         for id in &changes.connections.removed {
             self.stop_connection(id).await;
             self.status.unregister_connection(id);
@@ -699,7 +715,7 @@ where
 
     status.event("started", config.node.id.as_str(), None, None);
     for sink in &config.sinks {
-        daemon.start_sink(&config, sink, None)?;
+        daemon.start_sink(&config, sink)?;
     }
     let mut plans: HashMap<String, ConnectionPlan> =
         plan.into_iter().map(|p| (p.id.to_string(), p)).collect();
@@ -843,12 +859,16 @@ pub(crate) fn prepare(config: &Config) -> Result<(Mapper, Vec<ConnectionPlan>), 
 mod tests {
     use std::time::Duration;
 
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use heptgon_api::StatusSource as _;
     use heptgon_sink_json::client::LinkEvent;
     use heptgon_sink_json::message::Message;
     use serde_json::Value as Json;
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::control::Backend;
 
     #[derive(Clone, Default)]
     struct MockPublisher {
@@ -1349,6 +1369,8 @@ connections:
         status: Arc<DaemonStatus>,
         sent: Arc<Mutex<Vec<Message>>>,
         path: PathBuf,
+        state_dir: PathBuf,
+        mapper: Arc<Mutex<Mapper>>,
         requests: mpsc::Sender<ReloadRequest>,
         stop: watch::Sender<bool>,
         task: JoinHandle<Result<(), RunError>>,
@@ -1364,8 +1386,10 @@ connections:
             let (mapper, plan) = prepare(&config).unwrap();
             let status = Arc::new(DaemonStatus::new("edge-01".into(), "e".into()));
             let publisher = MockPublisher::default();
+            let once = std::sync::atomic::AtomicBool::new(false);
             let sent = Arc::clone(&publisher.sent);
             let (requests, rx) = mpsc::channel(4);
+            let mapper = Arc::new(Mutex::new(mapper));
             let (stop, stop_rx) = watch::channel(false);
             let task = tokio::spawn(run(
                 RunInput {
@@ -1373,7 +1397,7 @@ connections:
                     shutdown: stop_rx,
                     status: Arc::clone(&status),
                     supervisor: Settings::default(),
-                    mapper: Arc::new(Mutex::new(mapper)),
+                    mapper: Arc::clone(&mapper),
                     plan,
                     state_dir: dir.join("state"),
                     control: Some(Control {
@@ -1383,7 +1407,14 @@ connections:
                         applied: Box::new(|_| {}),
                     }),
                 },
-                move |_: &LinkSettings| {
+                move |settings: &LinkSettings| {
+                    // `once.test` can be set up one time: the old sink of it does not come back.
+                    if settings.host == "fail.test"
+                        || (settings.host == "once.test"
+                            && once.swap(true, std::sync::atomic::Ordering::SeqCst))
+                    {
+                        return Err(LinkError::Closed);
+                    }
                     // Every sink start gets its own broker link, connected and acknowledging.
                     let (link, link_rx) = mpsc::unbounded_channel();
                     *publisher.acks.lock().unwrap() = Some(link.clone());
@@ -1399,6 +1430,8 @@ connections:
                 status,
                 sent,
                 path,
+                state_dir: dir.join("state"),
+                mapper,
                 requests,
                 stop,
                 task,
@@ -1416,6 +1449,17 @@ connections:
                 .await
                 .unwrap();
             answer.await.unwrap()
+        }
+
+        /// The API side of the running daemon.
+        fn backend(&self, running: &str) -> Backend {
+            Backend::new(
+                Arc::clone(&self.status),
+                Arc::new(Config::parse(running).unwrap()),
+                self.requests.clone(),
+                Arc::clone(&self.mapper),
+                self.state_dir.clone(),
+            )
         }
 
         async fn finish(self) -> Vec<Message> {
@@ -1474,6 +1518,119 @@ connections:
         ));
     }
 
+    fn with_sinks(sinks: &[(&str, &str)]) -> String {
+        let lines: String = sinks
+            .iter()
+            .map(|(id, url)| {
+                format!("  - {{ id: {id}, type: mqtt-json, url: '{url}', queue: {{ overflow: drop_oldest }} }}\n")
+            })
+            .collect();
+        let start = YAML.find("sinks:\n").unwrap() + "sinks:\n".len();
+        let end = YAML.find("connections:").unwrap();
+        format!("{}{lines}{}", &YAML[..start], &YAML[end..])
+    }
+
+    fn running_sinks(d: &Reloading, config: &str) -> Vec<String> {
+        let mut ids: Vec<String> = d
+            .backend(config)
+            .report()
+            .sinks
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_sink_that_does_not_come_back_is_not_called_undone() {
+        let d = Reloading::start(&with_sinks(&[("one", "mqtt://once.test")])).await;
+        let e = d
+            .reload(&with_sinks(&[("one", "mqtt://fail.test")]))
+            .await
+            .unwrap_err();
+        assert_eq!((e.status, e.code), (500, "internal"), "{}", e.message);
+        assert!(e.message.contains("NOT restored"), "{}", e.message);
+        // `one` stays gone, so a later failed reload that leaves it alone is not undone either.
+        let old = with_sinks(&[("one", "mqtt://once.test")]);
+        assert_eq!(d.reload(&old).await.unwrap().result, "unchanged");
+        let added = with_sinks(&[("one", "mqtt://once.test"), ("bad", "mqtt://fail.test")]);
+        let e = d.reload(&added).await.unwrap_err();
+        assert_eq!((e.status, e.code), (500, "internal"), "{}", e.message);
+        assert!(
+            e.message.contains("of one were NOT restored"),
+            "{}",
+            e.message
+        );
+        d.finish().await;
+    }
+
+    /// The broker of `fail.test` cannot be set up, which no check can foresee.
+    #[tokio::test(start_paused = true)]
+    async fn a_sink_that_does_not_start_undoes_the_whole_reload() {
+        let old = with_sinks(&[("one", "mqtt://a.test"), ("two", "mqtt://b.test")]);
+        let second = "  - id: sim02\n    connector: sim\n    asset: line1/press02\n    interval_ms: 100\n    points:\n";
+        for draft in [
+            // Added sinks.
+            with_sinks(&[
+                ("one", "mqtt://a.test"),
+                ("two", "mqtt://b.test"),
+                ("ghost", "mqtt://draft.test"),
+                ("bad", "mqtt://fail.test"),
+            ]),
+            // Changed sinks, and an added one.
+            with_sinks(&[
+                ("one", "mqtt://draft.test"),
+                ("two", "mqtt://fail.test"),
+                ("ghost", "mqtt://draft.test"),
+            ]),
+            // An added sink fails after a changed one.
+            with_sinks(&[
+                ("one", "mqtt://draft.test"),
+                ("two", "mqtt://b.test"),
+                ("bad", "mqtt://fail.test"),
+            ]),
+        ] {
+            let draft = format!("{draft}{second}{SECOND}");
+            let d = Reloading::start(&old).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let e = d.reload(&draft).await.unwrap_err();
+            assert_eq!((e.status, e.code), (500, "reload_undone"), "{}", e.message);
+            assert!(e.message.contains("did not start"), "{}", e.message);
+            assert_eq!(running_sinks(&d, &old), ["one", "two"], "{draft}");
+            assert!(!d.state_dir.join("queues/ghost").exists());
+            assert!(!d.state_dir.join("queues/bad").exists());
+            // The old config is what runs.
+            let r = d.reload(&old).await.unwrap();
+            assert_eq!(r.result, "unchanged");
+            let before = d.sent.lock().unwrap().len();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let sent = d.finish().await;
+            assert!(sent.len() > before, "data kept flowing");
+            assert!(
+                !sent.iter().any(|m| m.topic.contains("/press02/")),
+                "{draft}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ca_file_that_is_no_certificate_is_a_problem_of_the_check() {
+        let d = Reloading::start(YAML).await;
+        let ca = d.path.with_file_name("junk.pem");
+        std::fs::write(&ca, "junk").unwrap();
+        let draft = YAML.replace(
+            "url: 'mqtt://broker.test:1883'",
+            &format!("url: 'mqtts://broker.test', ca_file: '{}'", ca.display()),
+        );
+        let check = d.backend(YAML).check(draft.as_bytes());
+        let message = &check.diagnostics.first().expect("a diagnostic").message;
+        assert!(message.contains("contains no certificate"), "{message}");
+        let e = d.reload(&draft).await.unwrap_err();
+        assert_eq!((e.status, e.code), (422, "reload_invalid"));
+        d.finish().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_invalid_file_is_refused_and_the_old_config_keeps_running() {
         let d = Reloading::start(YAML).await;
@@ -1511,6 +1668,262 @@ connections:
         let d = Reloading::start(YAML).await;
         let r = d.reload(YAML).await.unwrap();
         assert_eq!(r.result, "unchanged");
+        d.finish().await;
+    }
+
+    fn reload_metrics(status: &DaemonStatus) -> Vec<String> {
+        let page = status.render_metrics();
+        page.lines()
+            .filter(|l| l.starts_with("heptgon_config_reloads_total"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A second sink, so that a check has something that would be started.
+    fn with_sink(extra: &str) -> String {
+        YAML.replace(
+            "connections:\n",
+            &format!(
+                "  - {{ id: two, type: mqtt-json, url: 'mqtt://h:1883', {extra} }}\nconnections:\n"
+            ),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_changes_nothing() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let api = d.backend(YAML);
+        let state = |api: &Backend| {
+            (
+                api.config(),
+                api.events(0).events,
+                sha256_hex(&std::fs::read(&d.path).unwrap()),
+                reload_metrics(&d.status),
+                std::fs::read_dir(d.state_dir.join("queues"))
+                    .unwrap()
+                    .count(),
+            )
+        };
+        let before = state(&api);
+        assert!(!before.3.is_empty());
+
+        let new = with_sink("queue: { overflow: drop_oldest }").replace("qos: 1", "qos: 0");
+        let new = new.replace("id: sim01", "id: sim09");
+        let check = api.check(new.as_bytes());
+        assert_eq!(
+            (check.diagnostics.len(), check.refused.as_deref()),
+            (0, None)
+        );
+        assert_eq!(check.added, ["sink:two", "connection:sim09"]);
+        assert_eq!(check.removed, ["connection:sim01"]);
+        assert_eq!(check.restarted, ["sink:json-uns"]);
+        assert!(check.unchanged.is_empty());
+        let same = api.check(YAML.as_bytes());
+        assert!(same.added.is_empty() && same.restarted.is_empty());
+        assert_eq!(same.unchanged, ["sink:json-uns", "connection:sim01"]);
+        // A queue directory that does not exist yet is checked, not created.
+        let elsewhere = d.state_dir.join("elsewhere");
+        let queue = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}/q' }}",
+            elsewhere.display()
+        );
+        assert!(
+            api.check(with_sink(&queue).as_bytes())
+                .diagnostics
+                .is_empty()
+        );
+        assert!(!elsewhere.exists());
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(state(&api), before);
+        d.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_reports_what_reload_would_refuse() {
+        let d = Reloading::start(YAML).await;
+        // The running sink has its queue open before anything is checked.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let api = d.backend(YAML);
+        std::fs::create_dir_all(&d.state_dir).unwrap();
+        let blocker = d.state_dir.join("blocker");
+        std::fs::write(&blocker, "a file, not a directory").unwrap();
+        let queue = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}/q' }}",
+            blocker.display()
+        );
+        let running_queue = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}' }}",
+            d.state_dir.join("queues/json-uns").display()
+        );
+        let shared = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}/shared' }}",
+            d.state_dir.display()
+        );
+        let two_new = with_sink(&shared).replace(
+            "connections:\n",
+            &format!("  - {{ id: three, type: mqtt-json, url: 'mqtt://h:1883', {shared} }}\nconnections:\n"),
+        );
+        // Another process holds the lock of this one.
+        let held_dir = d.state_dir.join("held");
+        std::fs::create_dir_all(&held_dir).unwrap();
+        let held = std::fs::File::open(&held_dir).unwrap();
+        held.try_lock().unwrap();
+        let held_queue = format!(
+            "queue: {{ overflow: drop_oldest, dir: '{}' }}",
+            held_dir.display()
+        );
+        let secret = "password: '${file:/nonexistent/heptgon-secret}', username: u, queue: { overflow: drop_oldest }";
+        let cases = [
+            ("parse error", "node: {\n  id: [".to_owned()),
+            ("node.site", YAML.replace("site: demo", "site: other")),
+            ("queue directory", with_sink(&queue)),
+            ("queue of the running sink", with_sink(&running_queue)),
+            ("two new sinks, one queue", two_new),
+            ("queue in use", with_sink(&held_queue)),
+            ("secret", with_sink(secret)),
+        ];
+        for (what, yaml) in cases {
+            let check = api.check(yaml.as_bytes());
+            let e = d.reload(&yaml).await.unwrap_err();
+            if e.code == "reload_refused" {
+                assert_eq!(check.refused.as_deref(), Some(e.message.as_str()), "{what}");
+                assert!(check.diagnostics.is_empty(), "{what}");
+            } else {
+                assert_eq!(e.code, "reload_invalid", "{what}: {}", e.message);
+                assert_eq!(check.refused, None, "{what}");
+                if e.diagnostics.is_empty() {
+                    assert_eq!(check.diagnostics.len(), 1, "{what}");
+                    assert_eq!(check.diagnostics[0].message, e.message, "{what}");
+                } else {
+                    assert_eq!(check.diagnostics, e.diagnostics, "{what}");
+                }
+            }
+            if what == "parse error" {
+                assert!(check.diagnostics[0].line.is_some(), "{check:?}");
+                assert!(check.diagnostics[0].column.is_some(), "{check:?}");
+            }
+        }
+        d.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_answers_without_secret_values() {
+        let d = Reloading::start(YAML).await;
+        let api = d.backend(YAML);
+        std::fs::create_dir_all(&d.state_dir).unwrap();
+        let file = d.state_dir.join("secret");
+        std::fs::write(&file, "hunter2-value").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let reference = format!(
+            "username: u, password: '${{file:{}}}', queue: {{ overflow: drop_oldest }}",
+            file.display()
+        );
+        for extra in [
+            reference.as_str(),
+            "password: hunter2-value, queue: { overflow: drop_oldest }",
+            "password: [hunter2-value], queue: { overflow: drop_oldest }",
+            "password: { v: hunter2-value }, queue: { overflow: drop_oldest }",
+        ] {
+            let check = api.check(with_sink(extra).as_bytes());
+            if extra == reference {
+                assert!(check.diagnostics.is_empty(), "{check:?}");
+                assert_eq!(check.added, ["sink:two"]);
+            }
+            let json = serde_json::to_string(&check).unwrap();
+            assert!(!json.contains("hunter2"), "{extra}: {json}");
+        }
+        d.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sink_keeps_its_queue_however_the_directory_is_spelled() {
+        let d = Reloading::start(YAML).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let api = d.backend(YAML);
+        let alias = d.state_dir.join("alias");
+        std::os::unix::fs::symlink(d.state_dir.join("queues/json-uns"), &alias).unwrap();
+        let yaml = YAML.replace(
+            "queue: { overflow: drop_oldest }",
+            &format!(
+                "queue: {{ overflow: drop_oldest, dir: '{}' }}",
+                alias.display()
+            ),
+        );
+        let check = api.check(yaml.as_bytes());
+        assert!(check.diagnostics.is_empty(), "{check:?}");
+        assert_eq!(check.restarted, ["sink:json-uns"]);
+        d.reload(&yaml).await.unwrap();
+        d.finish().await;
+    }
+
+    /// The config names files the daemon reads; a check must not read just anything.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_reads_only_small_regular_files() {
+        let d = Reloading::start(YAML).await;
+        let api = d.backend(YAML);
+        std::fs::create_dir_all(&d.state_dir).unwrap();
+        let small = d.state_dir.join("small");
+        std::fs::write(&small, "x").unwrap();
+        std::fs::set_permissions(&small, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let big = d.state_dir.join("big.pem");
+        std::fs::write(&big, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        std::fs::set_permissions(&big, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // A trust store of files that are each small enough, but not together.
+        let store = d.state_dir.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        for name in ["a.pem", "b.pem"] {
+            std::fs::write(store.join(name), vec![b'x'; 600 * 1024]).unwrap();
+        }
+        let (small, big, store) = (
+            small.display().to_string(),
+            big.display().to_string(),
+            store.display().to_string(),
+        );
+        let sink_ca = |path: &str| {
+            YAML.replace(
+                "url: 'mqtt://broker.test:1883'",
+                &format!("url: 'mqtts://broker.test:8883', ca_file: '{path}'"),
+            )
+        };
+        let password = |path: &str| {
+            YAML.replace(
+                "qos: 1",
+                &format!("qos: 1, username: u, password: '${{file:{path}}}'"),
+            )
+        };
+        let ingest = |path: &str| {
+            format!(
+                "{YAML}  - id: i\n    connector: mqtt\n    asset: line1/in\n    mqtt: {{ url: 'mqtts://src:8883', ca_file: '{path}' }}\n    points:\n      - {{ path: t, address: 'plant/temp', type: float64 }}\n"
+            )
+        };
+        let opcua = |cert: &str, key: &str, trust: &str| {
+            format!(
+                "{YAML}  - id: o\n    connector: opcua\n    asset: line1/ua\n    opcua: {{ endpoint: 'opc.tcp://srv:4840', security_policy: basic256sha256, security_mode: sign, client_certificate: '{cert}', private_key: '{key}', trust_store: '{trust}' }}\n    points:\n      - {{ path: p, address: 'ns=2;s=Temp', type: float64 }}\n"
+            )
+        };
+        let mut cases = vec![("trust store total", opcua(&small, &small, &store), &store)];
+        let device = "/dev/null".to_owned();
+        // A device as password file fails the permission check before it is read.
+        cases.push(("password file", password(&big), &big));
+        for bad in [&big, &device] {
+            cases.push(("sink ca_file", sink_ca(bad), bad));
+            cases.push(("ingest ca_file", ingest(bad), bad));
+            cases.push(("client_certificate", opcua(bad, &small, &small), bad));
+            cases.push(("private_key", opcua(&small, bad, &small), bad));
+            cases.push(("trust_store", opcua(&small, &small, bad), bad));
+        }
+        for (what, yaml, path) in cases {
+            let check = api.check(yaml.as_bytes());
+            let message = check.diagnostics.first().map_or("", |d| d.message.as_str());
+            assert!(
+                message.contains("cannot")
+                    && message.contains(path.as_str())
+                    && (message.contains("too large") || message.contains("invalid input")),
+                "{what} {path}: {check:?}"
+            );
+        }
         d.finish().await;
     }
 }

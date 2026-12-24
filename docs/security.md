@@ -36,7 +36,7 @@ depend on it and runs on when it stops.
 | Sessions | in memory; end after 30 minutes without use, after 12 hours and at a restart; cookie `HttpOnly`, `SameSite=Strict`, and `Secure` with TLS |
 | Guessing passwords | after 5 failures for an account from one address, or 20 from one address, sign-in is blocked for 1 to 15 minutes |
 | Load | 1024 connections in all, 64 from one address (not on loopback), 2 password checks at a time |
-| To the daemon | sends only `GET`; no function of this version changes the configuration or writes to a device |
+| To the daemon | `GET`; for an Engineer over TLS `POST /v1/config/check` and `POST /v1/reload` ([changing the config](#changing-the-config)); and at its own start, with no session and also without TLS, one `POST /v1/config/check` of the config file, to see whether it differs from what runs; nothing writes to a device |
 | Process | own user, the same systemd sandbox as `heptgond`; container with read-only root and no capabilities |
 
 **The token copy.** The UI needs the API token of `heptgond`. The package makes `heptgond` write a second copy to
@@ -52,6 +52,32 @@ copy can read everything the API gives, reload the configuration, and start `tes
 
 Not limited: behind a reverse proxy all users count as one address ([ui.md](ui.md#behind-a-reverse-proxy)).
 
+### Changing the config
+
+After `sudo heptgon-ui setup` the user `heptgon-ui` owns `heptgon.yaml` (in `/etc/heptgon/managed`, mode `0640`, group `heptgon`), so
+a compromised `heptgon-ui` process can change what the gateway reads and where it sends it. Without `setup` the pages cannot save.
+
+| What | Protection |
+|---|---|
+| Who | a session with the role `engineer`, over TLS also on loopback, the `Origin` check, recent input; Viewers cannot read the file or its versions |
+| What is written | only a text that `heptgond` checked, only if the file is still the one the draft started from, atomically; a failed reload puts the old text back, unless the file was edited meanwhile or cannot be written, which the page says |
+| Secrets | a config that `heptgond` accepts holds references only, and so do its versions; a password typed into the file by hand is refused, but stays in the file and in a "found on disk" version; a draft that adds a `${file:...}` or `${env:...}` reference is refused before `heptgond` sees it, on check and on apply |
+| Versions | the last 50, in `/var/lib/heptgon-ui/versions` (`0700`) |
+| Trail | `config-file` and `config-versions` (reads of the file and of versions), `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page |
+
+What this does **not** prevent. Give `engineer` only to people you would trust with the config file itself.
+
+- **Secrets the config already uses can be sent elsewhere.** An Engineer can change the `url` of a sink or connection that already
+  has a `password`, and `heptgond` then sends that password to the new address. The same holds for a secret moved to another field.
+- **The refusal of new references is in `heptgon-ui`.** It does not limit a compromised `heptgon-ui` process, which holds the API token
+  and owns the file: it can name any file or variable that `heptgond` may read.
+- **Plain paths in a draft are not restricted** (`ca_file`, `client_certificate`, `private_key`, `trust_store`, `queue.dir` and any
+  other path). An Engineer can learn from a check whether such a path exists and can be read, have `heptgond` sign in to a chosen
+  OPC UA server with any certificate and key it can read, and point an output at any directory `heptgond` may write, including an old
+  queue, whose records are then published to the broker of that output.
+- **`POST /v1/config/check` answers whoever holds the API token** whether environment variables, files and directories exist on the
+  gateway (never their contents). The browser reaches it only as an Engineer.
+
 ## Audit trail
 
 Every management action writes one structured log line with the target `audit`:
@@ -66,6 +92,7 @@ Every management action writes one structured log line with the target `audit`:
 | `test-read` | `POST /v1/connections/{id}/test-read` | `target` = connection id |
 | `browse` | `GET /v1/connections/{id}/browse` | `target` = connection id |
 | `config-view` | `GET /v1/config` | |
+| `config-check` | `POST /v1/config/check` (`result` is `failed` for an invalid, refused or oversized file) | |
 | `auth` | a request with a missing or wrong token (`result` = `denied`, level `warn`, no `actor`) | |
 
 `actor` is the first 8 hex digits of the SHA-256 of the API token, never the token. No request body, no header and no wrong token is logged.
@@ -74,18 +101,19 @@ requests that still had the old one. Lines at other times, or many of them, have
 Read access to status, metrics and lists is not audited (they are polled constantly and change nothing).
 With `--log-format json` filter on `"target":"audit"`; under systemd: `journalctl -u heptgond -o cat | grep '"target":"audit"'`.
 `heptgon-ui` logs sign-ins and sign-outs in the same way, with the user name and the address, but as text: `journalctl -u heptgon-ui | grep audit`.
-What it reads from `heptgond` carries the same `actor` as every other use of the token.
+It does the same for the config, with the user and the result: `config-file` and `config-versions` for every read of the file and of
+its versions, also a successful one, and `config-check`, `config-apply` and `config-restore`. What it asks of `heptgond` carries the same `actor` as every other use of the token.
 Ship the journal to your log system for retention: Heptgon does not rotate or sign its logs.
 
 ## Hardening checklist
 
 1. Install from the package or the image, not from a build tree. Run as `heptgon`, never as root.
-2. Keep `/etc/heptgon/heptgon.yaml` mode `0640` `root:heptgon`. Put passwords in files with mode `0600` and reference them with `${file:...}`.
+2. Keep `/etc/heptgon/heptgon.yaml` mode `0640` `root:heptgon`, unless you let the web UI change it ([changing the config](#changing-the-config)). Put passwords in files with mode `0600` and reference them with `${file:...}`.
 3. Use `mqtts://` to the broker, with a `ca_file` for a private CA. Give the gateway its own broker user with publish rights on its own topic tree only (`{ent}/{site}/#`, `spBv1.0/{group}/#`) and, if you use MQTT ingest, subscribe rights on the source topics only.
 4. Do not expose the API. It is loopback only; reach it with `heptgonctl` on the host or through an SSH tunnel.
 5. Give OPC UA a dedicated client certificate and trust only the server certificates you expect.
 6. Rotate secrets by changing the file or variable and sending SIGHUP (`systemctl reload heptgond`).
-7. If you use the web UI: open its port only to the network of its users, compare the fingerprint of a self-signed certificate once, give people `viewer` unless they need more, and keep the group `heptgon` empty.
+7. If you use the web UI: open its port only to the network of its users, compare the fingerprint of a self-signed certificate once, give people `viewer` unless they need more (an `engineer` can change the config), do not run `heptgon-ui setup` if nobody should change it from a browser, and keep the group `heptgon` empty.
 8. Watch the `auth` audit entries and the metrics in [operations.md](operations.md).
 
 ## What Heptgon does not do
@@ -93,7 +121,7 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 - No authentication of the broker beyond TLS and username/password (client certificates for MQTT are not supported in v1.0).
 - No encryption of the queue files on disk. Protect the state directory (`0700`, owned by `heptgon`) and use disk encryption if the device can be stolen.
 - Modbus TCP, S7, SLMP and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
-- No remote management API and no write-back; the web UI only shows. Both need a separate decision.
+- No remote management API and no write-back to devices; both need a separate decision. The web UI changes only the config file.
 - No compatibility claim with real PLCs: all device tests run against simulators (see [connectors/](connectors/README.md)).
 
 ## Damaged answers

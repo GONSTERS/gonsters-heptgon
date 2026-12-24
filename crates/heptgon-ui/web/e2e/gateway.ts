@@ -3,7 +3,7 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -97,11 +97,15 @@ hosts: [127.0.0.1]
 api: 127.0.0.1:${api}
 token_file: ${this.#dir}/ui-token
 state_dir: ${state}
+config_file: ${this.#dir}/heptgon.yaml
 tls: { cert: ${state}/cert.pem, key: ${state}/key.pem }
 `,
     );
     this.#run(['cert', 'create', '--host', '127.0.0.1']);
     this.#run(['user', 'add', this.user, '--role', 'engineer', '--password-stdin'], this.password);
+    // The layout that `heptgon-ui setup` leaves.
+    mkdirSync(join(this.#dir, 'managed'));
+    symlinkSync('managed/heptgon.yaml', this.configFile);
     this.configure(connections);
     await this.startDaemon();
     await this.startUi();
@@ -111,9 +115,34 @@ tls: { cert: ${state}/cert.pem, key: ${state}/key.pem }
     execFileSync(join(PROGRAMS, 'heptgon-ui'), [...args, '--config', join(this.#dir, 'ui.yaml')], { input });
   }
 
+  /** The path that both services read. */
+  get configFile() {
+    return join(this.#dir, 'heptgon.yaml');
+  }
+
+  get dir() {
+    return this.#dir;
+  }
+
+  readConfig() {
+    return readFileSync(this.configFile, 'utf8');
+  }
+
+  /** As an editor that saves in place (`root` on the managed file). */
+  editConfig(text: string) {
+    writeFileSync(this.configFile, text);
+  }
+
+  /** As an editor that puts a plain file in the place of the link. */
+  replaceLink(text: string) {
+    const temp = join(this.#dir, 'edited');
+    writeFileSync(temp, text);
+    renameSync(temp, this.configFile);
+  }
+
   configure(connections: string) {
     writeFileSync(
-      join(this.#dir, 'heptgon.yaml'),
+      this.configFile,
       // The broker lets in one client for each node id.
       `node:
   id: ${this.enterprise}
@@ -160,6 +189,10 @@ connections:${connections}
     await stop(this.#ui);
   }
 
+  async killUi() {
+    await stop(this.#ui, 'SIGKILL');
+  }
+
   async #spawn(program: string, args: string[], ready: string): Promise<ChildProcess> {
     const file = join(this.#dir, `${program}.log`);
     const before = this.log(program).length;
@@ -204,10 +237,10 @@ connections:${connections}
   }
 }
 
-async function stop(child?: ChildProcess) {
+async function stop(child?: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const ended = new Promise((done) => child.once('exit', done));
-  child.kill('SIGTERM');
+  child.kill(signal);
   await ended;
 }
 

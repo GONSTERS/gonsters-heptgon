@@ -1,5 +1,5 @@
 //! The web server: sign-in, sessions and browser protection (ADR-0032), and what signed-in browsers
-//! may read from the daemon (ADR-0029).
+//! may read from the daemon (ADR-0029). Also the routes that change its config (ADR-0031).
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -20,6 +20,7 @@ use axum::routing::{MethodRouter, get, post};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
 use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery};
+use heptgon_config::MAX_CONFIG_BYTES;
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
 use heptgon_core::time::UtcTime;
@@ -34,15 +35,23 @@ use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use crate::apply::{self, Refused};
 use crate::assets;
 use crate::daemon::{DaemonClient, DaemonError};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
+use crate::store::{Store, StoreError, Version};
 use crate::stream::WriteLimit;
 use crate::users::{Role, UNKNOWN, User, UserStore};
 
 const MAX_BODY: usize = 16 * 1024;
+/// A config as a JSON string: at most 6 bytes for one (`\u0000`), and the rest of the body.
+const MAX_CONFIG_BODY: usize = 6 * MAX_CONFIG_BYTES as usize + MAX_BODY;
+/// Longest note of a version, in bytes.
+const MAX_NOTE: usize = 500;
+/// Longer than any name that `user add` takes.
+const MAX_USER: usize = 64;
 const MAX_HEAD: usize = 32 * 1024;
 /// So that it takes many addresses to shut everybody else out.
 const MAX_CONNECTIONS: usize = 1024;
@@ -145,6 +154,36 @@ pub const ROUTES: &[Route] = &[
         session: true,
         handler: || get(audit_page),
     },
+    Route {
+        method: "GET",
+        path: "/api/config/file",
+        session: true,
+        handler: || get(config_file),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/check",
+        session: true,
+        handler: || post(config_check).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/apply",
+        session: true,
+        handler: || post(config_apply).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "GET",
+        path: "/api/config/versions",
+        session: true,
+        handler: || get(config_versions),
+    },
+    Route {
+        method: "GET",
+        path: "/api/config/versions/{id}",
+        session: true,
+        handler: || get(config_version),
+    },
 ];
 
 /// What the handlers share.
@@ -159,6 +198,9 @@ struct Shared {
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
     daemon: DaemonClient,
+    store: Arc<Store>,
+    /// Held while an apply runs.
+    applying: Arc<tokio::sync::Mutex<()>>,
     /// New at each start, like the ids of the audit entries.
     epoch: Epoch,
     audit: Mutex<VecDeque<EventRecord>>,
@@ -183,6 +225,9 @@ enum Failure {
     BadRequest(StatusCode),
     TooLarge,
     Daemon(DaemonError),
+    TlsRequired,
+    NotActive,
+    ApplyBusy,
 }
 
 impl IntoResponse for Failure {
@@ -199,6 +244,9 @@ impl IntoResponse for Failure {
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
             Self::BadRequest(status) => (status, "bad_request"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            Self::TlsRequired => (StatusCode::FORBIDDEN, "tls_required"),
+            Self::NotActive => (StatusCode::FORBIDDEN, "not_active"),
+            Self::ApplyBusy => (StatusCode::CONFLICT, "apply_busy"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
                 StatusCode::BAD_GATEWAY,
@@ -262,9 +310,43 @@ impl AppState {
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
             daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
+            store: Arc::new(Store::new(
+                settings.config_file.clone(),
+                &settings.state_dir,
+            )),
+            applying: Arc::default(),
             epoch: Epoch::generate()?,
             audit: Mutex::default(),
         })))
+    }
+
+    /// Logs a config file that differs from what the daemon runs, as after a death between
+    /// writing the file and the reload. A daemon that does not answer is only logged.
+    pub async fn report_running(&self) {
+        let Ok(Ok((text, _))) = apply::blocking(&self.0.store, Store::current).await else {
+            tracing::warn!("the config file of the daemon cannot be read");
+            return;
+        };
+        let running = apply::running(&self.0.daemon, &text).await;
+        match running.check {
+            Some(check) => tracing::warn!(
+                added = ?check.added,
+                removed = ?check.removed,
+                restarted = ?check.restarted,
+                refused = check.refused.is_some(),
+                problems = check.diagnostics.len(),
+                "the config file differs from the running one"
+            ),
+            None if running.state == "unknown" => {
+                tracing::warn!("cannot compare the config file with the running one");
+            }
+            None => {}
+        }
+    }
+
+    /// Waits for an apply that still runs, for the shutdown.
+    pub async fn settle(&self) {
+        let _ = self.0.applying.lock().await;
     }
 
     /// Records one event for the audit trail: in the log in the form of the daemon's, and in
@@ -621,6 +703,168 @@ async fn audit_page(
     }))
 }
 
+/// Who may use the config routes: an Engineer, over TLS, at work right now. The `Origin` of a
+/// `POST` is checked for every route. Refusals are audited.
+struct Writer {
+    user: String,
+    peer: SocketAddr,
+}
+
+impl FromRequestParts<AppState> for Writer {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let signed_in = SignedIn::from_request_parts(parts, state).await?;
+        let ConnectInfo(peer) = ConnectInfo::from_request_parts(parts, state)
+            .await
+            .map_err(|_| internal("no client address").into_response())?;
+        let path = parts.extensions.get().map_or("", MatchedPath::as_str);
+        let action = match path {
+            "/api/config/file" => "config-file",
+            "/api/config/check" => "config-check",
+            "/api/config/apply" => "config-apply",
+            _ => "config-versions",
+        };
+        let active = HeaderName::from_static(ACTIVE_HEADER);
+        let refused = if signed_in.role != Role::Engineer {
+            Failure::Forbidden
+        } else if !state.0.tls {
+            // The cookie of a session without TLS reaches every port of the host.
+            Failure::TlsRequired
+        } else if single(&parts.headers, active) != Some("1") {
+            Failure::NotActive
+        } else {
+            return Ok(Self {
+                user: signed_in.user,
+                peer,
+            });
+        };
+        let result = match refused {
+            Failure::Forbidden => "forbidden",
+            Failure::TlsRequired => "tls_required",
+            _ => "not_active",
+        };
+        state.audit(&signed_in.user, action, result, peer);
+        Err(refused.into_response())
+    }
+}
+
+/// Audits what became of a check or an apply.
+fn audited<T: Serialize>(
+    state: &AppState,
+    writer: &Writer,
+    action: &str,
+    outcome: Result<T, Refused>,
+) -> Response {
+    let result = outcome.as_ref().err().map_or("ok", Refused::code);
+    state.audit(&writer.user, action, result, writer.peer);
+    match outcome {
+        Ok(answer) => Json(answer).into_response(),
+        Err(refused) => refused.into_response(),
+    }
+}
+
+async fn config_file(State(state): State<AppState>, writer: Writer) -> Response {
+    let file = apply::file(&state.0.store, &state.0.daemon).await;
+    audited(&state, &writer, "config-file", file)
+}
+
+#[derive(Deserialize)]
+struct Draft {
+    text: String,
+}
+
+async fn config_check(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(Draft { text }): Body<Draft>,
+) -> Response {
+    let check = apply::check(&state.0.store, &state.0.daemon, &text).await;
+    audited(&state, &writer, "config-check", check)
+}
+
+#[derive(Deserialize)]
+struct Change {
+    base_sha256: String,
+    text: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn config_apply(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(change): Body<Change>,
+) -> Result<Response, Failure> {
+    if change.note.len() > MAX_NOTE || writer.user.len() > MAX_USER {
+        return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
+    }
+    let Ok(one) = Arc::clone(&state.0.applying).try_lock_owned() else {
+        state.audit(&writer.user, "config-apply", "apply_busy", writer.peer);
+        return Err(Failure::ApplyBusy);
+    };
+    // A task, so that it ends also when the client leaves.
+    let applying = tokio::spawn(async move {
+        let _one = one;
+        let Change {
+            base_sha256,
+            text,
+            note,
+        } = change;
+        let user = writer.user.clone();
+        let (store, daemon) = (&state.0.store, &state.0.daemon);
+        let outcome = apply::apply(store, daemon, base_sha256, text, user, note).await;
+        if let Err(Refused::Reload { restored, .. } | Refused::NotApplied { restored, .. }) =
+            &outcome
+        {
+            let result = if *restored { "ok" } else { "failed" };
+            state.audit(&writer.user, "config-restore", result, writer.peer);
+        }
+        audited(&state, &writer, "config-apply", outcome)
+    });
+    applying.await.map_err(internal)
+}
+
+/// A version, and whether the file has its text now.
+#[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    version: Version,
+    current: bool,
+}
+
+async fn config_versions(State(state): State<AppState>, writer: Writer) -> Response {
+    let listed = apply::blocking(&state.0.store, |store| {
+        let sha = store.current().ok().map(|(_, sha)| sha);
+        let versions = store.versions()?.into_iter().map(|version| Listed {
+            current: Some(&version.sha256) == sha.as_ref(),
+            version,
+        });
+        Ok::<_, StoreError>(versions.collect::<Vec<_>>())
+    })
+    .await
+    .and_then(|listed| listed.map_err(Refused::from))
+    .map(|versions| serde_json::json!({ "versions": versions }));
+    audited(&state, &writer, "config-versions", listed)
+}
+
+async fn config_version(
+    State(state): State<AppState>,
+    writer: Writer,
+    id: Result<Path<u64>, PathRejection>,
+) -> Result<Response, Failure> {
+    let Path(id) = id.map_err(|_| Failure::NotFound)?;
+    let text = apply::blocking(&state.0.store, move |store| store.text(id))
+        .await
+        .and_then(|text| text.map_err(Refused::from));
+    let text = match text {
+        Ok(None) => return Err(Failure::NotFound),
+        Ok(Some(text)) => Ok(serde_json::json!({ "id": id, "text": text })),
+        Err(refused) => Err(refused),
+    };
+    Ok(audited(&state, &writer, "config-versions", text))
+}
+
 async fn not_found() -> Failure {
     Failure::NotFound
 }
@@ -765,6 +1009,8 @@ mod tests {
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
+            store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
+            applying: Arc::default(),
             epoch: Epoch::from_u64(1),
             audit: Mutex::default(),
         }));

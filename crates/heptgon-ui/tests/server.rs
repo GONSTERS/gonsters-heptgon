@@ -85,6 +85,7 @@ impl Ui {
             token_file: PathBuf::from("/nonexistent"),
             state_dir: dir.path().to_owned(),
             state_dir_from_env: false,
+            config_file: "/etc/heptgon/heptgon.yaml".into(),
         };
         if with_tls {
             let created = tls::create(&settings, &["gw.example".into()]).unwrap();

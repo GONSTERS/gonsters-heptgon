@@ -3,7 +3,8 @@
 `heptgon-ui` shows in a browser what a Heptgon gateway is doing: connections, last values, outputs and events. It is optional and
 separate: its own package, service and user. If it stops or crashes, `heptgond` goes on reading and publishing.
 
-This version only shows. You change the configuration in `heptgon.yaml` as before. See [what it cannot do](#what-it-cannot-do).
+An Engineer can also [change the configuration](#change-the-config-from-the-browser) there, over TLS, after you run `heptgon-ui setup`.
+See [what it cannot do](#what-it-cannot-do).
 
 ## Install
 
@@ -50,12 +51,64 @@ If other people have accounts on the gateway or on your computer, set `tls` also
 ([certificate](#reach-it-from-another-machine), with `--host localhost`), and open `https://localhost:8443`. Without it, the browser gives
 the session cookie also to another program on `localhost` whose page you open, on any port.
 
+## Change the config from the browser
+
+Two things are needed. Without them the pages **Config** and **Versions** say why they cannot be used, or cannot save.
+
+1. **TLS**, also when you open the UI on `localhost`: set `tls` ([certificate](#reach-it-from-another-machine), with
+   `--host localhost`). Without it the config file can be neither read nor changed.
+2. **The config file has to belong to the UI:**
+
+```
+sudo heptgon-ui setup
+sudo systemctl try-restart heptgon-ui
+```
+
+The file moves to `/etc/heptgon/managed/heptgon.yaml`, owned by `heptgon-ui` and readable by the group `heptgon`, and a link stays at
+`/etc/heptgon/heptgon.yaml`. `heptgond` and `heptgonctl` use it as before. `sudo heptgon-ui setup --undo` puts the file back with its
+old owner and mode. Stop the UI first (`sudo systemctl stop heptgon-ui`). Both commands want settings that only root can write. Removing the package keeps the link and the file. Both commands can be run again after an interruption.
+
+To edit by hand, edit `/etc/heptgon/managed/heptgon.yaml` as root. An editor that replaces the link with a plain file makes
+`heptgond` read that one. `setup` again takes it over. Another path: `config_file` in the settings (the unit then needs
+`ReadWritePaths=` for its `managed` directory).
+
+In containers this is not set up. `compose.yaml` mounts `heptgon.yaml` only in the `heptgon` container, so the UI does not see it:
+the **Config** page says that the config file does not exist, and `heptgon-ui` warns at its start that it cannot read it. Both are
+expected there.
+
+### Check, apply, go back
+
+On **Config**, an Engineer edits the whole file as text. **Check** asks `heptgond` whether it would load the text, shows which
+connections and outputs would be added, removed or restarted, and the changed lines. Nothing changes. **Apply** saves the text as
+typed (Windows line ends and comments stay) and has `heptgond` reload it. If that fails, the old file is put back (not if somebody edited the
+file meanwhile or it cannot be written; the page then says so), the page gives the
+reason, and if `heptgond` may need a restart, the command for it.
+
+- A draft lives in the browser page only. It is gone when you close or reload the page.
+- If the file changed after your draft started (by hand, or by another Engineer), nothing is overwritten. Open the new file; your
+  draft stays below it to copy from. Only one apply runs at a time.
+- **New secrets are added by hand.** A draft may use only the `${env:...}` and `${file:...}` references that the file on the
+  gateway already has. Add a new one as root in `/etc/heptgon/managed/heptgon.yaml`, then `sudo systemctl reload heptgond`.
+- `node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` need a hand edit and a restart.
+- Removing a connection does not clear its retained messages on the broker.
+- The limits are those of `heptgond`: at most 1 MiB, and see [config.md](config.md#secrets) for the files that the config names.
+- **Versions** holds the last 50 texts, in `/var/lib/heptgon-ui/versions`, with who saved them, when, and an optional note. To go
+  back, compare a version, **Use this version**, then check and apply it like any draft. A version that uses a secret reference that
+  the current file no longer has is refused: put the reference back by hand first.
+- If the service or the machine stops between saving and reloading, the file is new and `heptgond` still runs the old one. The
+  **Config** page says that `heptgond` does not run this file, and the log of `heptgon-ui` says so at its start. Check and apply it,
+  or go back to a version.
+- A hand edit that was not reloaded shows the same way, also one that is not valid YAML, with its line. Apply and rollback over a
+  broken file stay refused: fix it by hand.
+
+Read [what this gives an Engineer](security.md#changing-the-config) before you give somebody the role.
+
 ## Users and roles
 
 | Role | May |
 |---|---|
 | `viewer` | see everything except the sign-ins of others |
-| `engineer` | the same, and see who signed in and out (Activity) |
+| `engineer` | the same, see who signed in and out and who changed the config (Activity), and read and change the config file |
 
 ```
 sudo heptgon-ui user add maria --role viewer
@@ -171,7 +224,8 @@ Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing f
 
 ## What it cannot do
 
-- **Change anything.** It is read-only in this version: no configuration, no reload, no test read. It never writes to a device.
+- **Offer forms.** The config is changed as YAML: there are no forms, test reads, browsing of devices or new secrets yet. It never
+  writes to a device.
 - **Show history.** It shows the last value of each point. For trends, use a consumer of the broker.
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.
   The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`). Only the newest 500 of each are in memory, so many sign-ins

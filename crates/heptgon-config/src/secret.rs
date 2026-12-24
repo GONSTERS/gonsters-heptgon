@@ -166,7 +166,9 @@ fn read_secret_file(path: &std::path::Path) -> Result<Secret, SecretError> {
     if mode & 0o077 != 0 {
         return Err(SecretError::FileTooOpen { path: shown, mode });
     }
-    let mut text = std::fs::read_to_string(path).map_err(unreadable)?;
+    let bytes = crate::read_small_file(path).map_err(unreadable)?;
+    let mut text =
+        String::from_utf8(bytes).map_err(|_| unreadable(std::io::ErrorKind::InvalidData.into()))?;
     if text.ends_with('\n') {
         text.pop();
         if text.ends_with('\r') {

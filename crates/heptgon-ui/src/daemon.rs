@@ -1,4 +1,5 @@
-//! Reading from the daemon's API (ADR-0029). Only `GET`: nothing here can send another method.
+//! The daemon's API (ADR-0029): `GET`, and two `POST`s for the config, `/v1/config/check` and
+//! `/v1/reload`. Southbound stays read-only: the daemon has no write method.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -24,6 +25,8 @@ use crate::server::lock;
 /// For a whole call: waiting for a turn, connecting, reading the token again, and the body.
 const CALL_LIMIT: Duration = Duration::from_secs(5);
 const MAX_CALLS: usize = 8;
+/// A check reads the files the config names, and a reload restarts connections and sinks.
+pub(crate) const POST_LIMIT: Duration = Duration::from_secs(60);
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
 const MAX_TOKEN_FILE: usize = 4 * 1024;
 /// How long an answer is given to equal requests.
@@ -33,7 +36,8 @@ const MAX_SHARED: usize = 64;
 /// fails between others that work would fill the log.
 const CALM: Duration = Duration::from_secs(10);
 
-/// What the daemon answered: status 200, or a 4xx that is about the request itself.
+/// What the daemon answered: status 200, or a 4xx that is about the request itself. To a `POST`
+/// also a 5xx, which says why it was not done.
 #[derive(Debug, Clone)]
 pub struct Answer {
     /// HTTP status.
@@ -60,6 +64,9 @@ pub enum DaemonError {
 /// daemon.
 type Trouble = (DaemonError, String);
 type Outcome = Result<Answer, DaemonError>;
+
+/// The body of a `POST` and its content type.
+type Sent = (&'static str, Bytes);
 
 /// Reads from the daemon's API with the token from its file.
 pub struct DaemonClient(Arc<Inner>);
@@ -120,7 +127,7 @@ impl DaemonClient {
             }
         };
         let Some(mut call) = call else {
-            return self.0.call(path_and_query).await;
+            return self.0.call(path_and_query, None).await;
         };
         let outcome = call.wait_for(Option::is_some).await;
         // There is none only if the runtime stops.
@@ -128,6 +135,19 @@ impl DaemonClient {
             .ok()
             .and_then(|outcome| outcome.clone())
             .unwrap_or(Err(DaemonError::Unreachable))
+    }
+
+    /// Sends a `POST`: never shared, and never sent twice unless the token was refused.
+    ///
+    /// # Errors
+    /// There is no usable answer within 60 seconds.
+    pub(crate) async fn post(
+        &self,
+        path: &'static str,
+        content_type: &'static str,
+        body: Bytes,
+    ) -> Result<Answer, DaemonError> {
+        self.0.call(path, Some((content_type, body))).await
     }
 }
 
@@ -147,7 +167,7 @@ impl Inner {
     /// Runs a call for everybody who waits for it, and removes it from the shared ones.
     async fn share(self: Arc<Self>, path: String, done: watch::Sender<Option<Outcome>>) {
         let shared = Shared { inner: self, path };
-        let outcome = shared.inner.call(&shared.path).await;
+        let outcome = shared.inner.call(&shared.path, None).await;
         if matches!(&outcome, Ok(answer) if answer.status == StatusCode::OK) {
             done.send_replace(Some(outcome));
             sleep(SHARED_FOR).await;
@@ -157,10 +177,11 @@ impl Inner {
         }
     }
 
-    async fn call(&self, path: &str) -> Outcome {
-        let fetched = timeout(CALL_LIMIT, self.fetch(path)).await;
+    async fn call(&self, path: &str, sent: Option<Sent>) -> Outcome {
+        let limit = sent.as_ref().map_or(CALL_LIMIT, |_| POST_LIMIT);
+        let fetched = timeout(limit, self.fetch(path, sent.as_ref())).await;
         let fetched = fetched.unwrap_or_else(|_| {
-            let reason = format!("no answer within {} seconds", CALL_LIMIT.as_secs());
+            let reason = format!("no answer within {} seconds", limit.as_secs());
             Err((DaemonError::Unreachable, reason))
         });
         self.log(path, fetched.as_ref().err());
@@ -171,15 +192,15 @@ impl Inner {
         fetched.map_err(|(error, _)| error)
     }
 
-    async fn fetch(&self, path: &str) -> Result<Answer, Trouble> {
+    async fn fetch(&self, path: &str, sent: Option<&Sent>) -> Result<Answer, Trouble> {
         let _turn = self.turns.acquire().await;
         let token = self.token(None)?;
-        if let Some(answer) = self.ask(path, &token).await? {
+        if let Some(answer) = self.ask(path, sent, &token).await? {
             return Ok(answer);
         }
         // The daemon makes a new token at each start.
         let token = self.token(Some(&token))?;
-        self.ask(path, &token).await?.ok_or_else(|| {
+        self.ask(path, sent, &token).await?.ok_or_else(|| {
             let file = self.token_file.display();
             let reason = format!("it does not accept the token in {file}");
             (DaemonError::Refused, reason)
@@ -209,11 +230,23 @@ impl Inner {
     }
 
     /// One request on its own connection. `None` if the daemon does not accept the token.
-    async fn ask(&self, path: &str, token: &HeaderValue) -> Result<Option<Answer>, Trouble> {
-        let request = Request::get(path)
+    async fn ask(
+        &self,
+        path: &str,
+        sent: Option<&Sent>,
+        token: &HeaderValue,
+    ) -> Result<Option<Answer>, Trouble> {
+        let request = match sent {
+            None => Request::get(path),
+            Some((content_type, _)) => {
+                Request::post(path).header(header::CONTENT_TYPE, *content_type)
+            }
+        };
+        let body = sent.map_or_else(Body::empty, |(_, body)| Body::from(body.clone()));
+        let request = request
             .header(header::HOST, self.api.to_string())
             .header(header::AUTHORIZATION, token)
-            .body(Body::empty())
+            .body(body)
             .map_err(|e| (DaemonError::Invalid, format!("cannot ask for this: {e}")))?;
         let stream = TcpStream::connect(self.api).await.map_err(|e| {
             let reason = format!("cannot connect to {}: {e}", self.api);
@@ -224,7 +257,7 @@ impl Inner {
             .map_err(|e| no_answer(&e))?;
         let mut answer = pin!(async {
             let response = sender.send_request(request).await;
-            receive(response.map_err(|e| no_answer(&e))?).await
+            receive(response.map_err(|e| no_answer(&e))?, sent.is_some()).await
         });
         tokio::select! {
             biased;
@@ -306,16 +339,17 @@ fn no_answer(e: &hyper::Error) -> Trouble {
     }
 }
 
-/// Reads the body if the browser may see it. `None` for a 401.
-async fn receive(response: Response<Incoming>) -> Result<Option<Answer>, Trouble> {
+/// Reads the body if the browser may see it. `None` for a 401. With `failures`, a 5xx too.
+async fn receive(response: Response<Incoming>, failures: bool) -> Result<Option<Answer>, Trouble> {
     let status = response.status();
     if status == StatusCode::UNAUTHORIZED {
         return Ok(None);
     }
-    if status == StatusCode::FORBIDDEN || status.is_server_error() {
+    let failure = status.is_server_error();
+    if status == StatusCode::FORBIDDEN || failure && !failures {
         return Err((DaemonError::Refused, format!("it answered {status}")));
     }
-    if status != StatusCode::OK && !status.is_client_error() {
+    if status != StatusCode::OK && !status.is_client_error() && !failure {
         return Err((DaemonError::Invalid, format!("it answered {status}")));
     }
     let body = Body::new(response.into_body());
