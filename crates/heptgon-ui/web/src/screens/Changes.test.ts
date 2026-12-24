@@ -253,3 +253,15 @@ test('a stale sign of input names the button of this page', async () => {
   await open();
   expect(main()).toContain('Select Load the versions again');
 });
+
+test('the notes that the service writes itself are in the language of the page', async () => {
+  answers['GET /api/config/versions'] = () => [
+    200,
+    { versions: [version(2, { note: 'restored after a failed reload' }), version(1, { user: '', note: 'found on disk' })] },
+  ];
+  setLang('id');
+  await open();
+  expect(main()).toContain('Dikembalikan setelah reload gagal');
+  expect(main()).not.toContain('restored after');
+  expect(main()).not.toContain('found on disk');
+});

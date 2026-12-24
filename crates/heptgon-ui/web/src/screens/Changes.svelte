@@ -48,6 +48,12 @@
     if (engineer) untrack(load);
   });
 
+  /** The service writes two notes itself, in English; the other cell already says "found on disk". */
+  function note({ user: by, note }: Version): string {
+    if (!by) return '';
+    return note === 'restored after a failed reload' ? t('changes_restored') : plain(note);
+  }
+
   /** By hand: also leaves what was chosen, which may be gone. */
   function reload() {
     chosen = undefined;
@@ -124,7 +130,7 @@
             {#if v.current}<div><Mark state="ok" />{t('changes_current')}</div>{/if}
           </td>
           <td>{#if v.user}<bdi>{plain(v.user)}</bdi>{:else}<span class="soft">{t('changes_disk')}</span>{/if}</td>
-          <td><bdi>{plain(v.note)}</bdi></td>
+          <td><bdi>{note(v)}</bdi></td>
           <td>
             <button class="b" type="button" aria-current={chosen?.id === v.id ? 'true' : undefined} onclick={() => compare(v.id)}
               >{t('changes_compare', { id: String(v.id) })}</button
