@@ -8,12 +8,13 @@ Omron FINS, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP and MQTT
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
-> **Status: v1.0.0.** Modbus TCP/RTU, MQTT ingest, OPC UA and Siemens S7 read into both sinks
-> (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot reload,
-> a local REST API and `heptgonctl`. The connectors for Mitsubishi SLMP, M-Bus, MTConnect, DNP3, Omron FINS, EtherNet/IP,
-> Beckhoff ADS, IEC 60870-5-104, BACnet/IP and SNMP are not yet released. All connectors are read-only and have been tested against
-> **simulators only**, never against real PLCs ([`docs/connectors/`](docs/connectors/) lists what
-> each test server cannot show). The 30-day soak (NFR-05) is still running and is not claimed.
+> **Status: v1.1.0.** Modbus TCP/RTU, MQTT ingest, OPC UA, Siemens S7, Mitsubishi SLMP, Omron FINS,
+> EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP, DNP3 (experimental), MTConnect and M-Bus read
+> into both sinks (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot
+> reload, a local REST API and `heptgonctl` (with CSV point import). Config files support asset templates.
+> All connectors are read-only and have been tested against **simulators only**, never against real PLCs
+> ([`docs/connectors/`](docs/connectors/) lists what each test server cannot show). The 30-day soak (NFR-05)
+> is still running and is not claimed; NFR-01 to NFR-04 were measured on 1.0, not again on 1.1.
 > See [`docs/quickstart.md`](docs/quickstart.md) to run it, [`docs/operations.md`](docs/operations.md) to operate it,
 > [`docs/json-uns.md`](docs/json-uns.md) and [`docs/sparkplug.md`](docs/sparkplug.md) to consume it.
 
