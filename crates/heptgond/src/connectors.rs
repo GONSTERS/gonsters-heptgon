@@ -4,8 +4,16 @@
 //! enum and delegates. Nothing is loaded at run time (PRD 4.2). Adding a connector means one
 //! variant here and one arm in `pipeline::build_connector`.
 
+use heptgon_connector_ads::AdsConnector;
+use heptgon_connector_bacnet::BacnetConnector;
+use heptgon_connector_dnp3::Dnp3Connector;
+use heptgon_connector_eip::EipConnector;
+use heptgon_connector_fins::FinsConnector;
+use heptgon_connector_iec104::Iec104Connector;
+use heptgon_connector_mbus::MbusConnector;
 use heptgon_connector_modbus::ModbusConnector;
 use heptgon_connector_mqtt::MqttIngestConnector;
+use heptgon_connector_mtconnect::MtconnectConnector;
 use heptgon_connector_opcua::OpcUaConnector;
 use heptgon_connector_s7::S7Connector;
 use heptgon_connector_sdk::push::Subscription;
@@ -13,6 +21,8 @@ use heptgon_connector_sdk::{
     BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
 };
 use heptgon_connector_sim::SimConnector;
+use heptgon_connector_slmp::SlmpConnector;
+use heptgon_connector_snmp::SnmpConnector;
 
 /// A connector of any kind.
 #[derive(Debug)]
@@ -21,7 +31,17 @@ pub(crate) enum AnyConnector {
     Modbus(ModbusConnector),
     Mqtt(MqttIngestConnector),
     OpcUa(OpcUaConnector),
+    Fins(FinsConnector),
+    Eip(EipConnector),
+    Ads(AdsConnector),
+    Iec104(Iec104Connector),
+    Bacnet(BacnetConnector),
+    Snmp(SnmpConnector),
+    Dnp3(Dnp3Connector),
+    Mtconnect(MtconnectConnector),
+    Mbus(MbusConnector),
     S7(S7Connector),
+    Slmp(SlmpConnector),
 }
 
 /// Calls `$method` on whichever connector `$self` holds.
@@ -32,7 +52,17 @@ macro_rules! delegate {
             AnyConnector::Modbus($c) => $call,
             AnyConnector::Mqtt($c) => $call,
             AnyConnector::OpcUa($c) => $call,
+            AnyConnector::Fins($c) => $call,
+            AnyConnector::Eip($c) => $call,
+            AnyConnector::Ads($c) => $call,
+            AnyConnector::Iec104($c) => $call,
+            AnyConnector::Bacnet($c) => $call,
+            AnyConnector::Snmp($c) => $call,
+            AnyConnector::Dnp3($c) => $call,
+            AnyConnector::Mtconnect($c) => $call,
+            AnyConnector::Mbus($c) => $call,
             AnyConnector::S7($c) => $call,
+            AnyConnector::Slmp($c) => $call,
         }
     };
 }

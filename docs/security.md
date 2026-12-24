@@ -5,8 +5,12 @@ What Heptgon protects, how, and what it does not do. For the reporting process s
 ## Model
 
 Heptgon runs next to machines, on a plant network. It reads from devices and publishes to a broker. It never writes to a device
-(no write method exists in the connector SDK; the Modbus and S7 crates have source tests that fail on a write function code, and the test servers count write and control requests).
+(no write method exists in the connector SDK; the Modbus, S7 and SLMP crates have source tests that fail on a write function code, the other protocol clients can only build read requests, and most test servers count write and control requests).
 The things worth attacking are the broker credentials, the device credentials, the management API token and the data in flight.
+
+Most fieldbus protocols here (Modbus, S7, SLMP, FINS, EtherNet/IP, ADS, IEC 104, BACnet/IP, DNP3 without Secure Authentication, SNMPv2c, MTConnect, M-Bus) have **no
+authentication or encryption**: anyone on the path can read or forge values, and Heptgon cannot detect it. Segment and
+firewall the plant network. SNMPv3 support is our own implementation and has had no independent security audit.
 
 | Asset | Protection | Where checked |
 |---|---|---|
@@ -88,6 +92,13 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 
 - No authentication of the broker beyond TLS and username/password (client certificates for MQTT are not supported in v1.0).
 - No encryption of the queue files on disk. Protect the state directory (`0700`, owned by `heptgon`) and use disk encryption if the device can be stolen.
-- Modbus TCP, S7 and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
+- Modbus TCP, S7, SLMP and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
 - No remote management API and no write-back; the web UI only shows. Both need a separate decision.
 - No compatibility claim with real PLCs: all device tests run against simulators (see [connectors/](connectors/README.md)).
+
+## Damaged answers
+
+`hostile_answers_do_not_panic_any_connector` (chaos suite) damages the answers of every polled connector's
+test server (flipped bytes, 0xFF runs, cut chunks) and requires no panic and good values afterwards. It is
+not coverage-guided fuzzing and does not measure memory use. MQTT ingest is not covered. A protocol without
+a checksum can deliver a damaged value as good.

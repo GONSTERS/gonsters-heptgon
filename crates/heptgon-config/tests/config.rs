@@ -441,7 +441,7 @@ fn queue_defaults_follow_the_plan() {
         q.fsync,
         FsyncPolicy::Interval(std::time::Duration::from_millis(1000))
     );
-    assert_eq!((q.inflight, q.replay_max_msgs_per_s), (32, 1000));
+    assert_eq!((q.inflight, q.replay_max_msgs_per_s), (32, 10_000));
 }
 
 #[test]
@@ -695,4 +695,16 @@ fn two_sparkplug_sinks_may_not_share_a_node_identity_on_one_broker() {
     );
     let other = second.replace("queue:", "edge_node_id: edge-02\n    queue:");
     assert!(Config::parse(&one.replacen("connections:", &other, 1)).is_ok());
+}
+
+#[test]
+fn a_replay_limit_below_the_point_rate_is_warned_about() {
+    let base = include_str!("../../../examples/sim-demo.yaml");
+    let with = |limit: &str| {
+        let text = base.replace("replay_max_msgs_per_s: 10000", limit);
+        Config::parse(&text).unwrap().replay_warnings()
+    };
+    assert!(with("replay_max_msgs_per_s: 10000").is_empty());
+    assert!(with("replay_max_msgs_per_s: 0").is_empty());
+    assert!(with("replay_max_msgs_per_s: 1")[0].contains("is below"));
 }

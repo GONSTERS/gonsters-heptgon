@@ -32,7 +32,7 @@ For the web UI see [ui.md](ui.md#when-it-does-not-start).
 |---|---|---|
 | `connect_failed` | TCP or session setup failed | host, port, firewall, the device allows another client (many PLCs allow few connections) |
 | `timeout` | the device did not answer in `timeout_ms` | network latency, a slow device, raise `timeout_ms` |
-| `protocol` | the device answered something unexpected | unit id (Modbus), rack and slot (S7), the point address |
+| `protocol` | the device answered something unexpected | unit id (Modbus), rack and slot (S7), port and binary code (SLMP), the point address |
 | `auth` | credentials or certificate refused | OPC UA: trust the client certificate on the server and the server's on the client |
 | `config` | the connection options are wrong for the device | `heptgonctl test-read ID` shows the detail |
 

@@ -10,11 +10,19 @@ use std::time::Instant;
 use heptgon_api::PointsNow;
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_connector_ads::{AdsConnector, AdsOptions};
+use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
+use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
+use heptgon_connector_eip::{EipConnector, EipOptions};
+use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
+use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
+use heptgon_connector_mbus::{MbusConnector, MbusOptions};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
 use heptgon_connector_mqtt::{
     MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
     Version::{V5 as MqttVersion5, V311 as MqttVersion311},
 };
+use heptgon_connector_mtconnect::{MtconnectConnector, MtconnectOptions};
 use heptgon_connector_opcua::{
     Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
     Secret as UaSecret,
@@ -22,6 +30,10 @@ use heptgon_connector_opcua::{
 use heptgon_connector_s7::{S7Connector, S7Options};
 use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
+use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
+use heptgon_connector_snmp::{
+    AuthProtocol as SnmpAuth, Security as SnmpWire, SnmpConnector, SnmpOptions,
+};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -94,7 +106,17 @@ pub(crate) fn build_connector(
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
+        ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
+        ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
+        ConnectorKind::Ads => build_ads(conn, specs).map(AnyConnector::Ads),
+        ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
+        ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
+        ConnectorKind::Snmp => build_snmp(conn, specs).map(AnyConnector::Snmp),
+        ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
+        ConnectorKind::Mtconnect => build_mtconnect(conn, specs).map(AnyConnector::Mtconnect),
+        ConnectorKind::Mbus => build_mbus(conn, specs).map(AnyConnector::Mbus),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
+        ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
 }
 
@@ -114,6 +136,271 @@ fn build_s7(
         timeout: conn.schedule.timeout,
     };
     S7Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_slmp(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SlmpConnector, ConnectorError> {
+    let s = conn.slmp.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing slmp settings", conn.id))
+    })?;
+    let options = SlmpOptions {
+        host: s.host.clone(),
+        port: s.port,
+        network: s.network,
+        station: s.station,
+        module_io: s.module_io,
+        xy_radix: if s.xy_octal {
+            XyRadix::Octal
+        } else {
+            XyRadix::Hex
+        },
+        timeout: conn.schedule.timeout,
+    };
+    SlmpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_fins(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<FinsConnector, ConnectorError> {
+    let s = conn.fins.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing fins settings", conn.id))
+    })?;
+    let options = FinsOptions {
+        host: s.host.clone(),
+        port: s.port,
+        transport: if s.udp {
+            FinsTransport::Udp
+        } else {
+            FinsTransport::Tcp
+        },
+        dest_network: s.dest_network,
+        dest_node: s.dest_node,
+        dest_unit: s.dest_unit,
+        source_node: s.source_node,
+        timeout: conn.schedule.timeout,
+    };
+    FinsConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_eip(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<EipConnector, ConnectorError> {
+    let s = conn.eip.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing eip settings", conn.id))
+    })?;
+    let options = EipOptions {
+        host: s.host.clone(),
+        port: s.port,
+        slot: s.slot,
+        timeout: conn.schedule.timeout,
+    };
+    EipConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_ads(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<AdsConnector, ConnectorError> {
+    let s = conn.ads.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing ads settings", conn.id))
+    })?;
+    let options = AdsOptions {
+        host: s.host.clone(),
+        port: s.port,
+        target_net_id: s.target_net_id,
+        target_port: s.target_port,
+        source_net_id: s.source_net_id,
+        timeout: conn.schedule.timeout,
+    };
+    AdsConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_iec104(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<Iec104Connector, ConnectorError> {
+    let s = conn.iec104.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing iec104 settings", conn.id))
+    })?;
+    let options = Iec104Options {
+        host: s.host.clone(),
+        port: s.port,
+        common_address: s.common_address,
+        timeout: conn.schedule.timeout,
+    };
+    Iec104Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_bacnet(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<BacnetConnector, ConnectorError> {
+    let s = conn.bacnet.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing bacnet settings", conn.id))
+    })?;
+    let options = BacnetOptions {
+        host: s.host.clone(),
+        port: s.port,
+        timeout: conn.schedule.timeout,
+    };
+    BacnetConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+/// Reads the secrets of an SNMP connection; errors name the reference, never the value.
+fn snmp_security(
+    conn: &heptgon_config::model::ConnectionConfig,
+    security: &heptgon_config::model::SnmpSecurity,
+) -> Result<SnmpWire, ConnectorError> {
+    use heptgon_config::model::SnmpSecurity;
+    let read = |what: &str, r: &heptgon_config::secret::SecretRef| {
+        r.resolve()
+            .map(|s| s.expose().as_bytes().to_vec())
+            .map_err(|e| ConnectorError::Config(format!("connection '{}': {what}: {e}", conn.id)))
+    };
+    Ok(match security {
+        SnmpSecurity::V2c { community } => SnmpWire::V2c {
+            community: read("community", community)?,
+        },
+        SnmpSecurity::V3 {
+            user,
+            sha1,
+            auth_password,
+            priv_password,
+        } => SnmpWire::V3 {
+            user: user.clone(),
+            auth_protocol: if *sha1 {
+                SnmpAuth::Sha1
+            } else {
+                SnmpAuth::Sha256
+            },
+            auth: read("auth_password", auth_password)?,
+            privacy: priv_password
+                .as_ref()
+                .map(|r| read("priv_password", r))
+                .transpose()?,
+        },
+    })
+}
+
+fn build_snmp(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SnmpConnector, ConnectorError> {
+    let s = conn.snmp.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing snmp settings", conn.id))
+    })?;
+    let options = SnmpOptions {
+        host: s.host.clone(),
+        port: s.port,
+        security: snmp_security(conn, &s.security)?,
+        timeout: conn.schedule.timeout,
+    };
+    SnmpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_dnp3(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<Dnp3Connector, ConnectorError> {
+    let s = conn.dnp3.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing dnp3 settings", conn.id))
+    })?;
+    let options = Dnp3Options {
+        host: s.host.clone(),
+        port: s.port,
+        outstation_address: s.outstation_address,
+        master_address: s.master_address,
+        timeout: conn.schedule.timeout,
+    };
+    Dnp3Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_mtconnect(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<MtconnectConnector, ConnectorError> {
+    let s = conn.mtconnect.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing mtconnect settings",
+            conn.id
+        ))
+    })?;
+    let options = MtconnectOptions {
+        host: s.host.clone(),
+        port: s.port,
+        device: s.device.clone(),
+        timeout: conn.schedule.timeout,
+    };
+    MtconnectConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_mbus(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<MbusConnector, ConnectorError> {
+    let s = conn.mbus.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing mbus settings", conn.id))
+    })?;
+    let options = MbusOptions {
+        host: s.host.clone(),
+        port: s.port,
+        timeout: conn.schedule.timeout,
+    };
+    MbusConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

@@ -330,7 +330,8 @@ fn broker_outage(case: &Case) {
         Duration::from_secs(60),
         || paths.iter().all(|p| count(&h, p, false) >= 4),
     );
-    assert!(paths.iter().all(|p| count(&h, p, true) == 0));
+    // Samples taken before the broker link was up are rightly flagged replay, so count from here.
+    let before: Vec<usize> = paths.iter().map(|p| count(&h, p, true)).collect();
     h.broker.cut();
     // The connector keeps reading; the samples wait in the queue.
     std::thread::sleep(Duration::from_secs(9));
@@ -338,7 +339,12 @@ fn broker_outage(case: &Case) {
     h.wait(
         &format!("{}: the backlog as replay", case.name),
         Duration::from_secs(90),
-        || paths.iter().all(|p| count(&h, p, true) >= 4),
+        || {
+            paths
+                .iter()
+                .zip(&before)
+                .all(|(p, n)| count(&h, p, true) >= n + 4)
+        },
     );
     let live_after = paths.iter().map(|p| count(&h, p, false)).sum::<usize>();
     h.wait(
@@ -466,6 +472,141 @@ fn s7_case() -> Option<Case> {
     })
 }
 
+fn slmp_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_SLMP", None)?;
+    Some(Case {
+        name: "slmp01",
+        block: "    connector: slmp\n    slmp: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("D0".into(), "real", "float32"),
+            ("D2".into(), "int", "int16"),
+            ("X1F".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn fins_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_FINS", None)?;
+    Some(Case {
+        name: "fins01",
+        block: "    connector: fins\n    fins: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("D0".into(), "real", "float32"),
+            ("D2".into(), "int", "int16"),
+            ("CIO0.02".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn eip_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_EIP", None)?;
+    Some(Case {
+        name: "eip01",
+        block: "    connector: eip\n    eip: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("Real".into(), "real", "float32"),
+            ("Int".into(), "int", "int16"),
+            ("Flag".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn ads_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_ADS", None)?;
+    Some(Case {
+        name: "ads01",
+        block: "    connector: ads\n    ads: { host: 127.0.0.1, port: PORT, target_net_id: '5.1.2.3.1.1' }\n".into(),
+        points: vec![
+            ("MAIN.Real".into(), "real", "float32"),
+            ("MAIN.Int".into(), "int", "int16"),
+            ("MAIN.Flag".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn iec104_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_IEC104", None)?;
+    Some(Case {
+        name: "iec10401",
+        block: "    connector: iec104\n    iec104: { host: 127.0.0.1, port: PORT, common_address: 1 }\n".into(),
+        points: vec![
+            ("400".into(), "real", "float32"),
+            ("300".into(), "int", "int16"),
+            ("100".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn bacnet_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_BACNET", None)?;
+    Some(Case {
+        name: "bacnet01",
+        block: "    connector: bacnet\n    bacnet: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("ai:1".into(), "real", "float32"),
+            ("bi:1".into(), "in1", "bool"),
+        ],
+        server: Proxy::start_udp(upstream),
+    })
+}
+
+fn snmp_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_SNMP", None)?;
+    Some(Case {
+        name: "snmp01",
+        block: "    connector: snmp\n    snmp: { host: 127.0.0.1, port: PORT, username: heptgon, auth_password: '${env:HEPTGON_TEST_SNMP_AUTH}', priv_password: '${env:HEPTGON_TEST_SNMP_PRIV}' }\n".into(),
+        points: vec![
+            ("1.3.6.1.4.1.99999.1.0".into(), "int", "int32"),
+            ("1.3.6.1.4.1.99999.4.0".into(), "in1", "bool"),
+        ],
+        server: Proxy::start_udp(upstream),
+    })
+}
+
+fn dnp3_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_DNP3", None)?;
+    Some(Case {
+        name: "dnp301",
+        block: "    connector: dnp3\n    dnp3: { host: 127.0.0.1, port: PORT, outstation_address: 10 }\n".into(),
+        points: vec![
+            ("ai:0".into(), "int", "int32"),
+            ("bi:0".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn mtconnect_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_MTCONNECT", None)?;
+    Some(Case {
+        name: "mtconnect01",
+        block: "    connector: mtconnect\n    mtconnect: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("parts".into(), "int", "int32"),
+            ("power".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
+fn mbus_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_MBUS", None)?;
+    Some(Case {
+        name: "mbus01",
+        block: "    connector: mbus\n    mbus: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("1:0".into(), "int", "int32"),
+            ("1:1".into(), "temp", "float32"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 /// A feeder that publishes to the "source" broker; the returned flag stops it.
 fn mqtt_case() -> Option<(
     Case,
@@ -538,6 +679,56 @@ fn s7_broker_outage_is_replayed() {
 }
 
 #[test]
+fn slmp_broker_outage_is_replayed() {
+    slmp_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn fins_broker_outage_is_replayed() {
+    fins_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn eip_broker_outage_is_replayed() {
+    eip_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn ads_broker_outage_is_replayed() {
+    ads_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn iec104_broker_outage_is_replayed() {
+    iec104_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn bacnet_broker_outage_is_replayed() {
+    bacnet_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn snmp_broker_outage_is_replayed() {
+    snmp_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn dnp3_broker_outage_is_replayed() {
+    dnp3_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn mtconnect_broker_outage_is_replayed() {
+    mtconnect_case().iter().for_each(broker_outage);
+}
+
+#[test]
+fn mbus_broker_outage_is_replayed() {
+    mbus_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mqtt_broker_outage_is_replayed() {
     with_mqtt(broker_outage);
 }
@@ -558,8 +749,128 @@ fn s7_survives_20_server_outages() {
 }
 
 #[test]
+fn slmp_survives_20_server_outages() {
+    slmp_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn fins_survives_20_server_outages() {
+    fins_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn eip_survives_20_server_outages() {
+    eip_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn ads_survives_20_server_outages() {
+    ads_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn iec104_survives_20_server_outages() {
+    iec104_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn bacnet_survives_20_server_outages() {
+    bacnet_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn snmp_survives_20_server_outages() {
+    snmp_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn dnp3_survives_20_server_outages() {
+    dnp3_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn mtconnect_survives_20_server_outages() {
+    mtconnect_case().iter().for_each(server_outages);
+}
+
+#[test]
+fn mbus_survives_20_server_outages() {
+    mbus_case().iter().for_each(server_outages);
+}
+
+#[test]
 fn mqtt_survives_20_source_outages() {
     with_mqtt(server_outages);
+}
+
+/// A server, or someone in between, that sends damaged answers: the daemon does not panic (debug
+/// build, so arithmetic overflow counts) and reads good values again afterwards.
+fn hostile_server(case: &Case) {
+    if !broker_up() {
+        return;
+    }
+    let mut h = Harness::new(case, "");
+    h.start(180);
+    let topic = h.topic(case.points[0].1);
+    let good = |h: &Harness| {
+        h.seen()
+            .iter()
+            .filter(|m| m.topic == topic && m.doc["q"] == "good")
+            .count()
+    };
+    h.wait("first good value", Duration::from_secs(60), || good(&h) > 0);
+    // Damage, then cut and restore so that connection setup is damaged too.
+    case.server.garble(true);
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_secs(5));
+        case.server.cut();
+        case.server.restore();
+    }
+    case.server.garble(false);
+    // The damage must have reached the connector, or this test proves nothing.
+    assert!(
+        h.seen()
+            .iter()
+            .any(|m| m.topic == topic && m.doc["q"] != "good"),
+        "{}: nothing was damaged\n{}",
+        case.name,
+        h.log()
+    );
+    let before = good(&h);
+    h.wait("good values again", Duration::from_secs(90), || {
+        good(&h) > before + 3
+    });
+    h.stop();
+    h.finish();
+}
+
+#[test]
+fn hostile_answers_do_not_panic_any_connector() {
+    let cases: [fn() -> Option<Case>; 13] = [
+        modbus_case,
+        opcua_case,
+        s7_case,
+        slmp_case,
+        fins_case,
+        eip_case,
+        ads_case,
+        iec104_case,
+        bacnet_case,
+        snmp_case,
+        dnp3_case,
+        mtconnect_case,
+        mbus_case,
+    ];
+    // At once: each run is mostly waiting.
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|c| scope.spawn(|| c().iter().for_each(hostile_server)))
+            .collect();
+        for (i, run) in runs.into_iter().enumerate() {
+            assert!(run.join().is_ok(), "case {i} failed, see above");
+        }
+    });
 }
 
 /// A password and a private key must not leave the process: not in the log, not in the API.

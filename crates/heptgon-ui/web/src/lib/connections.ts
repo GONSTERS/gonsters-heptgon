@@ -12,6 +12,16 @@ const PROTOCOLS = new Map([
   ['mqtt', 'MQTT'],
   ['opcua', 'OPC UA'],
   ['s7', 'S7'],
+  ['slmp', 'SLMP'],
+  ['fins', 'FINS'],
+  ['eip', 'EtherNet/IP'],
+  ['ads', 'ADS'],
+  ['iec104', 'IEC 104'],
+  ['bacnet', 'BACnet/IP'],
+  ['snmp', 'SNMP'],
+  ['dnp3', 'DNP3'],
+  ['mtconnect', 'MTConnect'],
+  ['mbus', 'M-Bus'],
 ]);
 
 /** Name of a connector. An unknown one is shown itself. */

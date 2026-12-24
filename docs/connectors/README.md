@@ -9,13 +9,27 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `mqtt` (ingest) | [mqtt.md](mqtt.md) | subscribe (push) | the shared `heptgon-mqtt` client | Mosquitto and a scripted publisher |
 | `opcua` | [opcua.md](opcua.md) | read, browse, subscribe | `async-opcua` ([ADR-0017](../adr/0017-opc-ua-library.md)) | `asyncua` |
 | `s7` | [s7.md](s7.md) | read (poll) | own code ([ADR-0018](../adr/0018-s7-client.md)) | Snap7 server, an in-process server |
+| `slmp` (Mitsubishi) | [slmp.md](slmp.md) | read (poll) | own code ([ADR-0019](../adr/0019-slmp-client.md)) | a Python test server, an in-process server |
+| `fins` (Omron) | [fins.md](fins.md) | read (poll) | own code ([ADR-0020](../adr/0020-fins-client.md)) | a Python test server, an in-process server |
+| `eip` (EtherNet/IP) | [eip.md](eip.md) | read (poll) | own code ([ADR-0021](../adr/0021-ethernet-ip-client.md)) | a Python test server, an in-process server |
+| `ads` (Beckhoff) | [ads.md](ads.md) | read (poll) | own code ([ADR-0022](../adr/0022-ads-client.md)) | a Python test server, an in-process server, the `pyads` test server |
+| `iec104` (IEC 60870-5-104) | [iec104.md](iec104.md) | read (interrogation) | own code ([ADR-0023](../adr/0023-iec104-client.md)) | a Python test station, an in-process station |
+| `bacnet` (BACnet/IP) | [bacnet.md](bacnet.md) | read (poll) | own code ([ADR-0024](../adr/0024-bacnet-client.md)) | a Python test device, an in-process device |
+| `snmp` | [snmp.md](snmp.md) | read (GET) | own code, RustCrypto primitives ([ADR-0025](../adr/0025-snmp-client.md)) | net-snmp |
+| `dnp3` | [dnp3.md](dnp3.md) | read (class 0) | own code ([ADR-0026](../adr/0026-dnp3-client.md)) | own test servers; opendnp3 once by hand |
+| `mtconnect` | [mtconnect.md](mtconnect.md) | read (`current`) | `hyper`, `roxmltree` ([ADR-0027](../adr/0027-mtconnect-client.md)) | own test agents; cppagent once by hand |
+| `mbus` | [mbus.md](mbus.md) | read (`REQ_UD2`) | own code ([ADR-0028](../adr/0028-mbus-client.md)) | own test meters; frames checked once with pyMeterBus |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 
 Rules that hold for every connector:
 
-- **Read-only.** There is no write, method call or control path. Each crate has a test that fails
-  if a write function code appears in its source, and the test servers log every write or control
-  request they receive (`testenv/check-no-writes.sh`).
+- **Read-only.** There is no write, method call or control path. The Modbus, S7 and SLMP crates
+  have a test that fails if a write function code appears in their source; the other clients only
+  have builders for read requests. The test servers that can log requests record every write or
+  control request (`testenv/check-no-writes.sh`); the SNMP agent cannot.
+- **Protect the plant network.** Except OPC UA, SNMPv3 and MQTT over TLS, these protocols carry no
+  authentication or encryption. Anyone on the path can read or forge values. Put the devices and
+  Heptgon on a separate, firewalled network.
 - **Bad is bad.** When a source is down or refuses a point, the sample has quality `bad`, no value
   and a reason. A value is never invented or kept from before.
 - **Simulators only.** Nothing here claims compatibility with a real PLC, gateway or server

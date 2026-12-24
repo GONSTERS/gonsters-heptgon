@@ -49,7 +49,7 @@ queued behind a backlog is still live when its turn comes, so the retained state
 newest value without extra messages. The rule uses no timestamp comparison.
 
 ### 4. Replay rate limit
-`replay_max_msgs_per_s` (default 1000, `0` = unlimited) limits **replay-flagged** records only.
+`replay_max_msgs_per_s` (default 10000 since 1.0.1, 1000 before; `0` = unlimited) limits **replay-flagged** records only.
 Live records are never rate limited. Because the FIFO is strict, a live record waits for the
 replay records in front of it. Metrics `queue_oldest_age_seconds` and `queue_depth` show this.
 If live latency during drains proves unacceptable at STOP GATE 2, a per-sink option for a

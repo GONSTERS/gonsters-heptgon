@@ -59,6 +59,8 @@ done
 STATE_DIRECTORY="$WORK/state" "$BIN" --config "$WORK/c.yaml" --log-format json >"$OUT_DIR/daemon.log" 2>&1 &
 PID=$!
 sleep 5
+end_outage() { start_proxy; in_outage=0; next_outage=$(( $(date +%s) + OUTAGE_EVERY_S )); echo "$(date +%s) end" >>"$OUT_DIR/outages.log"; }
+: >"$OUT_DIR/outages.log"
 echo "epoch_s,rss_mib,fds,threads,delivered,queue_depth,outage" >"$OUT_DIR/soak.csv"
 start=$(date +%s); next_outage=$((start + OUTAGE_EVERY_S)); outage_end=0; in_outage=0
 tok=$(cat "$WORK/token")
@@ -66,15 +68,19 @@ while [ $(( $(date +%s) - start )) -lt "$DURATION_S" ]; do
   kill -0 "$PID" 2>/dev/null || { echo "DAEMON EXITED" | tee "$OUT_DIR/summary.txt"; tail -5 "$OUT_DIR/daemon.log"; exit 1; }
   now=$(date +%s)
   if [ "$OUTAGE_EVERY_S" -gt 0 ]; then
-    if [ "$in_outage" = 0 ] && [ "$now" -ge "$next_outage" ]; then stop_proxy; in_outage=1; outage_end=$((now + OUTAGE_S)); fi
-    if [ "$in_outage" = 1 ] && [ "$now" -ge "$outage_end" ]; then start_proxy; in_outage=0; next_outage=$((now + OUTAGE_EVERY_S)); fi
+    if [ "$in_outage" = 0 ] && [ "$now" -ge "$next_outage" ]; then stop_proxy; in_outage=1; outage_end=$((now + OUTAGE_S)); echo "$now start" >>"$OUT_DIR/outages.log"; fi
   fi
   rss=$(awk '/VmRSS/ {printf "%.1f", $2/1024}' /proc/$PID/status)
   fds=$(ls /proc/$PID/fd | wc -l); thr=$(awk '/Threads/ {print $2}' /proc/$PID/status)
   sinks=$(curl -s -H "Authorization: Bearer $tok" "http://127.0.0.1:$API/v1/sinks" || true)
   delivered=$(printf '%s' "$sinks" | grep -o '"published":[0-9]*' | head -1 | cut -d: -f2); depth=$(printf '%s' "$sinks" | grep -o '"depth":[0-9]*' | head -1 | cut -d: -f2)
   echo "$now,$rss,$fds,$thr,${delivered:-0},${depth:-0},$in_outage" >>"$OUT_DIR/soak.csv"
-  sleep "$SAMPLE_S"
+  # Sleep in 1 s steps so an outage ends after OUTAGE_S, not at the next sample.
+  next_sample=$(( $(date +%s) + SAMPLE_S ))
+  while [ "$(date +%s)" -lt "$next_sample" ]; do
+    sleep 1
+    if [ "$in_outage" = 1 ] && [ "$(date +%s)" -ge "$outage_end" ]; then end_outage; fi
+  done
 done
 
 # Trend: mean RSS of the second quarter against the last quarter, only samples outside an outage.

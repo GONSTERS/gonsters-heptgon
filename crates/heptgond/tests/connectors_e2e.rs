@@ -12,7 +12,7 @@
 //! servers, not with any real device.
 //!
 //! Environment: `HEPTGON_TEST_MODBUS=host:port`, `HEPTGON_TEST_OPCUA=host` (ports 14840), and
-//! `HEPTGON_TEST_S7=host:port`, plus the broker (`HEPTGON_REQUIRE_BROKER`, `HEPTGON_REQUIRE_SIMS`
+//! `HEPTGON_TEST_S7=host:port`, `HEPTGON_TEST_SLMP=host:port`, plus the broker (`HEPTGON_REQUIRE_BROKER`, `HEPTGON_REQUIRE_SIMS`
 //! turn a missing server into a failure).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
@@ -382,6 +382,284 @@ fn s7_reaches_both_sinks_and_survives_a_server_outage() {
             (
                 "I0.1".into(),
                 expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn slmp_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_SLMP", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "slmp01",
+        block: "    connector: slmp\n    slmp: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "D0".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "D2".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "D8/8".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "X1F".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn fins_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_FINS", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "fins01",
+        block: "    connector: fins\n    fins: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "D0".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "D2".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "D8/8".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "CIO0.02".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn eip_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_EIP", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "eip01",
+        block: "    connector: eip\n    eip: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "Real".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "Int".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "Name".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "Flag".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn ads_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_ADS", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "ads01",
+        block: "    connector: ads\n    ads: { host: 127.0.0.1, port: PORT, target_net_id: '5.1.2.3.1.1' }\n".into(),
+        points: vec![
+            (
+                "MAIN.Real".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "MAIN.Int".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "MAIN.Name".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "MAIN.Flag".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn iec104_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_IEC104", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "iec10401",
+        block: "    connector: iec104\n    iec104: { host: 127.0.0.1, port: PORT, common_address: 1 }\n".into(),
+        points: vec![
+            (
+                "400".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "300".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "100".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn bacnet_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_BACNET", None) else {
+        return;
+    };
+    let proxy = Proxy::start_udp(upstream);
+    run_connector(&Run {
+        name: "bacnet01",
+        block: "    connector: bacnet\n    bacnet: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "analog-input:1".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "binary-input:1".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn snmp_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_SNMP", None) else {
+        return;
+    };
+    let proxy = Proxy::start_udp(upstream);
+    run_connector(&Run {
+        name: "snmp01",
+        block: "    connector: snmp\n    snmp: { host: 127.0.0.1, port: PORT, username: heptgon, auth_password: '${env:HEPTGON_TEST_SNMP_AUTH}', priv_password: '${env:HEPTGON_TEST_SNMP_PRIV}' }\n".into(),
+        points: vec![
+            (
+                "1.3.6.1.4.1.99999.1.0".into(),
+                expect("int", "int32", datatype::INT32, (-1234).into()),
+            ),
+            (
+                "1.3.6.1.4.1.99999.3.0".into(),
+                expect("name", "string", datatype::STRING, "hello".into()),
+            ),
+            (
+                "1.3.6.1.4.1.99999.4.0".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn dnp3_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_DNP3", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "dnp301",
+        block: "    connector: dnp3\n    dnp3: { host: 127.0.0.1, port: PORT, outstation_address: 10 }\n".into(),
+        points: vec![
+            (
+                "ai:0".into(),
+                expect("int", "int32", datatype::INT32, (-1234).into()),
+            ),
+            (
+                "ai:1".into(),
+                expect("temp", "float32", datatype::FLOAT, 21.5.into()),
+            ),
+            (
+                "bi:0".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn mtconnect_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_MTCONNECT", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "mtconnect01",
+        block: "    connector: mtconnect\n    mtconnect: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "parts".into(),
+                expect("int", "int32", datatype::INT32, 42.into()),
+            ),
+            (
+                "exec".into(),
+                expect("state", "string", datatype::STRING, "ACTIVE".into()),
+            ),
+            (
+                "power".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn mbus_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_MBUS", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "mbus01",
+        block: "    connector: mbus\n    mbus: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "1:0".into(),
+                expect("int", "int32", datatype::INT32, 12345.into()),
+            ),
+            (
+                "1:1".into(),
+                expect("temp", "float32", datatype::FLOAT, 21.5.into()),
             ),
         ],
         proxy,

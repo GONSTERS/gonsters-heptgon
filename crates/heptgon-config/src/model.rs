@@ -212,7 +212,7 @@ pub const DEFAULT_FSYNC_INTERVAL_MS: u32 = 1000;
 /// Default delivery window.
 pub const DEFAULT_INFLIGHT: u32 = 32;
 /// Default replay rate.
-pub const DEFAULT_REPLAY_MAX_MSGS_PER_S: u32 = 1000;
+pub const DEFAULT_REPLAY_MAX_MSGS_PER_S: u32 = 10_000;
 
 /// Default node status heartbeat.
 pub const DEFAULT_HEARTBEAT_S: u32 = 30;
@@ -230,6 +230,26 @@ pub enum ConnectorKind {
     OpcUa,
     /// Siemens S7.
     S7,
+    /// Mitsubishi MELSEC (SLMP / MC protocol).
+    Slmp,
+    /// Omron FINS.
+    Fins,
+    /// EtherNet/IP (CIP).
+    Eip,
+    /// Beckhoff TwinCAT (ADS).
+    Ads,
+    /// IEC 60870-5-104.
+    Iec104,
+    /// BACnet/IP.
+    Bacnet,
+    /// SNMP.
+    Snmp,
+    /// DNP3.
+    Dnp3,
+    /// MTConnect.
+    Mtconnect,
+    /// M-Bus.
+    Mbus,
 }
 
 impl ConnectorKind {
@@ -242,6 +262,16 @@ impl ConnectorKind {
             Self::Mqtt => "mqtt",
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
+            Self::Slmp => "slmp",
+            Self::Fins => "fins",
+            Self::Eip => "eip",
+            Self::Ads => "ads",
+            Self::Iec104 => "iec104",
+            Self::Bacnet => "bacnet",
+            Self::Snmp => "snmp",
+            Self::Dnp3 => "dnp3",
+            Self::Mtconnect => "mtconnect",
+            Self::Mbus => "mbus",
         }
     }
 }
@@ -415,6 +445,153 @@ pub struct S7Settings {
     pub pdu_size: u16,
 }
 
+/// Settings of an SLMP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlmpSettings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Network number.
+    pub network: u8,
+    /// Station (PC) number.
+    pub station: u8,
+    /// Destination module I/O number.
+    pub module_io: u16,
+    /// `X` and `Y` are numbered in octal (iQ-F) instead of hexadecimal.
+    pub xy_octal: bool,
+}
+
+/// Settings of a FINS connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinsSettings {
+    /// Host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+    /// FINS/UDP instead of FINS/TCP.
+    pub udp: bool,
+    /// Destination network number.
+    pub dest_network: u8,
+    /// Destination node; derived when not set.
+    pub dest_node: Option<u8>,
+    /// Destination unit.
+    pub dest_unit: u8,
+    /// Own node; derived when not set.
+    pub source_node: Option<u8>,
+}
+
+/// Settings of an EtherNet/IP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EipSettings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Backplane slot of the CPU, when the request must be routed.
+    pub slot: Option<u8>,
+}
+
+/// Settings of an ADS connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdsSettings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// AMS net id of the PLC.
+    pub target_net_id: [u8; 6],
+    /// ADS port of the PLC runtime.
+    pub target_port: u16,
+    /// Own AMS net id; derived from the IP address when not set.
+    pub source_net_id: Option<[u8; 6]>,
+}
+
+/// Settings of an IEC 60870-5-104 connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Iec104Settings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Common address of the station.
+    pub common_address: u16,
+}
+
+/// Settings of a BACnet/IP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BacnetSettings {
+    /// Host name or address.
+    pub host: String,
+    /// UDP port.
+    pub port: u16,
+}
+
+/// Settings of an SNMP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnmpSettings {
+    /// Host name or address.
+    pub host: String,
+    /// UDP port.
+    pub port: u16,
+    /// Version and credentials.
+    pub security: SnmpSecurity,
+}
+
+/// Version and credentials of an SNMP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnmpSecurity {
+    /// SNMPv2c (clear text).
+    V2c {
+        /// Community string.
+        community: SecretRef,
+    },
+    /// SNMPv3.
+    V3 {
+        /// User name.
+        user: String,
+        /// HMAC-SHA-1 instead of HMAC-SHA-256.
+        sha1: bool,
+        /// Authentication password.
+        auth_password: SecretRef,
+        /// Privacy (AES-128) password.
+        priv_password: Option<SecretRef>,
+    },
+}
+
+/// Settings of a DNP3 connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dnp3Settings {
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Link address of the outstation.
+    pub outstation_address: u16,
+    /// Link address of this master.
+    pub master_address: u16,
+}
+
+/// Settings of an MTConnect connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MtconnectSettings {
+    /// Host name or address of the agent.
+    pub host: String,
+    /// HTTP port.
+    pub port: u16,
+    /// Device name, to read one device.
+    pub device: Option<String>,
+}
+
+/// Settings of an M-Bus gateway connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MbusSettings {
+    /// Host name or address of the gateway.
+    pub host: String,
+    /// TCP port of the gateway.
+    pub port: u16,
+}
+
 /// One southbound connection and its points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionConfig {
@@ -438,6 +615,26 @@ pub struct ConnectionConfig {
     pub opcua: Option<OpcUaSettings>,
     /// Settings of `connector: s7`.
     pub s7: Option<S7Settings>,
+    /// Settings of `connector: slmp`.
+    pub slmp: Option<SlmpSettings>,
+    /// Settings of `connector: fins`.
+    pub fins: Option<FinsSettings>,
+    /// Settings of `connector: eip`.
+    pub eip: Option<EipSettings>,
+    /// Settings of `connector: ads`.
+    pub ads: Option<AdsSettings>,
+    /// Settings of `connector: iec104`.
+    pub iec104: Option<Iec104Settings>,
+    /// Settings of `connector: bacnet`.
+    pub bacnet: Option<BacnetSettings>,
+    /// Settings of `connector: snmp`.
+    pub snmp: Option<SnmpSettings>,
+    /// Settings of `connector: dnp3`.
+    pub dnp3: Option<Dnp3Settings>,
+    /// Settings of `connector: mtconnect`.
+    pub mtconnect: Option<MtconnectSettings>,
+    /// Settings of `connector: mbus`.
+    pub mbus: Option<MbusSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }
@@ -575,5 +772,33 @@ impl ConnectionConfig {
     #[must_use]
     pub fn point_id(&self, point: &PointConfig) -> PointId {
         PointId::new(self.asset.clone(), point.path.clone())
+    }
+}
+
+impl Config {
+    /// One line per sink whose replay limit is below the rate at which the configured points
+    /// produce samples. Replayed records go first (one FIFO, ADR-0010), so after an outage such a
+    /// sink catches up slowly and live data waits behind the backlog.
+    #[must_use]
+    pub fn replay_warnings(&self) -> Vec<String> {
+        let rate: f64 = self
+            .connections
+            .iter()
+            .flat_map(|c| &c.points)
+            .map(|p| 1.0 / p.interval.as_secs_f64())
+            .sum();
+        self.sinks
+            .iter()
+            .filter(|s| {
+                let limit = s.queue.replay_max_msgs_per_s;
+                limit != 0 && f64::from(limit) < rate
+            })
+            .map(|s| {
+                format!(
+                    "sink '{}': replay_max_msgs_per_s {} is below the configured rate of {rate:.0} samples/s; after an outage live data is delayed",
+                    s.id, s.queue.replay_max_msgs_per_s
+                )
+            })
+            .collect()
     }
 }

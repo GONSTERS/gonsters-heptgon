@@ -613,6 +613,9 @@ where
         // Sinks that were started above already have the new lists in their setup; the update
         // is idempotent for them, so it goes to everyone.
         self.config = Arc::clone(&new);
+        for warning in new.replay_warnings() {
+            tracing::warn!("{warning}");
+        }
         if !(update.points.is_empty()
             && update.removed_points.is_empty()
             && update.connections.is_empty()

@@ -17,6 +17,13 @@
       "items": {
         "$ref": "#/$defs/RawSink"
       }
+    },
+    "templates": {
+      "description": "Named point lists that connections reuse (ADR-0029).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/RawTemplate"
+      }
     }
   },
   "additionalProperties": false,
@@ -24,6 +31,56 @@
     "node"
   ],
   "$defs": {
+    "RawAds": {
+      "description": "Beckhoff TwinCAT over ADS.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 48898.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "source_net_id": {
+          "description": "Own AMS net id as entered in the PLC's route (default: own IPv4 address and `.1.1`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "target_net_id": {
+          "description": "AMS net id of the PLC, such as `5.12.34.56.1.1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_port": {
+          "description": "Default 851 (first `TwinCAT` 3 runtime); 801 for `TwinCAT` 2.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "RawApi": {
       "type": "object",
       "properties": {
@@ -44,17 +101,107 @@
       },
       "additionalProperties": false
     },
+    "RawBacnet": {
+      "description": "BACnet/IP device.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 47808.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "RawConnection": {
       "type": "object",
       "properties": {
+        "ads": {
+          "description": "`ads` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawAds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "asset": {
           "type": "string"
+        },
+        "bacnet": {
+          "description": "`bacnet` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawBacnet"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "connector": {
           "type": "string"
         },
+        "dnp3": {
+          "description": "`dnp3` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawDnp3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eip": {
+          "description": "`eip` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawEip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fins": {
+          "description": "`fins` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFins"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "iec104": {
+          "description": "`iec104` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawIec104"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "interval_ms": {
           "type": [
@@ -92,6 +239,17 @@
           "default": null,
           "minimum": 0
         },
+        "mbus": {
+          "description": "`mbus` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMbus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "modbus": {
           "description": "`modbus` connections only (ADR-0016).",
           "anyOf": [
@@ -114,6 +272,17 @@
             }
           ]
         },
+        "mtconnect": {
+          "description": "`mtconnect` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMtconnect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "opcua": {
           "description": "`opcua` connections only.",
           "anyOf": [
@@ -124,6 +293,14 @@
               "type": "null"
             }
           ]
+        },
+        "params": {
+          "description": "Values for the `{name}` placeholders of the template.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         },
         "points": {
           "type": "array",
@@ -152,6 +329,28 @@
             }
           ]
         },
+        "slmp": {
+          "description": "`slmp` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSlmp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snmp": {
+          "description": "`snmp` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSnmp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "start_jitter_ms": {
           "type": [
             "integer",
@@ -160,6 +359,14 @@
           "format": "uint32",
           "default": null,
           "minimum": 0
+        },
+        "template": {
+          "description": "Template whose points are added to this connection.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "timeout_ms": {
           "type": [
@@ -196,6 +403,220 @@
           ],
           "format": "double",
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawDnp3": {
+      "description": "DNP3 outstation (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "master_address": {
+          "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "outstation_address": {
+          "description": "0 to 65519.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "port": {
+          "description": "Default 20000.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawEip": {
+      "description": "EtherNet/IP (CIP) tag reads.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 44818.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "slot": {
+          "description": "CPU slot behind a `ControlLogix` Ethernet module, usually 0. Leave out otherwise.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawFins": {
+      "description": "Omron FINS.",
+      "type": "object",
+      "properties": {
+        "dest_network": {
+          "description": "Destination network number (default 0).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "dest_node": {
+          "description": "Destination node (default: from the TCP handshake or the IP address).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "dest_unit": {
+          "description": "Destination unit (default 0, the CPU).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 9600.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "source_node": {
+          "description": "Own node (default: assigned by the PLC or from the IP address).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "transport": {
+          "description": "`tcp` (default) or `udp`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawIec104": {
+      "description": "IEC 60870-5-104 controlled station.",
+      "type": "object",
+      "properties": {
+        "common_address": {
+          "description": "Common (ASDU) address of the station, 1 to 65534.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 2404.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMbus": {
+      "description": "M-Bus meters behind a TCP gateway (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Gateways differ: there is no default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -407,6 +828,37 @@
             "null"
           ],
           "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMtconnect": {
+      "description": "MTConnect agent (GET only).",
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 5000.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -1025,6 +1477,159 @@
         "id",
         "type",
         "url"
+      ]
+    },
+    "RawSlmp": {
+      "description": "Mitsubishi MELSEC over SLMP (MC protocol 3E, binary).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "module_io": {
+          "description": "Destination module I/O number (default 1023, the CPU).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "network": {
+          "description": "Network number (default 0).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "port": {
+          "description": "The port opened in the device's Ethernet settings. No default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "station": {
+          "description": "Station (PC) number (default 255).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "xy_radix": {
+          "description": "Numbering of X and Y: `hex` (default) or `octal` (iQ-F).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawSnmp": {
+      "description": "SNMP agent (GET only).",
+      "type": "object",
+      "properties": {
+        "auth_password": {
+          "description": "`v3`: a secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "auth_protocol": {
+          "description": "`sha256` (default) or `sha1`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "community": {
+          "description": "`v2c` only: a secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 161.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "priv_password": {
+          "description": "`v3` with encryption: a secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "username": {
+          "description": "`v3` user name.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "version": {
+          "description": "`v3` (default) or `v2c`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawTemplate": {
+      "type": "object",
+      "properties": {
+        "points": {
+          "description": "`{name}` in `path`, `address` and `description` is replaced by the connection's parameter.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawPoint"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "points"
       ]
     }
   }

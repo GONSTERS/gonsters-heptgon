@@ -1225,6 +1225,77 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-ads"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-bacnet"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-dnp3"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-eip"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-fins"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-connector-words",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-iec104"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-mbus"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-modbus"
 version = "1.0.0"
 dependencies = [
@@ -1244,6 +1315,21 @@ dependencies = [
  "heptgon-mqtt",
  "proptest",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-mtconnect"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "proptest",
+ "roxmltree",
+ "time",
  "tokio",
 ]
 
@@ -1284,6 +1370,38 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
  "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-slmp"
+version = "1.0.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-connector-words",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-snmp"
+version = "1.0.0"
+dependencies = [
+ "aes",
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "hmac",
+ "proptest",
+ "sha1",
+ "sha2 0.11.3",
+ "tokio",
+]
+
+[[package]]
+name = "heptgon-connector-words"
+version = "1.0.0"
+dependencies = [
+ "heptgon-core",
 ]
 
 [[package]]
@@ -1390,12 +1508,22 @@ dependencies = [
  "heptgon-api",
  "heptgon-buffer",
  "heptgon-config",
+ "heptgon-connector-ads",
+ "heptgon-connector-bacnet",
+ "heptgon-connector-dnp3",
+ "heptgon-connector-eip",
+ "heptgon-connector-fins",
+ "heptgon-connector-iec104",
+ "heptgon-connector-mbus",
  "heptgon-connector-modbus",
  "heptgon-connector-mqtt",
+ "heptgon-connector-mtconnect",
  "heptgon-connector-opcua",
  "heptgon-connector-s7",
  "heptgon-connector-sdk",
  "heptgon-connector-sim",
+ "heptgon-connector-slmp",
+ "heptgon-connector-snmp",
  "heptgon-core",
  "heptgon-obs",
  "heptgon-sink-json",
@@ -2271,6 +2399,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

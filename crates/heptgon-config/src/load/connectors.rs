@@ -7,10 +7,15 @@
 use std::path::PathBuf;
 
 use crate::model::{
-    ConnectorKind, Endian, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
-    OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
+    AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
+    Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
+    MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
+    SlmpSettings, SnmpSecurity, SnmpSettings,
 };
-use crate::raw::{RawConnection, RawModbus, RawMqttIngest, RawOpcUa, RawS7};
+use crate::raw::{
+    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
+    RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
+};
 use crate::secret::SecretRef;
 
 use super::{Problems, parse_url};
@@ -22,6 +27,16 @@ pub(super) struct Blocks {
     pub(super) mqtt: Option<MqttIngestSettings>,
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
+    pub(super) slmp: Option<SlmpSettings>,
+    pub(super) fins: Option<FinsSettings>,
+    pub(super) eip: Option<EipSettings>,
+    pub(super) ads: Option<AdsSettings>,
+    pub(super) iec104: Option<Iec104Settings>,
+    pub(super) bacnet: Option<BacnetSettings>,
+    pub(super) snmp: Option<SnmpSettings>,
+    pub(super) dnp3: Option<Dnp3Settings>,
+    pub(super) mtconnect: Option<MtconnectSettings>,
+    pub(super) mbus: Option<MbusSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -42,6 +57,16 @@ pub(super) fn validate(
         (ConnectorKind::Mqtt, raw.mqtt.is_some()),
         (ConnectorKind::OpcUa, raw.opcua.is_some()),
         (ConnectorKind::S7, raw.s7.is_some()),
+        (ConnectorKind::Slmp, raw.slmp.is_some()),
+        (ConnectorKind::Fins, raw.fins.is_some()),
+        (ConnectorKind::Eip, raw.eip.is_some()),
+        (ConnectorKind::Ads, raw.ads.is_some()),
+        (ConnectorKind::Iec104, raw.iec104.is_some()),
+        (ConnectorKind::Bacnet, raw.bacnet.is_some()),
+        (ConnectorKind::Snmp, raw.snmp.is_some()),
+        (ConnectorKind::Dnp3, raw.dnp3.is_some()),
+        (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
+        (ConnectorKind::Mbus, raw.mbus.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -64,6 +89,18 @@ pub(super) fn validate(
         ConnectorKind::Mqtt => out.mqtt = mqtt(base, raw, problems),
         ConnectorKind::OpcUa => out.opcua = opcua(base, raw.opcua.as_ref(), problems),
         ConnectorKind::S7 => out.s7 = s7(base, raw.s7.as_ref(), problems),
+        ConnectorKind::Slmp => out.slmp = slmp(base, raw.slmp.as_ref(), problems),
+        ConnectorKind::Fins => out.fins = fins(base, raw.fins.as_ref(), problems),
+        ConnectorKind::Eip => out.eip = eip(base, raw.eip.as_ref(), problems),
+        ConnectorKind::Ads => out.ads = ads(base, raw.ads.as_ref(), problems),
+        ConnectorKind::Iec104 => out.iec104 = iec104(base, raw.iec104.as_ref(), problems),
+        ConnectorKind::Bacnet => out.bacnet = bacnet(base, raw.bacnet.as_ref(), problems),
+        ConnectorKind::Snmp => out.snmp = snmp(base, raw.snmp.as_ref(), problems),
+        ConnectorKind::Dnp3 => out.dnp3 = dnp3(base, raw.dnp3.as_ref(), problems),
+        ConnectorKind::Mtconnect => {
+            out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
+        }
+        ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -71,6 +108,16 @@ pub(super) fn validate(
         ConnectorKind::Mqtt => out.mqtt.is_some(),
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
+        ConnectorKind::Slmp => out.slmp.is_some(),
+        ConnectorKind::Fins => out.fins.is_some(),
+        ConnectorKind::Eip => out.eip.is_some(),
+        ConnectorKind::Ads => out.ads.is_some(),
+        ConnectorKind::Iec104 => out.iec104.is_some(),
+        ConnectorKind::Bacnet => out.bacnet.is_some(),
+        ConnectorKind::Snmp => out.snmp.is_some(),
+        ConnectorKind::Dnp3 => out.dnp3.is_some(),
+        ConnectorKind::Mtconnect => out.mtconnect.is_some(),
+        ConnectorKind::Mbus => out.mbus.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -626,6 +673,455 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         sampling_ms: raw.sampling_ms.unwrap_or(1000),
         publishing_ms: raw.publishing_ms.unwrap_or(1000),
         queue_size,
+    };
+    ok.then_some(settings)
+}
+
+fn slmp(base: &str, raw: Option<&RawSlmp>, problems: &mut Problems) -> Option<SlmpSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "slmp", problems);
+        return None;
+    };
+    let b = format!("{base}.slmp");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    let port = raw.port.filter(|p| *p != 0);
+    if port.is_none() {
+        add(
+            problems,
+            format!("{b}.port"),
+            "port is required (the port opened in the device) and not 0",
+        );
+    }
+    let xy_octal = match raw.xy_radix.as_deref() {
+        None | Some("hex") => false,
+        Some("octal") => true,
+        Some(other) => {
+            add(
+                problems,
+                format!("{b}.xy_radix"),
+                format!("'{other}' is not hex or octal"),
+            );
+            ok = false;
+            false
+        }
+    };
+    let settings = SlmpSettings {
+        host: host?.to_owned(),
+        port: port?,
+        network: raw.network.unwrap_or(0),
+        station: raw.station.unwrap_or(0xFF),
+        module_io: raw.module_io.unwrap_or(0x03FF),
+        xy_octal,
+    };
+    ok.then_some(settings)
+}
+
+fn fins(base: &str, raw: Option<&RawFins>, problems: &mut Problems) -> Option<FinsSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "fins", problems);
+        return None;
+    };
+    let b = format!("{base}.fins");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    let udp = match raw.transport.as_deref() {
+        None | Some("tcp") => false,
+        Some("udp") => true,
+        Some(other) => {
+            add(
+                problems,
+                format!("{b}.transport"),
+                format!("'{other}' is not tcp or udp"),
+            );
+            ok = false;
+            false
+        }
+    };
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = FinsSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(9600),
+        udp,
+        dest_network: raw.dest_network.unwrap_or(0),
+        dest_node: raw.dest_node,
+        dest_unit: raw.dest_unit.unwrap_or(0),
+        source_node: raw.source_node,
+    };
+    ok.then_some(settings)
+}
+
+fn eip(base: &str, raw: Option<&RawEip>, problems: &mut Problems) -> Option<EipSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "eip", problems);
+        return None;
+    };
+    let b = format!("{base}.eip");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = EipSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(44818),
+        slot: raw.slot,
+    };
+    ok.then_some(settings)
+}
+
+fn net_id(text: &str, path: String, problems: &mut Problems) -> Option<[u8; 6]> {
+    let parts: Option<Vec<u8>> = text.split('.').map(|p| p.parse().ok()).collect();
+    let id = parts.and_then(|p| <[u8; 6]>::try_from(p).ok());
+    if id.is_none() {
+        add(
+            problems,
+            path,
+            format!("'{text}' is not an AMS net id such as 5.12.34.56.1.1"),
+        );
+    }
+    id
+}
+
+fn ads(base: &str, raw: Option<&RawAds>, problems: &mut Problems) -> Option<AdsSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "ads", problems);
+        return None;
+    };
+    let b = format!("{base}.ads");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let target = required(
+        raw.target_net_id.as_ref(),
+        format!("{b}.target_net_id"),
+        "target_net_id",
+        problems,
+    )
+    .and_then(|t| net_id(t, format!("{b}.target_net_id"), problems));
+    let source = match &raw.source_net_id {
+        None => None,
+        Some(t) => {
+            let id = net_id(t, format!("{b}.source_net_id"), problems);
+            ok &= id.is_some();
+            id
+        }
+    };
+    let settings = AdsSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(48898),
+        target_net_id: target?,
+        target_port: raw.target_port.unwrap_or(851),
+        source_net_id: source,
+    };
+    ok.then_some(settings)
+}
+
+fn iec104(base: &str, raw: Option<&RawIec104>, problems: &mut Problems) -> Option<Iec104Settings> {
+    let Some(raw) = raw else {
+        missing_block(base, "iec104", problems);
+        return None;
+    };
+    let b = format!("{base}.iec104");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let common_address = raw.common_address.filter(|a| (1..=65534).contains(a));
+    if common_address.is_none() {
+        add(
+            problems,
+            format!("{b}.common_address"),
+            "common_address is required, 1 to 65534",
+        );
+    }
+    let settings = Iec104Settings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(2404),
+        common_address: common_address?,
+    };
+    ok.then_some(settings)
+}
+
+fn bacnet(base: &str, raw: Option<&RawBacnet>, problems: &mut Problems) -> Option<BacnetSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "bacnet", problems);
+        return None;
+    };
+    let b = format!("{base}.bacnet");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(
+            problems,
+            format!("{b}.host"),
+            format!("'{h}' is not a valid host name"),
+        );
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = BacnetSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(47808),
+    };
+    ok.then_some(settings)
+}
+
+fn snmp(base: &str, raw: Option<&RawSnmp>, problems: &mut Problems) -> Option<SnmpSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "snmp", problems);
+        return None;
+    };
+    let b = format!("{base}.snmp");
+    let mut ok = true;
+    let mut fail = |problems: &mut Problems, key: &str, message: &str| {
+        add(problems, format!("{b}.{key}"), message);
+        ok = false;
+    };
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        fail(problems, "host", "not a valid host name");
+    }
+    if raw.port == Some(0) {
+        fail(problems, "port", "port must not be 0");
+    }
+    let community = secret(raw.community.as_ref(), format!("{b}.community"), problems)?;
+    let auth = secret(
+        raw.auth_password.as_ref(),
+        format!("{b}.auth_password"),
+        problems,
+    )?;
+    let privacy = secret(
+        raw.priv_password.as_ref(),
+        format!("{b}.priv_password"),
+        problems,
+    )?;
+    let security = match raw.version.as_deref() {
+        Some("v2c") => {
+            if raw.username.is_some() || auth.is_some() || privacy.is_some() {
+                fail(problems, "version", "username and passwords belong to v3");
+            }
+            if community.is_none() {
+                fail(problems, "community", "v2c needs a community: ${env:NAME}");
+            }
+            community.map(|community| SnmpSecurity::V2c { community })
+        }
+        None | Some("v3") => {
+            if community.is_some() {
+                fail(problems, "community", "community belongs to v2c");
+            }
+            let sha1 = match raw.auth_protocol.as_deref() {
+                None | Some("sha256") => false,
+                Some("sha1") => true,
+                Some(_) => {
+                    fail(problems, "auth_protocol", "sha256 or sha1");
+                    false
+                }
+            };
+            let user = raw.username.clone().filter(|u| !u.is_empty());
+            if user.is_none() || auth.is_none() {
+                fail(problems, "username", "v3 needs username and auth_password");
+            }
+            user.zip(auth)
+                .map(|(user, auth_password)| SnmpSecurity::V3 {
+                    user,
+                    sha1,
+                    auth_password,
+                    priv_password: privacy,
+                })
+        }
+        Some(_) => {
+            fail(problems, "version", "v3 or v2c");
+            None
+        }
+    };
+    let settings = SnmpSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(161),
+        security: security?,
+    };
+    ok.then_some(settings)
+}
+
+fn dnp3(base: &str, raw: Option<&RawDnp3>, problems: &mut Problems) -> Option<Dnp3Settings> {
+    let Some(raw) = raw else {
+        missing_block(base, "dnp3", problems);
+        return None;
+    };
+    let b = format!("{base}.dnp3");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let master = raw.master_address.unwrap_or(1);
+    // 65520 and above are reserved and broadcast addresses.
+    let outstation = raw
+        .outstation_address
+        .filter(|a| *a <= 65_519 && *a != master);
+    if outstation.is_none() {
+        add(
+            problems,
+            format!("{b}.outstation_address"),
+            "required: 0 to 65519, different from master_address",
+        );
+    }
+    if master > 65_519 {
+        add(problems, format!("{b}.master_address"), "0 to 65519");
+        ok = false;
+    }
+    let settings = Dnp3Settings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(20_000),
+        outstation_address: outstation?,
+        master_address: master,
+    };
+    ok.then_some(settings)
+}
+
+fn mtconnect(
+    base: &str,
+    raw: Option<&RawMtconnect>,
+    problems: &mut Problems,
+) -> Option<MtconnectSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "mtconnect", problems);
+        return None;
+    };
+    let b = format!("{base}.mtconnect");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    // One URL path segment: no slashes, queries or dot segments.
+    if let Some(d) = &raw.device
+        && (d.is_empty()
+            || d.starts_with('.')
+            || !d
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')))
+    {
+        add(
+            problems,
+            format!("{b}.device"),
+            "letters, digits, '-', '_' and '.' only",
+        );
+        ok = false;
+    }
+    let settings = MtconnectSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(5_000),
+        device: raw.device.clone(),
+    };
+    ok.then_some(settings)
+}
+
+fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<MbusSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "mbus", problems);
+        return None;
+    };
+    let b = format!("{base}.mbus");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    let port = raw.port.filter(|p| *p != 0);
+    if port.is_none() {
+        add(
+            problems,
+            format!("{b}.port"),
+            "required: the gateway's TCP port",
+        );
+    }
+    let settings = MbusSettings {
+        host: host?.to_owned(),
+        port: port?,
     };
     ok.then_some(settings)
 }
