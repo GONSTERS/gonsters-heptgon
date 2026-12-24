@@ -50,10 +50,14 @@
     selected = '';
   }
 
-  function ageText({ value_ts: ts }: PointValue): string {
-    if (!ts) return '–';
-    if (old) return t('value_from', { time: clock(ts, page.now, prefs.lang) });
-    return shortAge(age(ts, page.now), prefs.lang);
+  /** NaN if nobody knows. */
+  const ageOf = ({ value_ts: ts }: PointValue) => (ts ? age(ts, page.now) : NaN);
+  /** Whether the time of the value stands there instead of its age. */
+  const isTime = (p: PointValue) => old && !Number.isNaN(ageOf(p));
+
+  function ageText(p: PointValue): string {
+    if (isTime(p)) return t('value_from', { time: clock(p.value_ts!, page.now, prefs.lang) });
+    return shortAge(ageOf(p), prefs.lang);
   }
 
   function quality(p: PointValue): string {
@@ -103,7 +107,7 @@
             {:else if p.quality === 'uncertain'}<span class="w"><Mark state="warn" />{quality(p)}</span>
             {:else}{quality(p)}{/if}
           </td>
-          <td class="num n age">{ageText(p)}</td>
+          <td class={['num n age', { time: isTime(p) }]}>{ageText(p)}</td>
           <td class="trend">{#if history && isNow(p)}<Sparkline {history} />{/if}</td>
           <td class="m adr"><bdi>{plain(p.address)}</bdi></td>
         </tr>
@@ -162,7 +166,7 @@
     min-width: 9rem;
   }
   /* A time with its date may take more than one line. */
-  .age {
+  .time {
     white-space: normal;
     overflow-wrap: normal;
   }

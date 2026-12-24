@@ -33,11 +33,14 @@
     at: number;
   }>();
   let error = $state('');
+  /**
+   * Until values come again: another error says nothing about the config. Not by the status, because
+   * a gateway that starts answers before it has registered its connections.
+   */
+  let removed = $state(false);
 
   const connection = $derived(gateway.status?.connections.find((c) => c.id === id));
   const known = $derived(gateway.config?.connections.find((c) => c.id === id));
-  // Not by the status: a gateway that starts answers before it has registered its connections.
-  const removed = $derived(error === 'not_found');
   const online = $derived(connection?.state === 'online');
   const late = $derived.by(() => {
     // Looks at the time again with each status.
@@ -68,6 +71,7 @@
         const page = await get<ConnectionValues>(path, LIMIT, left.signal);
         if (left.signal.aborted) return;
         error = '';
+        removed = false;
         if (first > 0 && !page.values.length) {
           offset = Math.max(0, Math.ceil(page.total / PAGE) - 1) * PAGE;
           return;
@@ -80,6 +84,10 @@
         if (left.signal.aborted) return;
         // Anything else than an `ApiError` means that the answer had not the form of values.
         error = e instanceof ApiError ? e.code : 'daemon_invalid';
+        if (error === 'not_found') {
+          removed = true;
+          answer = last = undefined;
+        }
         throw e;
       }
     }, 2000);

@@ -241,6 +241,19 @@ test('a value from after the time of the gateway is not a current one', async ()
   expect(cell('bad', 'age')).toBe('–');
 });
 
+test('only a time may take a second line, an age stays on one', async () => {
+  const wraps = (name: string) => getComputedStyle(row(name).querySelector('.age')!).whiteSpace === 'normal';
+  reply = pageOf([point('a'), point('later', { value_ts: at(3600) })]);
+  await open();
+  expect([cell('a', 'age'), wraps('a')]).toEqual(['0.4 s', false]);
+  gateway.fail('daemon_unreachable');
+  await later(1);
+  expect(cell('a', 'age')).toMatch(/^from /);
+  expect(wraps('a')).toBe(true);
+  // Nobody knows its age, so its time would look like a true one.
+  expect([cell('later', 'age'), wraps('later')]).toEqual(['–', false]);
+});
+
 test('an error of the values is explained, and the last ones stay, as old ones', async () => {
   await open();
   const good = reply;
@@ -472,9 +485,30 @@ test('a connection that a reload removed is said so, and it may come back', asyn
   expect($('table')).toBeNull();
   expect($$<HTMLAnchorElement>('a').map((a) => a.getAttribute('href'))).toEqual(['#connections', '#connections']);
   expect(words($('h1'))).toBe('press-01');
+  // Another error says nothing new about the config.
+  for (const answer of [[503, 'busy'], [502, 'daemon_unreachable']] as [number, string][]) {
+    reply = () => answer;
+    await pass(12);
+    expect(words(document.body), answer[1]).toContain('This connection is no longer in the config.');
+    expect($('table'), answer[1]).toBeNull();
+  }
   reply = all;
-  await pass(6);
+  await pass(12);
+  expect(words(document.body)).not.toContain('no longer in the config');
   expect($('table')).not.toBeNull();
+});
+
+test('a connection that comes back begins with new recent values', async () => {
+  let n = 5;
+  const all: Reply = (a) => pageOf([point('speed', { value: String(n), value_ts: at(clock) })])(a);
+  reply = all;
+  await open();
+  reply = () => [404, 'not_found'];
+  await pass(2);
+  reply = all;
+  for (n of [9, 7]) await pass(4);
+  await select('speed');
+  expect(Object.values(details())).toContain('7 to 9');
 });
 
 test('a status without the connection does not mean that it was removed', async () => {
