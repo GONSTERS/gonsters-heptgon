@@ -1,6 +1,7 @@
 <script lang="ts">
   import { age, formatNumber, plain, span } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
+  import { isSilent } from '../lib/health';
   import { count, t } from '../lib/i18n';
   import { parts, type Output, type Source } from '../lib/parts';
   import { pipes, type Box, type Line } from '../lib/pipes';
@@ -20,7 +21,7 @@
     ['s7', 'S7'],
   ]);
 
-  const drawn = $derived(parts(status, gateway.found, !!gateway.down));
+  const drawn = $derived(parts(status, gateway.found, gateway.rates, gateway.old));
 
   function rate(id: string): string {
     const n = gateway.rates.perSecond(id);
@@ -38,8 +39,7 @@
     }
     if (connection.state === 'stopped') return t('node_stopped');
     const code = finding?.code ?? gateway.rates.lastCode(connection.id);
-    const silent = code === 'timeout' || code === 'connect_failed';
-    return t(silent ? 'node_no_answer' : 'node_not_read');
+    return t(isSilent(code) ? 'node_no_answer' : 'node_not_read');
   }
 
   /** How long a cut has lasted. */
@@ -68,6 +68,7 @@
     const rates = sources.map((s) => gateway.rates.perSecond(s.connection.id));
     lines = pipes(
       boxes('.src').map((box, i) => ({ ...box, pipe: sources[i]!.pipe, rate: rates[i]! })),
+      drawn.delivers,
       boxes('.vat'),
       boxes('.dst').map((box, i) => ({ ...box, pipe: outputs[i]!.pipe })),
     );
@@ -87,8 +88,8 @@
   <svg aria-hidden="true">
     {#each lines as { d, width, look }, i (i)}<path class={look} {d} stroke-width={width} />{/each}
   </svg>
-  <h2>{t('machines')}</h2>
-  <ul>
+  <h2 class={{ dry: !drawn.delivers }}>{t('machines')}</h2>
+  <ul class={{ dry: !drawn.delivers }}>
     {#each drawn.sources as source (source.connection.id)}
       {const { connection, state, pipe } = $derived(source)}
       {const known = $derived(gateway.config?.connections.find((c) => c.id === connection.id))}
@@ -114,14 +115,16 @@
       </li>
     {/if}
   </ul>
-  <h2>{t('waiting_here')}</h2>
-  <ul>
-    {#each drawn.outputs as output (output.sink.id)}<Tank {output} />{:else}
+  <h2 class={{ dry: !drawn.moves }}>{t('waiting_here')}</h2>
+  <ul class={{ dry: !drawn.moves }}>
+    {#each drawn.outputs as output (output.sink.id)}
+      <Tank {output} dry={!drawn.delivers && output.pipe !== 'flow'} />
+    {:else}
       <li class="none">{t('nothing_waits')}</li>
     {/each}
   </ul>
-  <h2>{t('nav_outputs')}</h2>
-  <ul>
+  <h2 class={{ dry: !drawn.moves }}>{t('nav_outputs')}</h2>
+  <ul class={{ dry: !drawn.moves }}>
     {#each drawn.outputs as output (output.sink.id)}
       {const { sink, state, pipe } = $derived(output)}
       {const url = $derived(gateway.config?.sinks.find((s) => s.id === sink.id)?.url)}
@@ -232,22 +235,26 @@
   @media (max-width: 960px) {
     #path {
       display: block;
-      border-inline-start: 5px solid var(--pipe);
-      padding-inline-start: 20px;
       margin-inline-start: 4px;
-    }
-    :global(.old) #path {
-      border-inline-start: 2px dashed var(--pipe);
-      padding-inline-start: 23px;
     }
     #path > svg {
       display: none;
     }
     h2 {
-      padding: 20px 0 8px;
+      padding-block: 20px 8px;
     }
     h2:first-of-type {
       padding-top: 0;
+    }
+    /* The pipe that joins all parts. */
+    h2,
+    ul {
+      border-inline-start: 5px solid var(--pipe);
+      padding-inline-start: 20px;
+    }
+    .dry {
+      border-inline-start: 2px dashed var(--pipe);
+      padding-inline-start: 23px;
     }
     .node::before {
       content: '';

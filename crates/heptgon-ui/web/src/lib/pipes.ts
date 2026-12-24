@@ -13,9 +13,13 @@ const wide = (rate: number | null) => Math.min(2 + (rate ?? 0) / 5, WIDE);
 const line = (d: string, width: number, flows = true): Line =>
   flows ? { d, width, look: 'pipe' } : { d, width: 2, look: 'dashed' };
 
-/** The pipes from the machines through one tank for each output to the brokers. */
+/**
+ * The pipes from the machines through one tank for each output to the brokers. `delivers`: whether
+ * values come from any machine, also from one that is not among `sources`.
+ */
 export function pipes(
   sources: (Box & { pipe: Pipe; rate: number | null })[],
+  delivers: boolean,
   tanks: Box[],
   brokers: (Box & { pipe: Pipe })[],
 ): Line[] {
@@ -24,7 +28,6 @@ export function pipes(
   const lines: Line[] = [];
   if (first) {
     const bus = (first.right + tank.left) / 2;
-    const flows = sources.some((s) => s.pipe === 'flow');
     for (const { right, middle, pipe, rate } of sources) {
       if (pipe === 'cut') {
         lines.push(line(`M${right + 16} ${middle}H${bus}`, 2, false));
@@ -34,8 +37,8 @@ export function pipes(
     // Half a width longer at both ends, so that it covers the ends of the others.
     const ends = [...sources, ...tanks].map((b) => b.middle);
     const [top, bottom] = [Math.min(...ends) - WIDE / 2, Math.max(...ends) + WIDE / 2];
-    lines.push(line(`M${bus} ${top}V${bottom}`, WIDE, flows));
-    for (const t of tanks) lines.push(line(`M${bus} ${t.middle}H${t.left}`, WIDE, flows));
+    lines.push(line(`M${bus} ${top}V${bottom}`, WIDE, delivers));
+    for (const t of tanks) lines.push(line(`M${bus} ${t.middle}H${t.left}`, WIDE, delivers));
   }
   tanks.forEach((t, i) => {
     const broker = brokers[i];

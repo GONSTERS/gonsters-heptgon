@@ -77,7 +77,7 @@ export type SparkplugReport = {
 
 /** `GET /api/config`: only what the pages use of it. */
 export type Config = {
-  sinks: { id: string; url: string }[];
+  sinks: { id: string; url: string; sparkplug: { primary_host_id: string | null } | null }[];
   connections: { id: string; connector: string; asset: string }[];
 };
 

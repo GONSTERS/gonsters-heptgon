@@ -2,7 +2,7 @@
   import Mark from '../components/Mark.svelte';
   import Notice from '../components/Notice.svelte';
   import { age, amount, clock, formatNumber, moment, plain, span } from '../lib/format';
-  import { gateway, watchConfig } from '../lib/gateway.svelte';
+  import { gateway } from '../lib/gateway.svelte';
   import { t, tables, type Key } from '../lib/i18n';
   import { parts, type Output } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
@@ -10,7 +10,7 @@
   import type { SinkReport, Status } from '../lib/types';
 
   const drawn = $derived(
-    gateway.status ? parts(gateway.status, gateway.found, !!gateway.down).outputs : [],
+    gateway.status ? parts(gateway.status, gateway.found, gateway.rates, gateway.old).outputs : [],
   );
   const number = (n: number) => formatNumber(n, prefs.lang);
 
@@ -33,30 +33,32 @@
     return Object.hasOwn(tables.en, key) ? t(key as Key) : plain(reason);
   }
 
-  function host({ connected, sparkplug }: SinkReport): Key {
+  const configured = (sink: SinkReport) => gateway.config?.sinks.find((s) => s.id === sink.id);
+
+  function host(sink: SinkReport): Key | undefined {
+    const { connected, sparkplug } = sink;
     if (sparkplug!.host_online !== null) {
       return sparkplug!.host_online ? 'host_is_online' : 'host_is_offline';
     }
     if (sparkplug!.awaiting_host) return 'host_is_silent';
-    return connected ? 'host_is_unset' : 'host_is_unknown';
+    if (connected) return 'host_is_unset';
+    // Without the broker only the config tells whether there is one.
+    const known = configured(sink);
+    return known && (known.sparkplug?.primary_host_id ? 'host_is_unknown' : 'host_is_unset');
   }
-
-  $effect(watchConfig);
 </script>
 
 {#snippet row(label: string, value: string, key?: string)}
   <div>
-    <dt>{label}</dt>
-    <dd>
-      <bdi>{value}</bdi>
-      {#if key}<code class="soft">{key}</code>{/if}
-    </dd>
+    <dt>{label} {#if key}<code>{key}</code>{/if}</dt>
+    <dd><bdi>{value}</bdi></dd>
   </div>
 {/snippet}
 
 {#snippet facts(output: Output, status: Status)}
   {const { sink, tank } = $derived(output)}
-  {const url = $derived(gateway.config?.sinks.find((s) => s.id === sink.id)?.url)}
+  {const url = $derived(configured(sink)?.url)}
+  {const primary = $derived(sink.sparkplug && host(sink))}
   {const { queue, sparkplug } = $derived(sink)}
   <div>
     <h3>{t('connection')}</h3>
@@ -106,7 +108,7 @@
                 early: number(sparkplug.rebirths_not_ready),
               }),
         )}
-        {@render row(t('host'), t(host(sink)), 'primary_host_id')}
+        {#if primary}{@render row(t('host'), t(primary), 'primary_host_id')}{/if}
       </dl>
     </div>
   {/if}
@@ -118,8 +120,8 @@
   {#if !gateway.down}<p>{t('loading')}</p>{/if}
 {:else}
   {const status = $derived(gateway.status)}
-  <div class={{ old: gateway.down }}>
-    {#if gateway.down}
+  <div class={{ old: gateway.old }}>
+    {#if gateway.old}
       <p class="seen">{t('seen', { time: moment(status.now, prefs.lang) })}</p>
     {/if}
     {#each drawn as output (output.sink.id)}

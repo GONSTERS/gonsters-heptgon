@@ -6,7 +6,8 @@
   import type { Output } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
 
-  let { output }: { output: Output } = $props();
+  /** `dry`: nothing goes in or out. */
+  let { output, dry }: { output: Output; dry: boolean } = $props();
   const { tank, sink } = $derived(output);
   const tone = $derived(tank.state === 'fault' ? 'f' : 'w');
   const loses = $derived(tank.finding?.kind === 'queue_dropping');
@@ -15,7 +16,7 @@
   );
 </script>
 
-<li class="tank">
+<li class={['tank', { dry }]}>
   <div class={['vat', tank.state, { unknown: tank.level === null }]} aria-hidden="true">
     {#if tank.level}<i style:height="{tank.level}%"></i>{/if}
   </div>
@@ -83,7 +84,7 @@
       width: 20px;
       border-top: 5px solid var(--pipe);
     }
-    :global(.old) .vat::before {
+    .dry .vat::before {
       border-top: 2px dashed var(--pipe);
     }
   }

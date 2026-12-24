@@ -562,7 +562,7 @@ test('connection_degraded: points without a valid value are counted at the first
   const stale = shown('allFine', points(2, 0, 3)).texts[0]!;
   expect(stale[0].title).toBe('2 of 20 points of press-01 have no valid value');
   expect(stale[0].text).toContain(
-    'which points and why. 3 points of press-01 have an uncertain, old or missing value. The page of this connection shows which ones. The other',
+    'arrives. 3 points of press-01 have an uncertain, old or missing value. The page of this connection shows which points are not valid or uncertain, and why. The other',
   );
   expect(stale[1].text).toContain(' 3 point press-01 nilainya tidak pasti, sudah lama, atau kosong. ');
 });
@@ -594,15 +594,16 @@ test('connection_degraded: bad and uncertain points without a good one', () => {
   expect(texts[0]).toEqual([
     {
       title: 'No point of press-01 has a reliable value now',
-      text: 'The gateway has no valid value for 2 points now. After an outage this can last until the next reading arrives. The page of this connection shows which points are bad and why. 18 points of press-01 have an uncertain, old or missing value. The page of this connection shows which ones. The other 2 connections are working.',
+      text: 'The gateway has no valid value for 2 points now. After an outage this can last until the next reading arrives. 18 points of press-01 have an uncertain, old or missing value. The page of this connection shows which points are not valid or uncertain, and why. The other 2 connections are working.',
     },
     {
       title: 'Tidak ada point press-01 yang nilainya pasti saat ini',
-      text: 'Gateway sekarang tidak punya nilai yang valid untuk 2 point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Halaman koneksi ini menunjukkan point mana yang nilainya tidak valid dan sebabnya. 18 point press-01 nilainya tidak pasti, sudah lama, atau kosong. Halaman koneksi ini menunjukkan point mana. 2 koneksi lain tetap berfungsi.',
+      text: 'Gateway sekarang tidak punya nilai yang valid untuk 2 point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. 18 point press-01 nilainya tidak pasti, sudah lama, atau kosong. Halaman koneksi ini menunjukkan point mana yang tidak valid atau tidak pasti, dan sebabnya. 2 koneksi lain tetap berfungsi.',
     },
   ]);
   const one = shown('allFine', points(1, 18, 1)).texts[0]![0];
-  expect(one.text).toMatch(/^The gateway has no valid value for 1 point now\. .* shows which point is bad and why\. 1 point of press-01 has an /);
+  expect(one.text).toMatch(/^The gateway has no valid value for 1 point now\. .* arrives\. 1 point of press-01 has an /);
+  expect(one.text.match(/The page of this connection/g)).toHaveLength(1);
 });
 
 test('ok: uncertain points are no fault, but they are named and not all values arrive', () => {
@@ -919,6 +920,11 @@ test('daemon_down: other causes have their own title, and without a last status 
   expect(say('504').text).toContain('504');
 });
 
+test('an output that sends nothing is worse than one bad point', () => {
+  const { kinds } = shown('awaitingHost', points(1));
+  expect(kinds).toEqual(['awaiting_host', 'connection_degraded']);
+});
+
 test('two faults: the worse one is the title, the other is listed after it', () => {
   expect(shown('bothDown', growing).kinds).toEqual(['sink_down', 'connection_down']);
   const all = shown('bothDown', (s, second) => {
@@ -930,8 +936,8 @@ test('two faults: the worse one is the title, the other is listed after it', () 
     'sink_down',
     'queue_dropping',
     'connection_down',
-    'connection_degraded',
     'awaiting_host',
+    'connection_degraded',
   ]);
   // One of the machines is down too, so "machines are still being read" would say too much.
   const both = shown('bothDown').texts[0]!.map((t) => t.text);

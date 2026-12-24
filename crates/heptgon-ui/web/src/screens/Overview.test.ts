@@ -9,8 +9,8 @@ import Overview from './Overview.svelte';
 const START = Date.parse('2026-12-24T07:30:00.000Z');
 const CONFIG: Config = {
   sinks: [
-    { id: 'json-uns', url: 'mqtts://uns.plant.example:8883' },
-    { id: 'scada-spb', url: 'mqtt://scada.plant.example:1883' },
+    { id: 'json-uns', url: 'mqtts://uns.plant.example:8883', sparkplug: null },
+    { id: 'scada-spb', url: 'mqtt://scada.plant.example:1883', sparkplug: { primary_host_id: null } },
   ],
   connections: [
     { id: 'filler-01', connector: 'opcua', asset: 'line1/filler01' },
@@ -29,11 +29,9 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (path: string) => {
     asked.push(path);
     const after = Number(new URL(path, location.href).searchParams.get('after'));
-    const body = path.startsWith('/api/events')
-      ? { ...page, events: page.events.filter((e) => e.id > after) }
-      : CONFIG;
-    return new Response(JSON.stringify(body));
+    return new Response(JSON.stringify({ ...page, events: page.events.filter((e) => e.id > after) }));
   });
+  gateway.config = CONFIG;
 });
 
 afterEach(async () => {
@@ -73,6 +71,8 @@ async function open() {
   await settle();
 }
 
+/** How the pipes are drawn: from the machines, the one that collects, into the tanks, to the outputs. */
+const pipes = () => $$('#path > svg path').map((p) => p.classList[0]).join(' ');
 const nodes = (kind: string) => $$(`.${kind}`).map(words);
 
 test('everything works: no button, no mark, the path with its rates', async () => {
@@ -101,6 +101,8 @@ test('everything works: no button, no mark, the path with its rates', async () =
     '#connection/press-01',
   ]);
   expect($('#path > svg')!.getAttribute('aria-hidden')).toBe('true');
+  expect(pipes()).toBe('pipe pipe pipe pipe pipe pipe pipe pipe');
+  expect($$('#path .dry')).toHaveLength(0);
 });
 
 test('a broker that is away: its output is cut, the tank says how much waits and for how long', async () => {
@@ -115,6 +117,7 @@ test('a broker that is away: its output is cut, the tank says how much waits and
   );
   expect($$('.dst').map((e) => e.classList.contains('cut'))).toEqual([true, false]);
   expect($$('.src').some((e) => e.classList.contains('cut'))).toBe(false);
+  expect(pipes()).toBe('pipe pipe pipe pipe pipe pipe dashed mark pipe');
   expect(nodes('tank')[0]).toMatch(
     /^570,000 values For json-uns 98 of 256 MiB reaches its limit in about 5 hours$/,
   );
@@ -124,6 +127,7 @@ test('a broker that is away: its output is cut, the tank says how much waits and
   expect(nodes('tank')[0]).toBe(
     '570.000 nilai Untuk json-uns 98 dari 256 MiB mencapai batasnya dalam sekitar 5 jam',
   );
+  expect(nodes('dst')[0]).toMatch(/sudah 3 jam 10 menit, terus mencoba$/);
 });
 
 test('a machine that does not answer: its page is one step away', async () => {
@@ -160,9 +164,9 @@ test('a long list of faults stays short and leads to the connections', async () 
     }
   });
   await open();
-  expect($$('.also li')).toHaveLength(6);
+  expect($$('.also li')).toHaveLength(4);
   const last = $$('.also a').at(-1)!;
-  expect([words(last), last.getAttribute('href')]).toEqual(['and 6 more', '#connections']);
+  expect([words(last), last.getAttribute('href')]).toEqual(['8 more in Connections', '#connections']);
   expect($$('.src')).toHaveLength(8);
   const more = $('.more')!;
   expect([words(more), more.getAttribute('href')]).toEqual(['and 6 more connections', '#connections']);
@@ -175,11 +179,13 @@ test('warnings are marked but not cut', async () => {
   });
   await open();
   expect(nodes('src').slice(1)).toEqual([
-    'oven-02 2 of 12 not valid S7 line1/oven02',
+    'oven-02 2 of 12 points not valid S7 line1/oven02',
     'press-01 No valid value Modbus line1/press01',
   ]);
   expect($$('.cut')).toHaveLength(0);
   expect($$('.src.warn svg.mark')).toHaveLength(2);
+  // Nothing valid comes from the last one.
+  expect(pipes()).toBe('pipe pipe dashed pipe pipe pipe pipe pipe');
 });
 
 test('an output that waits for its host is connected, but sends nothing', async () => {
@@ -204,7 +210,7 @@ test('no connections, no outputs: the path says so and names the config file', a
   watch('allFine', (s) => (s.connections = []));
   await open();
   expect(words($('h1'))).toBe('No connection is set up, so nothing is read');
-  expect(words($('#path'))).toContain('No connection in /etc/heptgon/heptgon.yaml');
+  expect(words($('#path'))).toContain('No connection in the config file');
   const s = status('deviceDown');
   s.now = new Date(START + 2000).toISOString();
   s.sinks = [];
@@ -212,7 +218,7 @@ test('no connections, no outputs: the path says so and names the config file', a
   await settle();
   // The title is about the machine, so the sentence has to stand in the path.
   expect(words($('h1'))).toMatch(/^press-01/);
-  expect(words($('#path'))).toContain('No output in /etc/heptgon/heptgon.yaml');
+  expect(words($('#path'))).toContain('No output in the config file');
 });
 
 test('before the first answer there is a heading and one word, then the same heading goes on', async () => {
@@ -254,6 +260,107 @@ test('no answer from the start: title and what to do, no empty picture', async (
   expect($('#path')).toBeNull();
 });
 
+test('a fault of an output is never behind the link to the connections', async () => {
+  watch('awaitingHost', (s) => {
+    for (const c of s.connections) Object.assign(c, { state: 'retrying', down_since: s.now });
+    for (let n = 4; n <= 6; n++) s.connections.push({ ...structuredClone(s.connections[2]!), id: `m-${n}` });
+  });
+  await open();
+  expect($$('.also a').map((a) => [words(a), a.getAttribute('href')])).toEqual([
+    ['oven-02 is not being read', '#connection/oven-02'],
+    ['press-01 is not being read', '#connection/press-01'],
+    ['Output scada-spb is waiting for its primary host', '#outputs'],
+    ['3 more in Connections', '#connections'],
+  ]);
+
+  gateway.reset();
+  watch('allFine', (s) => {
+    s.sinks = [1, 2, 3, 4, 5, 6].map((n) => ({ ...structuredClone(s.sinks[0]!), id: `o-${n}`, connected: false }));
+    s.connections[0]!.state = 'degraded';
+  });
+  await settle();
+  expect($$('.also a').slice(3).map((a) => [words(a), a.getAttribute('href')])).toEqual([
+    ['2 more in Outputs', '#outputs'],
+    ['1 more in Connections', '#connections'],
+  ]);
+});
+
+const ALL_DOWN = (s: Status) => {
+  for (const c of s.connections) {
+    Object.assign(c, { state: 'retrying', down_since: '2026-12-24T07:20:00.000Z', error_code: 'timeout' });
+    c.points_now = { good: 0, uncertain: 0, bad: c.points, unread: 0 };
+  }
+};
+
+test('machines that are not drawn count too: the pipe that collects all is not dry', async () => {
+  watch('allFine', (s) => {
+    ALL_DOWN(s);
+    const fine = status('allFine').connections[0]!;
+    for (let n = 1; n <= 7; n++) s.connections.push({ ...structuredClone(s.connections[0]!), id: `down-${n}` });
+    for (let n = 1; n <= 4; n++) s.connections.push({ ...fine, id: `fine-${n}` });
+  });
+  await open();
+  expect($$('.src.cut')).toHaveLength(8);
+  expect(pipes()).toBe(`${'dashed mark '.repeat(8)}pipe pipe pipe pipe pipe`);
+  expect($$('#path .dry')).toHaveLength(0);
+});
+
+test('all machines are down: nothing flows, on the phone neither', async () => {
+  watch('allFine', ALL_DOWN);
+  await open();
+  expect(pipes()).toBe('dashed mark dashed mark dashed mark dashed dashed dashed dashed dashed');
+  // The rail beside each of the three parts, and the tanks.
+  expect($$('#path h2.dry, #path ul.dry')).toHaveLength(6);
+  expect($$('.tank.dry')).toHaveLength(2);
+  expect($$('.dst.held')).toHaveLength(2);
+  expect(nodes('dst')[0]).toBe('json-uns Connected JSON uns.plant.example:8883');
+});
+
+test('no point has a valid value: nothing flows', async () => {
+  watch('allFine', (s) => {
+    for (const c of s.connections) c.points_now = { good: 0, uncertain: 0, bad: c.points, unread: 0 };
+  });
+  await open();
+  expect(pipes()).toBe('dashed dashed dashed dashed dashed dashed dashed dashed');
+  expect($$('.src.warn.held')).toHaveLength(3);
+});
+
+test('no connections: nothing comes out of the tanks', async () => {
+  watch('allFine', (s) => (s.connections = []));
+  await open();
+  expect(pipes()).toBe('dashed dashed');
+});
+
+test('stored values still flow out when no machine delivers any more', async () => {
+  watch('allFine', (s, second) => {
+    ALL_DOWN(s);
+    const { queue } = s.sinks[0]!;
+    Object.assign(queue, { depth: 9000 - 50 * second, bytes: 2_000_000 - 9000 * second, oldest_age_ms: 600_000, replaying: true });
+  });
+  await open();
+  expect(pipes()).toBe('dashed mark dashed mark dashed mark dashed dashed dashed pipe dashed');
+  expect($$('.tank').map((e) => e.classList.contains('dry'))).toEqual([false, true]);
+  // The rail is dry beside the machines only.
+  expect($$('#path h2').map((e) => e.classList.contains('dry'))).toEqual([true, false, false]);
+});
+
+test('an answer from before a pause of the page is shown as old, without a claim that the gateway is lost', async () => {
+  watch('deviceDown');
+  await open();
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_001);
+  gateway.checkAge();
+  await settle();
+  expect(words($('h1'))).toBe('press-01 has not answered for 6 minutes');
+  expect($('h1')!.closest('.old')).not.toBeNull();
+  expect($('#path')!.closest('.old')).not.toBeNull();
+  expect(words($('.seen'))).toMatch(/^Last seen /);
+  expect(pipes()).not.toMatch(/pipe|mark/);
+  gateway.take({ ...status('deviceDown'), now: new Date(START + 60_000).toISOString() });
+  await settle();
+  expect($('.old')).toBeNull();
+  vi.restoreAllMocks();
+});
+
 test('the last events, the newest first, with a link to the others', async () => {
   watch('deviceDown');
   page.events = [page.events[0]!, page.events[0]!, ...page.events].map((e, i) => ({ ...e, id: i + 1 }));
@@ -283,7 +390,15 @@ test('new events are asked for by number, and a restart begins again', async () 
     expect(asked).toContain('/api/events?after=4');
     expect(words($('#log li span'))).toBe('Output json-uns is connected to its broker again');
     page = { ...page, epoch: 'next', events: [{ ...page.events[0]!, id: 1 }] };
-    await later(12_000);
+    const [section, link] = [$('#log'), $<HTMLElement>('#log a')!];
+    link.focus();
+    // Every moment in between: the section stays, and with it the focus.
+    for (let ms = 0; ms < 12_000; ms += 100) {
+      await later(100);
+      expect($('#log')).toBe(section);
+      expect($$('#log li').length).toBeGreaterThan(0);
+    }
+    expect(document.activeElement).toBe(link);
     expect($$('#log li span').map(words)).toEqual(['Gateway started']);
   } finally {
     vi.useRealTimers();

@@ -1,5 +1,5 @@
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test } from 'vitest';
 import { status } from '../fixtures';
 import { gateway } from '../lib/gateway.svelte';
 import { setLang } from '../lib/prefs.svelte';
@@ -8,9 +8,17 @@ import Outputs from './Outputs.svelte';
 
 let app: object | undefined;
 
+const configure = (primary_host_id: string | null) =>
+  (gateway.config = {
+    sinks: [
+      { id: 'json-uns', url: 'mqtts://uns.plant.example:8883', sparkplug: null },
+      { id: 'scada-spb', url: 'mqtts://scada.plant.example:8883', sparkplug: { primary_host_id } },
+    ],
+    connections: [],
+  });
+
 beforeEach(() => {
-  const sinks = [{ id: 'json-uns', url: 'mqtts://uns.plant.example:8883' }];
-  vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ sinks, connections: [] })));
+  configure('scada');
 });
 
 afterEach(async () => {
@@ -19,7 +27,6 @@ afterEach(async () => {
   document.body.innerHTML = '';
   gateway.reset();
   setLang('en');
-  vi.unstubAllGlobals();
 });
 
 const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector);
@@ -57,11 +64,11 @@ test('each output has its own section with what waits, what was lost and why', a
     Status: 'No connection for 3 hours 10 minutes, retrying',
     Broker: 'mqtts://uns.plant.example:8883',
     'Last error': 'refused�␊',
-    'Connections made': '1',
+    'Times connected': '1',
     'Values confirmed by the broker': '1,170,000',
     Number: '570,000',
-    'Space used': '98 of 256 MiB max_bytes',
-    'Oldest value': '3 hours 10 minutes old, kept for 1 day max_age_s',
+    'Space used max_bytes': '98 of 256 MiB',
+    'Oldest value max_age_s': '3 hours 10 minutes old, deleted after 1 day',
     'Sending stored values': 'No',
     'Queue full, oldest deleted': '4,200',
     'Refused by the broker': '7',
@@ -70,18 +77,18 @@ test('each output has its own section with what waits, what was lost and why', a
   expect(words($('section .notice'))).toContain('Check that the broker is running');
   expect(document.querySelectorAll('section .notice')).toHaveLength(1);
   expect(words($('.since'))).toMatch(
-    /^Counters start at 0 when the gateway service starts \(last: .*\) and when the config of an output changes\.$/,
+    /^Counted since the gateway service started \(.*\) or the config of the output last changed\.$/,
   );
 });
 
 test('an output that lost nothing says so', async () => {
   await open('allFine');
   const [waiting, lost] = [...document.querySelector('section')!.querySelectorAll('dl')].slice(1, 3);
-  expect(words(waiting)).toMatch(/^Number 3 Space used < 0\.1 of 256 MiB max_bytes /);
+  expect(words(waiting)).toMatch(/^Number 3 Space used max_bytes < 0\.1 of 256 MiB /);
   expect(words(lost)).toBe('Number 0');
   expect(facts(0)['Status']).toBe('Connected');
-  expect(facts(0)['Oldest value']).toBeUndefined();
-  expect(facts(0)['Primary host']).toBeUndefined();
+  expect(facts(0)['Oldest value max_age_s']).toBeUndefined();
+  expect(facts(0)['Primary host primary_host_id']).toBeUndefined();
 });
 
 test('a Sparkplug output shows births, rebirths and its host', async () => {
@@ -98,18 +105,24 @@ test('a Sparkplug output shows births, rebirths and its host', async () => {
     'Births sent': '3',
     'Rebirths on request': '2',
     'Rebirth requests refused': '14 too soon after the last one, 1 before the first birth',
-    'Primary host': 'Offline primary_host_id',
+    'Primary host primary_host_id': 'Offline',
   });
 });
 
-test.each<[string, (s: Status['sinks'][0]) => void, string]>([
-  ['online', () => {}, 'Online primary_host_id'],
-  ['silent', (s) => Object.assign(s.sparkplug!, { host_online: null, awaiting_host: true }), 'Has not reported yet primary_host_id'],
-  ['none', (s) => Object.assign(s.sparkplug!, { host_online: null }), 'Not set primary_host_id'],
-  ['cut', (s) => Object.assign(s, { connected: false, sparkplug: { ...s.sparkplug!, host_online: null } }), 'Not known without the broker primary_host_id'],
-])('the primary host: %s', async (_, change, expected) => {
+type Sink = Status['sinks'][0];
+const silent = (s: Sink) => (s.sparkplug!.host_online = null);
+test.each<[string, string | null | undefined, (s: Sink) => void, string | undefined]>([
+  ['online', 'scada', () => {}, 'Online'],
+  ['silent', 'scada', (s) => (silent(s), (s.sparkplug!.awaiting_host = true)), 'Has not reported yet'],
+  ['none', null, silent, 'Not set'],
+  ['none, without a broker', null, (s) => (silent(s), (s.connected = false)), 'Not set'],
+  ['without a broker', 'scada', (s) => (silent(s), (s.connected = false)), 'Unknown while the broker is away'],
+  ['nobody knows whether one is set', undefined, (s) => (silent(s), (s.connected = false)), undefined],
+])('the primary host: %s', async (_, id, change, expected) => {
+  if (id === undefined) gateway.config = undefined;
+  else configure(id);
   await open('allFine', (s) => change(s.sinks[1]!));
-  expect(facts(1)['Primary host']).toBe(expected);
+  expect(facts(1)['Primary host primary_host_id']).toBe(expected);
 });
 
 test('no outputs, no answer yet, and no answer any more', async () => {
@@ -134,6 +147,6 @@ test('everything is there in Indonesian too', async () => {
   setLang('id');
   await open('awaitingHost');
   expect(words($('h1'))).toBe('Tujuan');
-  expect(facts(1)['Primary host']).toBe('Offline primary_host_id');
-  expect(facts(1)['Ruang terpakai']).toBe('3 dari 256 MiB max_bytes');
+  expect(facts(1)['Primary host primary_host_id']).toBe('Offline');
+  expect(facts(1)['Ruang terpakai max_bytes']).toBe('3 dari 256 MiB');
 });

@@ -66,6 +66,11 @@ time,
 .seen {
   margin-bottom: 18px;
 }
+/* Only for screen readers. */
+.unseen {
+  position: absolute;
+  clip-path: inset(50%);
+}
 
 /* controls */
 button,
@@ -96,6 +101,11 @@ main:focus {
 .b.p {
   background: var(--act);
   color: var(--onact);
+}
+/* An id can have 64 characters without a place to break. */
+.b,
+.l {
+  overflow-wrap: anywhere;
 }
 a.b {
   display: inline-flex;

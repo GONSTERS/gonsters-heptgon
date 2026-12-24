@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App.svelte';
 import { events, status } from './fixtures';
 import { ApiError, get } from './lib/api';
+import { gateway } from './lib/gateway.svelte';
 import { setLang } from './lib/prefs.svelte';
 import { session } from './lib/session.svelte';
 
@@ -23,7 +24,7 @@ beforeEach(() => {
   answers = {
     'GET /api/session': () => [200, ANA],
     'GET /api/status': () => [200, status('allFine')],
-    'GET /api/events': () => [200, events],
+    'GET /api/events': () => [200, { ...events, events: requests.at(-1)!.path.endsWith('=0') ? events.events : [] }],
     'GET /api/config': () => [200, { sinks: [], connections: [] }],
     'POST /api/login': () => [204],
     'POST /api/logout': () => [204],
@@ -286,6 +287,175 @@ test('the frame asks for the status on every screen, and that notices the end of
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** The page with a clock that the test moves. `asked` counts the requests for a path. */
+async function clocked(hash: string) {
+  vi.useFakeTimers();
+  history.replaceState(null, '', `/${hash}`);
+  app = mount(App, { target: document.body });
+  const later = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    flushSync();
+  };
+  await later(100);
+  return { later, asked: (path: string) => requests.filter((r) => r.path === path).length };
+}
+const broker = { id: 'json-uns', url: 'mqtts://uns.plant.example:8883', sparkplug: null };
+
+test('the config is asked for once, on every screen, and again only when it can be another one', async () => {
+  let s = status('allFine');
+  answers['GET /api/status'] = () => [200, (s = { ...s, now: new Date(Date.parse(s.now) + 2000).toISOString() })];
+  answers['GET /api/config'] = () => [200, { sinks: [broker], connections: [] }];
+  const { later, asked } = await clocked('#overview');
+  const config = () => asked('/api/config');
+  await later(60_000);
+  await visit('#outputs', later);
+  expect($('main')!.textContent).toContain(broker.url);
+  await visit('#overview', later);
+  await later(60_000);
+  expect(config()).toBe(1);
+
+  s = { ...s, epoch: 'next' };
+  await later(4000);
+  expect(config()).toBe(2);
+  s = structuredClone(s);
+  s.connections[0]!.points++;
+  await later(4000);
+  expect(config()).toBe(3);
+  s = { ...s, sinks: s.sinks.slice(1) };
+  await later(4000);
+  expect(config()).toBe(4);
+  // The state of a connection is not in the config.
+  s = structuredClone(s);
+  s.connections[0]!.state = 'retrying';
+  await later(4000);
+  expect(config()).toBe(4);
+
+  const reload = { id: 9, ts: s.now, kind: 'reload', target: 'edge-01', state: 'failed', code: 'reload_invalid' };
+  const page = { ...events, epoch: s.epoch, events: [reload] };
+  answers['GET /api/events'] = () => {
+    const after = Number(requests.at(-1)!.path.split('=')[1]);
+    return [200, { ...page, events: page.events.filter((e) => e.id > after) }];
+  };
+  await later(10_000);
+  expect(config()).toBe(4);
+  page.events = [{ ...reload, id: 10, ts: s.now, state: 'applied', code: null as never }];
+  await later(10_000);
+  expect(config()).toBe(5);
+  // The same event again, on a new visit of the screen.
+  await visit('#outputs', later);
+  await visit('#overview', later);
+  await later(10_000);
+  expect(config()).toBe(5);
+});
+
+async function visit(hash: string, later: (ms: number) => Promise<void>) {
+  history.replaceState(null, '', `/${hash}`);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await later(100);
+}
+
+test('a config that did not come is asked for again after 30 seconds, not faster', async () => {
+  answers['GET /api/config'] = () => [502, { code: 'daemon_refused' }];
+  const { later, asked } = await clocked('#outputs');
+  await later(29_000);
+  expect(asked('/api/config')).toBe(1);
+  answers['GET /api/config'] = () => [200, { sinks: [broker], connections: [] }];
+  await later(3000);
+  expect(asked('/api/config')).toBe(2);
+  expect($('main')!.textContent).toContain(broker.url);
+});
+
+test('an older config never replaces a newer one', async () => {
+  let s = status('allFine');
+  answers['GET /api/status'] = () => [200, s];
+  const waiting: ((url: string) => void)[] = [];
+  answers['GET /api/config'] = () =>
+    new Promise((done) =>
+      waiting.push((url) => done([200, { sinks: [{ ...broker, url }], connections: [] }])),
+    );
+  const { later } = await clocked('#outputs');
+  s = { ...s, epoch: 'next' };
+  await later(2000);
+  expect(waiting).toHaveLength(2);
+  waiting[1]!('mqtts://new.example');
+  await later(100);
+  waiting[0]!('mqtts://old.example');
+  await later(100);
+  expect($('main')!.textContent).toContain('new.example');
+  expect($('main')!.textContent).not.toContain('old.example');
+});
+
+test('answers that were on their way at sign-out are not kept', async () => {
+  const waiting: (() => void)[] = [];
+  const slow = (body: unknown) => () =>
+    new Promise<Answer>((done) => waiting.push(() => done([200, body])));
+  answers['GET /api/config'] = slow({ sinks: [broker], connections: [] });
+  const { later } = await clocked('#overview');
+  answers['GET /api/status'] = slow(status('bothDown'));
+  await later(2000);
+  expect(waiting).toHaveLength(2);
+  $('details button')!.click();
+  await later(100);
+  expect(text('h1')).toBe('Sign in');
+  session.node = '';
+  for (const answer of waiting) answer();
+  await later(100);
+  expect(gateway.status).toBeUndefined();
+  expect(gateway.found).toEqual([]);
+  expect(gateway.config).toBeUndefined();
+  expect(session.node).toBe('');
+});
+
+test('a new fault is said once to a screen reader, not at the start and not with each minute', async () => {
+  let s = status('allFine');
+  answers['GET /api/status'] = () => [200, s];
+  const { later } = await clocked('#assets');
+  const said = () => text('[role=status]');
+  expect(said()).toBe('');
+  s = status('deviceDown');
+  await later(2000);
+  expect(said()).toBe('press-01 has not answered for 6 minutes');
+  s = { ...s, now: new Date(Date.parse(s.now) + 120_000).toISOString() };
+  await later(2000);
+  expect(said()).toBe('press-01 has not answered for 6 minutes');
+  // Another target of the same kind.
+  s = structuredClone(s);
+  [s.connections[0], s.connections[2]] = [
+    { ...s.connections[2]!, id: 'filler-01' },
+    { ...s.connections[0]!, id: 'press-01' },
+  ];
+  await later(2000);
+  expect(said()).toBe('filler-01 has not answered for 8 minutes');
+  answers['GET /api/status'] = () => [502, { code: 'daemon_unreachable' }];
+  await later(2000);
+  expect(said()).toBe('The gateway service is not answering');
+  answers['GET /api/status'] = () => [200, status('allFine')];
+  await later(10_000);
+  expect(said()).toBe(FINE);
+  $('details button')!.click();
+  await later(100);
+  expect(said()).toBe('');
+});
+
+test('after a pause of the page the old picture is marked until the next answer', async () => {
+  const { later } = await clocked('#overview');
+  let hidden = true;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  await later(20_000);
+  const answer: (() => void)[] = [];
+  answers['GET /api/status'] = () =>
+    new Promise((done) => answer.push(() => done([200, status('allFine')])));
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await later(1);
+  expect(text('h1')).toBe(FINE);
+  expect($('#path')!.closest('.old')).not.toBeNull();
+  answer[0]!();
+  await later(1);
+  expect($('.old')).toBeNull();
+  vi.restoreAllMocks();
 });
 
 test('an answer that is no status is said so, and the page goes on', async () => {

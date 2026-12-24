@@ -1,5 +1,5 @@
 import { plain } from './format';
-import { explain } from './health';
+import { explain, isSilent } from './health';
 import { text, type Key } from './i18n';
 import type { Lang } from './prefs.svelte';
 import type { EventRecord } from './types';
@@ -22,10 +22,7 @@ const TEXTS = new Map<string, Key>([
 export function eventText({ kind, state, code, target }: EventRecord, lang: Lang): string {
   const name = [kind, state].filter(Boolean).join(' ');
   let key = TEXTS.get(name);
-  if (name === 'connection down') {
-    const silent = code === 'timeout' || code === 'connect_failed';
-    key = silent ? 'event_no_answer' : 'event_not_read';
-  }
+  if (name === 'connection down') key = isSilent(code) ? 'event_no_answer' : 'event_not_read';
   if (!key) return plain([kind, target, state].filter(Boolean).join(' '));
   const what = text(lang, key, { id: plain(target) });
   if (!code) return what;

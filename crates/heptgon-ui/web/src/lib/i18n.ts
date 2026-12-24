@@ -77,9 +77,11 @@ const en = {
   not_sure:
     'Some values were invalid or lost earlier. This page cannot tell whether all values arrive now.',
   uncertain_one:
-    '1 point of {id} has an uncertain, old or missing value. The page of this connection shows which one.',
+    '1 point of {id} has an uncertain, old or missing value.',
   uncertain:
-    '{n} points of {id} have an uncertain, old or missing value. The page of this connection shows which ones.',
+    '{n} points of {id} have an uncertain, old or missing value.',
+  page_uncertain_one: 'The page of this connection shows which one.',
+  page_uncertain: 'The page of this connection shows which ones.',
   unread_one:
     '1 point has not been read yet. That is normal after a start or a change of the connection in the config, or if the point is read rarely or sends only changes.',
   unread:
@@ -91,17 +93,20 @@ const en = {
   oldest: 'The oldest value is from {time} ago.',
   gets_shorter: 'The queue is getting shorter, you do not need to do anything.',
   some_bad_one:
-    'The connection works, but the gateway has no valid value for this point now. After an outage this can last until the next reading arrives. The page of this connection shows which point and why.',
+    'The connection works, but the gateway has no valid value for this point now. After an outage this can last until the next reading arrives.',
   some_bad:
-    'The connection works, but the gateway has no valid value for these points now. After an outage this can last until the next reading arrives. The page of this connection shows which points and why.',
+    'The connection works, but the gateway has no valid value for these points now. After an outage this can last until the next reading arrives.',
+  page_bad_one: 'The page of this connection shows which point and why.',
+  page_bad: 'The page of this connection shows which points and why.',
+  page_both: 'The page of this connection shows which points are not valid or uncertain, and why.',
   all_bad:
     'The gateway is connected to {id}, but it has no valid value for any point now. After an outage this can last until the next reading arrives. Otherwise check the point addresses and data types in the config.',
   page_each: 'The page of this connection shows the reason for each point.',
   page_some: 'The page of this connection shows which points are bad and why.',
   unreliable_one:
-    'The gateway has no valid value for 1 point now. After an outage this can last until the next reading arrives. The page of this connection shows which point is bad and why.',
+    'The gateway has no valid value for 1 point now. After an outage this can last until the next reading arrives.',
   unreliable:
-    'The gateway has no valid value for {n} points now. After an outage this can last until the next reading arrives. The page of this connection shows which points are bad and why.',
+    'The gateway has no valid value for {n} points now. After an outage this can last until the next reading arrives.',
   add_to_config: 'Add one to the config file, usually /etc/heptgon/heptgon.yaml, then run on the gateway: heptgonctl reload.',
   still_read: 'Machines are still being read.',
   stored_one: '1 value is stored on this gateway and will be sent when the connection is back.',
@@ -150,14 +155,14 @@ const en = {
   seen: 'Last seen {time}',
   machines: 'Machines',
   waiting_here: 'Waiting on this gateway',
-  no_connections: 'No connection in /etc/heptgon/heptgon.yaml',
-  no_outputs: 'No output in /etc/heptgon/heptgon.yaml',
+  no_connections: 'No connection in the config file',
+  no_outputs: 'No output in the config file',
   rate: '{n}/s',
   down_for: 'for {time}, retrying',
   stopped_for: 'for {time}',
   more_connections_one: 'and 1 more connection',
   more_connections: 'and {n} more connections',
-  more: 'and {n} more',
+  more_in: '{n} more in {place}',
   open_connection: 'Open {id}',
   open_outputs: 'Open Outputs',
   node_no_answer: 'No answer',
@@ -165,7 +170,7 @@ const en = {
   node_stopped: 'Stopped',
   node_degraded: 'Some reads fail',
   node_all_bad: 'No valid value',
-  node_some_bad: '{n} of {total} not valid',
+  node_some_bad: '{n} of {total} points not valid',
   connected: 'Connected',
   not_connected: 'No connection',
   nothing_sent: 'Nothing is sent',
@@ -195,20 +200,20 @@ const en = {
   event_see_log: 'The log of the gateway service says why.',
 
   counters:
-    'Counters start at 0 when the gateway service starts (last: {time}) and when the config of an output changes.',
+    'Counted since the gateway service started ({time}) or the config of the output last changed.',
   connection: 'Connection',
   status: 'Status',
   connected_not_sent: 'Connected, but nothing is sent',
   no_connection_for: 'No connection for {time}, retrying',
   broker: 'Broker',
   last_error: 'Last error',
-  connects: 'Connections made',
+  connects: 'Times connected',
   acked: 'Values confirmed by the broker',
   waiting_values: 'Waiting values',
   number: 'Number',
   space: 'Space used',
   oldest_value: 'Oldest value',
-  old_of: '{time} old, kept for {max}',
+  old_of: '{time} old, deleted after {max}',
   old_only: '{time} old',
   replaying: 'Sending stored values',
   yes: 'Yes',
@@ -230,7 +235,7 @@ const en = {
   host_is_online: 'Online',
   host_is_offline: 'Offline',
   host_is_silent: 'Has not reported yet',
-  host_is_unknown: 'Not known without the broker',
+  host_is_unknown: 'Unknown while the broker is away',
   host_is_unset: 'Not set',
 
   what_connect_failed: 'The gateway could not connect to the device.',
@@ -357,9 +362,11 @@ const id: Record<Key, string> = {
   not_sure:
     'Sebelumnya ada nilai yang tidak valid atau hilang. Halaman ini tidak bisa memastikan apakah sekarang semua nilai sampai.',
   uncertain_one:
-    '1 point {id} nilainya tidak pasti, sudah lama, atau kosong. Halaman koneksi ini menunjukkan point mana.',
+    '1 point {id} nilainya tidak pasti, sudah lama, atau kosong.',
   uncertain:
-    '{n} point {id} nilainya tidak pasti, sudah lama, atau kosong. Halaman koneksi ini menunjukkan point mana.',
+    '{n} point {id} nilainya tidak pasti, sudah lama, atau kosong.',
+  page_uncertain_one: 'Halaman koneksi ini menunjukkan point mana.',
+  page_uncertain: 'Halaman koneksi ini menunjukkan point mana.',
   unread_one:
     '1 point belum dibaca. Ini wajar setelah gateway dimulai atau koneksinya diubah di config, atau kalau point itu jarang dibaca atau hanya mengirim perubahan.',
   unread:
@@ -371,17 +378,21 @@ const id: Record<Key, string> = {
   oldest: 'Nilai tertua dari {time} yang lalu.',
   gets_shorter: 'Antrean makin pendek, Anda tidak perlu melakukan apa-apa.',
   some_bad_one:
-    'Koneksi ini berfungsi, tetapi gateway sekarang tidak punya nilai yang valid untuk point tersebut. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Halaman koneksi ini menunjukkan point mana dan sebabnya.',
+    'Koneksi ini berfungsi, tetapi gateway sekarang tidak punya nilai yang valid untuk point tersebut. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk.',
   some_bad:
-    'Koneksi ini berfungsi, tetapi gateway sekarang tidak punya nilai yang valid untuk point tersebut. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Halaman koneksi ini menunjukkan point mana dan sebabnya.',
+    'Koneksi ini berfungsi, tetapi gateway sekarang tidak punya nilai yang valid untuk point tersebut. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk.',
+  page_bad_one: 'Halaman koneksi ini menunjukkan point mana dan sebabnya.',
+  page_bad: 'Halaman koneksi ini menunjukkan point mana dan sebabnya.',
+  page_both:
+    'Halaman koneksi ini menunjukkan point mana yang tidak valid atau tidak pasti, dan sebabnya.',
   all_bad:
     'Gateway tersambung ke {id}, tetapi sekarang tidak punya nilai yang valid untuk satu point pun. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Kalau tidak ada gangguan, periksa alamat dan tipe data point di config.',
   page_each: 'Halaman koneksi ini menunjukkan sebabnya untuk setiap point.',
   page_some: 'Halaman koneksi ini menunjukkan point mana yang nilainya tidak valid dan sebabnya.',
   unreliable_one:
-    'Gateway sekarang tidak punya nilai yang valid untuk 1 point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Halaman koneksi ini menunjukkan point mana yang nilainya tidak valid dan sebabnya.',
+    'Gateway sekarang tidak punya nilai yang valid untuk 1 point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk.',
   unreliable:
-    'Gateway sekarang tidak punya nilai yang valid untuk {n} point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Halaman koneksi ini menunjukkan point mana yang nilainya tidak valid dan sebabnya.',
+    'Gateway sekarang tidak punya nilai yang valid untuk {n} point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk.',
   add_to_config: 'Tambahkan di file config, biasanya /etc/heptgon/heptgon.yaml, lalu jalankan di gateway: heptgonctl reload.',
   still_read: 'Mesin tetap dibaca.',
   stored_one: '1 nilai tersimpan di gateway ini dan dikirim saat sambungan kembali.',
@@ -430,14 +441,14 @@ const id: Record<Key, string> = {
   seen: 'Terakhir terlihat {time}',
   machines: 'Mesin',
   waiting_here: 'Menunggu di gateway ini',
-  no_connections: 'Belum ada koneksi di /etc/heptgon/heptgon.yaml',
-  no_outputs: 'Belum ada tujuan di /etc/heptgon/heptgon.yaml',
+  no_connections: 'Belum ada koneksi di file config',
+  no_outputs: 'Belum ada tujuan di file config',
   rate: '{n}/dtk',
-  down_for: 'selama {time}, mencoba lagi',
+  down_for: 'sudah {time}, terus mencoba',
   stopped_for: 'selama {time}',
   more_connections_one: 'dan 1 koneksi lagi',
   more_connections: 'dan {n} koneksi lagi',
-  more: 'dan {n} lagi',
+  more_in: '{n} lagi di {place}',
   open_connection: 'Buka {id}',
   open_outputs: 'Buka Tujuan',
   node_no_answer: 'Tidak menjawab',
@@ -445,7 +456,7 @@ const id: Record<Key, string> = {
   node_stopped: 'Berhenti',
   node_degraded: 'Sebagian gagal dibaca',
   node_all_bad: 'Tidak ada nilai valid',
-  node_some_bad: '{n} dari {total} tidak valid',
+  node_some_bad: '{n} dari {total} point tidak valid',
   connected: 'Tersambung',
   not_connected: 'Tidak tersambung',
   nothing_sent: 'Tidak ada yang dikirim',
@@ -475,20 +486,20 @@ const id: Record<Key, string> = {
   event_see_log: 'Sebabnya ada di log layanan gateway.',
 
   counters:
-    'Hitungan mulai dari 0 saat layanan gateway dimulai (terakhir: {time}) dan saat config sebuah tujuan berubah.',
+    'Dihitung sejak layanan gateway dimulai ({time}) atau config tujuan terakhir berubah.',
   connection: 'Sambungan',
   status: 'Status',
   connected_not_sent: 'Tersambung, tetapi tidak ada yang dikirim',
   no_connection_for: 'Tidak tersambung selama {time}, mencoba lagi',
   broker: 'Broker',
   last_error: 'Kesalahan terakhir',
-  connects: 'Jumlah tersambung',
+  connects: 'Berapa kali tersambung',
   acked: 'Nilai yang dikonfirmasi broker',
   waiting_values: 'Nilai yang menunggu',
   number: 'Jumlah',
   space: 'Ruang terpakai',
   oldest_value: 'Nilai tertua',
-  old_of: 'Umur {time}, disimpan selama {max}',
+  old_of: 'Umur {time}, dihapus setelah {max}',
   old_only: 'Umur {time}',
   replaying: 'Mengirim nilai tersimpan',
   yes: 'Ya',
@@ -510,7 +521,7 @@ const id: Record<Key, string> = {
   host_is_online: 'Online',
   host_is_offline: 'Offline',
   host_is_silent: 'Belum melapor',
-  host_is_unknown: 'Tidak diketahui tanpa broker',
+  host_is_unknown: 'Tidak diketahui selama broker terputus',
   host_is_unset: 'Belum diatur',
 
   what_connect_failed: 'Gateway tidak bisa tersambung ke perangkat.',
@@ -550,7 +561,7 @@ const id: Record<Key, string> = {
   what_reload_invalid: 'Ada kesalahan di file config.',
   check_reload_invalid:
     'Jalankan di gateway: heptgonctl validate /etc/heptgon/heptgon.yaml. Perintah ini menunjukkan barisnya.',
-  what_reload_refused: 'Ada pengaturan yang baru berlaku setelah layanan gateway dimulai ulang.',
+  what_reload_refused: 'Ada perubahan yang memerlukan layanan gateway dimulai ulang.',
   check_reload_refused:
     'Batalkan perubahan itu, atau jalankan di gateway: systemctl restart heptgond.',
   other_what: 'Gateway melaporkan kode {code}.',

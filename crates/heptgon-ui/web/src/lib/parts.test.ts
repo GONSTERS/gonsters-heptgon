@@ -6,8 +6,9 @@ import { Rates } from './rates';
 import type { Status } from './types';
 
 const drawn = (s: Status, old = false) => {
-  const found = findings(s, new Rates());
-  return { found, ...parts(s, found, old) };
+  const rates = new Rates();
+  const found = findings(s, rates);
+  return { found, ...parts(s, found, rates, old) };
 };
 const looks = (s: Status, old = false) => {
   const { sources, outputs } = drawn(s, old);
@@ -31,7 +32,8 @@ test('each fault marks its own part and no other', () => {
   });
   expect(looks(status('degraded'))).toEqual({
     ...FINE,
-    sources: ['filler-01 ok flow', 'oven-02 warn flow', 'press-01 ok flow'],
+    // Only some reads fail, but all its points are bad.
+    sources: ['filler-01 ok flow', 'oven-02 warn held', 'press-01 ok flow'],
   });
   expect(looks(status('brokerDown'))).toEqual({
     ...FINE,
@@ -45,15 +47,60 @@ test('each fault marks its own part and no other', () => {
   });
 });
 
-test('only bad points are a warning, not a cut', () => {
+test('values flow only from a connection that has some', () => {
+  const press = (change: Partial<Status['connections'][0]>) => {
+    const s = status('allFine');
+    Object.assign(s.connections[2]!, change);
+    return looks(s).sources[2]!.replace('press-01 ', '');
+  };
+  const now = (good: number, uncertain: number, bad: number, unread: number) => ({
+    points_now: { good, uncertain, bad, unread },
+  });
+  expect(press(now(0, 0, 20, 0))).toBe('warn held');
+  expect(press(now(1, 0, 19, 0))).toBe('warn flow');
+  expect(press(now(0, 1, 19, 0))).toBe('warn flow');
+  expect(press(now(0, 20, 0, 0))).toBe('ok flow');
+  expect(press(now(0, 0, 0, 20))).toBe('ok held');
+  // Some of its reads fail, the others bring values.
+  expect(press({ state: 'degraded', ...now(15, 0, 5, 0) })).toBe('warn flow');
+  expect(press({ state: 'degraded', ...now(0, 0, 20, 0) })).toBe('warn held');
+  // An older daemon only counts since its start.
+  expect(press({ points_now: null, samples: { good: 5, uncertain: 0, bad: 0 } })).toBe('ok flow');
+  expect(press({ points_now: null, samples: { good: 5, uncertain: 0, bad: 1 } })).toBe('ok held');
+});
+
+test('an output sends what the machines deliver, or what is stored', () => {
   const s = status('allFine');
-  s.connections[2]!.points_now = { good: 0, uncertain: 0, bad: 20, unread: 0 };
-  expect(looks(s).sources[2]).toBe('press-01 warn flow');
+  for (const c of s.connections) c.points_now = { good: 0, uncertain: 0, bad: c.points, unread: 0 };
+  const rates = new Rates();
+  const sent = (depth: number, replaying: boolean) => {
+    Object.assign(s.sinks[0]!.queue, { depth, bytes: depth * 200, oldest_age_ms: 600_000, replaying });
+    const { outputs, delivers, moves } = parts(s, findings(structuredClone(s), rates), rates, false);
+    expect(delivers).toBe(false);
+    expect(moves).toBe(outputs[0]!.pipe === 'flow');
+    expect(outputs[1]!.pipe).toBe('held');
+    return outputs[0]!.pipe;
+  };
+  expect(sent(0, false)).toBe('held');
+  expect(sent(500, false)).toBe('held');
+  // Before the trend is known the daemon's word counts, then the trend.
+  expect(sent(500, true)).toBe('flow');
+  const trend = (step: number) => {
+    for (let second = 0; second <= 60; second += 2) {
+      s.now = new Date(Date.parse(s.now) + 2000).toISOString();
+      sent(9000 + step * second, true);
+    }
+    return sent(9000 + step * 60, true);
+  };
+  expect(trend(0)).toBe('held');
+  expect(trend(-50)).toBe('flow');
+  s.sinks[0]!.connected = false;
+  expect(sent(500, true)).toBe('cut');
 });
 
 test('a tank that loses values or is too slow is marked, its output is not', () => {
   const s = status('allFine');
-  const say = (kind: Finding['kind']) => parts(s, [{ kind, target: 'json-uns' }], false).outputs[0]!;
+  const say = (kind: Finding['kind']) => parts(s, [{ kind, target: 'json-uns' }], new Rates(), false).outputs[0]!;
   expect(say('queue_dropping')).toMatchObject({ state: 'ok', pipe: 'flow', tank: { state: 'fault' } });
   expect(say('queue_waiting')).toMatchObject({ state: 'ok', pipe: 'flow', tank: { state: 'warn' } });
 });

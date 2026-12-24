@@ -10,9 +10,9 @@ const KINDS = [
   'sink_down',
   'queue_dropping',
   'connection_down',
+  'awaiting_host',
   'connection_degraded',
   'queue_waiting',
-  'awaiting_host',
   'ok',
 ] as const;
 
@@ -57,6 +57,14 @@ const isUnclear = (c: ConnectionReport) => !c.points_now && c.samples.bad > 0;
  */
 const works = (c: ConnectionReport) =>
   c.state === 'online' && (c.points_now ? c.points_now.good > 0 : !isUnclear(c));
+
+/** Whether valid values come from a connection, uncertain ones too. Also when only some reads fail. */
+export const delivers = (c: ConnectionReport) =>
+  (c.state === 'online' || c.state === 'degraded') &&
+  (c.points_now ? c.points_now.good + c.points_now.uncertain > 0 : !isUnclear(c));
+
+/** Whether a device gave no answer at all. */
+export const isSilent = (code?: string | null) => code === 'timeout' || code === 'connect_failed';
 
 const uncertainPoints = ({ id, points_now }: ConnectionReport, lang: Lang) =>
   !!points_now?.uncertain && count(lang, 'uncertain', points_now.uncertain, { id: plain(id) });
@@ -166,7 +174,10 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
     (rounded > 0
       ? count(lang, 'sending', connections.length, { rate: count(lang, 'per_second', rounded) })
       : count(lang, 'working', connections.length));
-  const uncertain = connections.map((c) => uncertainPoints(c, lang)).filter(Boolean);
+  const uncertain = connections.flatMap((c) => {
+    const named = uncertainPoints(c, lang);
+    return named ? [named, count(lang, 'page_uncertain', c.points_now!.uncertain)] : [];
+  });
 
   const late = sinks.find(
     ({ queue }) => queue.replaying || (queue.oldest_age_ms ?? 0) >= PROMPT_MS,
@@ -292,7 +303,8 @@ export function describe(
       return words(say('title_all_bad'), say('all_bad'), page, othersWork);
     }
     // Unread points have no valid value either, so they are named beside the bad ones.
-    const rest = [uncertain, unread > 0 && count(lang, 'unread', unread), othersWork];
+    const page = uncertain ? say('page_both') : count(lang, 'page_bad', bad);
+    const rest = [uncertain, page, unread > 0 && count(lang, 'unread', unread), othersWork];
     if (!good) return words(say('title_unreliable'), count(lang, 'unreliable', bad), ...rest);
     const total = formatNumber(connection.points, lang);
     const title = count(lang, 'title_some_bad', bad, { id, total });
@@ -305,7 +317,6 @@ export function describe(
     const parts = code ? [what, check, say('no_retry')] : [say('stopped')];
     return words(timed('title_stopped'), ...parts, othersWork);
   }
-  const silent = code === 'timeout' || code === 'connect_failed';
-  const title = timed(silent ? 'title_no_answer' : 'title_not_read');
+  const title = timed(isSilent(code) ? 'title_no_answer' : 'title_not_read');
   return words(title, what, check, code && say('keeps_trying'), othersWork);
 }

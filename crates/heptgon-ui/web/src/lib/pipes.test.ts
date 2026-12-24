@@ -20,6 +20,7 @@ const looks = (lines: ReturnType<typeof pipes>) => lines.map((l) => l.look).join
 test('everything works: whole pipes from each machine to each output, thicker with more values', () => {
   const lines = pipes(
     [source(0, 'flow', 20), source(70, 'flow', 3), source(140, 'flow', null)],
+    true,
     [tank(0), tank(150)],
     [broker(20), broker(170)],
   );
@@ -33,36 +34,39 @@ test('everything works: whole pipes from each machine to each output, thicker wi
 });
 
 test('a pipe is never wider than the one that collects all', () => {
-  expect(pipes([source(0, 'flow', 9000)], [tank(0)], [broker(0)])[0]!.width).toBe(10);
+  expect(pipes([source(0, 'flow', 9000)], true, [tank(0)], [broker(0)])[0]!.width).toBe(10);
 });
 
 test('only the machine that is down is cut, and the cut has a mark', () => {
-  const lines = pipes([source(0, 'cut'), source(70)], [tank(0)], [broker(20)]);
+  const lines = pipes([source(0, 'cut'), source(70)], true, [tank(0)], [broker(20)]);
   expect(looks(lines)).toBe('dashed mark pipe pipe pipe pipe');
   expect(lines[0]!.d).toBe('M116 30H150');
   expect(lines[1]!.d).toBe('M112 17V43');
 });
 
 test('only the output that is down is cut', () => {
-  const lines = pipes([source(0)], [tank(0), tank(150)], [broker(20), broker(170, 'cut')]);
+  const lines = pipes([source(0)], true, [tank(0), tank(150)], [broker(20), broker(170, 'cut')]);
   expect(looks(lines)).toBe('pipe pipe pipe pipe pipe dashed mark');
   expect(lines[5]!.d).toBe('M258 174H460V200H478');
   expect(lines[6]!.d).toBe('M487 176V224');
 });
 
 test('an output that waits for its host is whole, but nothing flows', () => {
-  const lines = pipes([source(0)], [tank(0)], [broker(20, 'held')]);
+  const lines = pipes([source(0)], true, [tank(0)], [broker(20, 'held')]);
   expect(looks(lines)).toBe('pipe pipe pipe dashed');
   expect(lines[3]!.d).toMatch(/H500$/);
 });
 
-test('when no machine delivers, nothing is drawn as flowing into the tanks', () => {
-  expect(looks(pipes([source(0, 'cut')], [tank(0)], [broker(20)]))).toBe('dashed mark dashed dashed pipe');
-  const old = pipes([source(0, 'held'), source(70, 'held')], [tank(0)], [broker(20, 'held')]);
-  expect(new Set(old.map((l) => l.look))).toEqual(new Set(['dashed']));
+test('the pipe that collects all and those into the tanks show what all machines deliver', () => {
+  const looksOf = (delivers: boolean, output: 'flow' | 'held') =>
+    looks(pipes([source(0, 'cut')], delivers, [tank(0)], [broker(20, output)]));
+  expect(looksOf(false, 'held')).toBe('dashed mark dashed dashed dashed');
+  // A tank still empties, or a machine that is not drawn delivers.
+  expect(looksOf(false, 'flow')).toBe('dashed mark dashed dashed pipe');
+  expect(looksOf(true, 'flow')).toBe('dashed mark pipe pipe pipe');
 });
 
 test('without machines only the outputs are joined, without outputs nothing is', () => {
-  expect(looks(pipes([], [tank(0)], [broker(20)]))).toBe('pipe');
-  expect(pipes([source(0)], [], [])).toEqual([]);
+  expect(looks(pipes([], false, [tank(0)], [broker(20, 'held')]))).toBe('dashed');
+  expect(pipes([source(0)], true, [], [])).toEqual([]);
 });

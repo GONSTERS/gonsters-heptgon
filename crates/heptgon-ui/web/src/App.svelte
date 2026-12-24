@@ -2,7 +2,7 @@
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
   import { ApiError, resume } from './lib/api';
-  import { watchGateway } from './lib/gateway.svelte';
+  import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
   import { session } from './lib/session.svelte';
@@ -41,6 +41,17 @@
     lastUser = session.user.user;
     startError = undefined;
     return watchGateway();
+  });
+
+  // Only another fault or target is said, not each new duration, and nothing at the start.
+  let said = $state('');
+  let last = '';
+  $effect(() => {
+    const first = gateway.down ?? gateway.found[0];
+    const next = first ? `${first.kind} ${first.target}` : '';
+    if (next === last) return;
+    said = first && last ? gateway.say(first).title : '';
+    last = next;
   });
 
   // A new screen: from its top, with the focus on its heading. Not when the page was just opened.
@@ -89,6 +100,7 @@
       <Menu user={session.user} />
     {/if}
   </header>
+  <p class="unseen" role="status">{said}</p>
   <main id="main" tabindex="-1" bind:this={main}>
     {#if !session.user}
       <Login name={session.ended ? lastUser : ''} error={startError} />

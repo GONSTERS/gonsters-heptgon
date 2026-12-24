@@ -1,5 +1,5 @@
-import type { Finding } from './health';
-import { isLate } from './rates';
+import { delivers, type Finding } from './health';
+import { isLate, type Rates } from './rates';
 import type { ConnectionReport, SinkReport, Status } from './types';
 
 export type State = 'ok' | 'warn' | 'fault';
@@ -17,6 +17,10 @@ export type Tank = {
   level: number | null;
 };
 export type Output = Part & { sink: SinkReport; tank: Tank };
+
+/** Whether a tank becomes emptier. Until that is known, the daemon's word counts. */
+const empties = ({ id, queue }: SinkReport, rates: Rates) =>
+  queue.depth > 0 && (rates.queue(id)?.falls ?? queue.replaying);
 
 const LOOKS: Record<Finding['kind'], [State, Pipe]> = {
   daemon_down: ['fault', 'held'],
@@ -39,24 +43,26 @@ const LOWEST = 4;
 
 /**
  * How each part of the path is drawn. `found`: the findings of `status`, the worst first. `old`: the
- * gateway no longer answers, so nobody knows whether anything flows.
+ * last answer is too long ago, so nobody knows whether anything flows.
  */
-export function parts(status: Status, found: Finding[], old: boolean) {
+export function parts(status: Status, found: Finding[], rates: Rates, old: boolean) {
   const find = (target: string, ...kinds: Finding['kind'][]) =>
     found.find((f) => f.target === target && kinds.includes(f.kind));
-  const part = (finding?: Finding): Part => {
+  const part = (finding: Finding | undefined, filled: boolean): Part => {
     const [state, pipe] = LOOKS[finding?.kind ?? 'ok'];
-    return { state, pipe: old ? 'held' : pipe, finding };
+    return { state, pipe: old || (pipe === 'flow' && !filled) ? 'held' : pipe, finding };
   };
+  // Of all connections, also of those that are not drawn.
+  const any = !old && status.connections.some(delivers);
 
   const all: Source[] = status.connections.map((connection) => ({
-    ...part(find(connection.id, 'connection_down', 'connection_degraded')),
+    ...part(find(connection.id, 'connection_down', 'connection_degraded'), delivers(connection)),
     connection,
   }));
   const ranked = (['fault', 'warn', 'ok'] as const).flatMap((s) => all.filter((p) => p.state === s));
 
   const outputs = status.sinks.map((sink): Output => {
-    const own = part(find(sink.id, 'sink_down', 'awaiting_host'));
+    const own = part(find(sink.id, 'sink_down', 'awaiting_host'), any || empties(sink, rates));
     const { depth, bytes, max_bytes, replaying } = sink.queue;
     const held = !sink.connected || !!sink.sparkplug?.awaiting_host;
     const waiting = depth > 0 && (held || replaying || isLate(sink.queue));
@@ -70,5 +76,9 @@ export function parts(status: Status, found: Finding[], old: boolean) {
     /** Connections that are not drawn. */
     more: Math.max(0, all.length - MOST),
     outputs,
+    /** Whether values come from any machine. */
+    delivers: any,
+    /** Whether values come from a machine or leave a tank. */
+    moves: any || outputs.some((o) => o.pipe === 'flow'),
   };
 }
