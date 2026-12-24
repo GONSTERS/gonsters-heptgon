@@ -71,10 +71,13 @@ test('a hand edit during a draft is not overwritten', async ({ page, gateway }) 
   await expect(editor(page)).toHaveValue(hand);
   await expect(page.getByRole('textbox', { name: 'Your earlier draft' })).toHaveValue(draft);
 
-  // An editor that replaces the link: shown, not written.
+  // An editor that replaces the link: shown and checked, not written.
   gateway.replaceLink(`${hand}# again\n`);
   await button(page, 'Load the file again').click();
   await expect(page.getByText('sudo heptgon-ui setup')).toBeVisible();
+  await editor(page).fill(`${hand}# again\n`.replace('constant:value=7', 'constant:value=43'));
+  await button(page, 'Check').click();
+  await expect(page.getByText('The text is valid.')).toBeVisible();
   await expect(button(page, /^Apply/)).toHaveCount(0);
   expect(gateway.readConfig()).toBe(`${hand}# again\n`);
 });
