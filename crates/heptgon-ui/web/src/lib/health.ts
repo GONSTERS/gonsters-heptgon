@@ -51,10 +51,14 @@ function losing(sink: SinkReport, rates: Rates): string | undefined {
 /**
  * What an online connection delivers now. The daemon calls it online also when it answers for single
  * points with an error. `unknown`: an older daemon only tells that there were bad values.
+ * `uncertain`: no good point; silent points become uncertain, but some devices always send that.
  */
-function delivers({ samples, points_now: now }: ConnectionReport): 'valid' | 'some' | 'none' | 'unknown' {
+function delivers({
+  samples,
+  points_now: now,
+}: ConnectionReport): 'valid' | 'uncertain' | 'some' | 'none' | 'unknown' {
   if (!now) return samples.bad > 0 ? 'unknown' : 'valid';
-  if (now.bad === 0) return 'valid';
+  if (now.bad === 0) return now.uncertain > 0 && now.good === 0 ? 'uncertain' : 'valid';
   return now.good + now.uncertain > 0 ? 'some' : 'none';
 }
 
@@ -170,6 +174,9 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
     (rounded > 0
       ? count(lang, 'sending', connections.length, { rate: count(lang, 'per_second', rounded) })
       : count(lang, 'working', connections.length));
+  const uncertain = connections.flatMap(({ id, points_now }) =>
+    points_now?.uncertain ? [count(lang, 'uncertain', points_now.uncertain, { id: plain(id) })] : [],
+  );
 
   const late = sinks.find(
     ({ queue }) => queue.replaying || (queue.oldest_age_ms ?? 0) >= PROMPT_MS,
@@ -184,13 +191,15 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
       oldest(late, lang),
       soon && say('gets_shorter'),
       working,
+      ...uncertain,
     );
   }
   const unread = connections.reduce((sum, c) => sum + (c.points_now?.unread ?? 0), 0);
-  const sure = allWork && sinks.every((s) => rates.isLossless(s));
-  if (unread > 0 || !sure) {
+  const sure =
+    connections.every((c) => delivers(c) !== 'unknown') && sinks.every((s) => rates.isLossless(s));
+  if (uncertain.length > 0 || unread > 0 || !sure) {
     const missing = unread > 0 && count(lang, 'unread', unread);
-    return words(say('title_connected'), working, missing, !sure && say('not_sure'));
+    return words(say('title_connected'), working, ...uncertain, missing, !sure && say('not_sure'));
   }
   const title = (['title_ok_one', 'title_ok_two'] as const)[sinks.length - 1] ?? 'title_ok';
   return words(say(title, { n: formatNumber(sinks.length, lang) }), working, say('prompt'));
