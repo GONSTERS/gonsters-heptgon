@@ -1474,6 +1474,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.4",
  "heptgon-api",
+ "heptgon-config",
  "heptgon-core",
  "hyper",
  "hyper-util",
