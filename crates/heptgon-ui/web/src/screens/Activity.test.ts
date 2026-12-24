@@ -54,6 +54,7 @@ afterEach(async () => {
   session.user = null;
   setLang('en');
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -149,9 +150,9 @@ test('the web service is asked every 5 s for what is new, the gateway not at all
   app = undefined;
   await later(60_000);
   expect(asked).toHaveLength(3);
-  // The next visit goes on where this one ended.
+  // The sign-ins are not kept, so the next visit asks for all of them.
   await open(null);
-  expect(asked.at(-1)).toBe('/api/audit?after=3');
+  expect(asked.at(-1)).toBe('/api/audit?after=0');
   expect(rows()).toHaveLength(7);
 });
 
@@ -317,6 +318,100 @@ test('new entries leave rows and focus alone, also in the last row, and are not 
   expect($$('tbody tr').slice(3)).toEqual(before);
   expect(document.activeElement).toBe(link);
   expect($('[aria-live], [role=status], [role=log], [role=alert]')).toBeNull();
+});
+
+test('at the cap the list shows what is left, with the same rows and the focus', async () => {
+  audit = page('ui-1', []);
+  await open(page('A', many(500)));
+  gateway.takeEvents(page('A', many(1000).slice(500), 1));
+  await later(1);
+  while (button('Show older')) {
+    button('Show older')!.click();
+    await later(1);
+  }
+  expect(rows()).toHaveLength(1000);
+  const before = $$<HTMLElement>('tbody tr');
+  const row = before[600]!;
+  row.tabIndex = -1;
+  row.focus();
+  gateway.takeEvents(page('A', [entry(1001, 1, 'sink', 'new', 'connected')], 1));
+  await later(1);
+  // The oldest one gives way, and the row after the new oldest one says that older ones are gone.
+  expect($$('tbody time')).toHaveLength(1000);
+  expect(rows()[0]).toContain('new ');
+  expect($$('tbody tr:has(time)').slice(1)).toEqual(before.slice(0, 999));
+  expect(document.activeElement).toBe(row);
+});
+
+test('a page left open does not grow by itself, except while somebody reads further down', async () => {
+  audit = page('ui-1', []);
+  await open(page('A', many(250)));
+  let id = 250;
+  const more = async (n: number) => {
+    const added = Array.from({ length: n }, () => entry(++id, 0, 'sink', `out-${id}`, 'connected'));
+    gateway.takeEvents(page('A', added, 1));
+    await later(1);
+    return rows().length;
+  };
+  expect([await more(1), await more(50)]).toEqual([100, 100]);
+  expect(rows()[0]).toContain('out-301 ');
+
+  const scrolled = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(900);
+  const last = $$('tbody tr').at(-1);
+  // The last one is the remark that older ones are gone.
+  expect([await more(30), await more(500), await more(500)]).toEqual([130, 630, 1001]);
+  expect(last!.isConnected).toBe(false);
+  // Back at the top.
+  scrolled.mockReturnValue(0);
+  expect(await more(1)).toBe(100);
+
+  button('Show older')!.click();
+  await later(1);
+  // The focus is in the list.
+  expect(await more(5)).toBe(205);
+  (document.activeElement as HTMLElement).blur();
+  expect(await more(1)).toBe(200);
+});
+
+test('in a hidden tab nothing of the sign-ins is kept, and a late answer does not bring them back', async () => {
+  let hidden = false;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  const turn = async (to: boolean) => {
+    hidden = to;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await later(1);
+  };
+  const signIns = () => gateway.timeline.filter((e) => e.source === 'ui').length;
+  // The oldest rows are sign-ins.
+  audit = page('ui-1', Array.from({ length: 150 }, (_, i) => entry(i + 1, i - 700, 'login', `user-${i + 1}`, 'ok')));
+  await open();
+  expect([rows().length, signIns()]).toEqual([100, 150]);
+  const before = rows();
+  const daemon = $$('tbody tr').slice(0, 4);
+  await turn(true);
+  expect([rows().length, signIns()]).toEqual([4, 0]);
+  await turn(false);
+  expect(asked).toEqual(['/api/audit?after=0', '/api/audit?after=0']);
+  expect(rows()).toEqual(before);
+  expect($$('tbody tr').slice(0, 4)).toEqual(daemon);
+
+  let answer = () => {};
+  const real = globalThis.fetch;
+  vi.stubGlobal('fetch', async (path: string) => {
+    await new Promise<void>((done) => (answer = done));
+    return real(path);
+  });
+  await later(5000);
+  await turn(true);
+  answer();
+  await later(1);
+  expect(signIns()).toBe(0);
+  await turn(false);
+  await unmount(app!);
+  app = undefined;
+  answer();
+  await later(1);
+  expect(signIns()).toBe(0);
 });
 
 test('markup and very long names from outside are only text', async () => {

@@ -50,6 +50,7 @@ afterEach(async () => {
   session.node = '';
   setLang('en');
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -657,4 +658,143 @@ test('a gateway service without events is an older one, and the page says what t
   answers['GET /api/events'] = () => [200, events];
   await later(10_000);
   expect($('main')!.textContent).not.toContain('New events cannot be shown now.');
+});
+
+/** Hides the tab, or shows it again. */
+function tab() {
+  let hidden = false;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  return (to: boolean) => {
+    hidden = to;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+}
+/** The answers for an Engineer, whose sign-in is in the log. */
+function engineer(user = 'ana') {
+  answers['GET /api/session'] = () => [200, { user, role: 'engineer' }];
+  const login = { id: 1, ts: events.now, kind: 'login', target: user, state: 'ok', code: '10.0.0.7' };
+  answers['GET /api/audit'] = () => [200, { ...events, epoch: 'ui', events: [login] }];
+}
+
+test('another user who signed in in another tab finds nothing of the one before', async () => {
+  engineer();
+  const { later, asked } = await clocked('#activity');
+  await later(10_000);
+  expect($('main')!.textContent).toContain('10.0.0.7');
+  await visit('#overview', later);
+  expect(gateway.timeline.some((e) => e.source === 'ui')).toBe(false);
+  const hide = tab();
+  hide(true);
+  await later(20_000);
+
+  answers['GET /api/session'] = () => [200, { user: 'bo', role: 'viewer' }];
+  // Not even the 403 has come.
+  answers['GET /api/audit'] = () => new Promise(() => {});
+  const statuses = asked('/api/status');
+  hide(false);
+  await later(100);
+  expect(text('summary')).toBe('bo, Viewer');
+  expect(document.activeElement).toBe($('h1'));
+  // One for the old user, one because everything begins anew.
+  expect(asked('/api/status')).toBe(statuses + 2);
+  await visit('#activity', later);
+  expect($('main')!.textContent).toContain('Only Engineers see sign-ins and sign-outs here.');
+  expect($('main')!.textContent).not.toContain('10.0.0.7');
+  expect(asked('/api/audit?after=0')).toBe(1);
+});
+
+test('on Activity itself the next user does not see the sign-ins either, whatever the answers do', async () => {
+  engineer();
+  const { later } = await clocked('#activity');
+  const hide = tab();
+  hide(true);
+  await later(1);
+  expect($('main')!.textContent).not.toContain('10.0.0.7');
+  let answer = (_: Answer) => {};
+  answers['GET /api/session'] = () => new Promise((done) => (answer = done));
+  answers['GET /api/audit'] = () => [500, { code: 'internal' }];
+  hide(false);
+  await later(20_000);
+  expect($('main')!.textContent).toContain('New sign-ins cannot be shown now.');
+  expect($('main')!.textContent).not.toContain('10.0.0.7');
+  answer([200, { user: 'bo', role: 'viewer' }]);
+  await later(1);
+  expect(text('summary')).toBe('bo, Viewer');
+  expect($('main')!.textContent).not.toContain('sign-ins cannot');
+  expect(document.querySelectorAll('tbody tr').length).toBeLessThanOrEqual(4);
+});
+
+test('nothing of the page of the old user is left: typed text and messages', async () => {
+  engineer();
+  const { later } = await clocked('#connection/press-01');
+  const field = $<HTMLInputElement>('input[type=search]')!;
+  field.value = 'secret';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  answers['POST /api/logout'] = () => [503, { code: 'busy' }];
+  $('details button')!.click();
+  await later(400);
+  expect($('details [role=alert]')).not.toBeNull();
+  const hide = tab();
+  hide(true);
+  // The same user with another role is another one here.
+  answers['GET /api/session'] = () => [200, { user: 'ana', role: 'viewer' }];
+  hide(false);
+  await later(100);
+  expect(text('summary')).toBe('ana, Viewer');
+  expect($('details [role=alert]')).toBeNull();
+  expect(text('h1')).toBe('press-01');
+  expect($<HTMLInputElement>('input[type=search]')!.value).toBe('');
+});
+
+test('for the same user nothing changes when the tab is visible again, also when nobody answers', async () => {
+  engineer();
+  const { later, asked } = await clocked('#activity');
+  const hide = tab();
+  const scroll = vi.spyOn(window, 'scrollTo');
+  const user = session.user;
+  const [heading, row] = [$('h1'), $('tbody tr:last-child')!];
+  row.tabIndex = -1;
+  row.focus();
+  const same = [200, { user: 'ana', role: 'engineer' }] as Answer;
+  for (const answer of [() => same, () => Promise.reject(new TypeError('failed')), () => [503, { code: 'busy' }] as Answer, () => [200, 'x'] as Answer, () => [200] as Answer]) {
+    answers['GET /api/session'] = answer;
+    const before = asked('/api/session');
+    hide(true);
+    await later(20_000);
+    expect(asked('/api/session')).toBe(before);
+    hide(false);
+    await later(100);
+    expect(asked('/api/session')).toBe(before + 1);
+    expect([session.user === user, $('h1') === heading, document.activeElement === row]).toEqual([true, true, true]);
+    expect(text('summary')).toBe('ana, Engineer');
+    expect($('main')!.textContent).toContain('10.0.0.7');
+  }
+  expect(scroll).not.toHaveBeenCalled();
+});
+
+test('a session that ended meanwhile leads to sign-in, and a late answer does not change the next user', async () => {
+  engineer();
+  const { later, asked } = await clocked('#overview');
+  const hide = tab();
+  let late = (_: Answer) => {};
+  answers['GET /api/session'] = () => new Promise((done) => (late = done));
+  hide(true);
+  hide(false);
+  await later(1);
+  const first = late;
+  answers['GET /api/session'] = () => SIGNED_OUT;
+  hide(true);
+  hide(false);
+  await later(1);
+  expect(text('[role=alert]')).toBe('Your session has ended. Sign in again.');
+
+  // Nobody is signed in here, so there is nothing to compare.
+  const before = asked('/api/session');
+  hide(true);
+  hide(false);
+  await later(1);
+  expect(asked('/api/session')).toBe(before);
+  first([200, { user: 'bo', role: 'viewer' }]);
+  await later(1);
+  expect(text('h1')).toBe('Sign in');
 });

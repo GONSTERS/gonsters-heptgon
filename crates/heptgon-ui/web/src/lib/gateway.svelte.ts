@@ -33,8 +33,8 @@ class Gateway {
   /** Why the last request for the events failed. */
   logError = $state.raw<string>();
   /**
-   * The events, also those from before a restart that this page has seen, and the sign-ins that the
-   * screen Activity asks for. The oldest first.
+   * The events, also those from before a restart that this page has seen, and the sign-ins while
+   * the screen Activity shows them. The oldest first.
    */
   timeline = $state.raw<Entry[]>([]);
   rates = new Rates();
@@ -111,6 +111,11 @@ class Gateway {
   /** Adds new sign-ins from `/api/audit`. */
   takeAudit(page: EventPage) {
     this.timeline = merge(undefined, page, this.timeline);
+  }
+
+  /** Forgets the sign-ins: only an Engineer who is looking at them may have them. */
+  dropAudit() {
+    this.timeline = this.timeline.filter((e) => e.source === 'daemon');
   }
 
   fail(code: string) {

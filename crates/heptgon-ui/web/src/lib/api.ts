@@ -95,6 +95,15 @@ export async function resume() {
   session.ended = false;
 }
 
+/** Asks who is signed in now: another tab can have changed it, because all tabs share the cookie. */
+export async function checkUser() {
+  const before = session.user;
+  if (!before) return;
+  const { user, role } = await get<SignedIn>('/api/session');
+  if (typeof user !== 'string' || session.user !== before) return;
+  if (user !== before.user || role !== before.role) session.user = { user, role };
+}
+
 export async function signIn(user: string, password: string) {
   await request('POST', '/api/login', { user, password });
   await resume();

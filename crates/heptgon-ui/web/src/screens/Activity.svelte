@@ -21,20 +21,30 @@
   let auditError = $state('');
   /** Whether the web service has answered, or failed to. */
   let audited = $state(false);
-  /** Key of the oldest entry shown. Not a number of entries: new ones would push out the last row. */
-  let oldest = $state('');
+  let visible = $state(!document.hidden);
+  /** How many entries the reader asked for. */
+  let wanted = $state(STEP);
+  /** Keys of the entries that are shown, the oldest first. */
+  let shown = $state.raw<string[]>([]);
 
   const engineer = $derived(session.user?.role === 'engineer');
   const entries = $derived(
     engineer ? gateway.timeline : gateway.timeline.filter((e) => e.source === 'daemon'),
   );
   const complete = $derived((!!gateway.log || !!gateway.logError || !!gateway.down) && (audited || !engineer));
+  const beyond = $derived(Math.max(0, entries.length - wanted));
+  /** How many of the oldest are not shown. The oldest one shown that is still there stays the last row. */
   const hidden = $derived.by(() => {
-    const at = entries.findIndex((e) => keyOf(e) === oldest);
-    return at < 0 ? Math.max(0, entries.length - STEP) : at;
+    const places = new Map(entries.map((e, i) => [keyOf(e), i]));
+    const oldest = shown.find((key) => places.has(key));
+    return oldest === undefined ? beyond : places.get(oldest)!;
   });
-  $effect(() => {
-    if (complete && entries.length) oldest = keyOf(entries[hidden]!);
+  $effect.pre(() => {
+    // Without the sign-ins, which come again, the last row is not the right one.
+    if (!complete) return;
+    // The list grows with new entries only while somebody may read further down.
+    const atTop = scrollY <= 0 && !table?.contains(document.activeElement);
+    shown = entries.slice(atTop ? Math.max(hidden, beyond) : hidden).map(keyOf);
   });
 
   const connections = $derived(new Set(gateway.config?.connections.map((c) => c.id)));
@@ -66,7 +76,7 @@
   });
 
   $effect(() => {
-    if (!engineer) return;
+    if (!engineer || !visible) return;
     let left = false;
     const job = poll(async () => {
       try {
@@ -74,26 +84,30 @@
         if (left) return;
         gateway.takeAudit(news);
         auditError = '';
+        audited = true;
       } catch (e) {
         if (left) return;
         // Anything else than an `ApiError` means that the answer had not the form of a log.
         auditError = e instanceof ApiError ? e.code : 'internal';
+        audited = true;
         // Somebody has changed the role. The end of this effect stops the requests.
         if (auditError === 'forbidden' && session.user) session.user.role = 'viewer';
         throw e;
-      } finally {
-        audited = true;
       }
     }, 5000);
     return () => {
       left = true;
       job.stop();
+      // Somebody else may be signed in when the reader comes back.
+      gateway.dropAudit();
+      audited = false;
     };
   });
 
   async function older() {
     const before = table!.querySelectorAll('tr.entry').length;
-    oldest = keyOf(entries[Math.max(0, hidden - STEP)]!);
+    wanted += STEP;
+    shown = entries.slice(Math.max(0, hidden - STEP)).map(keyOf);
     await tick();
     // The button moves away or is gone.
     const row = table!.querySelectorAll<HTMLElement>('tr.entry')[before];
@@ -102,6 +116,8 @@
     row.focus();
   }
 </script>
+
+<svelte:document onvisibilitychange={() => (visible = !document.hidden)} />
 
 {#snippet failed(key: Key, code: string)}
   {const { what, check } = $derived(explain(code, prefs.lang))}

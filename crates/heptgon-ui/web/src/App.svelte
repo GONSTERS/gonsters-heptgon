@@ -1,7 +1,7 @@
 <script lang="ts">
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
-  import { ApiError, resume } from './lib/api';
+  import { ApiError, checkUser, resume } from './lib/api';
   import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
@@ -78,6 +78,11 @@
     }
   });
 
+  function seen() {
+    // When that fails, the usual requests tell why.
+    if (!document.hidden) checkUser().catch(() => {});
+  }
+
   function skip(event: MouseEvent) {
     // The address names the screen, so the link must not change it.
     event.preventDefault();
@@ -87,6 +92,7 @@
 
 <svelte:head><title>{title()} - Heptgon</title></svelte:head>
 <svelte:window onhashchange={() => (route = current())} />
+<svelte:document onvisibilitychange={seen} />
 
 {#if !starting}
   <a class="skip" href="#main" onclick={skip}>{t('skip')}</a>
@@ -106,26 +112,29 @@
           >
         {/each}
       </nav>
-      <Menu user={session.user} />
+      {#key session.user}<Menu user={session.user} />{/key}
     {/if}
   </header>
   <p class="unseen" role="status">{said}</p>
   <main id="main" tabindex="-1" bind:this={main}>
-    {#if !session.user}
-      <Login name={session.ended ? lastUser : ''} error={startError} />
-      <div class="language"><Language /></div>
-    {:else if route.name === 'overview'}
-      <Overview />
-    {:else if route.name === 'outputs'}
-      <Outputs />
-    {:else if route.name === 'connections'}
-      <Connections />
-    {:else if route.name === 'connection'}
-      {#key route}<Connection id={route.id} search={route.search} />{/key}
-    {:else if route.name === 'assets'}
-      <Assets />
-    {:else}
-      <Activity />
-    {/if}
+    <!-- Another user begins with new screens. -->
+    {#key session.user}
+      {#if !session.user}
+        <Login name={session.ended ? lastUser : ''} error={startError} />
+        <div class="language"><Language /></div>
+      {:else if route.name === 'overview'}
+        <Overview />
+      {:else if route.name === 'outputs'}
+        <Outputs />
+      {:else if route.name === 'connections'}
+        <Connections />
+      {:else if route.name === 'connection'}
+        {#key route}<Connection id={route.id} search={route.search} />{/key}
+      {:else if route.name === 'assets'}
+        <Assets />
+      {:else}
+        <Activity />
+      {/if}
+    {/key}
   </main>
 {/if}
