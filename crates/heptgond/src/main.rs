@@ -126,6 +126,9 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    for warning in config.replay_warnings() {
+        tracing::warn!("{warning}");
+    }
     let (mapper, plan) = match runtime::prepare(&config) {
         Ok(p) => p,
         Err(e) => {

@@ -212,7 +212,7 @@ pub const DEFAULT_FSYNC_INTERVAL_MS: u32 = 1000;
 /// Default delivery window.
 pub const DEFAULT_INFLIGHT: u32 = 32;
 /// Default replay rate.
-pub const DEFAULT_REPLAY_MAX_MSGS_PER_S: u32 = 1000;
+pub const DEFAULT_REPLAY_MAX_MSGS_PER_S: u32 = 10_000;
 
 /// Default node status heartbeat.
 pub const DEFAULT_HEARTBEAT_S: u32 = 30;
@@ -772,5 +772,33 @@ impl ConnectionConfig {
     #[must_use]
     pub fn point_id(&self, point: &PointConfig) -> PointId {
         PointId::new(self.asset.clone(), point.path.clone())
+    }
+}
+
+impl Config {
+    /// One line per sink whose replay limit is below the rate at which the configured points
+    /// produce samples. Replayed records go first (one FIFO, ADR-0010), so after an outage such a
+    /// sink catches up slowly and live data waits behind the backlog.
+    #[must_use]
+    pub fn replay_warnings(&self) -> Vec<String> {
+        let rate: f64 = self
+            .connections
+            .iter()
+            .flat_map(|c| &c.points)
+            .map(|p| 1.0 / p.interval.as_secs_f64())
+            .sum();
+        self.sinks
+            .iter()
+            .filter(|s| {
+                let limit = s.queue.replay_max_msgs_per_s;
+                limit != 0 && f64::from(limit) < rate
+            })
+            .map(|s| {
+                format!(
+                    "sink '{}': replay_max_msgs_per_s {} is below the configured rate of {rate:.0} samples/s; after an outage live data is delayed",
+                    s.id, s.queue.replay_max_msgs_per_s
+                )
+            })
+            .collect()
     }
 }
