@@ -219,7 +219,9 @@ This is Phase 6. Each step has its own plan, STOP GATE and release.
 |---|---|---|
 | 6.0 | mockups; ADRs; PRD change; fix of `/v1/config` | approved look, no product code beyond the fix |
 | 6.1 | service, setup, login, TLS, Overview, Connection, Assets, Outputs, Activity, packages | a safe read-only UI |
-| 6.2 | editing, test, browse, points table, CSV, secrets, versions, rollback, YAML, first run | full management |
+| 6.2a | config check, setup, versions, apply, rollback, YAML editor, diff | safe editing and recovery |
+| 6.2b | connection and sink forms, test read, browse, points table, CSV, secrets | full connection management |
+| 6.2c | first run on an empty install | a new user connects the simulator |
 | 6.3 | MCP, agent tokens, proposals | agents can diagnose and propose |
 
 6.2 needs the open connector and CSV pull requests merged first, because forms and import build on them.

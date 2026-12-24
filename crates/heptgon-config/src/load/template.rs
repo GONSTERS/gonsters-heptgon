@@ -1,5 +1,5 @@
 //! Asset templates (FR-D07): a named point list that connections reuse, filled in with their own
-//! parameters before validation, so every point rule applies to the result (ADR-0029).
+//! parameters before validation, so every point rule applies to the result (ADR-0034).
 
 use std::collections::{BTreeMap, BTreeSet};
 

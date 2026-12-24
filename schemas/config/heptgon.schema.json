@@ -19,7 +19,7 @@
       }
     },
     "templates": {
-      "description": "Named point lists that connections reuse (ADR-0029).",
+      "description": "Named point lists that connections reuse (ADR-0034).",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/RawTemplate"

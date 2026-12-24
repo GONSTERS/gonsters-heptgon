@@ -126,7 +126,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 ### Asset templates
 
 A template is a named point list. Connections that name it get its points, with their own parameters
-(ADR-0029). Their own `points`, if any, stay.
+(ADR-0034). Their own `points`, if any, stay.
 
 ```yaml
 templates:
