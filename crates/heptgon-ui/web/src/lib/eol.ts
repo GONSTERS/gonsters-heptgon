@@ -13,6 +13,8 @@ export function shown(raw: string): string {
  * keep their ends; new ones get the first end of `base`, the file.
  */
 export function typed(prev: string, value: string, base: string): string {
+  // Removed and undone: the ends of the file, also mixed ones, cannot be told from `prev`.
+  if (value === shown(base)) return base;
   const usual = END.exec(base)?.[0] ?? '\n';
   const bom = base.startsWith(BOM) || prev.startsWith(BOM) ? BOM : '';
   // Lines at even places, their ends at odd ones.

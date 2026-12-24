@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Mark from '../components/Mark.svelte';
   import { ApiError, get } from '../lib/api';
   import { diff, hunks } from '../lib/diff';
   import {
     applyDraft,
     checkDraft,
+    discardDraft,
     draftOf,
     follow,
     isDirty,
     takeFile,
+    UNTOUCHED,
     type Draft,
   } from '../lib/draft.svelte';
   import { shown, typed } from '../lib/eol';
@@ -31,27 +33,6 @@
     too_large: 'yaml_big',
     io: 'yaml_io',
   } as const;
-  /** Codes of an apply after which it is certain that the file is as before. */
-  const UNTOUCHED = new Set([
-    'signed_out',
-    'forbidden',
-    'tls_required',
-    'not_active',
-    'bad_origin',
-    'bad_request',
-    'too_large',
-    'apply_busy',
-    'changed',
-    'not_managed',
-    'file_unreadable',
-    'file_unparsable',
-    'new_secret_reference',
-    'invalid',
-    'daemon_unreachable',
-    'daemon_refused',
-    'daemon_invalid',
-  ]);
-
   // Both are fixed for this screen: another user gets a new one.
   const engineer = session.user?.role === 'engineer';
   const d: Draft = draftOf(session.user?.user ?? '');
@@ -60,6 +41,7 @@
   let loadError = $state.raw<ApiError>();
   let area = $state<HTMLTextAreaElement>();
   let gutter = $state<HTMLElement>();
+  let status = $state<HTMLElement>();
   let asked = 0;
 
   async function load() {
@@ -114,17 +96,32 @@
     d.problem = null;
   }
 
-  function openNew() {
+  // These buttons go away with what they do, and the focus must not go with them.
+  async function openNew() {
     // The copy from the last time would go.
     if (d.kept !== null && !confirm(t('yaml_replace_kept'))) return;
     takeFile(d, { text: file!.text!, sha256: file!.sha256! });
+    await tick();
+    area?.focus();
   }
 
-  function discard() {
-    if (!confirm(t('yaml_discard_ask')) || file?.text == null) return;
-    d.text = null;
-    d.checked = d.problem = null;
-    follow(d, { text: file.text, sha256: file.sha256! });
+  async function discard() {
+    if (!confirm(t('yaml_discard_ask'))) return;
+    discardDraft(d);
+    await tick();
+    area?.focus();
+  }
+
+  function removeCopy() {
+    d.kept = null;
+    area?.focus();
+  }
+
+  async function apply() {
+    await applyDraft(d);
+    await tick();
+    const at = document.activeElement;
+    if (!at?.isConnected || at === document.body || at.matches(':disabled')) status?.focus();
   }
 
   /** Selects the line, so that it is seen also without colour. */
@@ -308,7 +305,7 @@
       {/if}
     </div>
 
-    <p role="status">
+    <p role="status" tabindex="-1" bind:this={status}>
       {#if d.busy === 'check'}
         {t('yaml_checking')}
       {:else if d.busy === 'apply'}
@@ -328,8 +325,9 @@
     </div>
   {/if}
 
-  {#if current}
-    <section class="said" aria-live="polite">
+  <!-- Always there: a screen reader says only what appears in a region that it already knows. -->
+  <div class="said" aria-live="polite">
+    {#if current}
       {#if current.diagnostics.length}
         <h2><Mark state="fault" />{t('yaml_problems')}</h2>
         {@render diagnostics(current.diagnostics, true)}
@@ -342,8 +340,8 @@
         {@render effects(current)}
         {#if !changes}<p>{t('yaml_no_parts')}</p>{/if}
       {/if}
-    </section>
-  {/if}
+    {/if}
+  </div>
 
   {#if rows.length}
     <h2 id="changes">{t('yaml_changes')}</h2>
@@ -374,7 +372,7 @@
         <input name="note" maxlength={MAX_NOTE} bind:value={d.note} readonly={d.busy === 'apply'} />
       </label>
       {#if noteLong}<p class="f" role="alert">{t('yaml_note_long')}</p>{/if}
-      <button class="b p" type="button" disabled={!!d.busy || noteLong} onclick={() => applyDraft(d)}>
+      <button class="b p" type="button" disabled={!!d.busy || noteLong} onclick={apply}>
         {changes ? count(prefs.lang, 'yaml_apply', changes) : t('yaml_apply_file')}
       </button>
     </div>
@@ -386,7 +384,7 @@
         {t('yaml_kept')}
         <textarea name="kept" class="m" rows="10" wrap="off" readonly value={shown(d.kept)}></textarea>
       </label>
-      <button class="b" type="button" onclick={() => (d.kept = null)}>{t('yaml_kept_remove')}</button>
+      <button class="b" type="button" onclick={removeCopy}>{t('yaml_kept_remove')}</button>
     </div>
   {/if}
 {/if}

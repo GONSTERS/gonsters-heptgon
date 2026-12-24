@@ -23,10 +23,15 @@ const file = (more: object = {}) => ({
   running: { state: 'same', check: null },
   ...more,
 });
-const applied = (result = 'applied'): Answer => [
-  200,
-  { version: { id: 2, ts: 1, user: 'eve', note: '', sha256: SHA2 }, result: { result } },
-];
+/** As the server: from then on the file holds what was sent. */
+function applied(): Answer {
+  const { text } = posts('/api/config/apply').at(-1)!.body;
+  answers['GET /api/config/file'] = () => [200, file({ text, sha256: SHA2 })];
+  return [
+    200,
+    { version: { id: 2, ts: 1, user: 'eve', note: '', sha256: SHA2 }, result: { result: 'applied' } },
+  ];
+}
 
 let answers: Record<string, () => Answer | Promise<Answer>>;
 let requests: { method: string; path: string; body: any }[];
@@ -298,4 +303,80 @@ test('a version opened as a draft keeps the unapplied one, and Indonesian is the
   expect($<HTMLTextAreaElement>('textarea[name=kept]')!.value).toContain('site: t');
   expect(button('Periksa')).toBeDefined();
   expect(posts('/api/config/apply')).toHaveLength(0);
+});
+
+const disk = (text: string, sha256: string) =>
+  (answers['GET /api/config/file'] = () => [200, file({ text, sha256 })]);
+
+test('a hand edit after an apply takes the applied message with it', async () => {
+  await ready();
+  disk(EDITED_RAW, SHA2);
+  await click('Apply 1 change');
+  expect(main()).toContain('Applied.');
+  disk('hand: edit\n', SHA);
+  await click('Load the file again');
+  expect(area().value).toBe('hand: edit\n');
+  expect(main()).not.toContain('Applied.');
+});
+
+test.each<[string, () => Promise<Answer> | Answer]>([
+  ['no answer', () => Promise.reject(new TypeError('failed'))],
+  ['internal', () => [500, { code: 'internal' }]],
+  ['restore_failed', () => [500, { code: 'restore_failed', restored: false }]],
+])('after %s the draft stays, also when the server puts the old file back later', async (_, answer) => {
+  await ready();
+  answers['POST /api/config/apply'] = answer;
+  // The new file is written, the server is still at the reload.
+  disk(EDITED_RAW, SHA2);
+  await click('Apply 1 change');
+  expect(area().value).toBe(EDITED);
+  disk(TEXT, SHA);
+  await click('Load the file again');
+  expect(area().value).toBe(EDITED);
+  expect(main()).not.toContain('changed since your draft');
+});
+
+test('the result of a check appears in a live region that was there before', async () => {
+  await open();
+  await type(EDITED);
+  const live = $('[aria-live=polite]')!;
+  expect(live).not.toBeNull();
+  expect(live.textContent!.trim()).toBe('');
+  await click('Check');
+  expect($('[aria-live=polite]')).toBe(live);
+  expect(live.textContent).toContain('The text is valid.');
+});
+
+test('the focus does not fall away with a button that disappears', async () => {
+  vi.stubGlobal('confirm', () => true);
+  await ready();
+  apply()!.focus();
+  await click('Apply 1 change');
+  expect(document.activeElement?.getAttribute('role')).toBe('status');
+
+  await type('x: 1\n');
+  button('Discard my changes')!.focus();
+  await click('Discard my changes');
+  expect(document.activeElement).toBe(area());
+
+  await type('x: 2\n');
+  disk('hand: edit\n', SHA);
+  await click('Load the file again');
+  button('Open the new file')!.focus();
+  await click('Open the new file');
+  expect(document.activeElement).toBe(area());
+  button('Remove this copy')!.focus();
+  await click('Remove this copy');
+  expect(document.activeElement).toBe(area());
+});
+
+test('discard goes back to the base, then takes the file as it is now', async () => {
+  vi.stubGlobal('confirm', () => true);
+  await ready();
+  // The reload after the apply does not come, so the page still holds the file from before it.
+  answers['GET /api/config/file'] = () => [403, { code: 'not_active' }];
+  await click('Apply 1 change');
+  await type('x: 1\n');
+  await click('Discard my changes');
+  expect(area().value).toBe(EDITED);
 });

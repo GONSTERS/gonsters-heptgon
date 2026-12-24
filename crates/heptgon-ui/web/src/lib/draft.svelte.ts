@@ -9,11 +9,34 @@ const APPLY_LIMIT = 300_000;
 /** The server waits 60 s for the daemon. */
 const CHECK_LIMIT = 90_000;
 
+/** Codes of an apply after which it is certain that the file is as before. */
+export const UNTOUCHED = new Set([
+  'signed_out',
+  'forbidden',
+  'tls_required',
+  'not_active',
+  'bad_origin',
+  'bad_request',
+  'too_large',
+  'apply_busy',
+  'changed',
+  'not_managed',
+  'file_unreadable',
+  'file_unparsable',
+  'new_secret_reference',
+  'invalid',
+  'daemon_unreachable',
+  'daemon_refused',
+  'daemon_invalid',
+]);
+
 export type Draft = {
   /** Raw text of the draft, with the line ends of the file. `null` before the file was read. */
   text: string | null;
   /** The file that the draft started from. `null` for a text that was opened as a draft. */
   base: { text: string; sha256: string } | null;
+  /** An apply ended without telling what the file holds, so no file can stand in for the text. */
+  unsure: boolean;
   /** The file is no longer the base. */
   stale: boolean;
   /** An earlier draft that another text replaced. */
@@ -34,6 +57,7 @@ export function draftOf(user: string): Draft {
   drafts[user] ??= {
     text: null,
     base: null,
+    unsure: false,
     stale: false,
     kept: null,
     note: '',
@@ -48,7 +72,7 @@ export function draftOf(user: string): Draft {
 
 /** There is text that is not in the file. */
 export function isDirty(draft: Draft | undefined): boolean {
-  return !!draft && draft.text !== null && draft.text !== draft.base?.text;
+  return !!draft && draft.text !== null && (draft.unsure || draft.text !== draft.base?.text);
 }
 
 /** Closing the page or signing out would lose something. */
@@ -58,8 +82,9 @@ export function unsaved(draft: Draft | undefined): boolean {
 
 /** Takes up the file as it is now. A changed draft stays, and is stale if the file is another. */
 export function follow(draft: Draft, file: { text: string; sha256: string }) {
-  if (!isDirty(draft) || draft.text === file.text) {
-    if (draft.base?.sha256 !== file.sha256) draft.checked = null;
+  if (!isDirty(draft) || (!draft.unsure && draft.text === file.text)) {
+    // What was said about the file before is not about this one.
+    if (draft.base?.sha256 !== file.sha256) draft.checked = draft.done = null;
     draft.text = file.text;
     draft.base = { ...file };
   }
@@ -71,8 +96,20 @@ export function follow(draft: Draft, file: { text: string; sha256: string }) {
 export function takeFile(draft: Draft, file: { text: string; sha256: string }) {
   draft.kept = draft.text;
   draft.text = null;
-  draft.problem = null;
+  draft.unsure = false;
+  draft.checked = draft.problem = draft.done = null;
   follow(draft, file);
+}
+
+/**
+ * Back to the file that the draft started from. It can be older than the file of now, so that one is
+ * read again.
+ */
+export function discardDraft(draft: Draft) {
+  draft.text = draft.base?.text ?? null;
+  draft.unsure = draft.stale = false;
+  draft.checked = draft.problem = draft.done = null;
+  draft.round++;
 }
 
 /**
@@ -85,7 +122,7 @@ export function useVersion(user: string, text: string): boolean {
   if (isDirty(draft)) draft.kept = draft.text;
   draft.text = text;
   draft.base = null;
-  draft.stale = false;
+  draft.unsure = draft.stale = false;
   draft.checked = draft.problem = draft.done = null;
   return true;
 }
@@ -119,12 +156,13 @@ export async function applyDraft(draft: Draft) {
     );
     draft.base = { text, sha256: answer.version.sha256 };
     draft.done = answer.result.result;
-    draft.stale = false;
+    draft.unsure = draft.stale = false;
     draft.note = '';
     draft.checked = null;
   } catch (e) {
     const error = e as ApiError;
     draft.problem = { action: 'apply', error };
+    if (!UNTOUCHED.has(error.code)) draft.unsure = true;
     const check = (error.body as { check?: ConfigCheck } | undefined)?.check;
     draft.checked = check ? { text, sha256: base.sha256, result: check } : null;
   } finally {

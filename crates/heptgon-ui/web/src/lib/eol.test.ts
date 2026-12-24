@@ -22,3 +22,8 @@ test('after everything was removed, undo brings the ends of the file back', () =
   const raw = 'a\r\nb\r\n';
   expect(typed(typed(raw, '', raw), 'a\nb\n', raw)).toBe(raw);
 });
+
+test('after everything was removed, undo gives back mixed line ends too', () => {
+  const raw = '\uFEFFa\r\nb\nc\rd\r\n';
+  expect(typed(typed(raw, '', raw), shown(raw), raw)).toBe(raw);
+});
