@@ -26,7 +26,12 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method: string, path: string, body?: unknown): Promise<unknown> {
+async function request(
+  method: string,
+  path: string,
+  body?: unknown,
+  limit = REQUEST_LIMIT,
+): Promise<unknown> {
   const user = untrack(() => session.user);
   const headers: Record<string, string> = {};
   if (performance.now() - lastInput < ACTIVE_FOR) headers['X-Heptgon-Active'] = '1';
@@ -38,7 +43,7 @@ async function request(method: string, path: string, body?: unknown): Promise<un
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_LIMIT),
+      signal: AbortSignal.timeout(limit),
     });
     text = await response.text();
   } catch {
@@ -66,8 +71,8 @@ async function request(method: string, path: string, body?: unknown): Promise<un
 }
 
 /** Reads from the server. Throws only `ApiError`. The end of the session leads to sign-in by itself. */
-export function get<T>(path: string): Promise<T> {
-  return request('GET', path) as Promise<T>;
+export function get<T>(path: string, limit?: number): Promise<T> {
+  return request('GET', path, undefined, limit) as Promise<T>;
 }
 
 /** Takes up the session of the cookie. */

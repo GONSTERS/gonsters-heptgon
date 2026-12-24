@@ -75,6 +75,12 @@ export type SparkplugReport = {
   awaiting_host: boolean;
 };
 
+/** `GET /api/config`: only what the pages use of it. */
+export type Config = {
+  sinks: { id: string; url: string }[];
+  connections: { id: string; connector: string; asset: string }[];
+};
+
 /** `GET /api/connections/{id}/values` */
 export type ConnectionValues = {
   connection: string;

@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from './App.svelte';
+import { events, status } from './fixtures';
 import { ApiError, get } from './lib/api';
 import { setLang } from './lib/prefs.svelte';
 import { session } from './lib/session.svelte';
@@ -11,6 +12,8 @@ type Request = { method: string; path: string; headers: Headers; body: unknown }
 const ANA = { user: 'ana', role: 'viewer' };
 const SIGNED_OUT: Answer = [401, { code: 'signed_out' }];
 
+const FINE = 'All values are reaching both outputs';
+
 let answers: Record<string, () => Answer | Promise<Answer>>;
 let requests: Request[];
 let app: object | undefined;
@@ -19,7 +22,9 @@ beforeEach(() => {
   requests = [];
   answers = {
     'GET /api/session': () => [200, ANA],
-    'GET /api/status': () => [200, { node: 'edge-01' }],
+    'GET /api/status': () => [200, status('allFine')],
+    'GET /api/events': () => [200, events],
+    'GET /api/config': () => [200, { sinks: [], connections: [] }],
     'POST /api/login': () => [204],
     'POST /api/logout': () => [204],
   };
@@ -27,7 +32,7 @@ beforeEach(() => {
     const method = init.method ?? 'GET';
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ method, path, headers: new Headers(init.headers), body });
-    const [status, json, headers] = await answers[`${method} ${path}`]!();
+    const [status, json, headers] = await answers[`${method} ${path.split('?')[0]}`]!();
     return new Response(json === undefined ? null : JSON.stringify(json), { status, headers });
   });
 });
@@ -158,7 +163,7 @@ test('the first visit asks for a sign-in without a reason', async () => {
     path: '/api/login',
     body: { user: 'ana', password: ' correct horse battery ' },
   });
-  expect(text('h1')).toBe('Overview');
+  expect(text('h1')).toBe(FINE);
 });
 
 test.each<[Answer | null, string, string]>([
@@ -226,13 +231,67 @@ test('an unknown address leads to the overview', async () => {
   expect(location.hash).toBe('#overview');
   await go('#connection/%');
   expect(location.hash).toBe('#overview');
-  expect(text('h1')).toBe('Overview');
+  expect(text('h1')).toBe(FINE);
 });
 
 test('without an answer of the daemon the frame has no gateway name', async () => {
   answers['GET /api/status'] = () => [502, { code: 'daemon_unreachable' }];
   await open();
   expect($('header .m')).toBeNull();
+  expect($('nav')).not.toBeNull();
+});
+
+test('the frame asks for the status on every screen, and that notices the end of a session', async () => {
+  vi.useFakeTimers();
+  try {
+    history.replaceState(null, '', '/#assets');
+    app = mount(App, { target: document.body });
+    const later = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      flushSync();
+    };
+    const asked = () => requests.filter((r) => r.path === '/api/status').length;
+    await later(100);
+    expect(asked()).toBe(1);
+    await later(6000);
+    expect(asked()).toBe(4);
+
+    answers['GET /api/status'] = () => SIGNED_OUT;
+    await later(2000);
+    expect(text('[role=alert]')).toBe('Your session has ended. Sign in again.');
+    const before = asked();
+    await later(20_000);
+    expect(asked()).toBe(before);
+
+    // Another day, the first answer takes its time: nothing old is shown meanwhile.
+    let answer = (_: Answer) => {};
+    answers['GET /api/status'] = () => new Promise((done) => (answer = done));
+    history.replaceState(null, '', '/#overview');
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    for (const name of ['username', 'password']) {
+      const field = $<HTMLInputElement>(`[name=${name}]`)!;
+      field.value = 'ana';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    $('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await later(100);
+    const heading = $('h1');
+    expect(text('h1')).toBe('Overview');
+    expect($('#path')).toBeNull();
+    expect(document.activeElement).toBe(heading);
+    answer([200, status('allFine')]);
+    await later(100);
+    expect(text('h1')).toBe(FINE);
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an answer that is no status is said so, and the page goes on', async () => {
+  answers['GET /api/status'] = () => [200, { node: 'edge-01' }];
+  await open();
+  expect(text('h1')).toBe('This page gets no data from the gateway');
   expect($('nav')).not.toBeNull();
 });
 

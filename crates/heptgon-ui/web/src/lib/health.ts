@@ -1,5 +1,5 @@
-import { age, formatNumber, plain, roughly, span } from './format';
-import { tables, text, type Key } from './i18n';
+import { age, formatNumber, moment, plain, roughly, span } from './format';
+import { count, tables, text, type Key } from './i18n';
 import type { Lang } from './prefs.svelte';
 import { losses, type Rates } from './rates';
 import type { ConnectionReport, SinkReport, Status } from './types';
@@ -126,23 +126,19 @@ export function explain(code: string, lang: Lang): { what: string; check: string
   };
 }
 
-/** Texts that have a form for one, and texts that have a form without a time. */
-type Counted = { [K in Key]: `${K}_one` extends Key ? K : never }[Key];
+/** Texts that have a form without a time. */
 type Timed = { [K in Key]: `${K}_now` extends Key ? K : never }[Key];
 type Params = Record<string, string>;
-
-const count = (lang: Lang, key: Counted, n: number, params?: Params) =>
-  text(lang, n === 1 ? `${key}_one` : key, { n: formatNumber(n, lang), ...params });
 
 const words = (title: string, ...parts: (string | false | undefined)[]): Words => ({
   title,
   text: parts.filter(Boolean).join(' '),
 });
 
-/** When the queue reaches its limit, if that is within a month. */
-function limit(sink: SinkReport, rates: Rates, lang: Lang): string | false {
+/** When the queue reaches its limit, if that is within a month. `key`: a text with `{time}`. */
+export function limit(sink: SinkReport, rates: Rates, lang: Lang, key: Key = 'limit'): string | false {
   const seconds = rates.fullInSeconds(sink.id) ?? Infinity;
-  return seconds < 30 * DAY && text(lang, 'limit', { time: roughly(seconds, lang) });
+  return seconds < 30 * DAY && text(lang, key, { time: roughly(seconds, lang) });
 }
 
 function loss(reason: string, lang: Lang): string {
@@ -216,9 +212,7 @@ export function describe(
     const reason = code ?? 'daemon_unreachable';
     const own = `title_${reason}`;
     const { what, check } = explain(reason, lang);
-    const format = { dateStyle: 'medium', timeStyle: 'medium' } as const;
-    const time = since && new Intl.DateTimeFormat(lang, format).format(new Date(since));
-    const old = time ? say('old_since', { time }) : say('old');
+    const old = since ? say('old_since', { time: moment(since, lang) }) : say('old');
     return words(say(known(own) ? own : 'title_no_data'), what, check, status && old);
   }
   if (!status) return words(say('title_no_data'));
@@ -292,7 +286,11 @@ export function describe(
   if (kind === 'connection_degraded' && connection?.state === 'online') {
     const { good = 0, bad = 0, unread = 0 } = connection.points_now ?? {};
     const uncertain = uncertainPoints(connection, lang);
-    if (!good && !uncertain) return words(say('title_all_bad'), say('all_bad'), othersWork);
+    if (!good && !uncertain) {
+      // Unread points have no reason.
+      const page = say(unread > 0 ? 'page_some' : 'page_each');
+      return words(say('title_all_bad'), say('all_bad'), page, othersWork);
+    }
     // Unread points have no valid value either, so they are named beside the bad ones.
     const rest = [uncertain, unread > 0 && count(lang, 'unread', unread), othersWork];
     if (!good) return words(say('title_unreliable'), count(lang, 'unreliable', bad), ...rest);

@@ -56,6 +56,17 @@ time,
   font-weight: 600;
 }
 
+/* What the gateway said last, while it does not answer. */
+.old {
+  --ink: var(--soft);
+  --fault: var(--soft);
+  --warn: var(--soft);
+  color: var(--soft);
+}
+.seen {
+  margin-bottom: 18px;
+}
+
 /* controls */
 button,
 input,
@@ -85,6 +96,11 @@ main:focus {
 .b.p {
   background: var(--act);
   color: var(--onact);
+}
+a.b {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 .b:hover {
   text-decoration: underline;

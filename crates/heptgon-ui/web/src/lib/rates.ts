@@ -12,7 +12,7 @@ const valid = ({ samples }: ConnectionReport) => samples.good + samples.uncertai
 
 const oldest = (q: QueueReport) => (q.oldest_age_ms ?? 0) / 1000;
 /** Younger values are the burst of a read: for a minute all answers can fall into such bursts. */
-const isLate = (q: QueueReport) => oldest(q) >= 1;
+export const isLate = (q: QueueReport) => oldest(q) >= 1;
 
 /** Counters of values that will never arrive. Ignored commands and rebirths are no values. */
 export function losses(sink: SinkReport): Record<string, number> {

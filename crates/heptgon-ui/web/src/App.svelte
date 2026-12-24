@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
-  import { ApiError, get, resume } from './lib/api';
+  import { ApiError, resume } from './lib/api';
+  import { watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
   import { session } from './lib/session.svelte';
   import Heading from './screens/Heading.svelte';
   import Login from './screens/Login.svelte';
+  import Outputs from './screens/Outputs.svelte';
+  import Overview from './screens/Overview.svelte';
 
   let starting = $state(true);
   let startError = $state.raw<ApiError>();
@@ -38,13 +40,7 @@
     if (!session.user) return;
     lastUser = session.user.user;
     startError = undefined;
-    // Asked again with each screen, in case the daemon did not answer the first time.
-    void route;
-    if (untrack(() => session.node)) return;
-    get<{ node: string }>('/api/status').then(
-      (status) => (session.node = status.node),
-      () => {},
-    );
+    return watchGateway();
   });
 
   // A new screen: from its top, with the focus on its heading. Not when the page was just opened.
@@ -97,6 +93,10 @@
     {#if !session.user}
       <Login name={session.ended ? lastUser : ''} error={startError} />
       <div class="language"><Language /></div>
+    {:else if route.name === 'overview'}
+      <Overview />
+    {:else if route.name === 'outputs'}
+      <Outputs />
     {:else}
       <Heading title={title()} />
     {/if}

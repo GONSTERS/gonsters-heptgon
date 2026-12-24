@@ -43,6 +43,37 @@ export function formatNumber(value: number, lang: Lang): string {
   return new Intl.NumberFormat(lang).format(value);
 }
 
+/** Time of an event with 24 hours, in the time zone of the browser. With its date if `now` is on another day. */
+export function clock(ts: string, now: string, lang: Lang): string {
+  const [then, today] = [new Date(ts), new Date(now)];
+  const time = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
+  if (then.toDateString() === today.toDateString()) {
+    return new Intl.DateTimeFormat(lang, time).format(then);
+  }
+  const year = then.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+  return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year, ...time }).format(then);
+}
+
+/** Date and time to the second, with 24 hours. */
+export function moment(ts: string, lang: Lang): string {
+  const format = { dateStyle: 'medium', timeStyle: 'medium', hourCycle: 'h23' } as const;
+  return new Intl.DateTimeFormat(lang, format).format(new Date(ts));
+}
+
+/** Bytes in the unit of their limit: "98 of 256 MiB". Without a limit (0) only the bytes. */
+export function amount(bytes: number, max: number, lang: Lang): string {
+  const power = Math.min(3, Math.floor(Math.log2(max || bytes || 1) / 10));
+  const said = (n: number) => {
+    const size = n / 1024 ** power;
+    // Rounded down, so that nothing looks full before it is.
+    return formatNumber(size >= 10 ? Math.floor(size) : Math.floor(size * 10) / 10, lang);
+  };
+  let used = said(bytes);
+  if (bytes > 0 && used === '0') used = `< ${formatNumber(0.1, lang)}`;
+  const name = ['B', 'KiB', 'MiB', 'GiB'][power]!;
+  return max ? `${text(lang, 'of', { used, max: said(max) })} ${name}` : `${used} ${name}`;
+}
+
 function unit(value: number, name: 'minute' | 'hour' | 'day', lang: Lang): string {
   const format = { style: 'unit', unit: name, unitDisplay: 'long' } as const;
   return new Intl.NumberFormat(lang, format).format(value);

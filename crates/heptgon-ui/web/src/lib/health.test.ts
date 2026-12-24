@@ -571,14 +571,18 @@ test('connection_degraded: no point has a valid value although the connection is
   for (const unread of [0, 5]) {
     const { found, texts } = shown('allFine', points(20 - unread, unread), 0);
     expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
+    // A point that was never read has no reason.
+    const page = unread
+      ? ['which points are bad and why', 'point mana yang nilainya tidak valid dan sebabnya']
+      : ['the reason for each point', 'sebabnya untuk setiap point'];
     expect(texts[0]).toEqual([
       {
         title: 'No point of press-01 has a valid value',
-        text: 'The gateway is connected, but it has no valid value for any point now. After an outage this can last until the next reading arrives. Otherwise check the point addresses and data types in the config. The page of this connection shows the reason for each point. The other 2 connections are working.',
+        text: `The gateway is connected to press-01, but it has no valid value for any point now. After an outage this can last until the next reading arrives. Otherwise check the point addresses and data types in the config. The page of this connection shows ${page[0]}. The other 2 connections are working.`,
       },
       {
         title: 'Tidak ada point press-01 yang nilainya valid',
-        text: 'Gateway tersambung, tetapi sekarang tidak punya nilai yang valid untuk satu point pun. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Kalau tidak ada gangguan, periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan sebabnya untuk setiap point. 2 koneksi lain tetap berfungsi.',
+        text: `Gateway tersambung ke press-01, tetapi sekarang tidak punya nilai yang valid untuk satu point pun. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Kalau tidak ada gangguan, periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan ${page[1]}. 2 koneksi lain tetap berfungsi.`,
       },
     ]);
   }
@@ -590,15 +594,15 @@ test('connection_degraded: bad and uncertain points without a good one', () => {
   expect(texts[0]).toEqual([
     {
       title: 'No point of press-01 has a reliable value now',
-      text: 'The gateway has no valid value for 2 points now. After an outage this can last until the next reading arrives. 18 points of press-01 have an uncertain, old or missing value. The page of this connection shows which ones. The other 2 connections are working.',
+      text: 'The gateway has no valid value for 2 points now. After an outage this can last until the next reading arrives. The page of this connection shows which points are bad and why. 18 points of press-01 have an uncertain, old or missing value. The page of this connection shows which ones. The other 2 connections are working.',
     },
     {
       title: 'Tidak ada point press-01 yang nilainya pasti saat ini',
-      text: 'Gateway sekarang tidak punya nilai yang valid untuk 2 point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. 18 point press-01 nilainya tidak pasti, sudah lama, atau kosong. Halaman koneksi ini menunjukkan point mana. 2 koneksi lain tetap berfungsi.',
+      text: 'Gateway sekarang tidak punya nilai yang valid untuk 2 point. Setelah gangguan, ini bisa berlangsung sampai hasil baca berikutnya masuk. Halaman koneksi ini menunjukkan point mana yang nilainya tidak valid dan sebabnya. 18 point press-01 nilainya tidak pasti, sudah lama, atau kosong. Halaman koneksi ini menunjukkan point mana. 2 koneksi lain tetap berfungsi.',
     },
   ]);
   const one = shown('allFine', points(1, 18, 1)).texts[0]![0];
-  expect(one.text).toMatch(/^The gateway has no valid value for 1 point now\. .* 1 point of press-01 has an /);
+  expect(one.text).toMatch(/^The gateway has no valid value for 1 point now\. .* shows which point is bad and why\. 1 point of press-01 has an /);
 });
 
 test('ok: uncertain points are no fault, but they are named and not all values arrive', () => {
@@ -892,7 +896,7 @@ test('daemon_down: the last status is called old, with the gateway time', () => 
   expect(finding).toEqual({ kind: 'daemon_down', code: 'daemon_unreachable', since: last.now });
   const [en, id] = (['en', 'id'] as const).map((lang) => describe(finding, last, new Rates(), lang));
   const time = (lang: string) =>
-    new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'medium' }).format(START);
+    new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'medium', hourCycle: 'h23' }).format(START);
   expect(en).toEqual({
     title: 'The gateway service is not answering',
     text:
