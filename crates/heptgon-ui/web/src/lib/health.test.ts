@@ -531,150 +531,148 @@ test('connection_degraded: some reads fail', () => {
   ]);
 });
 
-/** Every point of `press-01` is read each second; `bad` of its 20 points give no value. */
+/** The last reading of `bad` of the 20 points of `press-01` was bad, `unread` had none. */
 const points =
-  (bad: number): Change =>
-  (s, second) => {
-    flowing(s, second);
-    press(s).samples = { good: 468_000 + (20 - bad) * second, uncertain: 0, bad: 5000 + bad * second };
+  (bad: number, unread = 0): Change =>
+  (s) => {
+    press(s).points_now = { good: 20 - bad - unread, uncertain: 0, bad, unread };
   };
 
-test('connection_degraded: some points give no value although the connection is online', () => {
-  for (const from of [-2, -60]) {
-    const { found, texts } = shown('allFine', points(2), from);
-    expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
-    expect(texts[0]).toEqual([
-      {
-        title: 'Some points of press-01 cannot be read',
-        text: 'The connection works, but these points give no valid value. The page of this connection shows which points and why. The other 2 connections are working.',
-      },
-      {
-        title: 'Sebagian point press-01 tidak terbaca',
-        text: 'Koneksi ini berfungsi, tetapi point tersebut tidak memberi nilai yang valid. Halaman koneksi ini menunjukkan point mana dan sebabnya. 2 koneksi lain tetap berfungsi.',
-      },
-    ]);
-  }
-});
-
-test('connection_degraded: no point has ever given a value although the connection is online', () => {
-  // Read every five minutes, so nothing changes while the page looks.
-  const never: Change = (s) => (press(s).samples = { good: 0, uncertain: 0, bad: 40 });
-  for (const from of [0, -60, -240]) {
-    const { found, texts } = shown('allFine', never, from);
-    expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
-    expect(texts[0]).toEqual([
-      {
-        title: 'press-01 has not delivered a valid value yet',
-        text: 'The connection works, but every value since the gateway service started was invalid. If the next read gives no valid value either, check the point addresses and data types in the config. The page of this connection shows the reason for each point. The other 2 connections are working.',
-      },
-      {
-        title: 'Belum ada nilai yang valid dari press-01',
-        text: 'Koneksi ini berfungsi, tetapi semua nilai sejak layanan gateway dijalankan tidak valid. Jika pembacaan berikutnya juga tidak memberi nilai yang valid, periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan sebabnya untuk setiap point. 2 koneksi lain tetap berfungsi.',
-      },
-    ]);
-  }
-});
-
-test('connection_degraded: good points that do not change are not called invalid', () => {
-  // 18 good points within their deadband, 2 bad ones.
-  const { found, texts } = shown('allFine', (s, second) => {
-    press(s).samples = { good: 468_000, uncertain: 0, bad: 5000 + 2 * second };
-  });
+test('connection_degraded: points without a valid value are counted at the first answer', () => {
+  const { found, texts } = shown('allFine', points(2), 0);
   expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
   expect(texts[0]).toEqual([
     {
-      title: 'Some points of press-01 cannot be read',
-      text: 'The connection works, but these points give no valid value. In the last minute only invalid values arrived; points whose value did not change may be fine. The page of this connection shows which points and why. The other 2 connections are working.',
+      title: '2 of 20 points of press-01 cannot be read',
+      text: 'The connection works, but the last reading of these points was invalid. After an outage this can last until the next read. The page of this connection shows which points and why. The other 2 connections are working.',
     },
     {
-      title: 'Sebagian point press-01 tidak terbaca',
-      text: 'Koneksi ini berfungsi, tetapi point tersebut tidak memberi nilai yang valid. Dalam satu menit terakhir hanya nilai tidak valid yang masuk; point yang nilainya tidak berubah mungkin baik-baik saja. Halaman koneksi ini menunjukkan point mana dan sebabnya. 2 koneksi lain tetap berfungsi.',
+      title: '2 dari 20 point press-01 tidak terbaca',
+      text: 'Koneksi ini berfungsi, tetapi hasil baca terakhir point tersebut tidak valid. Setelah gangguan, ini bisa berlangsung sampai pembacaan berikutnya. Halaman koneksi ini menunjukkan point mana dan sebabnya. 2 koneksi lain tetap berfungsi.',
     },
   ]);
-});
-
-test('connection_degraded: it stays between slow reads and ends with a good value', () => {
-  const rates = new Rates();
-  const titles: string[] = [];
-  // A read every 300 s; from the third read on all points are good.
-  for (let second = 0; second <= 1000; second += 2) {
-    const reads = Math.floor(second / 300);
-    const now = at('allFine', second, (s) => {
-      const bad = Math.min(reads, 2);
-      press(s).samples = { good: 1000 + 18 * bad + 20 * (reads - bad), uncertain: 0, bad: 40 + 2 * bad };
-    });
-    const [first] = findings(now, rates);
-    const { title } = describe(first!, now, rates, 'en');
-    if (titles.at(-1) !== title) titles.push(title);
-    if (second === 298) expect(first!.kind).toBe('ok');
-    if (second >= 300 && second < 900) expect(first!.kind, `${second}`).toBe('connection_degraded');
-  }
-  expect(titles).toEqual([
-    'All connections and outputs are connected',
-    'Some points of press-01 cannot be read',
-    'All values are reaching both outputs',
+  const one = shown('allFine', points(1), 0).texts[0]!;
+  expect(one.map((t) => t.title)).toEqual([
+    '1 of 20 points of press-01 cannot be read',
+    '1 dari 20 point press-01 tidak terbaca',
   ]);
+  expect(one[0].text).toContain('the last reading of this point was invalid');
+  expect(one[0].text).toContain('shows which point and why');
+  // Uncertain values are valid ones.
+  const stale = shown('allFine', (s) => {
+    press(s).points_now = { good: 0, uncertain: 18, bad: 2, unread: 0 };
+  });
+  expect(stale.texts[0]![0].title).toBe('2 of 20 points of press-01 cannot be read');
 });
 
-test('connection_degraded: the bad values of an outage do not count after it', () => {
-  const rates = new Rates();
-  findings(at('allFine', 0), rates);
-  findings(at('deviceDown', 2), rates);
-  const back = at('allFine', 4, (s) => {
-    press(s).since = '2026-12-24T07:30:03.000Z';
-    press(s).samples.bad = 60;
-  });
-  expect(findings(back, rates)).toEqual([{ kind: 'ok' }]);
-  expect(describe({ kind: 'ok' }, back, rates, 'en').title).toBe('All connections and outputs are connected');
+test('connection_degraded: no point has a valid value although the connection is online', () => {
+  for (const unread of [0, 5]) {
+    const { found, texts } = shown('allFine', points(20 - unread, unread), 0);
+    expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
+    expect(texts[0]).toEqual([
+      {
+        title: 'No point of press-01 has a valid value',
+        text: 'The connection works, but none of the points that were read has a valid value. After an outage this can last until the next read. Otherwise check the point addresses and data types in the config. The page of this connection shows the reason for each point. The other 2 connections are working.',
+      },
+      {
+        title: 'Tidak ada point press-01 yang nilainya valid',
+        text: 'Koneksi ini berfungsi, tetapi tidak satu pun point yang sudah dibaca memberi nilai yang valid. Setelah gangguan, ini bisa berlangsung sampai pembacaan berikutnya. Kalau tidak ada gangguan, periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan sebabnya untuk setiap point. 2 koneksi lain tetap berfungsi.',
+      },
+    ]);
+  }
+});
+
+test('ok: bad values in the past and uncertain ones now are no fault', () => {
+  const { found, texts } = shown('allFine', (s) => {
+    press(s).samples.bad = 5000;
+    press(s).points_now = { good: 0, uncertain: 20, bad: 0, unread: 0 };
+  }, 0);
+  expect(found).toEqual([{ kind: 'ok' }]);
+  expect(texts[0]![0].title).toBe('All values are reaching both outputs');
+});
+
+test('ok: with points that were never read the title does not speak of all values', () => {
+  const { found, texts } = shown('allFine', points(0, 5));
+  expect(found).toEqual([{ kind: 'ok' }]);
+  expect(texts[0]).toEqual([
+    {
+      title: 'All connections and outputs are connected',
+      text: '3 connections are working. 5 points have not been read yet. That is normal after a start, and for points that are read rarely or send only changes.',
+    },
+    {
+      title: 'Semua koneksi dan tujuan tersambung',
+      text: '3 koneksi berfungsi. 5 point belum dibaca. Ini wajar setelah gateway dimulai, dan untuk point yang jarang dibaca atau hanya mengirim perubahan.',
+    },
+  ]);
+  const one = shown('allFine', points(0, 1)).texts[0]![0];
+  expect(one.text).toMatch(/ 1 point has not been read yet\. /);
+});
+
+/** Said when nothing proves that all values arrive. */
+const unsure = [
+  {
+    title: 'All connections and outputs are connected',
+    text: 'Some values were invalid or lost earlier. This page cannot tell whether all values arrive now.',
+  },
+  {
+    title: 'Semua koneksi dan tujuan tersambung',
+    text: 'Sebelumnya ada nilai yang tidak valid atau hilang. Halaman ini tidak bisa memastikan apakah sekarang semua nilai sampai.',
+  },
+];
+
+test('ok: an older daemon does not tell whether earlier bad values are over', () => {
+  const old: Change = (s) => {
+    for (const c of s.connections) c.points_now = null;
+  };
+  expect(shown('allFine', old).texts[0]![0].title).toBe('All values are reaching both outputs');
+  // It leaves the field out, which is not the same as null.
+  for (const lacks of [old, (s: Status) => s.connections.forEach((c) => Reflect.deleteProperty(c, 'points_now'))]) {
+    const { found, texts } = shown('allFine', (s, second) => {
+      lacks(s, second);
+      press(s).samples.bad = 5000 + 2 * second;
+    });
+    expect(found).toEqual([{ kind: 'ok' }]);
+    expect(texts[0]![0]).toEqual(unsure[0]);
+  }
 });
 
 test('a connection without valid values does not count as working in other texts', () => {
-  const all: Change = (s, second) => {
-    for (const c of s.connections) c.samples = { good: 9000, uncertain: 0, bad: 5000 + 20 * second };
-  };
-  const down = shown('brokerDown', all);
+  const down = shown('brokerDown', (s) => {
+    for (const c of s.connections) c.points_now = { good: 0, uncertain: 0, bad: c.points, unread: 0 };
+  });
   expect(down.kinds).toEqual(['sink_down', ...Array(3).fill('connection_degraded')]);
   expect(down.texts[0]![0].text).toMatch(/^570,000 values/);
-  for (const [en] of down.texts) expect(en.text).not.toMatch(/working|still being read/);
+  for (const [en] of down.texts) expect(en.text).not.toMatch(/are working|still being read/);
   const one = shown('brokerDown', points(20));
   expect(one.texts[0]![0].text).toMatch(/^2 connections are working\. 570,000 values/);
-  // Earlier bad values: in the first minute nobody knows whether they go on.
-  const early = shown('brokerDown', (s) => (press(s).samples.bad = 5000), 0);
-  expect(early.texts[0]![0].text).toMatch(/^570,000 values/);
+  // An older daemon does not tell whether earlier bad values are over.
+  const old = shown('brokerDown', (s) => {
+    press(s).points_now = null;
+    press(s).samples.bad = 5000;
+  });
+  expect(old.texts[0]![0].text).toMatch(/^570,000 values/);
 });
 
-test('ok: after bad or lost values only a later good one shows that all arrive', () => {
-  const past: Change[] = [
-    (s) => (press(s).samples.bad = 5000),
-    (s) => (json(s).queue.dropped.size = 4200),
-  ];
-  for (const change of past) {
-    for (const from of [0, -58, -300]) {
-      expect(shown('allFine', change, from).texts[0]).toEqual([
-        {
-          title: 'All connections and outputs are connected',
-          text: 'Some values were invalid or lost earlier. This page cannot tell yet whether all values arrive now.',
-        },
-        {
-          title: 'Semua koneksi dan tujuan tersambung',
-          text: 'Sebelumnya ada nilai yang tidak valid atau hilang. Halaman ini belum bisa memastikan apakah sekarang semua nilai sampai.',
-        },
-      ]);
-    }
-    const goes = shown('allFine', (s, second) => {
-      flowing(s, second);
-      json(s).acked += 50 * second;
-      change(s, second);
-    });
-    expect(goes.texts[0]![0].title).toBe('All values are reaching both outputs');
+test('ok: after lost values only a later accepted one shows that all arrive', () => {
+  const lost: Change = (s) => (json(s).queue.dropped.size = 4200);
+  for (const from of [0, -58, -300]) {
+    const { texts } = shown('allFine', lost, from);
+    expect(texts[0]!.map((t) => t.title)).toEqual(unsure.map((t) => t.title));
+    expect(texts[0]![0].text).toBe(`3 connections are working. ${unsure[0]!.text}`);
+    expect(texts[0]![1].text).toBe(`3 koneksi berfungsi. ${unsure[1]!.text}`);
   }
+  const goes = shown('allFine', (s, second) => {
+    json(s).acked += 50 * second;
+    lost(s, second);
+  });
+  expect(goes.texts[0]![0].title).toBe('All values are reaching both outputs');
 });
 
 test('no combination says that all values arrive when they do not', SLOW, () => {
   const choose = <T>(...of: T[]) => of;
   let combinations = 0;
   for (const state of choose('online', 'degraded', 'connecting', 'retrying', 'stopped'))
-    for (const bad of choose(0, 2, 20))
+    for (const [bad, unread] of choose([0, 0], [0, 5], [2, 0], [2, 5], [20, 0], [15, 5]))
       for (const link of choose('connected', 'waits for host', 'down'))
         for (const queued of choose('nothing', 'shrinking', 'flat', 'growing'))
           for (const replaying of choose(false, true))
@@ -683,7 +681,8 @@ test('no combination says that all values arrive when they do not', SLOW, () => 
                 const { texts, kinds } = shown(
                   'allFine',
                   (s, second) => {
-                    points(bad)(s, second);
+                    flowing(s, second);
+                    points(bad!, unread)(s, second);
                     press(s).state = state;
                     const sink = s.sinks[1]!;
                     sink.connected = link !== 'down';
@@ -702,8 +701,13 @@ test('no combination says that all values arrive when they do not', SLOW, () => 
                   from,
                 );
                 const fine =
-                  state === 'online' && !bad && link === 'connected' && queued === 'nothing' && !lost;
-                const name = JSON.stringify({ state, bad, link, queued, replaying, lost, from });
+                  state === 'online' &&
+                  !bad &&
+                  !unread &&
+                  link === 'connected' &&
+                  queued === 'nothing' &&
+                  !lost;
+                const name = JSON.stringify({ state, bad, unread, link, queued, replaying, lost, from });
                 const said = texts.flat().map((t) => `${t.title} ${t.text}`);
                 const all = said.filter((t) => /All values are reaching|Semua nilai sampai ke/.test(t));
                 expect(all.length, name).toBe(fine && from === -60 ? 2 : 0);
@@ -712,12 +716,17 @@ test('no combination says that all values arrive when they do not', SLOW, () => 
                 if (link === 'connected' && ['flat', 'growing'].includes(queued) && from === -60) {
                   expect(kinds, name).toContain('queue_waiting');
                 }
-                if (said.some((t) => /not answered|not been read|not being read/.test(t))) {
+                expect(kinds.includes('connection_degraded'), name).toBe(
+                  state === 'degraded' || (state === 'online' && bad! > 0),
+                );
+                const none = said.some((t) => /No point of press-01 has a valid value/.test(t));
+                expect(none, name).toBe(state === 'online' && bad! + unread! === 20);
+                if (said.some((t) => /not answered|not been read for|not being read/.test(t))) {
                   expect(state, name).not.toBe('online');
                 }
                 combinations++;
               }
-  expect(combinations).toBe(5 * 3 * 3 * 4 * 2 * 2 * 4);
+  expect(combinations).toBe(5 * 6 * 3 * 4 * 2 * 2 * 4);
 });
 
 test('no answer in seven minutes is false, with slow reads, deadbands and bursts', SLOW, () => {
@@ -730,33 +739,30 @@ test('no answer in seven minutes is false, with slow reads, deadbands and bursts
             const name = JSON.stringify({ every, bad, deadband, before, burst });
             const next = random(every + bad + burst);
             const rates = new Rates();
-            const good = before === 'nothing' ? 0 : 5000;
             for (let second = 0; second < 420; second += 2 + 0.01 * next()) {
+              const reads = Math.floor(second / every);
+              // What the points were before the first read counts until then.
+              const badNow = reads ? bad : before === 'bad' ? 20 : 0;
+              const unread = !reads && before === 'nothing' ? 20 : 0;
               const now = at('allFine', second, (s) => {
-                const reads = Math.floor(second / every);
-                const valid = deadband ? 0 : 20 - bad;
+                points(badNow, unread)(s, second);
                 press(s).samples = {
-                  good: good + valid * reads,
+                  good: before === 'good' ? 5000 : 0,
                   uncertain: 0,
-                  bad: (before === 'good' ? 0 : 40) + bad * reads,
+                  bad: (before === 'bad' ? 40 : 0) + bad * reads,
                 };
+                if (!deadband) press(s).samples.good += (20 - bad) * reads;
                 const phase = second % 1;
                 if (!burst || phase >= 0.3) return;
                 const depth = Math.ceil(burst * (1 - phase / 0.3));
                 Object.assign(json(s).queue, { depth, bytes: 230 * depth, oldest_age_ms: phase * 1000 });
               });
-              const found = findings(now, rates);
-              const { title, text } = describe(found[0]!, now, rates, 'en');
-              const where = `${name} ${second}: ${title}`;
-              const total = press(now).samples;
-              expect(['ok', 'connection_degraded'], where).toContain(found[0]!.kind);
-              if (bad && total.bad) expect(title, where).not.toMatch(/All values are reaching/);
-              if (/every value since the gateway service started was/.test(text)) expect(total.good, where).toBe(0);
-              if (!bad && before === 'good') expect(title, where).toMatch(/^All values are reaching/);
-              if (/only invalid values arrived/.test(text)) expect(deadband || bad === 20, where).toBe(true);
-              if (/connections are working|connections send/.test(text) && bad && total.bad) {
-                expect(text, where).toMatch(/The other 2 connections are working/);
-              }
+              const { title } = describe(findings(now, rates)[0]!, now, rates, 'en');
+              let expected = 'All values are reaching both outputs';
+              if (unread) expected = 'All connections and outputs are connected';
+              if (badNow === 2) expected = '2 of 20 points of press-01 cannot be read';
+              if (badNow === 20) expected = 'No point of press-01 has a valid value';
+              if (title !== expected) expect(title, `${name} ${second}`).toBe(expected);
             }
           }
 });

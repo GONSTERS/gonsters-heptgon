@@ -216,36 +216,33 @@ test('a backlog that becomes shorter is seen through the bursts of the reads', (
   }
 });
 
-test('what is remembered of a connection is bounded and ends with it', () => {
-  const bad = (s: Status, second: number) => (press(s).samples.bad = 60 + second);
-  type Change = (s: Status, second: number) => unknown;
-  const verdict = (name: Parameters<typeof status>[0], second: number, change?: Change) => {
-    run(name, second, second, change);
-    const s = status(name);
-    change?.(s, second);
-    return rates.delivers(press(s));
+test('an output is lossless again a minute after its last loss, once the broker accepted more', () => {
+  const sink = (s: Status) => s.sinks[0]!;
+  const lossless = (second: number, lost: number, acked: number, more: (s: Status) => unknown = () => {}) => {
+    let now!: Status;
+    run('allFine', second, second, (s) => {
+      queue(s).dropped.size = lost;
+      sink(s).acked = acked;
+      more(s);
+      now = s;
+    });
+    return now.sinks.length > 0 && rates.isLossless(sink(now));
   };
-  expect(verdict('allFine', 0, bad)).toBe('unknown');
-  expect(verdict('allFine', 2, bad)).toBe('some');
-  // Kept while nothing new is read, also over a time in which the page did not ask.
-  expect(verdict('allFine', 4, (s) => (press(s).samples.bad = 62))).toBe('some');
-  expect(verdict('allFine', 900, (s) => (press(s).samples.bad = 62))).toBe('some');
-  // Gone with a new state, with the connection, and with the epoch.
-  const online = (s: Status) => {
-    press(s).samples.bad = 82;
-    press(s).since = '2026-12-24T07:45:01.000Z';
-  };
-  expect(verdict('allFine', 902, online)).toBe('unknown');
-  expect(verdict('allFine', 904, (s) => (online(s), (press(s).samples.bad = 84)))).toBe('some');
-  run('allFine', 906, 906, (s) => s.connections.pop());
-  expect(verdict('allFine', 908, (s) => (online(s), (press(s).samples.bad = 84)))).toBe('unknown');
-  expect(verdict('allFine', 910, (s) => (online(s), (press(s).samples.bad = 86)))).toBe('some');
-  const restarted = (s: Status) => {
-    online(s);
-    s.epoch = 'other';
-    press(s).samples.bad = 88;
-  };
-  expect(verdict('allFine', 912, restarted)).toBe('unknown');
+  expect(lossless(0, 0, 10)).toBe(true);
+  expect(lossless(2, 5, 10)).toBe(false);
+  expect(lossless(60, 5, 20)).toBe(false);
+  expect(lossless(62, 5, 20)).toBe(false);
+  expect(lossless(64, 5, 21)).toBe(true);
+  expect(lossless(66, 6, 22)).toBe(false);
+  // Remembered over a time in which the page did not ask.
+  expect(lossless(900, 6, 23)).toBe(true);
+  // Forgotten with the output, with counters that start again, and with the epoch.
+  expect(lossless(902, 6, 23, (s) => (s.sinks = []))).toBe(false);
+  expect(lossless(904, 6, 24)).toBe(false);
+  expect(lossless(970, 6, 25)).toBe(true);
+  expect(lossless(972, 6, 5)).toBe(false);
+  expect(lossless(1040, 6, 6)).toBe(true);
+  expect(lossless(1042, 6, 7, (s) => (s.epoch = 'other'))).toBe(false);
 });
 
 test('growth is not diluted by the time before the broker went away', () => {

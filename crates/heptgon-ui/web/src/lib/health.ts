@@ -48,13 +48,22 @@ function losing(sink: SinkReport, rates: Rates): string | undefined {
   return worst;
 }
 
-const works = (c: ConnectionReport, rates: Rates) =>
-  c.state === 'online' && rates.delivers(c) === 'valid';
+/**
+ * What an online connection delivers now. The daemon calls it online also when it answers for single
+ * points with an error. `unknown`: an older daemon only tells that there were bad values.
+ */
+function delivers({ samples, points_now: now }: ConnectionReport): 'valid' | 'some' | 'none' | 'unknown' {
+  if (!now) return samples.bad > 0 ? 'unknown' : 'valid';
+  if (now.bad === 0) return 'valid';
+  return now.good + now.uncertain > 0 ? 'some' : 'none';
+}
 
-function connectionFinding(c: ConnectionReport, rates: Rates): Finding[] {
+const works = (c: ConnectionReport) => c.state === 'online' && delivers(c) === 'valid';
+
+function connectionFinding(c: ConnectionReport): Finding[] {
   const target = c.id;
   if (c.state === 'online') {
-    const bad = ['some', 'none'].includes(rates.delivers(c));
+    const bad = ['some', 'none'].includes(delivers(c));
     return bad ? [{ kind: 'connection_degraded', target }] : [];
   }
   // `since` starts again with each attempt to connect, so it is no replacement for `down_since`.
@@ -86,7 +95,7 @@ function isWaiting(sink: SinkReport, rates: Rates): boolean {
  */
 export function findings(status: Status, rates: Rates): Finding[] {
   rates.add(status);
-  const found = status.connections.flatMap((c) => connectionFinding(c, rates));
+  const found = status.connections.flatMap((c) => connectionFinding(c));
   for (const sink of status.sinks) {
     const target = sink.id;
     const code = losing(sink, rates);
@@ -155,7 +164,7 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
 
   const rate = connections.reduce((sum, c) => sum + (rates.perSecond(c.id) ?? NaN), 0);
   const rounded = rate >= 10 ? Math.round(rate) : Math.round(rate * 10) / 10;
-  const allWork = connections.every((c) => works(c, rates));
+  const allWork = connections.every(works);
   const working =
     allWork &&
     (rounded > 0
@@ -177,8 +186,11 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
       working,
     );
   }
-  if (!allWork || !sinks.every((s) => rates.isLossless(s))) {
-    return words(say('title_connected'), say('not_sure'));
+  const unread = connections.reduce((sum, c) => sum + (c.points_now?.unread ?? 0), 0);
+  const sure = allWork && sinks.every((s) => rates.isLossless(s));
+  if (unread > 0 || !sure) {
+    const missing = unread > 0 && count(lang, 'unread', unread);
+    return words(say('title_connected'), working, missing, !sure && say('not_sure'));
   }
   const title = (['title_ok_one', 'title_ok_two'] as const)[sinks.length - 1] ?? 'title_ok';
   return words(say(title, { n: formatNumber(sinks.length, lang) }), working, say('prompt'));
@@ -227,8 +239,8 @@ export function describe(
 
   if (kind === 'sink_down') {
     const online = status.connections.filter((c) => c.state === 'online');
-    const working = online.filter((c) => works(c, rates)).length;
-    const unclear = online.some((c) => rates.delivers(c) === 'unknown');
+    const working = online.filter(works).length;
+    const unclear = online.some((c) => delivers(c) === 'unknown');
     const all = working === status.connections.length;
     const read = working > 0 && !unclear && (all ? say('still_read') : count(lang, 'working', working));
     return words(timed('title_sink_down'), read, ...waiting('stored'), say('check_broker'));
@@ -272,14 +284,17 @@ export function describe(
   const others = status.connections.filter((c) => c.id !== target);
   const othersWork =
     others.length > 0 &&
-    others.every((c) => works(c, rates)) &&
+    others.every(works) &&
     count(lang, 'others', others.length);
   const connection = status.connections.find((c) => c.id === target);
   if (kind === 'connection_degraded' && connection?.state === 'online') {
-    const all = rates.delivers(connection) === 'none';
-    if (all) return words(say('title_all_bad'), say('all_bad'), othersWork);
-    const only = rates.onlyBad(target) && say('only_bad');
-    return words(say('title_some_bad'), say('some_bad'), only, say('see_points'), othersWork);
+    if (delivers(connection) === 'none') {
+      return words(say('title_all_bad'), say('all_bad'), othersWork);
+    }
+    const bad = connection.points_now?.bad ?? 0;
+    const total = formatNumber(connection.points, lang);
+    const title = count(lang, 'title_some_bad', bad, { id, total });
+    return words(title, count(lang, 'some_bad', bad), othersWork);
   }
   if (kind === 'connection_degraded') {
     return words(say('title_degraded'), code && what, check, othersWork);

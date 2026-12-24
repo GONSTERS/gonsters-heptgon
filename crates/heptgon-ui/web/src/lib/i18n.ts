@@ -54,8 +54,9 @@ const en = {
   title_stopped: 'Reading of {id} stopped {time} ago',
   title_stopped_now: 'Reading of {id} has stopped',
   title_degraded: 'Some reads from {id} are failing',
-  title_some_bad: 'Some points of {id} cannot be read',
-  title_all_bad: '{id} has not delivered a valid value yet',
+  title_some_bad_one: '1 of {total} points of {id} cannot be read',
+  title_some_bad: '{n} of {total} points of {id} cannot be read',
+  title_all_bad: 'No point of {id} has a valid value',
   title_awaiting_host: 'Output {id} is waiting for its primary host',
   title_no_connection: 'No connection to the gateway',
   title_daemon_unreachable: 'The gateway service is not answering',
@@ -73,19 +74,23 @@ const en = {
   others: 'The other {n} connections are working.',
   prompt: 'Every value leaves within seconds.',
   not_sure:
-    'Some values were invalid or lost earlier. This page cannot tell yet whether all values arrive now.',
+    'Some values were invalid or lost earlier. This page cannot tell whether all values arrive now.',
+  unread_one:
+    '1 point has not been read yet. That is normal after a start, or if it is read rarely or sends only changes.',
+  unread:
+    '{n} points have not been read yet. That is normal after a start, and for points that are read rarely or send only changes.',
   backlog_one: 'It is sending 1 stored value.',
   backlog: 'It is sending {n} stored values.',
   waits_one: '1 value is waiting.',
   waits: '{n} values are waiting.',
   oldest: 'The oldest value is from {time} ago.',
   gets_shorter: 'The queue is getting shorter, you do not need to do anything.',
-  some_bad: 'The connection works, but these points give no valid value.',
-  only_bad:
-    'In the last minute only invalid values arrived; points whose value did not change may be fine.',
-  see_points: 'The page of this connection shows which points and why.',
+  some_bad_one:
+    'The connection works, but the last reading of this point was invalid. After an outage this can last until the next read. The page of this connection shows which point and why.',
+  some_bad:
+    'The connection works, but the last reading of these points was invalid. After an outage this can last until the next read. The page of this connection shows which points and why.',
   all_bad:
-    'The connection works, but every value since the gateway service started was invalid. If the next read gives no valid value either, check the point addresses and data types in the config. The page of this connection shows the reason for each point.',
+    'The connection works, but none of the points that were read has a valid value. After an outage this can last until the next read. Otherwise check the point addresses and data types in the config. The page of this connection shows the reason for each point.',
   add_to_config: 'Add one to the config file, then run on the gateway: heptgonctl reload.',
   still_read: 'Machines are still being read.',
   stored_one: '1 value is stored on this gateway and will be sent when the connection is back.',
@@ -226,8 +231,9 @@ const id: Record<Key, string> = {
   title_stopped: 'Pembacaan {id} berhenti {time} yang lalu',
   title_stopped_now: 'Pembacaan {id} berhenti',
   title_degraded: 'Sebagian pembacaan {id} gagal',
-  title_some_bad: 'Sebagian point {id} tidak terbaca',
-  title_all_bad: 'Belum ada nilai yang valid dari {id}',
+  title_some_bad_one: '1 dari {total} point {id} tidak terbaca',
+  title_some_bad: '{n} dari {total} point {id} tidak terbaca',
+  title_all_bad: 'Tidak ada point {id} yang nilainya valid',
   title_awaiting_host: 'Tujuan {id} menunggu primary host',
   title_no_connection: 'Tidak ada sambungan ke gateway',
   title_daemon_unreachable: 'Layanan gateway tidak menjawab',
@@ -245,19 +251,23 @@ const id: Record<Key, string> = {
   others: '{n} koneksi lain tetap berfungsi.',
   prompt: 'Setiap nilai terkirim dalam hitungan detik.',
   not_sure:
-    'Sebelumnya ada nilai yang tidak valid atau hilang. Halaman ini belum bisa memastikan apakah sekarang semua nilai sampai.',
+    'Sebelumnya ada nilai yang tidak valid atau hilang. Halaman ini tidak bisa memastikan apakah sekarang semua nilai sampai.',
+  unread_one:
+    '1 point belum dibaca. Ini wajar setelah gateway dimulai, atau kalau point itu jarang dibaca atau hanya mengirim perubahan.',
+  unread:
+    '{n} point belum dibaca. Ini wajar setelah gateway dimulai, dan untuk point yang jarang dibaca atau hanya mengirim perubahan.',
   backlog_one: '1 nilai tersimpan sedang dikirim.',
   backlog: '{n} nilai tersimpan sedang dikirim.',
   waits_one: '1 nilai menunggu.',
   waits: '{n} nilai menunggu.',
   oldest: 'Nilai tertua dari {time} yang lalu.',
   gets_shorter: 'Antrean makin pendek, Anda tidak perlu melakukan apa-apa.',
-  some_bad: 'Koneksi ini berfungsi, tetapi point tersebut tidak memberi nilai yang valid.',
-  only_bad:
-    'Dalam satu menit terakhir hanya nilai tidak valid yang masuk; point yang nilainya tidak berubah mungkin baik-baik saja.',
-  see_points: 'Halaman koneksi ini menunjukkan point mana dan sebabnya.',
+  some_bad_one:
+    'Koneksi ini berfungsi, tetapi hasil baca terakhir point tersebut tidak valid. Setelah gangguan, ini bisa berlangsung sampai pembacaan berikutnya. Halaman koneksi ini menunjukkan point mana dan sebabnya.',
+  some_bad:
+    'Koneksi ini berfungsi, tetapi hasil baca terakhir point tersebut tidak valid. Setelah gangguan, ini bisa berlangsung sampai pembacaan berikutnya. Halaman koneksi ini menunjukkan point mana dan sebabnya.',
   all_bad:
-    'Koneksi ini berfungsi, tetapi semua nilai sejak layanan gateway dijalankan tidak valid. Jika pembacaan berikutnya juga tidak memberi nilai yang valid, periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan sebabnya untuk setiap point.',
+    'Koneksi ini berfungsi, tetapi tidak satu pun point yang sudah dibaca memberi nilai yang valid. Setelah gangguan, ini bisa berlangsung sampai pembacaan berikutnya. Kalau tidak ada gangguan, periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan sebabnya untuk setiap point.',
   add_to_config: 'Tambahkan di file config, lalu jalankan di gateway: heptgonctl reload.',
   still_read: 'Mesin tetap dibaca.',
   stored_one: '1 nilai tersimpan di gateway ini dan dikirim saat sambungan kembali.',

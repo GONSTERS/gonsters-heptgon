@@ -30,6 +30,8 @@ export type ConnectionReport = {
   /** By error code; only the codes that happened. */
   read_errors: Partial<Record<string, number>>;
   samples: { good: number; uncertain: number; bad: number };
+  /** Points by the quality of their last reading, all together `points`. An older daemon sends none. */
+  points_now: { good: number; uncertain: number; bad: number; unread: number } | null;
 };
 
 export type SinkReport = {

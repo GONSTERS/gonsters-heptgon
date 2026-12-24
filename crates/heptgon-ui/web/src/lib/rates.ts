@@ -2,7 +2,7 @@ import { age } from './format';
 import type { ConnectionReport, QueueReport, SinkReport, Status } from './types';
 
 /** Seconds that a rate looks back. */
-export const WINDOW = 60;
+const WINDOW = 60;
 /** Seconds after which values per second mean something. */
 const FIRST = 10;
 const MOST = 120;
@@ -26,38 +26,17 @@ export function losses(sink: SinkReport): Record<string, number> {
 
 const lost = (sink: SinkReport) => Object.values(losses(sink)).reduce((sum, n) => sum + n, 0);
 
-/** Counters of a connection or output; they are compared as long as `state` is the same. */
-type Count = { state: string; bad: number; valid: number };
+/** When the counters of an output were first compared, and when each of them last grew. */
+type Sent = { from: string; lost?: string; acked?: string };
 
-/** When the counters were first compared, and when each of them last grew. */
-type Trace = { from: string; bad?: string; valid?: string };
-
-const counts = ({ connections, sinks }: Status) =>
-  new Map<string, Count>([
-    // At the end of an outage `since` changes. The bad values that it caused are no news then.
-    ...connections.map((c): [string, Count] => [
-      `connection ${c.id}`,
-      { state: `${c.state} ${c.since}`, bad: c.samples.bad, valid: valid(c) },
-    ]),
-    ...sinks.map((s): [string, Count] => [
-      `output ${s.id}`,
-      { state: '', bad: lost(s), valid: s.acked },
-    ]),
-  ]);
-
-function follow(trace: Trace | undefined, older: Count | undefined, newer: Count, now: string): Trace {
-  if (!trace || older?.state !== newer.state) return { from: now };
-  if (older.bad > newer.bad || older.valid > newer.valid) return { from: now };
+function follow(sent: Sent | undefined, older: SinkReport | undefined, newer: SinkReport, now: string): Sent {
+  if (!sent || !older || lost(older) > lost(newer) || older.acked > newer.acked) return { from: now };
   return {
-    from: trace.from,
-    bad: newer.bad > older.bad ? now : trace.bad,
-    valid: newer.valid > older.valid ? now : trace.valid,
+    from: sent.from,
+    lost: lost(newer) > lost(older) ? now : sent.lost,
+    acked: newer.acked > older.acked ? now : sent.acked,
   };
 }
-
-/** A minute between them, because one read can be spread over two answers. */
-const isOver = (trace?: Trace) =>
-  trace?.valid !== undefined && age(trace.bad ?? trace.from, trace.valid) >= WINDOW;
 
 /** Items of the answers with their age in seconds, the newest first. */
 type Run<T> = { item: T; ago: number }[];
@@ -75,18 +54,18 @@ function rise<T>(older: Run<T>, newer: Run<T>, level: (item: T) => number): numb
 /** What the answers of about the last minute tell together. One object for as long as a page polls. */
 export class Rates {
   #seen: Status[] = [];
-  /** Of the connections and outputs of the newest answer. Unlike the answers it outlasts a pause. */
-  #traces = new Map<string, Trace>();
+  /** Of the outputs of the newest answer. Unlike the answers it outlasts a pause. */
+  #sent = new Map<string, Sent>();
 
   add(status: Status) {
     const last = this.#seen.at(-1);
     if (last?.epoch === status.epoch && last.now === status.now) return;
     const passed = last ? (Date.parse(status.now) - Date.parse(last.now)) / 1000 : 0;
-    const older = last?.epoch === status.epoch && passed > 0 ? counts(last) : undefined;
-    this.#traces = new Map(
-      [...counts(status)].map(([id, count]) => [
-        id,
-        follow(this.#traces.get(id), older?.get(id), count, status.now),
+    const older = last?.epoch === status.epoch && passed > 0 ? last.sinks : [];
+    this.#sent = new Map(
+      status.sinks.map((s) => [
+        s.id,
+        follow(this.#sent.get(s.id), older.find((o) => o.id === s.id), s, status.now),
       ]),
     );
     // Also after a pause, for example of a hidden tab: nobody knows what happened meanwhile.
@@ -120,30 +99,11 @@ export class Rates {
     return run;
   }
 
-  /**
-   * What an online connection delivers. The daemon calls it online also when it answers for single
-   * points with an error. Points can be read only once an hour, so bad values count until a valid
-   * one came at least a minute after them. `unknown`: bad ones came before this page looked.
-   */
-  delivers(c: ConnectionReport): 'valid' | 'some' | 'none' | 'unknown' {
-    if (c.samples.bad === 0) return 'valid';
-    if (valid(c) === 0) return 'none';
-    const trace = this.#traces.get(`connection ${c.id}`);
-    if (isOver(trace)) return 'valid';
-    return trace?.bad ? 'some' : 'unknown';
-  }
-
-  /** Whether a connection has delivered bad values in the last minute, but no valid ones. */
-  onlyBad(connection: string): boolean {
-    const { from, bad, valid } = this.#traces.get(`connection ${connection}`) ?? {};
-    const now = this.#seen.at(-1)?.now;
-    if (!now || !from || !bad || this.seconds < WINDOW || age(from, now) < WINDOW) return false;
-    return age(bad, now) < WINDOW && (!valid || age(valid, now) >= WINDOW);
-  }
-
   /** Whether all values reach an output: it never lost any, or it sent some a minute after that. */
   isLossless(sink: SinkReport): boolean {
-    return lost(sink) === 0 || isOver(this.#traces.get(`output ${sink.id}`));
+    if (lost(sink) === 0) return true;
+    const sent = this.#sent.get(sink.id);
+    return sent?.acked !== undefined && age(sent.lost ?? sent.from, sent.acked) >= WINDOW;
   }
 
   /** Good and uncertain values that a connection delivers. `null`: not known yet. */
@@ -183,6 +143,7 @@ export class Rates {
     const halves = this.#halves(sink);
     if (!halves) return null;
     const { older, newer } = halves;
+    // shortcut: a level queue can seem to fall for one answer, compare more parts if that matters.
     const falls = (level: (q: QueueReport) => number) => {
       const [before, after] = [older, newer].map((run) => run.map((q) => level(q.item)));
       return (
