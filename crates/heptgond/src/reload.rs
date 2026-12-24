@@ -10,6 +10,7 @@ use heptgon_config::Config;
 use heptgon_config::model::{SinkConfig, SinkKind};
 use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
+use heptgon_sink_json::client::check_tls;
 use tokio::sync::oneshot;
 
 use crate::control::diagnostics;
@@ -123,16 +124,17 @@ pub(crate) fn prepare_reload(
         if !(changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id)) {
             continue;
         }
-        match sink.kind {
+        let link = match sink.kind {
             SinkKind::MqttJson => {
                 let node = node_info(&config, sink, epoch, started);
-                link_settings(&config, sink, &node).map(drop)
+                link_settings(&config, sink, &node)
             }
             SinkKind::MqttSparkplug => sparkplug_setup(&config, sink, epoch, None)
-                .and_then(|setup| sparkplug_link_settings(&config, sink, &setup))
-                .map(drop),
+                .and_then(|setup| sparkplug_link_settings(&config, sink, &setup)),
         }
         .map_err(|e| invalid(e.to_string()))?;
+        // Here, so that a bad CA file is found before anything is stopped.
+        check_tls(&link).map_err(|e| invalid(format!("sink '{id}': {e}")))?;
         check_queue(running, sink, state_dir).map_err(|e| invalid(e.to_string()))?;
     }
     Ok(Prepared {

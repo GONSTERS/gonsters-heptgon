@@ -362,6 +362,14 @@ fn transport(settings: &LinkSettings) -> Result<Transport, LinkError> {
     }
 }
 
+/// Builds what [`connect`] builds from the certificates of `settings`, without a client.
+///
+/// # Errors
+/// A CA file that cannot be used, or no system certificates.
+pub fn check_tls(settings: &LinkSettings) -> Result<(), LinkError> {
+    transport(settings).map(drop)
+}
+
 const fn qos4(qos: u8) -> rumqttc::QoS {
     if qos == 0 {
         rumqttc::QoS::AtMostOnce
