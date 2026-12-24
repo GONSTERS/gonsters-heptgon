@@ -48,27 +48,23 @@ function losing(sink: SinkReport, rates: Rates): string | undefined {
   return worst;
 }
 
-/**
- * What an online connection delivers now. The daemon calls it online also when it answers for single
- * points with an error. `unknown`: an older daemon only tells that there were bad values.
- * `uncertain`: no good point; silent points become uncertain, but some devices always send that.
- */
-function delivers({
-  samples,
-  points_now: now,
-}: ConnectionReport): 'valid' | 'uncertain' | 'some' | 'none' | 'unknown' {
-  if (!now) return samples.bad > 0 ? 'unknown' : 'valid';
-  if (now.bad === 0) return now.uncertain > 0 && now.good === 0 ? 'uncertain' : 'valid';
-  return now.good + now.uncertain > 0 ? 'some' : 'none';
-}
+/** An older daemon only tells that there were bad values, not whether that is over. */
+const isUnclear = (c: ConnectionReport) => !c.points_now && c.samples.bad > 0;
 
-const works = (c: ConnectionReport) => c.state === 'online' && delivers(c) === 'valid';
+/**
+ * Whether a connection gives good values now. The daemon calls it online also when it answers for
+ * points with an error, and when its device is silent.
+ */
+const works = (c: ConnectionReport) =>
+  c.state === 'online' && (c.points_now ? c.points_now.good > 0 : !isUnclear(c));
+
+const uncertainPoints = ({ id, points_now }: ConnectionReport, lang: Lang) =>
+  !!points_now?.uncertain && count(lang, 'uncertain', points_now.uncertain, { id: plain(id) });
 
 function connectionFinding(c: ConnectionReport): Finding[] {
   const target = c.id;
   if (c.state === 'online') {
-    const bad = ['some', 'none'].includes(delivers(c));
-    return bad ? [{ kind: 'connection_degraded', target }] : [];
+    return c.points_now?.bad ? [{ kind: 'connection_degraded', target }] : [];
   }
   // `since` starts again with each attempt to connect, so it is no replacement for `down_since`.
   const since = c.state === 'degraded' || c.state === 'stopped' ? c.since : c.down_since;
@@ -174,9 +170,7 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
     (rounded > 0
       ? count(lang, 'sending', connections.length, { rate: count(lang, 'per_second', rounded) })
       : count(lang, 'working', connections.length));
-  const uncertain = connections.flatMap(({ id, points_now }) =>
-    points_now?.uncertain ? [count(lang, 'uncertain', points_now.uncertain, { id: plain(id) })] : [],
-  );
+  const uncertain = connections.map((c) => uncertainPoints(c, lang)).filter(Boolean);
 
   const late = sinks.find(
     ({ queue }) => queue.replaying || (queue.oldest_age_ms ?? 0) >= PROMPT_MS,
@@ -195,8 +189,7 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
     );
   }
   const unread = connections.reduce((sum, c) => sum + (c.points_now?.unread ?? 0), 0);
-  const sure =
-    connections.every((c) => delivers(c) !== 'unknown') && sinks.every((s) => rates.isLossless(s));
+  const sure = !connections.some(isUnclear) && sinks.every((s) => rates.isLossless(s));
   if (uncertain.length > 0 || unread > 0 || !sure) {
     const missing = unread > 0 && count(lang, 'unread', unread);
     return words(say('title_connected'), working, ...uncertain, missing, !sure && say('not_sure'));
@@ -249,7 +242,7 @@ export function describe(
   if (kind === 'sink_down') {
     const online = status.connections.filter((c) => c.state === 'online');
     const working = online.filter(works).length;
-    const unclear = online.some((c) => delivers(c) === 'unknown');
+    const unclear = online.some(isUnclear);
     const all = working === status.connections.length;
     const read = working > 0 && !unclear && (all ? say('still_read') : count(lang, 'working', working));
     return words(timed('title_sink_down'), read, ...waiting('stored'), say('check_broker'));
@@ -297,13 +290,15 @@ export function describe(
     count(lang, 'others', others.length);
   const connection = status.connections.find((c) => c.id === target);
   if (kind === 'connection_degraded' && connection?.state === 'online') {
-    if (delivers(connection) === 'none') {
-      return words(say('title_all_bad'), say('all_bad'), othersWork);
-    }
-    const bad = connection.points_now?.bad ?? 0;
+    const { good = 0, bad = 0, unread = 0 } = connection.points_now ?? {};
+    const uncertain = uncertainPoints(connection, lang);
+    if (!good && !uncertain) return words(say('title_all_bad'), say('all_bad'), othersWork);
+    // Unread points have no valid value either, so they are named beside the bad ones.
+    const rest = [uncertain, unread > 0 && count(lang, 'unread', unread), othersWork];
+    if (!good) return words(say('title_unreliable'), count(lang, 'unreliable', bad), ...rest);
     const total = formatNumber(connection.points, lang);
     const title = count(lang, 'title_some_bad', bad, { id, total });
-    return words(title, count(lang, 'some_bad', bad), othersWork);
+    return words(title, count(lang, 'some_bad', bad), ...rest);
   }
   if (kind === 'connection_degraded') {
     return words(say('title_degraded'), code && what, check, othersWork);
