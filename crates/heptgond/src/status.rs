@@ -708,6 +708,8 @@ impl DaemonStatus {
                         uncertain: m.uncertain.get(),
                         bad: m.bad.get(),
                     }),
+                // Only the mapper knows them; the API adds them.
+                points_now: None,
                 id,
             })
             .collect();

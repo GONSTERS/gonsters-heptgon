@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use heptgon_api::{
-    ConnectionReport, ConnectionValues, EventPage, EventRecord, PointValue, QueueReport, Report,
-    SampleCounts, SinkReport, SparkplugReport,
+    ConnectionReport, ConnectionValues, EventPage, EventRecord, PointValue, PointsNow, QueueReport,
+    Report, SampleCounts, SinkReport, SparkplugReport,
 };
 use serde_json::Value;
 
@@ -32,7 +32,19 @@ fn connection(id: &str, points: usize, good: u64) -> ConnectionReport {
             uncertain: 0,
             bad: 0,
         },
+        points_now: Some(PointsNow {
+            good: points,
+            ..PointsNow::default()
+        }),
     }
+}
+
+/// The last reading of every point failed.
+fn all_bad(connection: &mut ConnectionReport) {
+    connection.points_now = Some(PointsNow {
+        bad: connection.points,
+        ..PointsNow::default()
+    });
 }
 
 fn sink(id: &str, kind: &str) -> SinkReport {
@@ -115,6 +127,7 @@ fn device_down(report: &mut Report) {
     connection.down_since = Some("2026-12-24T07:24:00.000Z".into());
     connection.read_errors = [("connect_failed".into(), 1), ("timeout".into(), 2)].into();
     connection.samples.bad = 60;
+    all_bad(connection);
 }
 
 fn dropping(report: &mut Report) {
@@ -143,6 +156,7 @@ fn degraded(report: &mut Report) {
     connection.error_code = Some("timeout".into());
     connection.read_errors = [("timeout".into(), 37)].into();
     connection.samples.bad = 444;
+    all_bad(connection);
 }
 
 fn point(name: &str, data_type: &str, value: Option<&str>) -> PointValue {

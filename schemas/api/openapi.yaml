@@ -293,6 +293,15 @@ components:
             good: { type: integer }
             uncertain: { type: integer }
             bad: { type: integer }
+        points_now:
+          type: [object, "null"]
+          description: "Points by the quality of their last reading, as the values endpoint shows it. The four numbers add up to `points`. Missing or null: not known."
+          required: [good, uncertain, bad, unread]
+          properties:
+            good: { type: integer }
+            uncertain: { type: integer, description: "For example stale points." }
+            bad: { type: integer }
+            unread: { type: integer, description: "No reading since the daemon started or the connection was changed." }
     Sink:
       type: object
       required: [id, connected, connects, published]

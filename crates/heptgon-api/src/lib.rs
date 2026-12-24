@@ -48,6 +48,31 @@ pub struct ConnectionReport {
     /// Samples produced by quality.
     #[serde(default)]
     pub samples: SampleCounts,
+    /// The points by the quality they have now; `None` from a daemon that does not tell it.
+    #[serde(default)]
+    pub points_now: Option<PointsNow>,
+}
+
+/// Points of a connection by the quality of their last reading, as in [`ConnectionValues`].
+/// Together they are all configured points.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointsNow {
+    /// Good points.
+    pub good: usize,
+    /// Uncertain points, for example stale ones.
+    pub uncertain: usize,
+    /// Bad points.
+    pub bad: usize,
+    /// Points without a reading since the daemon started or their connection was changed.
+    pub unread: usize,
+}
+
+impl PointsNow {
+    /// All points.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.good + self.uncertain + self.bad + self.unread
+    }
 }
 
 /// Samples of a connection by quality.
@@ -1287,6 +1312,19 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_of_an_older_daemon_has_no_points_by_quality() {
+        let mut json = serde_json::json!({
+            "id": "c", "state": "online", "since": "t", "error_code": null, "points": 3,
+        });
+        let old: ConnectionReport = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.points_now, None);
+        json["points_now"] =
+            serde_json::json!({ "good": 1, "uncertain": 0, "bad": 0, "unread": 2 });
+        let new: ConnectionReport = serde_json::from_value(json).unwrap();
+        assert_eq!(new.points_now.unwrap().total(), 3);
+    }
+
+    #[test]
     fn verdict_is_degraded_unless_everything_is_up() {
         let online = ConnectionReport {
             id: "c".into(),
@@ -1298,6 +1336,7 @@ mod tests {
             reads: 0,
             read_errors: Default::default(),
             samples: SampleCounts::default(),
+            points_now: None,
         };
         let retry = ConnectionReport {
             state: "retrying".into(),

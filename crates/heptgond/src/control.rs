@@ -416,7 +416,15 @@ async fn browse_once(
 
 impl StatusSource for Backend {
     fn report(&self) -> Report {
-        self.status.report()
+        let mut report = self.status.report();
+        if let Ok(mapper) = self.mapper.lock() {
+            for c in &mut report.connections {
+                c.points_now = mapper.points_now(&c.id);
+                // A reload changes the two one after the other; the numbers always add up.
+                c.points = c.points_now.map_or(c.points, |now| now.total());
+            }
+        }
+        report
     }
 
     fn events(&self, after: u64) -> EventPage {
@@ -657,6 +665,36 @@ connections:
         assert_eq!((by_address.total, names(&by_address)), (1, vec!["broken"]));
         let e = b.values("zz", &ValuesQuery::default()).unwrap_err();
         assert_eq!((e.status, e.code), (404, "not_found"));
+    }
+
+    #[test]
+    fn the_status_counts_the_points_as_the_values_list_shows_them() {
+        let b = backend();
+        b.status.register_connection("c1", 3);
+        let agree = || {
+            let values = b.values("c1", &ValuesQuery::default()).unwrap().values;
+            let of = |q: Option<&str>| values.iter().filter(|v| v.quality.as_deref() == q).count();
+            let connection = b.report().connections.remove(0);
+            let now = connection.points_now.unwrap();
+            assert_eq!(connection.points, now.total());
+            assert_eq!(
+                [now.good, now.uncertain, now.bad, now.unread],
+                [
+                    of(Some("good")),
+                    of(Some("uncertain")),
+                    of(Some("bad")),
+                    of(None)
+                ]
+            );
+            [now.good, now.uncertain, now.bad, now.unread]
+        };
+        assert_eq!(agree(), [0, 0, 0, 3]);
+        feed(&b, 0, Value::F64(1.0));
+        feed(&b, 1, Value::String("x".into()));
+        assert_eq!(agree(), [1, 0, 1, 1]);
+        feed(&b, 0, Value::F64(f64::NAN));
+        feed(&b, 1, Value::I64(1));
+        assert_eq!(agree(), [1, 1, 0, 1]);
     }
 
     const WIDE: &str = "\

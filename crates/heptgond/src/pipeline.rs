@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use heptgon_api::PointsNow;
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectorKind, TransformSettings};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
@@ -391,6 +392,34 @@ struct PointInfo {
     data_type: DataType,
     transform: PointTransform,
     last: Option<LastReading>,
+    /// `false` once a reload removed the point; its slot stays for its `seq` counter.
+    configured: bool,
+}
+
+/// The counter of the points with this last quality.
+fn counter(now: &mut PointsNow, quality: Option<Quality>) -> &mut usize {
+    match quality {
+        Some(Quality::Good) => &mut now.good,
+        Some(Quality::Uncertain) => &mut now.uncertain,
+        Some(Quality::Bad) => &mut now.bad,
+        None => &mut now.unread,
+    }
+}
+
+/// Moves a configured point to the counter of its new quality. Most readings change nothing.
+fn recount(
+    points_now: &mut HashMap<String, PointsNow>,
+    info: &PointInfo,
+    before: Option<Quality>,
+    after: Option<Quality>,
+) {
+    if before != after
+        && info.configured
+        && let Some(now) = points_now.get_mut(info.connection.as_str())
+    {
+        *counter(now, before) -= 1;
+        *counter(now, after) += 1;
+    }
 }
 
 /// Turns readings into samples. One per daemon: the epoch is per daemon (ADR-0007).
@@ -401,6 +430,8 @@ pub(crate) struct Mapper {
     sequencer: Sequencer,
     /// Connections whose source is up, for heartbeat and stale handling.
     online: HashMap<Segment, bool>,
+    /// Counted along by connection, so that the status does not walk all points.
+    points_now: HashMap<String, PointsNow>,
 }
 
 impl Mapper {
@@ -410,6 +441,7 @@ impl Mapper {
             slots: HashMap::new(),
             sequencer: Sequencer::new(0)?,
             online: HashMap::new(),
+            points_now: HashMap::new(),
         };
         for c in plan {
             mapper.register(c);
@@ -421,6 +453,14 @@ impl Mapper {
     /// already has one keeps it, and with it its `seq` counter (ADR-0011); its transform state
     /// and settings are replaced.
     pub(crate) fn register(&mut self, plan: &ConnectionPlan) -> Vec<usize> {
+        for p in &mut self.points {
+            p.configured &= p.connection != plan.id;
+        }
+        let unread = PointsNow {
+            unread: plan.specs.len(),
+            ..PointsNow::default()
+        };
+        self.points_now.insert(plan.id.to_string(), unread);
         plan.specs
             .iter()
             .zip(&plan.transforms)
@@ -432,6 +472,7 @@ impl Mapper {
                     data_type: s.data_type.clone(),
                     transform: PointTransform::new(*t),
                     last: None,
+                    configured: true,
                 };
                 if let Some(&slot) = self.slots.get(&s.id) {
                     self.points[slot] = info;
@@ -453,6 +494,11 @@ impl Mapper {
     /// The last reading of a point, or `None` if it was never read.
     pub(crate) fn last(&self, id: &PointId) -> Option<&LastReading> {
         self.points.get(*self.slots.get(id)?)?.last.as_ref()
+    }
+
+    /// The points of a connection by the quality of their last reading.
+    pub(crate) fn points_now(&self, connection: &str) -> Option<PointsNow> {
+        self.points_now.get(connection).copied()
     }
 
     /// Records that a connection's source is up or down. Coming up restarts the stale clock.
@@ -479,8 +525,10 @@ impl Mapper {
             let online = self.online.get(&p.connection).copied().unwrap_or(false);
             if let Some(s) = p.transform.tick(now, online) {
                 if let Some(last) = &mut p.last {
+                    let before = last.quality;
                     last.quality = s.quality;
                     last.reason = s.reason;
+                    recount(&mut self.points_now, p, Some(before), Some(s.quality));
                 }
                 due.push((index, s));
             }
@@ -545,6 +593,7 @@ impl Mapper {
             value = None;
         }
         // Recorded before `admit`: a suppressed reading is still the point's latest one.
+        let before = info.last.as_ref().map(|last| last.quality);
         let last = info.last.get_or_insert(LastReading {
             value: None,
             value_ts: None,
@@ -561,6 +610,7 @@ impl Mapper {
         last.quality = quality;
         last.reason = reason;
         last.read_ts = edge_ts;
+        recount(&mut self.points_now, info, before, Some(quality));
         if !info.transform.admit(value.as_ref(), quality, now) {
             return Ok(None);
         }
@@ -601,6 +651,8 @@ impl Mapper {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::{Strategy, any, prop_assert_eq, prop_oneof, proptest};
+
     use super::*;
 
     /// Maps with the current time and expects a sample (no transforms in these tests).
@@ -966,5 +1018,114 @@ connections:
         assert!(m.last(&id).is_some());
         m.register(&plan[0]);
         assert!(m.last(&id).is_none());
+    }
+
+    /// Three configs that a reload can switch between. `s` becomes stale and beats; it is gone in
+    /// the second one and belongs to the other connection in the third.
+    fn variants() -> Vec<Vec<ConnectionPlan>> {
+        let config = |c1: &str, c2: &str| {
+            let yaml = format!(
+                "\
+node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - {{ id: c1, connector: sim, asset: a1, points: [{c1}] }}
+  - {{ id: c2, connector: sim, asset: a1, points: [{c2}] }}
+"
+            );
+            build_plan(&Config::parse(&yaml).unwrap()).unwrap()
+        };
+        let a = "{ path: a, address: sine, type: float64 }";
+        let b = "{ path: b, address: sine, type: float64, deadband: { abs: 5 } }";
+        let s = "{ path: s, address: sine, type: float64, heartbeat_s: 7, stale_after_s: 20 }";
+        vec![
+            config(&format!("{a}, {s}"), b),
+            config(a, b),
+            config(a, &format!("{b}, {s}")),
+        ]
+    }
+
+    #[derive(Debug, Clone)]
+    enum Step {
+        Read(usize, u8),
+        Online(bool, bool),
+        Wait(u64),
+        /// To a variant, the second connection first or not.
+        Reload(usize, bool),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            6 => (0..3_usize, 0..4_u8).prop_map(|(slot, kind)| Step::Read(slot, kind)),
+            2 => any::<(bool, bool)>().prop_map(|(first, up)| Step::Online(first, up)),
+            3 => (0..30_u64).prop_map(Step::Wait),
+            2 => (0..3_usize, any::<bool>()).prop_map(|(v, turned)| Step::Reload(v, turned)),
+        ]
+    }
+
+    /// The same numbers, from what the values list shows for every configured point.
+    fn walked(m: &Mapper, plan: &ConnectionPlan) -> PointsNow {
+        let mut now = PointsNow::default();
+        for spec in &plan.specs {
+            match m.last(&spec.id).map(|last| last.quality) {
+                Some(Quality::Good) => now.good += 1,
+                Some(Quality::Uncertain) => now.uncertain += 1,
+                Some(Quality::Bad) => now.bad += 1,
+                None => now.unread += 1,
+            }
+        }
+        now
+    }
+
+    proptest! {
+        #[test]
+        fn the_counted_points_are_those_of_a_full_walk(
+            steps in proptest::collection::vec(step(), 0..60),
+        ) {
+            let variants = variants();
+            let mut current = &variants[0];
+            let mut m = Mapper::new(current).unwrap();
+            let mut clock = Instant::now();
+            for step in steps {
+                match step {
+                    Step::Read(slot, kind) => {
+                        let reading = match kind {
+                            0 => Reading::bad(QualityReason::Timeout),
+                            1 => Reading::good(Value::F64(f64::NAN), None),
+                            2 => Reading::good(Value::String("x".into()), None),
+                            _ => Reading::good(Value::F64(1.0), None),
+                        };
+                        m.map(slot, reading, now(), clock).unwrap();
+                    }
+                    Step::Online(first, up) => {
+                        m.set_online(&current[usize::from(first)].id, up, clock);
+                    }
+                    Step::Wait(seconds) => {
+                        clock += std::time::Duration::from_secs(seconds);
+                        m.tick(clock, now()).unwrap();
+                    }
+                    Step::Reload(variant, turned) => {
+                        current = &variants[variant];
+                        m.register(&current[usize::from(turned)]);
+                        // The other connection still reads until it is replaced.
+                        for slot in 0..3 {
+                            m.map(slot, Reading::bad(QualityReason::Timeout), now(), clock)
+                                .unwrap();
+                        }
+                        m.register(&current[usize::from(!turned)]);
+                    }
+                }
+                for plan in current {
+                    let counted = m.points_now(plan.id.as_str()).unwrap();
+                    prop_assert_eq!(counted, walked(&m, plan));
+                    prop_assert_eq!(counted.total(), plan.specs.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_connection_that_was_never_registered_has_no_counted_points() {
+        assert_eq!(mapper().0.points_now("other"), None);
     }
 }

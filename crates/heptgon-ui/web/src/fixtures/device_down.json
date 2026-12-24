@@ -5,6 +5,12 @@
       "error_code": null,
       "id": "filler-01",
       "points": 15,
+      "points_now": {
+        "bad": 0,
+        "good": 15,
+        "uncertain": 0,
+        "unread": 0
+      },
       "read_errors": {},
       "reads": 23400,
       "samples": {
@@ -20,6 +26,12 @@
       "error_code": null,
       "id": "oven-02",
       "points": 12,
+      "points_now": {
+        "bad": 0,
+        "good": 12,
+        "uncertain": 0,
+        "unread": 0
+      },
       "read_errors": {},
       "reads": 23400,
       "samples": {
@@ -35,6 +47,12 @@
       "error_code": "connect_failed",
       "id": "press-01",
       "points": 20,
+      "points_now": {
+        "bad": 20,
+        "good": 0,
+        "uncertain": 0,
+        "unread": 0
+      },
       "read_errors": {
         "connect_failed": 1,
         "timeout": 2

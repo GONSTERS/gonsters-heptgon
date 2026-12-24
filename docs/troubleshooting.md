@@ -40,6 +40,7 @@ Per connector hints and the simulator gaps: [connectors/](connectors/README.md).
 ## Values look wrong
 
 - Quality `bad` with a reason: the point could not be read; the reason says why (`qr` in JSON, not sent in Sparkplug).
+- How many points are bad now: `points_now` of each connection in `heptgonctl status --json`. It counts the points by the quality of their last reading; `unread` ones have had none since the start or since their connection was changed.
 - Wrong number on Modbus: byte order or word order, or `address_base` is off by one.
 - Wrong number on S7: the offset or the data type (`DBD` is 32 bit, `DBW` is 16 bit), or the block is an optimised block (not readable by absolute address).
 - A value that never changes: `deadband` is too wide; `heartbeat_s` republishes an unchanged value.
