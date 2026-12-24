@@ -538,6 +538,23 @@ async fn a_refused_reload_puts_the_old_file_back() {
     );
     assert_eq!(ui.on_disk(), OLD);
 
+    // The daemon undid all of it itself: the second reload counts, and no restart is needed.
+    *ui.daemon.reloads.lock().unwrap() = vec![(
+        500,
+        json!({"error": "sink did not start; nothing was changed", "code": "reload_undone"}),
+    )];
+    let page = ui.apply(NEW).await;
+    page.is(422, "reload_failed");
+    assert_eq!(
+        (
+            &page.body["restored"],
+            &page.body["reloaded"],
+            &page.body["restart_needed"]
+        ),
+        (&json!(true), &json!(true), &json!(false))
+    );
+    assert_eq!(ui.on_disk(), OLD);
+
     // Another reload runs: it is waited for.
     *ui.daemon.reloads.lock().unwrap() =
         vec![(409, json!({"error": "busy", "code": "reload_busy"}))];

@@ -410,7 +410,7 @@ where
         old: &Config,
         new: &Config,
         changes: &Diff,
-    ) -> Result<(), String> {
+    ) -> Result<(), ApiError> {
         // Input waits in a new channel for the new sink, or for the old one again: the fan-out
         // points at it before the old sink stops, so nothing is lost and `seq` has no gap.
         let mut waiting = HashMap::new();
@@ -481,10 +481,18 @@ where
         self.publish_fanout();
         match failed {
             None => Ok(()),
-            Some(why) if lost.is_empty() => Err(format!("{why}; nothing was changed")),
-            Some(why) => Err(format!(
-                "{why}; the previous settings of {} were NOT restored: restart heptgond",
-                lost.join(", ")
+            Some(why) if lost.is_empty() => Err(ApiError::new(
+                500,
+                "reload_undone",
+                format!("{why}; nothing was changed"),
+            )),
+            Some(why) => Err(ApiError::new(
+                500,
+                "internal",
+                format!(
+                    "{why}; the previous settings of {} were NOT restored: restart heptgond",
+                    lost.join(", ")
+                ),
             )),
         }
     }
@@ -551,7 +559,7 @@ where
         // Sinks first: only they can fail, and nothing else was touched then.
         self.replace_sinks(&old_config, &new, &changes)
             .await
-            .map_err(|msg| fail(&self.status, ApiError::new(500, "internal", msg)))?;
+            .map_err(|e| fail(&self.status, e))?;
         // 2. Added connections.
         for id in &changes.connections.added {
             if let Some(p) = plan.remove(id) {
@@ -1373,6 +1381,7 @@ connections:
             let (mapper, plan) = prepare(&config).unwrap();
             let status = Arc::new(DaemonStatus::new("edge-01".into(), "e".into()));
             let publisher = MockPublisher::default();
+            let once = std::sync::atomic::AtomicBool::new(false);
             let sent = Arc::clone(&publisher.sent);
             let (requests, rx) = mpsc::channel(4);
             let mapper = Arc::new(Mutex::new(mapper));
@@ -1394,7 +1403,11 @@ connections:
                     }),
                 },
                 move |settings: &LinkSettings| {
-                    if settings.host == "fail.test" {
+                    // `once.test` can be set up one time: the old sink of it does not come back.
+                    if settings.host == "fail.test"
+                        || (settings.host == "once.test"
+                            && once.swap(true, std::sync::atomic::Ordering::SeqCst))
+                    {
                         return Err(LinkError::Closed);
                     }
                     // Every sink start gets its own broker link, connected and acknowledging.
@@ -1524,6 +1537,18 @@ connections:
         ids
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_old_sink_that_does_not_come_back_is_not_called_undone() {
+        let d = Reloading::start(&with_sinks(&[("one", "mqtt://once.test")])).await;
+        let e = d
+            .reload(&with_sinks(&[("one", "mqtt://fail.test")]))
+            .await
+            .unwrap_err();
+        assert_eq!((e.status, e.code), (500, "internal"), "{}", e.message);
+        assert!(e.message.contains("NOT restored"), "{}", e.message);
+        d.finish().await;
+    }
+
     /// The broker of `fail.test` cannot be set up, which no check can foresee.
     #[tokio::test(start_paused = true)]
     async fn a_sink_that_does_not_start_undoes_the_whole_reload() {
@@ -1554,7 +1579,7 @@ connections:
             let d = Reloading::start(&old).await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             let e = d.reload(&draft).await.unwrap_err();
-            assert_eq!((e.status, e.code), (500, "internal"), "{}", e.message);
+            assert_eq!((e.status, e.code), (500, "reload_undone"), "{}", e.message);
             assert!(e.message.contains("did not start"), "{}", e.message);
             assert_eq!(running_sinks(&d, &old), ["one", "two"], "{draft}");
             assert!(!d.state_dir.join("queues/ghost").exists());

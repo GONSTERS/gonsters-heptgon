@@ -325,6 +325,8 @@ What happens to each part, matched by `id`:
 
 `node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
 
+If a new or changed sink cannot be set up, the whole reload is undone and fails with `reload_undone` (500): the old config runs. If an old sink then does not start again, the code is `internal` (500) and `heptgond` needs a restart.
+
 No two sinks may use the same queue directory, and a reload cannot swap the directories of two running sinks, because each still has
 its own open. To swap those of sinks `a` and `b`, reload three times: move `a` to a third directory; then move `b` to the directory
 that `a` had; then move `a` to the directory that `b` had. Records stay in the directory where they were queued, so they are

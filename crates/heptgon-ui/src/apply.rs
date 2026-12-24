@@ -307,7 +307,7 @@ struct Failed {
 struct NotReloaded {
     reason: String,
     diagnostics: Vec<DiagnosticReport>,
-    /// A 5xx: the daemon failed while it did it, not before.
+    /// A 5xx: the daemon failed while it did it, and did not say that it undid all of it.
     half_done: bool,
 }
 
@@ -332,7 +332,7 @@ async fn reload(daemon: &DaemonClient) -> Result<ReloadResult, NotReloaded> {
             return Err(NotReloaded {
                 reason: failed.error,
                 diagnostics: failed.diagnostics,
-                half_done: answer.status.is_server_error(),
+                half_done: answer.status.is_server_error() && failed.code != "reload_undone",
             });
         }
         sleep(Duration::from_secs(1)).await;

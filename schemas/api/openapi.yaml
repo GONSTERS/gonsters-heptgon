@@ -229,6 +229,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ReloadInvalid" }
+        "500":
+          description: >-
+            The reload failed while it changed things. `reload_undone`: everything was undone and the
+            old config runs. `internal`: it was not restored, or what runs is not certain.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The daemon is shutting down (`internal`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 components:
   securitySchemes:
     bearer:
@@ -254,7 +266,7 @@ components:
         error: { type: string }
         code:
           type: string
-          enum: [unauthorized, not_found, not_supported, rate_limited, invalid_request, reload_invalid, reload_refused, reload_busy, source_error, internal]
+          enum: [unauthorized, not_found, not_supported, rate_limited, invalid_request, reload_invalid, reload_refused, reload_busy, reload_undone, source_error, internal]
     Health:
       type: object
       required: [status]

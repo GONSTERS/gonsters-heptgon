@@ -92,6 +92,8 @@ test('a reload that fails puts the old file back and says so', async ({ page, ga
   const said = page.getByRole('alert');
   await expect(said).toContainText('Not applied.');
   await expect(said).toContainText('The old file is back');
+  await expect(said).toContainText('heptgond runs the old config again.');
+  await expect(said).not.toContainText('restart');
   expect(gateway.readConfig()).toBe(before);
   await marker(page, gateway, 7);
 });
