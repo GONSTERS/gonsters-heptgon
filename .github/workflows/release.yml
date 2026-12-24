@@ -35,8 +35,19 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deb,cargo-generate-rpm,cargo-cyclonedx
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Build the pages of heptgon-ui
+        working-directory: crates/heptgon-ui/web
+        run: npm ci --ignore-scripts && npm run build
+      # Two builds: in one, cargo would give heptgond the features that only heptgon-ui needs.
       - name: Build (locked, release)
-        run: cargo build --release --locked -p heptgond -p heptgonctl
+        env:
+          HEPTGON_UI_REQUIRE_WEB: "1"
+        run: |
+          cargo build --release --locked -p heptgond -p heptgonctl
+          cargo build --release --locked -p heptgon-ui
       - name: Collect artifacts
         run: |
           set -euo pipefail
@@ -45,12 +56,16 @@ jobs:
           st="heptgon-${v}-linux-${{ matrix.arch }}"
           mkdir -p "$st"
           cp target/release/heptgond target/release/heptgonctl LICENSE NOTICE README.md "$st/"
-          cp -r deploy/systemd "$st/systemd"; cp examples/sim-demo.yaml "$st/heptgon.yaml.example"
+          cp -r deploy/systemd "$st/systemd"; rm "$st"/systemd/{*-ui*,check.sh}  # no heptgon-ui in the tarball
+          cp examples/sim-demo.yaml "$st/heptgon.yaml.example"
           tar -C . -czf "$out/$st.tar.gz" "$st"
-          cargo deb --no-build --no-strip -p heptgond -o "$out/"
-          cargo generate-rpm -p crates/heptgond -o "$out/"
+          for crate in heptgond heptgon-ui; do
+            cargo deb --no-build --no-strip -p "$crate" -o "$out/"
+            cargo generate-rpm -p "crates/$crate" -o "$out/"
+          done
           cargo cyclonedx --format json --all-features
           mkdir -p "$out/sbom" && find crates -name '*.cdx.json' -exec cp {} "$out/sbom/" \;
+          npm sbom --prefix crates/heptgon-ui/web --package-lock-only --sbom-format cyclonedx > "$out/sbom/heptgon-ui-web.cdx.json"
           ls -lR "$out" | head -40
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

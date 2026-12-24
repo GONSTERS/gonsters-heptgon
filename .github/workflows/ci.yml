@@ -74,6 +74,9 @@ jobs:
       # On x86_64 the broker and end-to-end tests must run (HEPTGON_REQUIRE_BROKER=1);
       # on aarch64 they skip and the rest of the suite runs.
       - run: cargo test --workspace --locked --target ${{ matrix.target }}
+      # Without root these tests skip that a command of root continues as the service user (FR-U02).
+      - name: heptgon-ui command line as root
+        run: cargo test -p heptgon-ui --test cli --locked --target ${{ matrix.target }} --config "target.'cfg(unix)'.runner = 'sudo -E'"
       # The Sparkplug end-to-end tests keep what the broker saw; the independent decoder (official
       # Tahu definition, testenv/sparkplug) replays every capture and must find no violation.
       - name: Sparkplug captures through the independent decoder

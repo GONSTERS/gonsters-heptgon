@@ -1,0 +1,42 @@
+# heptgond with the web UI (docs/ui.md). Beside this file: heptgon.yaml and heptgon-ui.yaml.
+# The two containers share only two things: the network, because the API of heptgond listens on loopback, and the
+# directory with the copy of the API token.
+services:
+  heptgon:
+    image: ${HEPTGON_IMAGE:-heptgon:dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      HEPTGON_SHARED_TOKEN_FILE: /run/heptgon/ui-token
+    volumes:
+      - ./heptgon.yaml:/etc/heptgon/heptgon.yaml:ro
+      - heptgon-state:/var/lib/heptgon
+      - heptgon-token:/run/heptgon
+    # The port of heptgon-ui, which uses this network.
+    ports: ["${HEPTGON_UI_PORT:-8443}:8443"]
+
+  heptgon-ui:
+    image: ${HEPTGON_UI_IMAGE:-heptgon-ui:dev}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: service:heptgon
+    # A new container of heptgon has a new network, so the UI has to start again with it.
+    depends_on:
+      heptgon: { condition: service_started, restart: true }
+    volumes:
+      - ./heptgon-ui.yaml:/etc/heptgon-ui/heptgon-ui.yaml:ro
+      - heptgon-ui-state:/var/lib/heptgon-ui
+      - heptgon-token:/run/heptgon:ro
+
+volumes:
+  heptgon-state:
+  heptgon-ui-state:
+  # In memory, and only for heptgond (uid 10001) and the group that heptgon-ui has too.
+  heptgon-token:
+    driver: local
+    driver_opts: { type: tmpfs, device: tmpfs, o: "uid=10001,gid=10001,mode=0750,size=1m" }

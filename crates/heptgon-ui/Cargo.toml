@@ -29,11 +29,51 @@ serde-saphyr.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio = { workspace = true, features = ["net", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "signal", "sync", "time"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+# Package metadata for cargo-deb and cargo-generate-rpm (build tools only, not linked). See docs/packaging.md.
+# Both packages are released together: change the version of `heptgon` here with the workspace version.
+# deploy/packaging/smoke.sh installs both and fails otherwise.
+[package.metadata.deb]
+name = "heptgon-ui"
+maintainer = "GONSTERS Lab UG and Heptgon contributors <barlian.gumay@gonsters.com>"
+section = "net"
+priority = "optional"
+extended-description = "Optional web UI of the Heptgon edge connectivity gateway. Read-only, with its own service, user and accounts."
+depends = "$auto, heptgon (= 1.0.0-1), adduser"
+assets = [
+    ["target/release/heptgon-ui", "usr/bin/", "755"],
+    ["../../deploy/systemd/heptgon-ui.service", "usr/lib/systemd/system/", "644"],
+    ["../../deploy/systemd/heptgond-ui-token.conf", "usr/lib/systemd/system/heptgond.service.d/ui-token.conf", "644"],
+    ["../../deploy/systemd/heptgon-ui.sysusers", "usr/lib/sysusers.d/heptgon-ui.conf", "644"],
+    ["../../examples/heptgon-ui.yaml", "etc/heptgon-ui/heptgon-ui.yaml.example", "644"],
+    ["../../LICENSE", "usr/share/doc/heptgon-ui/", "644"],
+    ["../../NOTICE", "usr/share/doc/heptgon-ui/", "644"],
+]
+maintainer-scripts = "../../deploy/packaging/ui/"
+
+[package.metadata.generate-rpm]
+name = "heptgon-ui"
+license = "Apache-2.0"
+summary = "Optional web UI of the Heptgon edge connectivity gateway"
+post_install_script = "../../deploy/packaging/ui/postinst"
+pre_uninstall_script = "../../deploy/packaging/ui/prerm"
+post_uninstall_script = "../../deploy/packaging/ui/postrm"
+assets = [
+    { source = "../../target/release/heptgon-ui", dest = "/usr/bin/heptgon-ui", mode = "755" },
+    { source = "../../deploy/systemd/heptgon-ui.service", dest = "/usr/lib/systemd/system/heptgon-ui.service", mode = "644" },
+    { source = "../../deploy/systemd/heptgond-ui-token.conf", dest = "/usr/lib/systemd/system/heptgond.service.d/ui-token.conf", mode = "644" },
+    { source = "../../deploy/systemd/heptgon-ui.sysusers", dest = "/usr/lib/sysusers.d/heptgon-ui.conf", mode = "644" },
+    { source = "../../examples/heptgon-ui.yaml", dest = "/etc/heptgon-ui/heptgon-ui.yaml.example", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/doc/heptgon-ui/LICENSE", mode = "644", doc = true },
+    { source = "../../NOTICE", dest = "/usr/share/doc/heptgon-ui/NOTICE", mode = "644", doc = true },
+]
+[package.metadata.generate-rpm.requires]
+heptgon = "= 1.0.0"

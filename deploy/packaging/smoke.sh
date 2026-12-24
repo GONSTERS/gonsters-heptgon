@@ -3,7 +3,11 @@
 # Needs dist/*.deb and dist/*.rpm (deploy/packaging/build.sh).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-deb="$(ls "$root"/dist/*.deb | head -1)"; rpm="$(ls "$root"/dist/*.rpm | head -1)"
+# shellcheck disable=SC2012,SC2086  # the argument is a pattern
+one() { ls "$root"/dist/$1 2>/dev/null | head -1 | grep . || { echo "FAIL: no dist/$1; run deploy/packaging/build.sh" >&2; exit 1; }; }
+deb="$(one 'heptgon_*.deb')"; rpm="$(one 'heptgon-[0-9]*.rpm')"
+ui_deb="$(one 'heptgon-ui_*.deb')"; ui_rpm="$(one 'heptgon-ui-*.rpm')"
+ui_check="$root/deploy/packaging/smoke-ui.sh"
 
 check='
   set -e
@@ -29,4 +33,12 @@ echo "== rpm on fedora:latest"
 docker run --rm -v "$rpm:/p/heptgon.rpm:ro" fedora:latest bash -c "
   dnf install -y -q procps-ng util-linux /p/heptgon.rpm >/dev/null 2>&1 || { dnf install -y /p/heptgon.rpm; exit 1; }
   $check"
+echo "== heptgon-ui, deb on debian:bookworm-slim"
+docker run --rm -v "$deb:/p/heptgon.deb:ro" -v "$ui_deb:/p/heptgon-ui.deb:ro" -v "$ui_check:/p/check.sh:ro" debian:bookworm-slim bash -c "
+  apt-get update -qq >/dev/null && apt-get install -y -qq procps curl /p/heptgon.deb /p/heptgon-ui.deb >/dev/null 2>&1 || { apt-get install -y /p/heptgon.deb /p/heptgon-ui.deb; exit 1; }
+  /p/check.sh"
+echo "== heptgon-ui, rpm on fedora:latest"
+docker run --rm -v "$rpm:/p/heptgon.rpm:ro" -v "$ui_rpm:/p/heptgon-ui.rpm:ro" -v "$ui_check:/p/check.sh:ro" fedora:latest bash -c "
+  dnf install -y -q procps-ng util-linux curl diffutils /p/heptgon.rpm /p/heptgon-ui.rpm >/dev/null 2>&1 || { dnf install -y /p/heptgon.rpm /p/heptgon-ui.rpm; exit 1; }
+  /p/check.sh"
 echo "PACKAGES OK"

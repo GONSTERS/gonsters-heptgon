@@ -1,6 +1,8 @@
 target
 .git
 **/target
+**/node_modules
+**/dist
 testenv/simulators/certs
 testenv/compose/certs
 *.pem

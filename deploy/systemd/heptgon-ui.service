@@ -1,0 +1,62 @@
+[Unit]
+Description=Heptgon web UI
+Documentation=https://github.com/GONSTERS/gonsters-heptgon/blob/main/docs/ui.md
+# No Requires= or BindsTo=: the UI has to be up to say that heptgond is down.
+After=network-online.target heptgond.service
+Wants=network-online.target
+ConditionPathExists=/etc/heptgon-ui/heptgon-ui.yaml
+
+[Service]
+Type=simple
+User=heptgon-ui
+Group=heptgon-ui
+# For the token copy that heptgond writes to /run/heptgon (heptgond.service.d/ui-token.conf).
+SupplementaryGroups=heptgon
+ExecStart=/usr/bin/heptgon-ui serve
+# Plain text in the journal.
+Environment=NO_COLOR=1
+Restart=on-failure
+# Longer than the start limit of systemd (5 in 10 s) allows for, so it goes on until the address is free.
+RestartSec=5s
+# Exit code 2: no user yet, or bad settings or certificate. Restarting cannot fix it; the journal says what to do.
+RestartPreventExitStatus=2
+TimeoutStopSec=30s
+
+# State: users and the generated certificate. /var/lib/heptgon-ui, owned by the service user, mode 0700.
+StateDirectory=heptgon-ui
+StateDirectoryMode=0700
+UMask=0077
+
+# Least privilege (NFR-06): the same options as heptgond.service, compared by check.sh.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# Limits: a runaway must not take the host with it.
+LimitNOFILE=65536
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

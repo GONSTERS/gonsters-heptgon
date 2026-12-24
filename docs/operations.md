@@ -119,6 +119,20 @@ heptgonctl config                    # secrets are shown as references
 All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
 `--json`. They only talk to loopback addresses.
 
+## The web UI
+
+`heptgon-ui` ([ui.md](ui.md)) shows status, last values, queues and events in a browser. It is optional: metrics and alerts do not
+need it, and stopping, upgrading or removing it does not touch `heptgond`.
+
+```
+systemctl status heptgon-ui
+journalctl -u heptgon-ui             # sign-ins, and why it did not start
+sudo heptgon-ui health               # exit 0: the running service answers
+```
+
+It asks `heptgond` through the local API, at most 8 requests at a time, and gives the same answer to all browsers for one second, so
+many open pages cost little more than one. When `heptgond` restarts, the UI finds the new token by itself.
+
 ## The Sparkplug B sink
 
 It has its own queue (`queues/<sink id>` under the state directory), its own delivery loop and its own

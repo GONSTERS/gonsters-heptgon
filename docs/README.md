@@ -10,6 +10,7 @@
 | consume the JSON topics | [json-uns.md](json-uns.md) (contract `uns-json/1`, schemas in [`schemas/json-uns/`](../schemas/json-uns/v1/)) |
 | consume Sparkplug B | [sparkplug.md](sparkplug.md) |
 | run it, size the queue, read the metrics, reload | [operations.md](operations.md) |
+| see the gateway in a browser (optional web UI) | [ui.md](ui.md) |
 | secure it, read the audit trail | [security.md](security.md) |
 | fix a problem | [troubleshooting.md](troubleshooting.md) |
 | call the management API | [`schemas/api/openapi.yaml`](../schemas/api/openapi.yaml), `heptgonctl --help` |

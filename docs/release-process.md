@@ -6,7 +6,7 @@ For the maintainer. Nothing here runs by itself except the build; **the tag, the
 
 1. Every open release check (maintainer's list) is closed with evidence or accepted as a known limit in the release notes.
 2. `main` is green: lint, tests on both architectures, chaos, coverage, `cargo deny`, `cargo audit`, SBOM, package checks.
-3. The version is set in `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` is committed. `CHANGELOG` or the release notes list the changes.
+3. The version is set in `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` is committed. Set the same version for `heptgon` in the package metadata of `crates/heptgon-ui/Cargo.toml` (twice: `1.2.3-1` for deb, `1.2.3` for rpm); `deploy/packaging/smoke.sh` fails otherwise. `CHANGELOG` or the release notes list the changes.
 4. The benchmark numbers quoted were measured on the hardware you name in the notes (NFR-01, 02, 03, 04, 05).
 
 ## Tag and build
@@ -16,7 +16,7 @@ git tag -s vX.Y.Z -m "Heptgon vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The `release` workflow builds both architectures natively, then makes: `heptgon-X.Y.Z-linux-<arch>.tar.gz`, the `.deb` and `.rpm`, the CycloneDX SBOMs,
+The `release` workflow builds both architectures natively, then makes: `heptgon-X.Y.Z-linux-<arch>.tar.gz`, the `.deb` and `.rpm` of `heptgon` and `heptgon-ui`, the CycloneDX SBOMs,
 `SHA256SUMS`, a Sigstore bundle (`*.sigstore.json`) per file (keyless, from the workflow's OIDC identity), and a build provenance attestation.
 It creates a **draft** release. A dry run without a tag: *Actions, release, Run workflow* (builds and keeps the files as workflow artifacts; signs and publishes nothing).
 

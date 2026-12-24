@@ -12,12 +12,14 @@
     "test": "vitest run",
     "build": "vite build"
   },
-  "devDependencies": {
+  "dependencies": {
     "@fontsource-variable/atkinson-hyperlegible-mono": "5.3.1",
     "@fontsource-variable/atkinson-hyperlegible-next": "5.3.1",
+    "svelte": "5.63.0"
+  },
+  "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "6.2.4",
     "happy-dom": "21.0.4",
-    "svelte": "5.63.0",
     "svelte-check": "4.8.2",
     "typescript": "6.0.3",
     "vite": "7.3.8",

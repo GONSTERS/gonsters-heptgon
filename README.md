@@ -22,8 +22,8 @@ Heptgon is a connectivity and UNS publishing product. It is **not**:
 
 - a historian, dashboard, MES, digital twin, analytics or cloud platform
 - a SCADA or control system: all connectors are **read-only**, and there is no PLC write-back in v1.0
-- a plant dashboard (v1.0 is managed with a CLI, `heptgonctl`, and a localhost REST API; an optional web UI for
-  managing the gateway itself is planned, see PRD sections 5.7 and 5.8)
+- a plant dashboard (it is managed with a CLI, `heptgonctl`, and a localhost REST API; the optional web UI
+  [`heptgon-ui`](docs/ui.md) shows the state of the gateway itself and is read-only so far, see PRD sections 5.7 and 5.8)
 - available for Windows
 
 UNS consumers are separate software.
