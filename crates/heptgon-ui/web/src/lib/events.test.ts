@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import server from '../../../src/server.rs?raw';
+import users from '../../../src/users.rs?raw';
 import { events } from '../fixtures';
 import { auditParts, eventParts, eventState, eventText } from './events';
 import type { EventRecord } from './types';
@@ -124,7 +125,8 @@ test('every action and result in the source of the web service has a text in bot
     expect(en, name).not.toBe(`${action} ana ${result}. Address: 10.0.0.7`);
   }
   // The word for a name that is not kept.
-  expect(calls.filter(([, actor]) => actor!.includes('else { "unknown" }'))).toHaveLength(1);
+  expect(calls.filter(([, actor]) => actor!.includes('else { UNKNOWN }'))).toHaveLength(1);
+  expect(users).toContain('const UNKNOWN: &str = "unknown";');
 });
 
 test('an unknown action or result is shown itself', () => {
