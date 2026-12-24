@@ -1,13 +1,29 @@
 import { age } from './format';
-import type { ConnectionReport, Status } from './types';
+import type { ConnectionReport, QueueReport, SinkReport, Status } from './types';
 
 /** Seconds that a rate looks back. */
-const WINDOW = 60;
+export const WINDOW = 60;
 /** Seconds after which values per second mean something. */
 const FIRST = 10;
 const MOST = 120;
 
 const isUp = (c: ConnectionReport) => c.state === 'online' || c.state === 'degraded';
+const valid = ({ samples }: ConnectionReport) => samples.good + samples.uncertain;
+
+const oldest = (q: QueueReport) => (q.oldest_age_ms ?? 0) / 1000;
+
+/** Items of the answers with their age in seconds, the newest first. */
+type Run<T> = { item: T; ago: number }[];
+
+/**
+ * Change per second from the lowest level of the older half to that of the newer half. The lowest,
+ * because each read puts many values into a queue at once, and they are gone a moment later.
+ */
+function rise<T>(older: Run<T>, newer: Run<T>, level: (item: T) => number): number {
+  const lowest = (run: Run<T>) => run.reduce((a, b) => (level(b.item) < level(a.item) ? b : a));
+  const [from, to] = [lowest(older), lowest(newer)];
+  return (level(to.item) - level(from.item)) / (from.ago - to.ago);
+}
 
 /** What the answers of about the last minute tell together. One object for as long as a page polls. */
 export class Rates {
@@ -24,56 +40,110 @@ export class Rates {
     if (this.#seen.length > MOST) this.#seen.shift();
   }
 
-  /** An answer from about a minute ago or less, for `findings`. */
+  /** How far the answers reach back. */
+  get seconds(): number {
+    const [first, last] = [this.#seen[0], this.#seen.at(-1)];
+    return first && last ? age(first.now, last.now) : 0;
+  }
+
+  /** An answer from about a minute ago or less. */
   get earlier(): Status | undefined {
     return this.#seen.length > 1 ? this.#seen[0] : undefined;
   }
 
-  /** The newest item, the oldest one that `fits` with all after it, and the seconds between. */
-  #span<T>(pick: (s: Status) => T | undefined, fits: (older: T, newer: T) => boolean) {
+  /** The newest item and those before it, as long as each `fits` with the next one. */
+  #run<T>(pick: (s: Status) => T | undefined, fits: (older: T, newer: T) => boolean): Run<T> {
     const end = this.#seen.at(-1);
-    const last = end && pick(end);
-    if (!last) return null;
-    let [start, first] = [end, last];
-    for (const status of this.#seen.slice(0, -1).reverse()) {
+    const run: Run<T> = [];
+    for (const status of this.#seen.toReversed()) {
       const item = pick(status);
-      if (!item || !fits(item, first)) break;
-      [start, first] = [status, item];
+      const next = run.at(-1);
+      if (!item || (next && !fits(item, next.item))) break;
+      run.push({ item, ago: age(status.now, end!.now) });
     }
-    return { first, last, seconds: age(start.now, end.now) };
+    return run;
+  }
+
+  /**
+   * How many values a connection has delivered in the `seconds` since its state last changed, at
+   * most about a minute. Valid ones that did not change can be missing (`deadband` in the config).
+   */
+  samples(connection: string): { valid: number; bad: number; seconds: number } | null {
+    const run = this.#run(
+      (s) => s.connections.find((c) => c.id === connection),
+      (older, newer) =>
+        older.state === newer.state &&
+        valid(older) <= valid(newer) &&
+        older.samples.bad <= newer.samples.bad,
+    );
+    const [last, first] = [run[0], run.at(-1)];
+    if (!last || !first) return null;
+    return {
+      valid: valid(last.item) - valid(first.item),
+      bad: last.item.samples.bad - first.item.samples.bad,
+      seconds: first.ago,
+    };
   }
 
   /** Good and uncertain values that a connection delivers. `null`: not known yet. */
   perSecond(connection: string): number | null {
-    const count = ({ samples }: ConnectionReport) => samples.good + samples.uncertain;
-    const span = this.#span(
+    const run = this.#run(
       (s) => s.connections.find((c) => c.id === connection),
-      (older, newer) => count(older) <= count(newer) && isUp(older) === isUp(newer),
+      (older, newer) => valid(older) <= valid(newer) && isUp(older) === isUp(newer),
     );
-    if (!span || span.seconds < FIRST) return null;
-    return (count(span.last) - count(span.first)) / span.seconds;
+    const [last, first] = [run[0], run.at(-1)];
+    if (!last || !first || first.ago < FIRST) return null;
+    return (valid(last.item) - valid(first.item)) / first.ago;
   }
 
-  /**
-   * Seconds until the queue of an output reaches its size or age limit, whichever comes first.
-   * `null`: not known yet, no limit known, or the queue does not grow.
-   */
-  fullInSeconds(sink: string): number | null {
-    const span = this.#span(
+  /** The last minute of a queue in two halves, `null` if its output has not been in one state so long. */
+  #halves(sink: string): { older: Run<QueueReport>; newer: Run<QueueReport> } | null {
+    const run = this.#run<SinkReport>(
       (s) => s.sinks.find((o) => o.id === sink),
       (older, newer) =>
         older.connected === newer.connected &&
         older.sparkplug?.awaiting_host === newer.sparkplug?.awaiting_host,
     );
-    if (!span || span.seconds < WINDOW) return null;
-    const [first, last] = [span.first.queue, span.last.queue];
-    const growth = (last.bytes - first.bytes) / span.seconds;
-    if (!(growth > 0)) return null;
-    const oldest = (last.oldest_age_ms ?? 0) / 1000;
-    const ageing = (oldest - (first.oldest_age_ms ?? 0) / 1000) / span.seconds;
+    const seconds = run.at(-1)?.ago ?? 0;
+    if (seconds < WINDOW) return null;
+    const queues = run.map(({ item, ago }) => ({ item: item.queue, ago }));
+    return {
+      older: queues.filter(({ ago }) => ago >= seconds / 2),
+      newer: queues.filter(({ ago }) => ago < seconds / 2),
+    };
+  }
+
+  /**
+   * Whether the queue of an output has become longer or shorter in the last minute. Shorter only if
+   * it was never as long as before. `ages`: its oldest value becomes older. `null`: not known yet.
+   */
+  queue(sink: string): { grows: boolean; falls: boolean; ages: boolean } | null {
+    const halves = this.#halves(sink);
+    if (!halves) return null;
+    const { older, newer } = halves;
+    const falls = (level: (q: QueueReport) => number) =>
+      Math.max(...newer.map((q) => level(q.item))) < Math.min(...older.map((q) => level(q.item)));
+    return {
+      grows: rise(older, newer, (q) => q.bytes) > 0,
+      falls: falls((q) => q.bytes) || falls((q) => q.depth),
+      ages: rise(older, newer, oldest) > 0,
+    };
+  }
+
+  /**
+   * Seconds until the queue of an output reaches its size or age limit, whichever comes first.
+   * `null`: not known yet, no limit known, the queue becomes shorter, or nothing comes closer.
+   */
+  fullInSeconds(sink: string): number | null {
+    const halves = this.#halves(sink);
+    if (!halves || this.queue(sink)?.falls) return null;
+    const { older, newer } = halves;
+    const growth = rise(older, newer, (q) => q.bytes);
+    const ageing = rise(older, newer, oldest);
+    const now = newer[0]!.item;
     let full = Infinity;
-    if (last.max_bytes) full = (last.max_bytes - last.bytes) / growth;
-    if (last.max_age_s && ageing > 0) full = Math.min(full, (last.max_age_s - oldest) / ageing);
+    if (now.max_bytes && growth > 0) full = (now.max_bytes - now.bytes) / growth;
+    if (now.max_age_s && ageing > 0) full = Math.min(full, (now.max_age_s - oldest(now)) / ageing);
     return full === Infinity ? null : Math.max(0, full);
   }
 

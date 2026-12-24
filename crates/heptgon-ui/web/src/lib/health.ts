@@ -1,7 +1,7 @@
 import { age, formatNumber, plain, roughly, span } from './format';
 import { tables, text, type Key } from './i18n';
 import type { Lang } from './prefs.svelte';
-import type { Rates } from './rates';
+import { WINDOW, type Rates } from './rates';
 import type { ConnectionReport, SinkReport, Status } from './types';
 
 /** From the worst to the best. */
@@ -11,6 +11,7 @@ const KINDS = [
   'queue_dropping',
   'connection_down',
   'connection_degraded',
+  'queue_waiting',
   'awaiting_host',
   'ok',
 ] as const;
@@ -28,7 +29,7 @@ export type Finding = {
 export type Words = { title: string; text: string };
 
 const DAY = 86_400;
-/** Below this age nobody has to know that values wait. */
+/** From this age on, values of a connected output wait longer than they should. */
 const PROMPT_MS = 10_000;
 
 /** Counters of values that will never arrive. Ignored commands and rebirths are no values. */
@@ -42,10 +43,8 @@ function losses(sink: SinkReport): Record<string, number> {
 }
 
 /** Why values were lost since the earlier answer: the counter that grew most. */
-function losing(sink: SinkReport, now: Status, earlier: Status | undefined): string | undefined {
-  // A new epoch starts all counters again.
-  if (earlier?.epoch !== now.epoch) return undefined;
-  const before = earlier.sinks.find((s) => s.id === sink.id);
+function losing(sink: SinkReport, rates: Rates): string | undefined {
+  const before = rates.earlier?.sinks.find((s) => s.id === sink.id);
   if (!before) return undefined;
   const old = losses(before);
   let worst: string | undefined;
@@ -59,33 +58,65 @@ function losing(sink: SinkReport, now: Status, earlier: Status | undefined): str
   return worst;
 }
 
-function connectionFinding(c: ConnectionReport): Finding[] {
-  if (c.state === 'online') return [];
+/**
+ * What an online connection delivers. The daemon calls it online also when it answers for single
+ * points with an error. `unknown`: there were bad values, and nobody knows yet if there still are.
+ */
+function delivers(c: ConnectionReport, rates: Rates): 'valid' | 'some' | 'none' | 'unknown' {
+  const { valid = 0, bad = 0, seconds = 0 } = rates.samples(c.id) ?? {};
+  if (bad > 0) {
+    const never = c.samples.good + c.samples.uncertain === 0;
+    return never || (valid === 0 && seconds >= WINDOW) ? 'none' : 'some';
+  }
+  return c.samples.bad === 0 || seconds >= WINDOW ? 'valid' : 'unknown';
+}
+
+const works = (c: ConnectionReport, rates: Rates) =>
+  c.state === 'online' && delivers(c, rates) === 'valid';
+
+function connectionFinding(c: ConnectionReport, rates: Rates): Finding[] {
+  const target = c.id;
+  if (c.state === 'online') {
+    const bad = ['some', 'none'].includes(delivers(c, rates));
+    return bad ? [{ kind: 'connection_degraded', target }] : [];
+  }
   // `since` starts again with each attempt to connect, so it is no replacement for `down_since`.
   const since = c.state === 'degraded' || c.state === 'stopped' ? c.since : c.down_since;
   return [
     {
       kind: c.state === 'degraded' ? 'connection_degraded' : 'connection_down',
-      target: c.id,
+      target,
       since: since || undefined,
       code: c.error_code ?? undefined,
     },
   ];
 }
 
+/** Whether values stay longer in a connected output than they should. */
+function isWaiting(sink: SinkReport, rates: Rates): boolean {
+  const trend = rates.queue(sink.id);
+  // The backlog of an outage may be old, but it has to become shorter.
+  if (sink.queue.replaying) return trend !== null && !trend.falls;
+  if ((sink.queue.oldest_age_ms ?? 0) >= PROMPT_MS) return true;
+  // Growth that fills the queue only after days is the normal up and down.
+  return (rates.fullInSeconds(sink.id) ?? Infinity) < DAY;
+}
+
 /**
- * What is wrong, the worst first, or one `ok`. Values count as being lost when a counter grew since
- * `earlier`; take `rates.earlier`, so that a finding does not come and go with slow points.
+ * What is wrong, the worst first, or one `ok`. Call it once for each new answer of the daemon, with
+ * the same `rates` each time: it adds the answer to them.
  */
-export function findings(status: Status, earlier?: Status): Finding[] {
-  const found = status.connections.flatMap(connectionFinding);
+export function findings(status: Status, rates: Rates): Finding[] {
+  rates.add(status);
+  const found = status.connections.flatMap((c) => connectionFinding(c, rates));
   for (const sink of status.sinks) {
     const target = sink.id;
-    const code = losing(sink, status, earlier);
+    const code = losing(sink, rates);
     if (code) found.push({ kind: 'queue_dropping', target, code });
     if (!sink.connected) {
       found.push({ kind: 'sink_down', target, since: sink.down_since || undefined });
     } else if (sink.sparkplug?.awaiting_host) found.push({ kind: 'awaiting_host', target });
+    else if (isWaiting(sink, rates)) found.push({ kind: 'queue_waiting', target });
   }
   if (!found.length) return [{ kind: 'ok' }];
   return found.sort((a, b) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind));
@@ -121,9 +152,10 @@ const words = (title: string, ...parts: (string | false | undefined)[]): Words =
   text: parts.filter(Boolean).join(' '),
 });
 
+/** When the queue reaches its limit, if that is within a month. */
 function limit(sink: SinkReport, rates: Rates, lang: Lang): string | false {
-  const seconds = rates.fullInSeconds(sink.id);
-  return seconds !== null && text(lang, 'limit', { time: roughly(seconds, lang) });
+  const seconds = rates.fullInSeconds(sink.id) ?? Infinity;
+  return seconds < 30 * DAY && text(lang, 'limit', { time: roughly(seconds, lang) });
 }
 
 function loss(reason: string, lang: Lang): string {
@@ -131,7 +163,13 @@ function loss(reason: string, lang: Lang): string {
   return known(key) ? text(lang, key) : explain(reason, lang).what;
 }
 
-/** Without a finding: what flows, or which output lags behind. */
+/** How old the oldest value of a queue is, from one minute on. */
+function oldest(sink: SinkReport, lang: Lang): string | false {
+  const seconds = (sink.queue.oldest_age_ms ?? 0) / 1000;
+  return seconds >= 60 && text(lang, 'oldest', { time: span(seconds, lang) });
+}
+
+/** Without a finding: what flows, or which output still sends the values of an outage. */
 function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): Words {
   const say = (key: Key, params?: Params) => text(lang, key, params);
   if (!connections.length) return words(say('title_no_connections'), say('add_to_config'));
@@ -139,31 +177,33 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
 
   const rate = connections.reduce((sum, c) => sum + (rates.perSecond(c.id) ?? NaN), 0);
   const rounded = rate >= 10 ? Math.round(rate) : Math.round(rate * 10) / 10;
+  const allWork = connections.every((c) => works(c, rates));
   const working =
-    rounded > 0
+    allWork &&
+    (rounded > 0
       ? count(lang, 'sending', connections.length, { rate: count(lang, 'per_second', rounded) })
-      : count(lang, 'working', connections.length);
-  const time = (ms: number) => ({ time: span(ms / 1000, lang) });
+      : count(lang, 'working', connections.length));
 
-  // A little up and down is normal; growth that fills the queue within a day is not.
-  const slow = sinks.find((s) => (rates.fullInSeconds(s.id) ?? Infinity) < DAY);
-  if (slow) {
-    const title = say('title_slow', { id: plain(slow.id) });
-    return words(title, limit(slow, rates, lang), say('fix_slow'), working);
-  }
   const late = sinks.find((s) => s.queue.replaying);
   if (late) {
-    const { depth, oldest_age_ms } = late.queue;
-    const backlog = count(lang, 'catching_up', depth, time(oldest_age_ms ?? 0));
-    return words(say('title_catching_up', { id: plain(late.id) }), backlog, working);
+    // Values that become older although the queue becomes shorter may still reach the age limit.
+    const trend = rates.queue(late.id);
+    const soon = trend?.falls && !trend.ages;
+    return words(
+      say(soon ? 'title_catching_up' : 'title_sending', { id: plain(late.id) }),
+      count(lang, 'backlog', late.queue.depth),
+      oldest(late, lang),
+      soon && say('gets_shorter'),
+      working,
+    );
   }
-  const oldest = Math.max(...sinks.map((s) => s.queue.oldest_age_ms ?? 0));
+  // Values were lost at some time: only a minute without a new loss shows that this is over.
+  const lost = sinks.some((s) => Object.values(losses(s)).some((n) => n > 0));
+  if (!allWork || (lost && rates.seconds < WINDOW)) {
+    return words(say('title_connected'), say('needs_time'));
+  }
   const title = (['title_ok_one', 'title_ok_two'] as const)[sinks.length - 1] ?? 'title_ok';
-  return words(
-    say(title, { n: formatNumber(sinks.length, lang) }),
-    working,
-    oldest < PROMPT_MS ? say('prompt') : say('delayed', time(oldest)),
-  );
+  return words(say(title, { n: formatNumber(sinks.length, lang) }), working, say('prompt'));
 }
 
 /**
@@ -194,13 +234,13 @@ export function describe(
 
   const timed = (key: Timed) => {
     const seconds = since ? age(since, status.now) : NaN;
-    return Number.isNaN(seconds) ? say(`${key}_now`) : say(key, { time: span(seconds, lang) });
+    return seconds >= 60 ? say(key, { time: span(seconds, lang) }) : say(`${key}_now`);
   };
   const sink = status.sinks.find((s) => s.id === target);
   /** What happens to the values while an output cannot send. */
   const waiting = (key: 'stored' | 'stored_host') => {
     if (!sink) return [];
-    const reason = losing(sink, status, rates.earlier);
+    const reason = losing(sink, rates);
     return [
       sink.queue.depth > 0 && count(lang, key, sink.queue.depth),
       reason ? loss(reason, lang) : limit(sink, rates, lang),
@@ -208,9 +248,11 @@ export function describe(
   };
 
   if (kind === 'sink_down') {
-    const all = status.connections.length;
-    const up = status.connections.filter((c) => c.state === 'online').length;
-    const read = up > 0 && (up === all ? say('still_read') : count(lang, 'working', up));
+    const online = status.connections.filter((c) => c.state === 'online');
+    const working = online.filter((c) => works(c, rates)).length;
+    const unclear = online.some((c) => delivers(c, rates) === 'unknown');
+    const all = working === status.connections.length;
+    const read = working > 0 && !unclear && (all ? say('still_read') : count(lang, 'working', working));
     return words(timed('title_sink_down'), read, ...waiting('stored'), say('check_broker'));
   }
   if (kind === 'awaiting_host') {
@@ -220,6 +262,17 @@ export function describe(
       say(sink?.sparkplug?.host_online === false ? 'host_offline' : 'host_silent'),
       ...waiting('stored_host'),
       say('check_host'),
+    );
+  }
+  if (kind === 'queue_waiting') {
+    if (!sink) return words(say('title_waiting'));
+    const full = limit(sink, rates, lang);
+    return words(
+      say(full && rates.queue(target)?.grows ? 'title_slow' : 'title_waiting'),
+      sink.queue.depth > 0 && count(lang, 'waits', sink.queue.depth),
+      oldest(sink, lang),
+      full,
+      say('fix_slow'),
     );
   }
   if (kind === 'queue_dropping') {
@@ -241,12 +294,18 @@ export function describe(
   const others = status.connections.filter((c) => c.id !== target);
   const othersWork =
     others.length > 0 &&
-    others.every((c) => c.state === 'online') &&
+    others.every((c) => works(c, rates)) &&
     count(lang, 'others', others.length);
+  const connection = status.connections.find((c) => c.id === target);
+  if (kind === 'connection_degraded' && connection?.state === 'online') {
+    const all = delivers(connection, rates) === 'none';
+    if (all) return words(say('title_all_bad'), say('all_bad'), othersWork);
+    return words(say('title_some_bad'), say('some_bad'), othersWork);
+  }
   if (kind === 'connection_degraded') {
     return words(say('title_degraded'), code && what, check, othersWork);
   }
-  if (status.connections.find((c) => c.id === target)?.state === 'stopped') {
+  if (connection?.state === 'stopped') {
     const parts = code ? [what, check, say('no_retry')] : [say('stopped')];
     return words(timed('title_stopped'), ...parts, othersWork);
   }

@@ -12,11 +12,13 @@ export function age(ts: string, now: string): number {
 
 /**
  * The value with the separators of the language and every digit the daemon sent; never through a
- * JavaScript number, which has only 53 bits. Text from a device needs `plain` too.
+ * JavaScript number, which has only 53 bits. Ready for one line, see `plain`.
  */
 export function formatValue(p: PointValue, lang: Lang): string {
   if (p.value === null) return '–';
-  if (!/^(u?int|float)\d+$/.test(p.data_type)) return p.truncated ? `${p.value}…` : p.value;
+  if (!/^(u?int|float)\d+$/.test(p.data_type)) {
+    return plain(p.value) + (p.truncated ? '…' : '');
+  }
   const decimals = /^-?\d+(?:\.(\d+))?$/.exec(p.value)?.[1]?.length ?? 0;
   if (/^-?\d+(\.\d+)?$/.test(p.value) && decimals <= 100) {
     const digits = { minimumFractionDigits: decimals, maximumFractionDigits: decimals };

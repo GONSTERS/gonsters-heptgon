@@ -16,12 +16,15 @@ function at(name: Parameters<typeof status>[0], second: number, change: Change =
   return s;
 }
 
-/** What a screen would show after a minute of answers: the worst finding first. */
-function shown(name: Parameters<typeof status>[0], change?: Change) {
+/** What a screen would show after a minute of answers, or less: the worst finding first. */
+function shown(name: Parameters<typeof status>[0], change?: Change, from = -60) {
   const rates = new Rates();
-  for (let second = -60; second <= 0; second += 2) rates.add(at(name, second, change));
-  const now = at(name, 0, change);
-  const found = findings(now, rates.earlier);
+  let now = at(name, from, change);
+  let found = findings(now, rates);
+  for (let second = from + 2; second <= 0; second += 2) {
+    now = at(name, second, change);
+    found = findings(now, rates);
+  }
   const say = (f: Finding) => [describe(f, now, rates, 'en'), describe(f, now, rates, 'id')] as const;
   return { found, texts: found.map(say), kinds: found.map((f) => f.kind) };
 }
@@ -66,42 +69,118 @@ test('ok: counts are right in one and in many, and an unknown rate is left out',
   expect(describe({ kind: 'ok' }, now, new Rates(), 'en').text).toMatch(/^3 connections are working\. /);
 });
 
-test('ok: a backlog that is being sent is catching up, not a fault', () => {
-  const { found, texts } = shown('allFine', (s, second) => {
+/** Three hours of values that the output still has to send. */
+const backlog =
+  (bytes: number, more: object = {}): Change =>
+  (s, second) => {
     Object.assign(json(s).queue, {
       replaying: true,
-      depth: 120_000 - 1000 * second,
-      bytes: 25_000_000 - 200_000 * second,
+      depth: 120_000 + (bytes / 230) * second,
+      bytes: 28_000_000 + bytes * second,
       oldest_age_ms: 11_400_000,
+      ...more,
     });
-  });
+  };
+
+test('ok: only a backlog that gets shorter is catching up', () => {
+  const { found, texts } = shown('allFine', backlog(-230_000));
   expect(found).toEqual([{ kind: 'ok' }]);
-  expect(texts[0]![0].title).toBe('Output json-uns is catching up');
-  expect(texts[0]![0].text).toBe(
-    'It is sending 120,000 stored values; the oldest is from 3 hours 10 minutes ago. You do not need to do anything. 3 connections are working.',
+  expect(texts[0]).toEqual([
+    {
+      title: 'Output json-uns is catching up',
+      text: 'It is sending 120,000 stored values. The oldest value is from 3 hours 10 minutes ago. The queue is getting shorter, you do not need to do anything. 3 connections are working.',
+    },
+    {
+      title: 'Tujuan json-uns sedang mengejar nilai yang tertunda',
+      text: '120.000 nilai tersimpan sedang dikirim. Nilai tertua dari 3 jam 10 menit yang lalu. Antrean makin pendek, Anda tidak perlu melakukan apa-apa. 3 koneksi berfungsi.',
+    },
+  ]);
+});
+
+test('ok: in the first minute nobody knows yet whether a backlog gets shorter', () => {
+  for (const bytes of [-230_000, 0, 1000]) {
+    const { found, texts } = shown('allFine', backlog(bytes), -58);
+    expect(found).toEqual([{ kind: 'ok' }]);
+    expect(texts[0]).toEqual([
+      {
+        title: 'Output json-uns is sending stored values',
+        text: 'It is sending 120,000 stored values. The oldest value is from 3 hours 10 minutes ago. 3 connections are working.',
+      },
+      {
+        title: 'Tujuan json-uns sedang mengirim nilai tersimpan',
+        text: '120.000 nilai tersimpan sedang dikirim. Nilai tertua dari 3 jam 10 menit yang lalu. 3 koneksi berfungsi.',
+      },
+    ]);
+  }
+  // It gets shorter, but its oldest values come closer to the age limit.
+  const ageing = shown('allFine', (s, second) =>
+    backlog(-230_000, { oldest_age_ms: 11_400_000 + 500 * second })(s, second),
   );
-  expect(texts[0]![1].title).toBe('Tujuan json-uns sedang mengirim nilai yang tertunda');
-  expect(texts[0]![1].text).toContain('120.000 nilai tersimpan');
+  expect(ageing.texts[0]![0].title).toBe('Output json-uns is sending stored values');
 });
 
-test('ok: an output that is slower than the values says when values will be lost', () => {
-  const { found, texts } = shown('allFine', (s, second) => {
-    Object.assign(json(s).queue, {
-      replaying: true,
-      depth: 400_000 + 40 * second,
-      bytes: 98 * 1024 * 1024 + 9000 * second,
-      oldest_age_ms: 600_000,
-    });
+test('queue_waiting: a backlog that grows or stays is not catching up', () => {
+  // The limit is almost two days away.
+  const { found, texts } = shown('allFine', backlog(1000));
+  expect(found).toEqual([{ kind: 'queue_waiting', target: 'json-uns' }]);
+  expect(texts[0]).toEqual([
+    {
+      title: 'Output json-uns sends more slowly than values arrive',
+      text: '120,000 values are waiting. The oldest value is from 3 hours 10 minutes ago. At this rate the queue reaches its limit in about 2 days; after that, values are lost. The broker is connected. If this goes on, check the network to it and how busy it is.',
+    },
+    {
+      title: 'Tujuan json-uns mengirim lebih lambat dari nilai yang masuk',
+      text: '120.000 nilai menunggu. Nilai tertua dari 3 jam 10 menit yang lalu. Dengan laju ini antrean mencapai batasnya dalam sekitar 2 hari; setelah itu ada nilai yang hilang. Broker tersambung. Kalau ini berlanjut, periksa jaringan ke broker dan apakah broker terlalu sibuk.',
+    },
+  ]);
+  const flat = shown('allFine', backlog(0));
+  expect(flat.kinds).toEqual(['queue_waiting']);
+  expect(flat.texts[0]![0].title).toBe('Values are waiting in output json-uns');
+  // One byte per second is no growth that anybody has to plan for.
+  const almost = shown('allFine', backlog(1)).texts[0]![0];
+  expect(almost.title).toBe('Values are waiting in output json-uns');
+  expect(almost.text).not.toContain('limit');
+});
+
+test('queue_waiting: a broker that takes no more values is seen at once', () => {
+  const change: Change = (s) => Object.assign(json(s).queue, { depth: 32, oldest_age_ms: 7_200_000 });
+  for (const from of [0, -60]) {
+    const { found, texts } = shown('allFine', change, from);
+    expect(found).toEqual([{ kind: 'queue_waiting', target: 'json-uns' }]);
+    expect(texts[0]).toEqual([
+      {
+        title: 'Values are waiting in output json-uns',
+        text: '32 values are waiting. The oldest value is from 2 hours ago. The broker is connected. If this goes on, check the network to it and how busy it is.',
+      },
+      {
+        title: 'Nilai menunggu di tujuan json-uns',
+        text: '32 nilai menunggu. Nilai tertua dari 2 jam yang lalu. Broker tersambung. Kalau ini berlanjut, periksa jaringan ke broker dan apakah broker terlalu sibuk.',
+      },
+    ]);
+  }
+  const short = shown('allFine', (s) => Object.assign(json(s).queue, { depth: 1, oldest_age_ms: 10_000 }));
+  expect(short.texts[0]![0].text).toMatch(/^1 value is waiting\. The broker is connected\./);
+  const prompt = shown('allFine', (s) => (json(s).queue.oldest_age_ms = 9_999));
+  expect(prompt.kinds).toEqual(['ok']);
+  // It is listed beside other faults.
+  expect(shown('degraded', change).kinds).toEqual(['connection_degraded', 'queue_waiting']);
+});
+
+test('queue_waiting: growth counts before values are old, bursts do not', () => {
+  const grows = shown('allFine', (s, second) => {
+    json(s).queue.bytes = 98 * 1024 * 1024 + 9000 * second;
   });
-  expect(found).toEqual([{ kind: 'ok' }]);
-  expect(texts[0]![0].title).toBe('Output json-uns sends more slowly than values arrive');
-  expect(texts[0]![0].text).toContain('reaches its limit in about 5 hours; after that, values are lost.');
-  expect(texts[0]![1].title).toBe('Tujuan json-uns mengirim lebih lambat dari nilai yang masuk');
-});
-
-test('ok: values that wait longer than some seconds are not called prompt', () => {
-  const { texts } = shown('allFine', (s) => (json(s).queue.oldest_age_ms = 125_000));
-  expect(texts[0]![0].text).toMatch(/ The oldest waiting value is from 2 minutes ago\.$/);
+  expect(grows.kinds).toEqual(['queue_waiting']);
+  expect(grows.texts[0]![0].text).toContain('reaches its limit in about 5 hours');
+  for (const offset of [0, 2, 4]) {
+    const healthy = shown('allFine', (s, second) => {
+      flowing(s, second);
+      if ((second + 60 + offset) % 6 === 0) {
+        Object.assign(json(s).queue, { depth: 2000, bytes: 460_000, oldest_age_ms: 80 });
+      }
+    });
+    expect(healthy.texts[0]![0].title).toBe('All values are reaching both outputs');
+  }
 });
 
 test('ok: without connections or outputs nothing is said to arrive', () => {
@@ -131,13 +210,23 @@ test('sink_down: since when, what is stored, how long that works, what to check'
         'Check that the broker is running and that the network to it works. Then check the address, user, password and certificate of this output in the config.',
     },
     {
-      title: 'Tujuan json-uns tidak tersambung ke broker selama 3 jam 10 menit',
+      title: 'Tujuan json-uns sudah 3 jam 10 menit tidak tersambung ke broker',
       text:
         'Mesin tetap dibaca. 570.000 nilai tersimpan di gateway ini dan dikirim saat sambungan kembali. ' +
-        'Dengan laju ini antrean mencapai batasnya sekitar 5 jam lagi; setelah itu ada nilai yang hilang. ' +
+        'Dengan laju ini antrean mencapai batasnya dalam sekitar 5 jam; setelah itu ada nilai yang hilang. ' +
         'Periksa apakah broker berjalan dan jaringan ke sana berfungsi. Lalu periksa alamat, pengguna, kata sandi, dan sertifikat tujuan ini di config.',
     },
   ]);
+});
+
+test('sink_down: old values expire although nothing new arrives', () => {
+  const { texts } = shown('bothDown', (s, second) => {
+    json(s).queue.oldest_age_ms = 86_300_000 + 1000 * second;
+    for (const c of s.connections) c.state = 'retrying';
+  });
+  expect(texts[0]![0].text).toMatch(
+    /^570,000 values .* At this rate the queue reaches its limit in about 1 minute; after that, values are lost\./,
+  );
 });
 
 test('sink_down: without a start time it is still down, and one value is one value', () => {
@@ -154,9 +243,20 @@ test('sink_down: without a start time it is still down, and one value is one val
 });
 
 test('the browser clock plays no part', () => {
-  const s = at('brokerDown', -11_340);
-  const text = describe(findings(s)[0]!, s, new Rates(), 'en');
-  expect(text.title).toBe('Output json-uns has not reached its broker for 1 minute');
+  const title = (second: number) => {
+    const s = at('brokerDown', second);
+    const rates = new Rates();
+    const finding = findings(s, rates)[0]!;
+    return (['en', 'id'] as const).map((lang) => describe(finding, s, rates, lang).title);
+  };
+  expect(title(-11_340)).toEqual([
+    'Output json-uns has not reached its broker for 1 minute',
+    'Tujuan json-uns sudah 1 menit tidak tersambung ke broker',
+  ]);
+  expect(title(-11_341)).toEqual([
+    'Output json-uns has no connection to its broker',
+    'Tujuan json-uns tidak tersambung ke broker',
+  ]);
 });
 
 test('queue_dropping: listed after the outage, which does not promise too much', () => {
@@ -173,7 +273,7 @@ test('queue_dropping: listed after the outage, which does not promise too much',
       text: 'The queue is full, so the oldest stored values are deleted. Restore the connection to the broker to stop this. To bridge longer outages, raise max_bytes of this output in the config.',
     },
     {
-      title: 'Tujuan json-uns kehilangan nilai',
+      title: 'Ada nilai yang hilang di tujuan json-uns',
       text: 'Antrean penuh, jadi nilai tersimpan yang paling lama dihapus. Pulihkan sambungan ke broker supaya ini berhenti. Untuk gangguan yang lebih lama, naikkan max_bytes tujuan ini di config.',
     },
   ]);
@@ -181,16 +281,19 @@ test('queue_dropping: listed after the outage, which does not promise too much',
 
 test('queue_dropping: only what was lost since the earlier answer counts', () => {
   expect(shown('dropping').kinds).toEqual(['sink_down']);
-  const now = at('dropping', 0);
-  expect(findings(now).map((f) => f.kind)).toEqual(['sink_down']);
+  const after = (change: Change) => {
+    const rates = new Rates();
+    findings(at('dropping', -2, change), rates);
+    return findings(at('dropping', 0), rates).map((f) => f.kind);
+  };
+  expect(after((s) => (json(s).queue.dropped.size = 0))).toEqual(['sink_down', 'queue_dropping']);
   // A restart, or an output that was set up again: the counters started again.
-  const restarted = at('dropping', -2, (s) => {
+  const restarted: Change = (s) => {
     s.epoch = 'before';
     json(s).queue.dropped.size = 0;
-  });
-  expect(findings(now, restarted).map((f) => f.kind)).toEqual(['sink_down']);
-  const higher = at('dropping', -2, (s) => (json(s).queue.dropped.size = 9_000));
-  expect(findings(now, higher).map((f) => f.kind)).toEqual(['sink_down']);
+  };
+  expect(after(restarted)).toEqual(['sink_down']);
+  expect(after((s) => (json(s).queue.dropped.size = 9_000))).toEqual(['sink_down']);
 });
 
 test('queue_dropping: every counter that means a lost value counts, the main reason is named', () => {
@@ -210,7 +313,7 @@ test('queue_dropping: every counter that means a lost value counts, the main rea
     const { found, texts } = shown('allFine', change);
     expect(found, reason).toMatchObject([{ kind: 'queue_dropping', code: reason }]);
     for (const { title, text } of texts[0]!) {
-      expect(title).toMatch(/ is losing values$| kehilangan nilai$/);
+      expect(title).toMatch(/ is losing values$|^Ada nilai yang hilang di tujuan /);
       seen.add(text);
     }
   }
@@ -256,12 +359,12 @@ test('connection_down: since when, why, what to check, what still works', () => 
         'The other 2 connections are working.',
     },
     {
-      title: 'press-01 tidak menjawab selama 6 menit',
+      title: 'press-01 sudah 6 menit tidak menjawab',
       text:
         'Gateway tidak bisa tersambung ke perangkat. ' +
         'Periksa listrik dan kabel jaringan perangkat, lalu host dan port-nya di config. Sebagian perangkat hanya menerima sedikit sambungan sekaligus. ' +
         'Gateway terus mencoba sendiri. ' +
-        '2 koneksi lain tetap bekerja.',
+        '2 koneksi lain tetap berfungsi.',
     },
   ]);
 });
@@ -278,12 +381,11 @@ test('connection_down: the title does not say more than the code does', () => {
 
 test('connection_down: the text stays the same during a new attempt to connect', () => {
   const rates = new Rates();
-  rates.add(at('deviceDown', 0));
+  findings(at('deviceDown', 0), rates);
   const now = at('deviceDown', 2, (s) => {
     Object.assign(press(s), { state: 'connecting', error_code: null });
   });
-  rates.add(now);
-  const text = describe(findings(now)[0]!, now, rates, 'en');
+  const text = describe(findings(now, rates)[0]!, now, rates, 'en');
   expect(text.title).toBe('press-01 has not answered for 6 minutes');
   expect(text.text).toContain('could not connect');
 });
@@ -343,9 +445,140 @@ test('connection_degraded: some reads fail', () => {
     },
     {
       title: 'Sebagian pembacaan oven-02 gagal',
-      text: 'Perangkat tidak menjawab tepat waktu. Periksa jaringan ke perangkat dan apakah perangkat terlalu sibuk. Kalau memang lambat, naikkan timeout_ms di config. 2 koneksi lain tetap bekerja.',
+      text: 'Perangkat tidak menjawab tepat waktu. Periksa jaringan ke perangkat dan apakah perangkat terlalu sibuk. Kalau memang lambat, naikkan timeout_ms di config. 2 koneksi lain tetap berfungsi.',
     },
   ]);
+});
+
+/** Every point of `press-01` is read each second; `bad` of its 20 points give no value. */
+const points =
+  (bad: number): Change =>
+  (s, second) => {
+    flowing(s, second);
+    press(s).samples = { good: 468_000 + (20 - bad) * second, uncertain: 0, bad: 5000 + bad * second };
+  };
+
+test('connection_degraded: some points give no value although the connection is online', () => {
+  for (const from of [-2, -60]) {
+    const { found, texts } = shown('allFine', points(2), from);
+    expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
+    expect(texts[0]).toEqual([
+      {
+        title: 'Some points of press-01 cannot be read',
+        text: 'The connection works, but these points give no valid value. The page of this connection shows which points and why. The other 2 connections are working.',
+      },
+      {
+        title: 'Sebagian point press-01 tidak terbaca',
+        text: 'Koneksi ini berfungsi, tetapi point tersebut tidak memberi nilai yang valid. Halaman koneksi ini menunjukkan point mana dan sebabnya. 2 koneksi lain tetap berfungsi.',
+      },
+    ]);
+  }
+});
+
+test('connection_degraded: no point gives a value although the connection is online', () => {
+  const { found, texts } = shown('allFine', points(20));
+  expect(found).toEqual([{ kind: 'connection_degraded', target: 'press-01' }]);
+  expect(texts[0]).toEqual([
+    {
+      title: 'press-01 delivers no new valid values',
+      text: 'The device answers, but every new value is invalid. Check the point addresses and data types in the config. The page of this connection shows the reason for each point. The other 2 connections are working.',
+    },
+    {
+      title: 'Tidak ada nilai baru yang valid dari press-01',
+      text: 'Perangkat menjawab, tetapi semua nilai baru tidak valid. Periksa alamat dan tipe data point di config. Halaman koneksi ini menunjukkan sebabnya untuk setiap point. 2 koneksi lain tetap berfungsi.',
+    },
+  ]);
+  // No valid value since the start: that needs no minute.
+  const never = shown(
+    'allFine',
+    (s, second) => (press(s).samples = { good: 0, uncertain: 0, bad: 5000 + 20 * second }),
+    -2,
+  );
+  expect(never.texts[0]![0].title).toBe('press-01 delivers no new valid values');
+});
+
+test('a connection without valid values does not count as working in other texts', () => {
+  const all: Change = (s, second) => {
+    for (const c of s.connections) c.samples = { good: 9000, uncertain: 0, bad: 5000 + 20 * second };
+  };
+  const down = shown('brokerDown', all);
+  expect(down.kinds).toEqual(['sink_down', ...Array(3).fill('connection_degraded')]);
+  expect(down.texts[0]![0].text).toMatch(/^570,000 values/);
+  for (const [en] of down.texts) expect(en.text).not.toMatch(/working|still being read/);
+  const one = shown('brokerDown', points(20));
+  expect(one.texts[0]![0].text).toMatch(/^2 connections are working\. 570,000 values/);
+  // Earlier bad values: in the first minute nobody knows whether they go on.
+  const early = shown('brokerDown', (s) => (press(s).samples.bad = 5000), 0);
+  expect(early.texts[0]![0].text).toMatch(/^570,000 values/);
+});
+
+test('ok: with bad or lost values in the past it takes a minute to say that all arrive', () => {
+  const past: Change[] = [
+    (s) => (press(s).samples.bad = 5000),
+    (s) => (json(s).queue.dropped.size = 4200),
+  ];
+  for (const change of past) {
+    expect(shown('allFine', change, -58).texts[0]).toEqual([
+      {
+        title: 'All connections and outputs are connected',
+        text: 'This page needs a minute to see whether all values arrive.',
+      },
+      {
+        title: 'Semua koneksi dan tujuan tersambung',
+        text: 'Halaman ini perlu satu menit untuk melihat apakah semua nilai sampai.',
+      },
+    ]);
+    expect(shown('allFine', change).texts[0]![0].title).toBe('All values are reaching both outputs');
+  }
+});
+
+test('no combination says that all values arrive when they do not', () => {
+  const choose = <T>(...of: T[]) => of;
+  let combinations = 0;
+  for (const state of choose('online', 'degraded', 'connecting', 'retrying', 'stopped'))
+    for (const bad of choose(0, 2, 20))
+      for (const link of choose('connected', 'waits for host', 'down'))
+        for (const queued of choose('nothing', 'shrinking', 'flat', 'growing'))
+          for (const replaying of choose(false, true))
+            for (const lost of choose(0, 50))
+              for (const from of choose(0, -2, -30, -60)) {
+                const { texts, kinds } = shown(
+                  'allFine',
+                  (s, second) => {
+                    points(bad)(s, second);
+                    press(s).state = state;
+                    const sink = s.sinks[1]!;
+                    sink.connected = link !== 'down';
+                    sink.sparkplug!.awaiting_host = link === 'waits for host';
+                    sink.queue.dropped.size = 4200 + lost * second;
+                    if (queued === 'nothing') return;
+                    const step = queued === 'flat' ? 0 : queued === 'growing' ? 50 : -50;
+                    Object.assign(sink.queue, {
+                      replaying,
+                      depth: 90_000 + step * second,
+                      bytes: 20_000_000 + step * 230 * second,
+                      oldest_age_ms: 600_000,
+                    });
+                  },
+                  from,
+                );
+                const fine =
+                  state === 'online' && !bad && link === 'connected' && queued === 'nothing' && !lost;
+                const name = JSON.stringify({ state, bad, link, queued, replaying, lost, from });
+                const said = texts.flat().map((t) => `${t.title} ${t.text}`);
+                const all = said.filter((t) => /All values are reaching|Semua nilai sampai ke/.test(t));
+                expect(all.length, name).toBe(fine && from === -60 ? 2 : 0);
+                const calm = said.filter((t) => /do not need to do anything|tidak perlu melakukan/.test(t));
+                if (queued !== 'shrinking' || !replaying || from > -60) expect(calm, name).toEqual([]);
+                if (link === 'connected' && ['flat', 'growing'].includes(queued) && from === -60) {
+                  expect(kinds, name).toContain('queue_waiting');
+                }
+                if (said.some((t) => /not answered|not been read|not being read/.test(t))) {
+                  expect(state, name).not.toBe('online');
+                }
+                combinations++;
+              }
+  expect(combinations).toBe(5 * 3 * 3 * 4 * 2 * 2 * 4);
 });
 
 test('awaiting_host: the gateway is fine, but nothing is sent', () => {
@@ -355,7 +588,7 @@ test('awaiting_host: the gateway is fine, but nothing is sent', () => {
     {
       title: 'Output scada-spb is waiting for its primary host',
       text:
-        'The broker is connected, but nothing is sent until the primary host is online. The host has reported that it is offline. ' +
+        'The broker is connected, but nothing is sent until the primary host is online. The host is reported as offline. ' +
         '14,100 values are stored on this gateway and will be sent then. ' +
         'Check that the host system, usually the SCADA, is running and that its host ID is the primary_host_id in the config.',
     },
@@ -389,7 +622,7 @@ test('daemon_down: the last status is called old, with the gateway time', () => 
       `Everything else on this page is old. It is from ${time('en')}.`,
   });
   expect(id!.title).toBe('Layanan gateway tidak menjawab');
-  expect(id!.text).toContain(`Semua yang lain di halaman ini sudah lama, dari ${time('id')}.`);
+  expect(id!.text).toContain(`Data lain di halaman ini bukan data terbaru. Data itu dari ${time('id')}.`);
 });
 
 test('daemon_down: other causes have their own title, and without a last status no time is given', () => {

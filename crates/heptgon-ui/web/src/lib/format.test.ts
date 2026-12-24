@@ -53,7 +53,7 @@ test('no value is a dash, and a value that was cut says so', () => {
 });
 
 test('control characters become visible and change neither the line nor the reading order', () => {
-  expect(plain(formatValue(fixture('recipe/note'), 'en'))).toBe('lot �4321�␊שלום␉end');
+  expect(formatValue(fixture('recipe/note'), 'en')).toBe('lot �4321�␊שלום␉end');
   expect(plain('a\r\n\u0000\u001b\u007f\u0085\u2028\u2029b')).toBe('a␍␊␀␛␡���b');
   expect(plain('\u061c\u200e\u200f\u202a\u202b\u202d\u202e\u2066\u2067\u2068\u2069')).toBe('�'.repeat(11));
   expect(plain('é °C 😀 שלום <b>')).toBe('é °C 😀 שלום <b>');

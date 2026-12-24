@@ -134,6 +134,73 @@ test('a queue that shrinks or stays the same is never full', () => {
   expect(rates.fullInSeconds('json-uns')).toBeNull();
 });
 
+test('bursts that come and go are no growth, wherever the newest answer falls', () => {
+  // A healthy output: every 6 s one read brings 2,000 values, which are gone in the next answer.
+  for (const offset of [0, 2, 4]) {
+    rates = new Rates();
+    run('allFine', -120, 0, (s, second) => {
+      const burst = (second + 120 + offset) % 6 === 0;
+      Object.assign(queue(s), {
+        depth: burst ? 2000 : 0,
+        bytes: burst ? 460_000 : 0,
+        oldest_age_ms: burst ? 80 : null,
+      });
+    });
+    expect(rates.queue('json-uns')).toMatchObject({ grows: false, falls: false });
+    expect(rates.fullInSeconds('json-uns')).toBeNull();
+  }
+});
+
+test('growth and shrinking are seen through bursts', () => {
+  const burst = (second: number) => (second % 6 === 0 ? 100_000 : 0);
+  run('brokerDown', -60, 0, (s, second) => {
+    growing(s, second);
+    queue(s).bytes += burst(second);
+  });
+  expect(rates.queue('json-uns')).toMatchObject({ grows: true, falls: false });
+  expect(rates.fullInSeconds('json-uns')).toBeGreaterThan(17_000);
+  expect(rates.fullInSeconds('json-uns')).toBeLessThan(19_000);
+  rates = new Rates();
+  run('brokerDown', -60, 0, (s, second) => {
+    queue(s).bytes -= 9000 * second;
+    queue(s).depth = 1000;
+  });
+  expect(rates.queue('json-uns')).toMatchObject({ grows: false, falls: true });
+  // Up and down around one level is neither.
+  rates = new Rates();
+  run('brokerDown', -60, 0, (s, second) => (queue(s).bytes += burst(second)));
+  expect(rates.queue('json-uns')).toMatchObject({ grows: false, falls: false });
+});
+
+test('the age limit also comes closer when nothing new arrives', () => {
+  const still = (s: Status, second: number) => {
+    queue(s).oldest_age_ms = 86_300_000 + 1000 * second;
+  };
+  run('bothDown', -60, 0, still);
+  expect(rates.fullInSeconds('json-uns')).toBeCloseTo(100);
+  // Not while the queue shrinks: then the old values are leaving.
+  rates = new Rates();
+  run('bothDown', -60, 0, (s, second) => {
+    still(s, second);
+    queue(s).bytes -= 9000 * second;
+  });
+  expect(rates.fullInSeconds('json-uns')).toBeNull();
+});
+
+test('new values of a connection are counted by quality, since its state last changed', () => {
+  const count = (s: Status, second: number) => {
+    press(s).samples = { good: 1000 + 15 * second, uncertain: 5 * second, bad: 7 * second };
+  };
+  expect(rates.samples('press-01')).toBeNull();
+  run('allFine', 0, 20, count);
+  expect(rates.samples('press-01')).toEqual({ valid: 400, bad: 140, seconds: 20 });
+  run('degraded', 22, 22, (s, second) => {
+    count(s, second);
+    press(s).state = 'degraded';
+  });
+  expect(rates.samples('press-01')).toEqual({ valid: 0, bad: 0, seconds: 0 });
+});
+
 test('growth is not diluted by the time before the broker went away', () => {
   run('allFine', 0, 60);
   run('brokerDown', 62, 120, growing);
