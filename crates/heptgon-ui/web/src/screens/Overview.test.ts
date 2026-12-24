@@ -9,8 +9,13 @@ import Overview from './Overview.svelte';
 const START = Date.parse('2026-12-24T07:30:00.000Z');
 const CONFIG: Config = {
   sinks: [
-    { id: 'json-uns', url: 'mqtts://uns.plant.example:8883', sparkplug: null },
-    { id: 'scada-spb', url: 'mqtt://scada.plant.example:1883', sparkplug: { primary_host_id: null } },
+    { id: 'json-uns', type: 'mqtt-json', url: 'mqtts://uns.plant.example:8883', sparkplug: null },
+    {
+      id: 'scada-spb',
+      type: 'mqtt-sparkplug',
+      url: 'mqtt://scada.plant.example:1883',
+      sparkplug: { primary_host_id: null },
+    },
   ],
   connections: [
     { id: 'filler-01', connector: 'opcua', asset: 'line1/filler01', points: [] },
@@ -198,6 +203,7 @@ test('without a known limit there are only numbers', async () => {
 });
 
 test('no connections, no outputs: the path says so and names the config file', async () => {
+  gateway.config = { sinks: [], connections: [] };
   watch('allFine', (s) => (s.connections = []));
   await open();
   expect(words($('h1'))).toBe('No connection is set up, so nothing is read');
@@ -210,6 +216,23 @@ test('no connections, no outputs: the path says so and names the config file', a
   // The title is about the machine, so the sentence has to stand in the path.
   expect(words($('h1'))).toMatch(/^press-01/);
   expect(words($('#path'))).toContain('No output in the config file');
+});
+
+test('a gateway that starts has not registered its connections and outputs yet', async () => {
+  watch('allFine', (s) => (s.connections = s.sinks = []));
+  await open();
+  expect(words($('h1'))).toBe('No connection is running yet');
+  expect(words($('#path'))).not.toMatch(/config file|Nothing waiting/);
+  expect(words($('#path'))).toBe(
+    'Machines No connection is running yet Waiting on this gateway Not known yet Outputs No output is running yet',
+  );
+});
+
+test('when the clock of the gateway was set back, no duration is made up', async () => {
+  watch('deviceDown', (s) => (s.connections[2]!.down_since = '2026-12-24T08:00:00.000Z'));
+  await open();
+  expect(words($('h1'))).toBe('press-01 is not answering');
+  expect(words($('.src.fault'))).toBe('press-01 No answer Modbus line1/press01');
 });
 
 test('before the first answer there is a heading and one word, then the same heading goes on', async () => {

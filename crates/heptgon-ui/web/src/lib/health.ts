@@ -2,7 +2,7 @@ import { age, formatNumber, moment, plain, roughly, span } from './format';
 import { count, tables, text, type Key } from './i18n';
 import type { Lang } from './prefs.svelte';
 import { losses, type Rates } from './rates';
-import type { ConnectionReport, SinkReport, Status } from './types';
+import type { Config, ConnectionReport, SinkReport, Status } from './types';
 
 /** From the worst to the best. */
 const KINDS = [
@@ -163,11 +163,25 @@ function oldest(sink: SinkReport, lang: Lang): string | false {
   return seconds >= 60 && text(lang, 'oldest', { time: span(seconds, lang) });
 }
 
+/**
+ * For a status without connections or outputs: whether there are none. Only the config tells, because
+ * a gateway that starts answers before it has registered them.
+ */
+export const isEmpty = (part: 'connections' | 'sinks', config?: Config): boolean =>
+  config?.[part].length === 0;
+
+/** What a status without connections or outputs means, and what to do. */
+export function nothing(part: 'connections' | 'sinks', config: Config | undefined, lang: Lang): Words {
+  const title = part === 'sinks' ? 'title_no_outputs' : 'title_no_connections';
+  if (isEmpty(part, config)) return words(text(lang, title), text(lang, 'add_to_config'));
+  return words(text(lang, `${title}_yet`), text(lang, 'starting'));
+}
+
 /** Without a finding: what flows, or which output still sends the values of an outage. */
-function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): Words {
+function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang, config?: Config): Words {
   const say = (key: Key, params?: Params) => text(lang, key, params);
-  if (!connections.length) return words(say('title_no_connections'), say('add_to_config'));
-  if (!sinks.length) return words(say('title_no_outputs'), say('add_to_config'));
+  if (!connections.length) return nothing('connections', config, lang);
+  if (!sinks.length) return nothing('sinks', config, lang);
 
   const rate = connections.reduce((sum, c) => sum + (rates.perSecond(c.id) ?? NaN), 0);
   const rounded = rate >= 10 ? Math.round(rate) : Math.round(rate * 10) / 10;
@@ -211,7 +225,7 @@ function describeOk({ connections, sinks }: Status, rates: Rates, lang: Lang): W
 /**
  * Title and next step of a finding, both plain text. `status` is the one the finding comes from;
  * for `daemon_down` the last one, if the page still shows it. `here`: they stand on the page of the
- * connection, so they do not send the reader there.
+ * connection, so they do not send the reader there. `config`: the last one, if it is known.
  */
 export function describe(
   finding: Finding,
@@ -219,6 +233,7 @@ export function describe(
   rates: Rates,
   lang: Lang,
   here = false,
+  config?: Config,
 ): Words {
   const { kind, target = '', since, code = rates.lastCode(target) } = finding;
   const id = plain(target);
@@ -232,7 +247,7 @@ export function describe(
     return words(say(known(own) ? own : 'title_no_data'), what, check, status && old);
   }
   if (!status) return words(say('title_no_data'));
-  if (kind === 'ok') return describeOk(status, rates, lang);
+  if (kind === 'ok') return describeOk(status, rates, lang, config);
 
   const timed = (key: Timed) => {
     const seconds = since ? age(since, status.now) : NaN;

@@ -114,7 +114,7 @@ class Gateway {
 
   /** Title and next step of a finding in the chosen language. `here`: on the page of its connection. */
   say(finding: Finding, here = false): Words {
-    return describe(finding, this.status, this.rates, prefs.lang, here);
+    return describe(finding, this.status, this.rates, prefs.lang, here, this.config);
   }
 }
 

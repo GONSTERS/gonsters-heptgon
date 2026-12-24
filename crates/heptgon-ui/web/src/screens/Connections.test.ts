@@ -104,6 +104,24 @@ test('only with problems: also uncertain points are one', async () => {
   expect(names()).toEqual(['press-01', 'filler-01', 'oven-02']);
 });
 
+test('no problem among the connections found is not said of all', async () => {
+  const many = status('deviceDown');
+  for (let n = 1; n <= 20; n++) many.connections.push({ ...many.connections[0]!, id: `meter-${n}` });
+  gateway.take(many);
+  await open();
+  $<HTMLInputElement>('[role=switch]')!.click();
+  await type('input[type=search]', 'meter');
+  expect(cells()).toEqual([]);
+  expect(words(document.body)).not.toContain('No connection has a problem.');
+  expect(words(document.body)).toContain('None of the connections found has a problem.');
+  setLang('id');
+  await settle();
+  expect(words(document.body)).toContain('Tidak ada masalah pada koneksi yang ditemukan.');
+  setLang('en');
+  await type('input[type=search]', ' ');
+  expect(names()).toEqual(['press-01']);
+});
+
 test('a filter by name only when there are many', async () => {
   await open('allFine');
   expect($('input[type=search]')).toBeNull();
@@ -126,6 +144,11 @@ test('no connection, no answer yet, and no answer any more', async () => {
   const none = status('allFine');
   none.connections = [];
   gateway.take(none);
+  await settle();
+  // The gateway starts: the config has connections that the status does not have yet.
+  expect(words(document.body)).not.toContain('No connection is set up');
+  expect(words(document.body)).toContain('No connection is running yet. ');
+  gateway.config = { sinks: [], connections: [] };
   await settle();
   expect(words(document.body)).toContain('No connection is set up, so nothing is read. Add one to the config file');
   expect($('table')).toBeNull();

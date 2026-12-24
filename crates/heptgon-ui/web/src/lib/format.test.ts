@@ -64,6 +64,8 @@ test('an age is counted in seconds and never negative', () => {
   expect(age('2026-12-24T07:24:00Z', '2026-12-24T07:30:00.000Z')).toBe(360);
   expect(age('2026-12-24T07:30:01Z', '2026-12-24T07:30:00.000Z')).toBe(0);
   expect(age('2026-12-24T07:24:00Z', '')).toBeNaN();
+  // The clock of the gateway was set back: nobody knows how old it is.
+  expect(age('2026-12-24T07:30:01.001Z', '2026-12-24T07:30:00.000Z')).toBeNaN();
 });
 
 test('the age in a table is short and rounded down', () => {

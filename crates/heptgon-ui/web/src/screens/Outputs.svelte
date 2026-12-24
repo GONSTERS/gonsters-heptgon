@@ -3,6 +3,7 @@
   import Notice from '../components/Notice.svelte';
   import { age, amount, clock, formatNumber, moment, plain, span } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
+  import { nothing } from '../lib/health';
   import { t, tables, type Key } from '../lib/i18n';
   import { parts, type Output } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
@@ -16,8 +17,9 @@
 
   function state({ sink, finding }: Output, now: string): string {
     if (sink.connected) return t(finding ? 'connected_not_sent' : 'connected');
-    if (!finding?.since) return t('not_connected');
-    return t('no_connection_for', { time: span(age(finding.since, now), prefs.lang) });
+    const seconds = age(finding?.since ?? '', now);
+    if (Number.isNaN(seconds)) return t('not_connected');
+    return t('no_connection_for', { time: span(seconds, prefs.lang) });
   }
 
   function oldest({ queue }: SinkReport): string {
@@ -140,7 +142,8 @@
         </div>
       </section>
     {:else}
-      <p>{t('title_no_outputs')}. {t('add_to_config')}</p>
+      {const { title, text } = $derived(nothing('sinks', gateway.config, prefs.lang))}
+      <p>{title}. {text}</p>
     {/each}
     {#if drawn.length}
       <p class="since soft">

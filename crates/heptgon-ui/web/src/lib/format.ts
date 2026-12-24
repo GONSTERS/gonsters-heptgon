@@ -2,12 +2,17 @@ import { text } from './i18n';
 import type { Lang } from './prefs.svelte';
 import type { PointValue } from './types';
 
+/** Seconds that a time may be ahead, for example because `now` was taken a moment earlier. */
+const AHEAD = 1;
+
 /**
  * Seconds from `ts` to `now`, never below 0. Take `now` from the same answer, because the clock
- * of the browser can differ. NaN if one of them is not a time.
+ * of the browser can differ. NaN if nobody knows: one of them is not a time, or `ts` is later than
+ * `now`, because the clock of the gateway was set back.
  */
 export function age(ts: string, now: string): number {
-  return Math.max(0, (Date.parse(now) - Date.parse(ts)) / 1000);
+  const seconds = (Date.parse(now) - Date.parse(ts)) / 1000;
+  return seconds < -AHEAD ? NaN : Math.max(0, seconds);
 }
 
 export const isNumber = (dataType: string): boolean => /^(u?int|float)\d+$/.test(dataType);

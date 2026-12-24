@@ -4,6 +4,7 @@
   import { protocol, rateText, stateText } from '../lib/connections';
   import { formatNumber, moment, plain } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
+  import { nothing } from '../lib/health';
   import { t } from '../lib/i18n';
   import { parts, type Source } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
@@ -29,10 +30,8 @@
       .sort((a, b) => (a.config?.i ?? known.size) - (b.config?.i ?? known.size));
   });
   const searched = $derived(all.length > FEW);
-  const named = $derived.by(() => {
-    const wanted = searched ? typed.trim().toLowerCase() : '';
-    return all.filter((s) => s.connection.id.toLowerCase().includes(wanted));
-  });
+  const wanted = $derived(searched ? typed.trim().toLowerCase() : '');
+  const named = $derived(all.filter((s) => s.connection.id.toLowerCase().includes(wanted)));
   const shown = $derived(problems ? named.filter(hasProblem) : named);
 
   function notGood({ connection: { points_now: now } }: Source): string {
@@ -56,7 +55,8 @@
       <p class="seen">{t('seen', { time: moment(gateway.status.now, prefs.lang) })}</p>
     {/if}
     {#if !all.length}
-      <p>{t('title_no_connections')}. {t('add_to_config')}</p>
+      {const { title, text } = $derived(nothing('connections', gateway.config, prefs.lang))}
+      <p>{title}. {text}</p>
     {:else}
       <div class="bar">
         {#if searched}
@@ -105,7 +105,7 @@
           </table>
         </div>
       {:else}
-        <p>{t(named.length ? 'no_problems' : 'no_such_connection')}</p>
+        <p>{t(!named.length ? 'no_such_connection' : wanted ? 'no_problems_found' : 'no_problems')}</p>
       {/if}
     {/if}
   </div>

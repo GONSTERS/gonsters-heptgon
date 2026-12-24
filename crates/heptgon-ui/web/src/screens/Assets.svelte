@@ -18,7 +18,7 @@
   const SMALL = 40;
 
   const top = $derived(gateway.config && tree(gateway.config));
-  const topics = $derived(!!gateway.status && hasTopics(gateway.status));
+  const topics = $derived(!!gateway.status && hasTopics(gateway.status, gateway.config));
 
   /** The open branches, with the number of children they show. */
   const open = new SvelteMap<string, number>();
@@ -35,7 +35,7 @@
   }
 
   async function more(key: string, list: Element) {
-    const shown = open.get(key)!;
+    const shown = open.get(key) ?? STEP;
     open.set(key, shown + STEP);
     await tick();
     // The button moves away or is gone.

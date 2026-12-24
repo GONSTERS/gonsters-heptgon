@@ -97,6 +97,16 @@ test('20,000 points: closed branches are not in the page, an open one shows 200 
   expect(words(document.activeElement)).toBe('g/p401');
 });
 
+test('more than 200 names at the top level are added in steps too', async () => {
+  const names = Array.from({ length: 250 }, (_, i) => connection(`c-${i + 1}`, `asset${i + 1}`, 1));
+  await open(config(...names));
+  expect($$('button[aria-expanded]')).toHaveLength(200);
+  await press(button('Show 50 more')!);
+  expect($$('button[aria-expanded]')).toHaveLength(250);
+  expect(words(document.activeElement)).toBe('asset201 1 point');
+  expect(button('Show 50 more')).toBeUndefined();
+});
+
 test('a new config keeps what is open', async () => {
   await open(config(connection('press-01', 'line1/press01', 1)));
   await press(branch('press01'));
@@ -119,6 +129,14 @@ test('without a JSON output there are no topics, and it says why', async () => {
   expect($('.topic')).toBeNull();
   expect(button('Copy topic')).toBeUndefined();
   expect(words(document.body)).toContain('No JSON output is set up, so points have no topic.');
+  // The gateway starts: its status has no output yet, but the config has one.
+  s.sinks = [];
+  gateway.take({ ...s });
+  const sinks = [{ id: 'json-uns', type: 'mqtt-json', url: 'mqtt://uns.plant.example:1883', sparkplug: null }];
+  gateway.config = { ...gateway.config!, sinks };
+  await settle();
+  expect($$('.topic')).toHaveLength(1);
+  expect(words(document.body)).not.toContain('No JSON output');
 });
 
 test('loading, a config that does not come, and an empty one', async () => {

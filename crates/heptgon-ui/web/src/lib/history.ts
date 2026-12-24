@@ -1,4 +1,4 @@
-import { isNumber } from './format';
+import { age, isNumber } from './format';
 import type { ConnectionValues, PointValue } from './types';
 
 const MOST = 120;
@@ -19,9 +19,13 @@ export type History = {
   high: Extreme;
 };
 
-function follow(old: History | undefined, p: PointValue, current: boolean, paused: boolean): History | undefined {
+/** Whether a value is good and its age is known. */
+export const isGood = (p: PointValue, now: string): boolean =>
+  p.quality === 'good' && !Number.isNaN(age(p.value_ts ?? '', now));
+
+function follow(old: History | undefined, p: PointValue, good: boolean, paused: boolean): History | undefined {
   if (!isNumber(p.data_type)) return undefined;
-  if (!current || p.quality !== 'good') return old && { ...old, gap: true };
+  if (!good) return old && { ...old, gap: true };
   const { value, value_ts } = p;
   const [n, t] = [Number(value ?? NaN), Date.parse(value_ts ?? '')];
   if (!Number.isFinite(n) || !Number.isFinite(t) || old?.seen === value_ts) return old;
@@ -49,7 +53,7 @@ export function remember(
 ): Map<string, History> {
   return new Map(
     page.values.flatMap((p) => {
-      const next = follow(old.get(p.point), p, current, paused);
+      const next = follow(old.get(p.point), p, current && isGood(p, page.now), paused);
       return next ? [[p.point, next] as const] : [];
     }),
   );

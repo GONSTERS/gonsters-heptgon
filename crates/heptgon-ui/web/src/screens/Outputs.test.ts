@@ -11,8 +11,8 @@ let app: object | undefined;
 const configure = (primary_host_id: string | null) =>
   (gateway.config = {
     sinks: [
-      { id: 'json-uns', url: 'mqtts://uns.plant.example:8883', sparkplug: null },
-      { id: 'scada-spb', url: 'mqtts://scada.plant.example:8883', sparkplug: { primary_host_id } },
+      { id: 'json-uns', type: 'mqtt-json', url: 'mqtts://uns.plant.example:8883', sparkplug: null },
+      { id: 'scada-spb', type: 'mqtt-sparkplug', url: 'mqtts://scada.plant.example:8883', sparkplug: { primary_host_id } },
     ],
     connections: [],
   });
@@ -125,12 +125,22 @@ test.each<[string, string | null | undefined, (s: Sink) => void, string | undefi
   expect(facts(1)['Primary host primary_host_id']).toBe(expected);
 });
 
+test('when the clock of the gateway was set back, no duration is made up', async () => {
+  await open('brokerDown', (s) => (s.sinks[0]!.down_since = '2026-12-24T08:00:00.000Z'));
+  expect(facts(0).Status).toBe('No connection');
+});
+
 test('no outputs, no answer yet, and no answer any more', async () => {
   await open();
   expect(words(document.body)).toBe('Outputs Loading …');
   const s = status('allFine');
   s.sinks = [];
   gateway.take(s);
+  flushSync();
+  // The gateway starts: the config has outputs that the status does not have yet.
+  expect(words(document.body)).not.toContain('No output is set up');
+  expect(words(document.body)).toContain('No output is running yet. ');
+  gateway.config = { sinks: [], connections: [] };
   flushSync();
   expect(words(document.body)).toContain('No output is set up, so nothing is sent');
   expect(words(document.body)).toContain('/etc/heptgon/heptgon.yaml');

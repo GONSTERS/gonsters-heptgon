@@ -36,7 +36,8 @@
 
   const connection = $derived(gateway.status?.connections.find((c) => c.id === id));
   const known = $derived(gateway.config?.connections.find((c) => c.id === id));
-  const removed = $derived(error === 'not_found' || (!!gateway.status && !connection));
+  // Not by the status: a gateway that starts answers before it has registered its connections.
+  const removed = $derived(error === 'not_found');
   const online = $derived(connection?.state === 'online');
   const late = $derived.by(() => {
     // Looks at the time again with each status.
@@ -115,7 +116,7 @@
 {#if removed}
   <p>{t('removed')}</p>
   <div class="acts"><a class="b p" href="#connections">{t('open_connections')}</a></div>
-{:else if !connection}
+{:else if !gateway.status || !(connection || answer || error)}
   {#if !gateway.down}<p>{t('loading')}</p>{/if}
 {:else}
   <div class={{ old }}>
@@ -130,9 +131,9 @@
     {/if}
     {#if old}
       <p class="notes">
-        {t('seen', { time: moment((answer?.page ?? gateway.status!).now, prefs.lang) })}
+        {t('seen', { time: moment((answer?.page ?? gateway.status).now, prefs.lang) })}
       </p>
-    {:else if !online && connection.state !== 'degraded'}
+    {:else if !online && connection?.state !== 'degraded'}
       <p class="notes">{t('last_received')}</p>
     {/if}
 
@@ -141,11 +142,11 @@
         {@render fact(t('protocol'), protocol(known.connector))}
         {@render fact(t('asset'), plain(known.asset), true)}
       {/if}
-      {#if online}
-        {@render fact(t('online_since'), clock(connection.since, gateway.status!.now, prefs.lang))}
+      {#if connection && online}
+        {@render fact(t('online_since'), clock(connection.since, gateway.status.now, prefs.lang))}
       {/if}
       <!-- Some connectors only listen and never read. -->
-      {#if connection.reads}
+      {#if connection?.reads}
         {const failed = $derived(Object.values(connection.read_errors).reduce((sum: number, n) => sum + (n ?? 0), 0))}
         {@render fact(
           t('failed_reads'),
@@ -174,7 +175,8 @@
         histories={answer.histories}
         since={answer.since}
         current={online && !old}
-        topics={hasTopics(gateway.status!)}
+        {old}
+        topics={hasTopics(gateway.status, gateway.config)}
       />
     {/if}
   </div>

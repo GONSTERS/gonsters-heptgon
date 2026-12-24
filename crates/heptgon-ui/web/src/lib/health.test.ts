@@ -4,7 +4,7 @@ import { status } from '../fixtures';
 import { daemonDown, describe, explain, findings, type Finding } from './health';
 import { tables } from './i18n';
 import { Rates } from './rates';
-import type { Status } from './types';
+import type { Config, Status } from './types';
 
 const START = Date.parse('2026-12-24T07:30:00.000Z');
 type Change = (s: Status, second: number) => void;
@@ -265,16 +265,30 @@ test('ok: a queue that gets shorter after the replay is still catching up', () =
 });
 
 test('ok: without connections or outputs nothing is said to arrive', () => {
-  const none = shown('allFine', (s) => (s.connections = []));
-  expect(none.texts[0]!.map((t) => t.title)).toEqual([
+  const titles = (change: Change, config?: Config) =>
+    (['en', 'id'] as const).map(
+      (lang) => describe({ kind: 'ok' }, at('allFine', 0, change), new Rates(), lang, false, config).title,
+    );
+  const none: Change = (s) => (s.connections = []);
+  const mute: Change = (s) => (s.sinks = []);
+  const empty = { sinks: [], connections: [] };
+  expect(titles(none, empty)).toEqual([
     'No connection is set up, so nothing is read',
     'Belum ada koneksi, jadi tidak ada yang dibaca',
   ]);
-  const mute = shown('allFine', (s) => (s.sinks = []));
-  expect(mute.texts[0]!.map((t) => t.title)).toEqual([
+  expect(titles(mute, empty)).toEqual([
     'No output is set up, so nothing is sent',
     'Belum ada tujuan, jadi tidak ada yang dikirim',
   ]);
+  // The gateway answers before it has registered them. Without a config nobody knows.
+  const full: Config = {
+    sinks: [{ id: 'a', type: 'mqtt-json', url: '', sparkplug: null }],
+    connections: [{ id: 'b', connector: 'sim', asset: 'c', points: [] }],
+  };
+  for (const config of [full, undefined]) {
+    expect(titles(none, config)).toEqual(['No connection is running yet', 'Belum ada koneksi yang berjalan']);
+    expect(titles(mute, config)).toEqual(['No output is running yet', 'Belum ada tujuan yang berjalan']);
+  }
 });
 
 test('sink_down: since when, what is stored, how long that works, what to check', () => {

@@ -2,8 +2,8 @@
   import { tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { reasonText } from '../lib/connections';
-  import { age, formatValue, isNumber, plain, shortAge } from '../lib/format';
-  import type { History } from '../lib/history';
+  import { age, clock, formatValue, isNumber, plain, shortAge } from '../lib/format';
+  import { isGood, type History } from '../lib/history';
   import { t } from '../lib/i18n';
   import { prefs } from '../lib/prefs.svelte';
   import type { ConnectionValues, PointValue } from '../lib/types';
@@ -18,9 +18,11 @@
     since: string;
     /** Whether good values are how things are now: the connection is online and the answer is new. */
     current: boolean;
+    /** No new answer comes, so an age would stand still. */
+    old: boolean;
     topics: boolean;
   };
-  let { page, histories, since, current, topics }: Props = $props();
+  let { page, histories, since, current, old, topics }: Props = $props();
 
   // The same width as in the style below.
   const phone = new MediaQuery('max-width: 760px', false);
@@ -33,7 +35,7 @@
   const chosen = $derived(page.values.find((p) => p.point === selected));
   const long = $derived(page.values.length > FEW);
 
-  const isGood = (p: PointValue) => current && p.quality === 'good';
+  const isNow = (p: PointValue) => current && isGood(p, page.now);
 
   async function select(point: string, button: HTMLElement) {
     selected = selected === point ? '' : point;
@@ -48,9 +50,15 @@
     selected = '';
   }
 
+  function ageText({ value_ts: ts }: PointValue): string {
+    if (!ts) return '–';
+    if (old) return t('value_from', { time: clock(ts, page.now, prefs.lang) });
+    return shortAge(age(ts, page.now), prefs.lang);
+  }
+
   function quality(p: PointValue): string {
     if (!p.quality) return t('not_read');
-    if (p.quality === 'good') return t(current ? 'quality_good' : 'quality_past');
+    if (p.quality === 'good') return t(isNow(p) ? 'quality_good' : 'quality_past');
     const known = p.quality === 'bad' || p.quality === 'uncertain';
     const word = known ? t(`quality_${p.quality as 'bad' | 'uncertain'}`) : plain(p.quality);
     return p.reason ? `${word}, ${reasonText(p.reason, prefs.lang)}` : word;
@@ -79,7 +87,7 @@
     <tbody>
       {#each page.values as p (p.point)}
         {const history = $derived(histories.get(p.point))}
-        <tr class={{ past: !isGood(p), sel: selected === p.point }}>
+        <tr class={{ past: !isNow(p), sel: selected === p.point }}>
           <td class="name">
             <button
               class="l m"
@@ -95,8 +103,8 @@
             {:else if p.quality === 'uncertain'}<span class="w"><Mark state="warn" />{quality(p)}</span>
             {:else}{quality(p)}{/if}
           </td>
-          <td class="num n age">{p.value_ts ? shortAge(age(p.value_ts, page.now), prefs.lang) : '–'}</td>
-          <td class="trend">{#if history && isGood(p)}<Sparkline {history} />{/if}</td>
+          <td class="num n age">{ageText(p)}</td>
+          <td class="trend">{#if history && isNow(p)}<Sparkline {history} />{/if}</td>
           <td class="m adr"><bdi>{plain(p.address)}</bdi></td>
         </tr>
         {#if phone.current && chosen === p}
@@ -153,6 +161,11 @@
   .q {
     min-width: 9rem;
   }
+  /* A time with its date may take more than one line. */
+  .age {
+    white-space: normal;
+    overflow-wrap: normal;
+  }
   .adr {
     min-width: 7rem;
   }
@@ -180,7 +193,7 @@
   }
   @media (max-width: 760px) {
     tr {
-      grid-template-columns: minmax(38%, 1fr) auto auto;
+      grid-template-columns: minmax(38%, 1fr) auto min-content;
       column-gap: 6px;
     }
     .name {

@@ -2,6 +2,7 @@
   import { protocol, rateText, stateText } from '../lib/connections';
   import { age, plain, span } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
+  import { isEmpty } from '../lib/health';
   import { count, t } from '../lib/i18n';
   import { parts, type Output, type Source } from '../lib/parts';
   import { pipes, type Box, type Line } from '../lib/pipes';
@@ -18,7 +19,9 @@
   /** How long a cut has lasted. */
   function lasts(part: Source | Output, stopped = false): string {
     if (!part.finding?.since || part.state !== 'fault') return '';
-    const time = span(age(part.finding.since, status.now), prefs.lang);
+    const seconds = age(part.finding.since, status.now);
+    if (Number.isNaN(seconds)) return '';
+    const time = span(seconds, prefs.lang);
     return t(stopped ? 'stopped_for' : 'down_for', { time });
   }
 
@@ -81,7 +84,7 @@
         {#if lasts(source)}<p>{lasts(source, connection.state === 'stopped')}</p>{/if}
       </li>
     {:else}
-      <li class="none">{t('no_connections')}</li>
+      <li class="none">{t(isEmpty('connections', gateway.config) ? 'no_connections' : 'title_no_connections_yet')}</li>
     {/each}
     {#if drawn.more}
       <li>
@@ -94,7 +97,7 @@
     {#each drawn.outputs as output (output.sink.id)}
       <Tank {output} dry={!drawn.delivers && output.pipe !== 'flow'} />
     {:else}
-      <li class="none">{t('nothing_waits')}</li>
+      <li class="none">{t(isEmpty('sinks', gateway.config) ? 'nothing_waits' : 'not_known_yet')}</li>
     {/each}
   </ul>
   <h2 class={{ dry: !drawn.sends }}>{t('nav_outputs')}</h2>
@@ -118,7 +121,7 @@
         {#if state === 'warn'}<p>{t('waits_for_host')}</p>{/if}
       </li>
     {:else}
-      <li class="none">{t('no_outputs')}</li>
+      <li class="none">{t(isEmpty('sinks', gateway.config) ? 'no_outputs' : 'title_no_outputs_yet')}</li>
     {/each}
   </ul>
 </div>

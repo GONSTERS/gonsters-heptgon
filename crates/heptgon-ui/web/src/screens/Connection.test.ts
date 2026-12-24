@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { status, values } from '../fixtures';
+import { clock as clockText } from '../lib/format';
 import { gateway } from '../lib/gateway.svelte';
 import { setLang } from '../lib/prefs.svelte';
 import type { ConnectionValues, PointValue, Status } from '../lib/types';
@@ -10,7 +11,7 @@ const START = Date.parse(values.now);
 const at = (second: number) => new Date(START + second * 1000).toISOString();
 
 type Asked = { path: string; q: string; offset: number; signal: AbortSignal };
-type Reply = (asked: Asked) => ConnectionValues | [status: number, code: string] | Promise<ConnectionValues>;
+type Reply = (asked: Asked) => ConnectionValues | [status: number, code: string] | Promise<ConnectionValues | [status: number, code: string]>;
 
 let app: object | undefined;
 let asked: Asked[];
@@ -204,6 +205,40 @@ test('without a new answer everything becomes old, also when the status still co
   expect($('table')!.closest('.old')).not.toBeNull();
   expect(row('spindle/speed').classList).toContain('past');
   expect(words(document.body)).toContain('Last seen ');
+});
+
+test('without an answer a row shows the time of its value, not an age that stands still', async () => {
+  const time = (second: number) => clockText(at(second), at(clock), 'en');
+  reply = pageOf([point('a', { value_ts: at(-60) }), point('b', { value_ts: at(-86_400) }), point('c', { value_ts: null, quality: null })]);
+  await open();
+  expect([cell('a', 'age'), cell('b', 'age')]).toEqual(['1 min', '1 d']);
+  gateway.fail('daemon_unreachable');
+  await later(3_600_000);
+  expect(cell('a', 'age')).toBe(`from ${time(-60)}`);
+  expect(cell('b', 'age')).toBe(`from ${time(-86_400)}`);
+  expect(cell('b', 'age')).toMatch(/^from Dec 23, \d\d:\d\d$/);
+  expect(cell('c', 'age')).toBe('–');
+  setLang('id');
+  await later(1);
+  expect(cell('a', 'age')).toMatch(/^dari \d\d\.\d\d$/);
+  setLang('en');
+  await pass(2);
+  expect(cell('a', 'age')).toBe('1 min');
+  // Only the values stay away.
+  reply = () => new Promise(() => {});
+  await pass(16);
+  expect(cell('a', 'age')).toBe(`from ${time(-60)}`);
+});
+
+test('a value from after the time of the gateway is not a current one', async () => {
+  reply = pageOf([point('near', { value_ts: at(1) }), point('later', { value_ts: at(300) }), point('bad', { value_ts: at(300), quality: 'bad' })]);
+  await open();
+  expect([cell('near', 'age'), cell('near', 'q')]).toEqual(['0.0 s', 'Good']);
+  expect(row('near').querySelector('.trend svg')).not.toBeNull();
+  expect([cell('later', 'age'), cell('later', 'q')]).toEqual(['–', 'Good when last read']);
+  expect(row('later').classList).toContain('past');
+  expect(row('later').querySelector('.trend svg')).toBeNull();
+  expect(cell('bad', 'age')).toBe('–');
 });
 
 test('an error of the values is explained, and the last ones stay, as old ones', async () => {
@@ -440,18 +475,56 @@ test('a connection that a reload removed is said so, and it may come back', asyn
   reply = all;
   await pass(6);
   expect($('table')).not.toBeNull();
-  // The status tells it first.
-  take('allFine', (s) => s.connections.pop());
-  flushSync();
-  expect($('table')).toBeNull();
-  expect(words(document.body)).toContain('no longer in the config');
+});
+
+test('a status without the connection does not mean that it was removed', async () => {
+  // At its start the gateway answers before it has registered its connections.
+  const starts = () => take('allFine', (s) => (s.connections = s.sinks = []));
+  const json = { id: 'json-uns', type: 'mqtt-json', url: 'mqtt://uns.plant.example:1883', sparkplug: null };
+  gateway.config = { ...gateway.config!, sinks: [json] };
+  await open();
+  await select('spindle/speed');
+  const [same, focused] = [row('spindle/speed'), document.activeElement];
+  starts();
+  await later(1);
+  expect(words(document.body)).not.toContain('no longer in the config');
+  expect(row('spindle/speed')).toBe(same);
+  expect(document.activeElement).toBe(focused);
+  expect(words($('.details h2'))).toBe('spindle/speed');
+  expect(words($('.details .topic'))).toBe('example/demo/line1/press01/data/spindle/speed');
+  expect([...same.classList]).toEqual(expect.arrayContaining(['past', 'sel']));
+  expect(cell('spindle/speed', 'q')).toBe('Good when last read');
+  expect(words(document.body)).toContain('not current ones');
+  await pass(2);
+  expect(row('spindle/speed').classList).not.toContain('past');
+  expect(words($('.details h2'))).toBe('spindle/speed');
+});
+
+test('while the gateway starts and nothing was loaded, the page is loading', async () => {
+  const good = reply;
+  reply = () => new Promise(() => {});
+  take('allFine', (s) => (s.connections = []));
+  await open(null);
+  expect(words(document.body)).toBe('All connections press-01 Loading …');
+  await unmount(app!);
+  reply = () => [503, 'busy'];
+  await open(null);
+  expect(words(document.body)).toContain('The gateway has too many requests from web pages right now.');
+  expect(words(document.body)).not.toContain('no longer in the config');
+  reply = good;
+  await later(10_000);
+  expect($('table')).not.toBeNull();
 });
 
 test('an id that never existed says the same; before the first status it is loading', async () => {
-  reply = () => new Promise(() => {});
+  let answer: (a: Awaited<ReturnType<Reply>>) => void = () => {};
+  reply = () => new Promise((done) => (answer = done));
   await open(null, { id: 'nothing\u202e' });
   expect(words(document.body)).toBe('All connections nothing� Loading …');
   take('allFine');
+  await later(1);
+  expect(words(document.body)).toBe('All connections nothing� Loading …');
+  answer([404, 'not_found']);
   await later(1);
   expect(words(document.body)).toContain('This connection is no longer in the config.');
   expect(words(document.body)).not.toContain('Loading');

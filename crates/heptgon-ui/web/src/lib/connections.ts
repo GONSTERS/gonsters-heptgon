@@ -4,7 +4,7 @@ import { tables, text, type Key } from './i18n';
 import type { Source } from './parts';
 import type { Lang } from './prefs.svelte';
 import type { Rates } from './rates';
-import type { Status } from './types';
+import type { Config, Status } from './types';
 
 const PROTOCOLS = new Map([
   ['sim', 'Simulator'],
@@ -45,5 +45,10 @@ export function reasonText(code: string, lang: Lang): string {
   return Object.hasOwn(tables.en, key) ? text(lang, key as Key) : plain(code);
 }
 
-/** Only this kind of output publishes each point under a topic of its own. */
-export const hasTopics = (status: Status): boolean => status.sinks.some((s) => s.kind === 'mqtt-json');
+/**
+ * Only this kind of output publishes each point under a topic of its own. The config too, because a
+ * gateway that starts answers before it has registered its outputs.
+ */
+export const hasTopics = (status: Status, config?: Config): boolean =>
+  status.sinks.some((s) => s.kind === 'mqtt-json') ||
+  !!config?.sinks.some((s) => s.type === 'mqtt-json');

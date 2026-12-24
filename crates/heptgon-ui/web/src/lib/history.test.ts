@@ -8,6 +8,7 @@ const at = (second: number) => new Date(START + second * 1000).toISOString();
 
 const reading = (second: number, value: string | null, change: Partial<PointValue> = {}) => ({
   ...values,
+  now: at(second),
   values: [{ ...values.values[0]!, value, value_ts: at(second), ...change }],
 });
 
@@ -79,6 +80,12 @@ test('when the clock of the gateway is set back, the line begins again', () => {
     [50, 6, false],
     [52, 7, false],
   ]);
+});
+
+test('a value from a time that the clock has not reached yet is not a current one', () => {
+  const early = { ...reading(10, '6'), now: at(0) };
+  expect(after(early)).toBeUndefined();
+  expect(after(reading(0, '5'), early)).toMatchObject({ gap: true, points: [{ n: 5 }] });
 });
 
 test('points that are no longer on the page are dropped', () => {
