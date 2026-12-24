@@ -72,7 +72,9 @@ To edit by hand, edit `/etc/heptgon/managed/heptgon.yaml` as root. An editor tha
 `heptgond` read that one. `setup` again takes it over. Another path: `config_file` in the settings (the unit then needs
 `ReadWritePaths=` for its `managed` directory).
 
-In containers this is not set up: `compose.yaml` mounts `heptgon.yaml` read-only, and these pages cannot save it.
+In containers this is not set up. `compose.yaml` mounts `heptgon.yaml` only in the `heptgon` container, so the UI does not see it:
+the **Config** page says that the config file does not exist, and `heptgon-ui` warns at its start that it cannot read it. Both are
+expected there.
 
 ### Check, apply, go back
 
