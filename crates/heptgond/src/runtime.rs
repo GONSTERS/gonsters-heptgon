@@ -448,7 +448,6 @@ where
             }
         }
 
-        let mut lost = Vec::new();
         if failed.is_some() {
             // Closes the queues, so that they can be opened again.
             opened.clear();
@@ -467,7 +466,6 @@ where
                     Ok(launch) => opened.push((id, launch)),
                     Err(e) => {
                         tracing::error!(sink = %id, error = %e, "the old sink did not start again");
-                        lost.push(id);
                     }
                 }
             }
@@ -479,6 +477,13 @@ where
             launch(self, tx, rx);
         }
         self.publish_fanout();
+        // Every old sink that is not running, also one that an earlier reload lost.
+        let lost: Vec<String> = old
+            .sinks
+            .iter()
+            .map(|s| s.id.to_string())
+            .filter(|id| !self.sinks.contains_key(id))
+            .collect();
         match failed {
             None => Ok(()),
             Some(why) if lost.is_empty() => Err(ApiError::new(
@@ -1546,6 +1551,17 @@ connections:
             .unwrap_err();
         assert_eq!((e.status, e.code), (500, "internal"), "{}", e.message);
         assert!(e.message.contains("NOT restored"), "{}", e.message);
+        // `one` stays gone, so a later failed reload that leaves it alone is not undone either.
+        let old = with_sinks(&[("one", "mqtt://once.test")]);
+        assert_eq!(d.reload(&old).await.unwrap().result, "unchanged");
+        let added = with_sinks(&[("one", "mqtt://once.test"), ("bad", "mqtt://fail.test")]);
+        let e = d.reload(&added).await.unwrap_err();
+        assert_eq!((e.status, e.code), (500, "internal"), "{}", e.message);
+        assert!(
+            e.message.contains("of one were NOT restored"),
+            "{}",
+            e.message
+        );
         d.finish().await;
     }
 
