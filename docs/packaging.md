@@ -19,7 +19,7 @@ sudo apt install ./heptgon_<version>_amd64.deb        # or: sudo dnf install ./h
 sudo cp /etc/heptgon/heptgon.yaml.example /etc/heptgon/heptgon.yaml && sudoedit /etc/heptgon/heptgon.yaml
 heptgonctl validate /etc/heptgon/heptgon.yaml
 sudo systemctl enable --now heptgond
-heptgonctl status --config /etc/heptgon/heptgon.yaml
+sudo heptgonctl status --config /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
 ```
 
 Installing does not start the service. An upgrade stops `heptgond` and does not start it again: run `sudo systemctl restart heptgond` after it.

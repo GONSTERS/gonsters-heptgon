@@ -34,6 +34,8 @@ project has no JavaScript so far, and npm brings a second supply chain.
 ## Trade-offs and consequences
 
 - Two toolchains in the dev container and CI.
+- Browsers: Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The colours use the CSS function `light-dark()` and every
+  request uses `AbortSignal.any`; Vite's build target changes the syntax only and adds neither to an older browser.
 - Automated accessibility checks need `@axe-core/playwright`, which is **MPL-2.0**. It would be test-only and never
   shipped. ADR-0003 requires an approval for MPL: accepting this ADR grants it for that package and `axe-core` only.
 

@@ -15,7 +15,7 @@ The things worth attacking are the broker credentials, the device credentials, t
 | OPC UA link | certificates are pinned by SHA-256 in a trust store; an unknown certificate is refused | `untrusted_certificates_fail_closed` in `crates/connectors/opcua/tests/opcua_sim.rs` |
 | Secrets in config | only references (`${env:NAME}`, `${file:/abs/path}`); a plain value is refused and never echoed; a secret file readable by group or others is refused | `heptgon-config` tests, `secrets_never_print` |
 | Secrets at run time | never logged, never in `/v1/config`, `/v1/status`, `/metrics` or the audit trail | `secrets_never_appear_in_logs_or_the_api` in `crates/heptgond/tests/chaos_connectors.rs` |
-| Management API | listens on a loopback address only (the config refuses anything else); bearer token written fresh at every start with mode `0600`; only if `HEPTGON_SHARED_TOKEN_FILE` is set, a second copy with mode `0640` (every member of the file's group can then manage the daemon); `heptgonctl` never sends the token to a non-loopback address | `crates/heptgon-config/src/load.rs`, `heptgonctl` tests |
+| Management API | listens on a loopback address only (the config refuses anything else); bearer token written fresh at every start with mode `0600`; only if `HEPTGON_SHARED_TOKEN_FILE` is set, a second copy with mode `0640` (every member of the file's group can then manage the daemon), in a directory that only the daemon's user and root may write; `heptgonctl` never sends the token to a non-loopback address | `crates/heptgon-config/src/load.rs`, `crates/heptgond/tests/shared_token.rs`, `heptgonctl` tests |
 | Web UI (optional, `heptgon-ui`) | a service of its own; see [below](#the-web-ui) | `deploy/packaging/smoke.sh`, `crates/heptgon-ui/tests/` |
 | Process | runs as a non-root user; systemd sandbox; container with read-only root and no capabilities | `deploy/systemd/heptgond.service`, `deploy/containers/smoke.sh` |
 | Supply chain | `cargo deny` (licences, bans, sources) and `cargo audit` are required checks; CycloneDX SBOM per release; release artifacts signed (keyless) with build provenance | CI, `docs/release-process.md` |
@@ -31,19 +31,20 @@ depend on it and runs on when it stops.
 | Accounts | local, no default account, passwords of at least 12 characters stored as Argon2id hashes in `/var/lib/heptgon-ui` (`0700`) |
 | Sessions | in memory; end after 30 minutes without use, after 12 hours and at a restart; cookie `HttpOnly`, `SameSite=Strict`, and `Secure` with TLS |
 | Guessing passwords | after 5 failures for an account from one address, or 20 from one address, sign-in is blocked for 1 to 15 minutes |
-| Load | 256 connections in all, 64 from one address (not on loopback), 2 password checks at a time |
+| Load | 1024 connections in all, 64 from one address (not on loopback), 2 password checks at a time |
 | To the daemon | sends only `GET`; no function of this version changes the configuration or writes to a device |
 | Process | own user, the same systemd sandbox as `heptgond`; container with read-only root and no capabilities |
 
 **The token copy.** The UI needs the API token of `heptgond`. The package makes `heptgond` write a second copy to
 `/run/heptgon/ui-token`, mode `0640`, group `heptgon`, in a directory that only `heptgond` and root can write (`0750`). Who can read this
-copy can read everything the API gives, and can reload the configuration.
+copy can read everything the API gives, reload the configuration, and start `test-read` and `browse`, which send reads to devices.
 
 - Only `heptgond`, root and the running UI service have the group `heptgon`. The unit gives it to the service
   (`SupplementaryGroups=`); the account `heptgon-ui` is not a member. **Do not add people or other services to the group `heptgon`.**
 - The group can also read `/etc/heptgon`, and so can the UI service: `heptgon.yaml` (secrets are only references in it) and other files
   there with group rights. It cannot read `/var/lib/heptgon` or a secret file, which must have mode `0600`.
 - A new token is written at every start of `heptgond`. Removing the package deletes the copy.
+- `heptgon-ui` sends the token to whatever program listens on the address `api` in its settings, so this must be the address of `heptgond`.
 
 Not limited: behind a reverse proxy all users count as one address ([ui.md](ui.md#behind-a-reverse-proxy)).
 
@@ -64,6 +65,8 @@ Every management action writes one structured log line with the target `audit`:
 | `auth` | a request with a missing or wrong token (`result` = `denied`, level `warn`, no `actor`) | |
 
 `actor` is the first 8 hex digits of the SHA-256 of the API token, never the token. No request body, no header and no wrong token is logged.
+A restart of `heptgond` makes a new token. If a page of the web UI is open at that moment, a few `auth` lines with `denied` can follow from
+requests that still had the old one. Lines at other times, or many of them, have another cause.
 Read access to status, metrics and lists is not audited (they are polled constantly and change nothing).
 With `--log-format json` filter on `"target":"audit"`; under systemd: `journalctl -u heptgond -o cat | grep '"target":"audit"'`.
 `heptgon-ui` logs sign-ins and sign-outs in the same way, with the user name and the address, but as text: `journalctl -u heptgon-ui | grep audit`.

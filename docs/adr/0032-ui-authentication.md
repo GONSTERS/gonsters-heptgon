@@ -28,7 +28,8 @@ on a plant network that often has no identity provider.
 3. Sessions are random 256-bit ids kept in the server's memory; a restart signs everybody out. Cookie: `HttpOnly`,
    `SameSite=Strict`, `Secure` with TLS. End after 30 idle minutes or 12 hours.
 4. State-changing requests need a matching `Origin`. The `Host` header must be on a configured list, against DNS rebinding.
-5. Failed logins are slowed per account and per address. The answer does not tell whether the account exists.
+5. Failed logins are slowed per account and address together, and per address for all accounts. Not per account alone: then
+   anybody could lock an Engineer out. The answer does not tell whether the account exists.
 6. Content security policy `default-src 'self'` with no inline script; no framing.
 7. Default address is loopback. Any other address needs a certificate, or the service does not start. TLS 1.2 or 1.3 with
    rustls. `setup` can create a self-signed certificate and prints its SHA-256 fingerprint.

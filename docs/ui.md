@@ -21,9 +21,11 @@ This starts nothing and does not touch `heptgond`. Then, in this order:
 sudo install -o root -g heptgon-ui -m 0640 /etc/heptgon-ui/heptgon-ui.yaml.example /etc/heptgon-ui/heptgon-ui.yaml
 ```
 
-If `node.api.bind` in `heptgon.yaml` is not `127.0.0.1:8080`, set `api` to the same address.
+If `node.api.bind` in `heptgon.yaml` is not `127.0.0.1:8080`, set `api` to the same address. A wrong `api` gives the API token of `heptgond` to
+whatever program listens there.
 
-**2. First user.** There is no default account. The command asks for a password of at least 12 characters.
+**2. First user.** There is no default account. The command asks for a password of at least 12 characters. Run it with `sudo` from your
+own shell, as shown, not from a shell of the user `heptgon-ui`.
 
 ```
 sudo heptgon-ui user add admin --role engineer
@@ -44,6 +46,10 @@ sudo systemctl enable --now heptgon-ui
 Open <http://localhost:8443> on this machine. From your own computer you can use an SSH tunnel, without any other change:
 `ssh -L 8443:127.0.0.1:8443 <gateway>`, then open <http://localhost:8443>.
 
+If other people have accounts on the gateway or on your computer, set `tls` also for `localhost`
+([certificate](#reach-it-from-another-machine), with `--host localhost`), and open `https://localhost:8443`. Without it, the browser gives
+the session cookie also to another program on `localhost` whose page you open, on any port.
+
 ## Users and roles
 
 | Role | May |
@@ -56,6 +62,8 @@ sudo heptgon-ui user add maria --role viewer
 sudo heptgon-ui user list
 sudo heptgon-ui user remove maria
 ```
+
+The name `unknown` is reserved: the list of sign-ins uses it for names that nobody has.
 
 Changes count at once, without a restart. Removing a user also ends their sessions.
 
@@ -108,7 +116,7 @@ sudo install -o root -g heptgon-ui -m 0644 gateway.pem /etc/heptgon-ui/cert.pem
 sudo install -o root -g heptgon-ui -m 0640 gateway.key /etc/heptgon-ui/key.pem
 ```
 
-After you renew it, restart `heptgon-ui`.
+After you renew it, restart `heptgon-ui`. Until then it uses the old one, and `heptgon-ui health` fails.
 
 ### Behind a reverse proxy
 
@@ -151,21 +159,23 @@ docker compose up -d
 
 - `heptgon-ui` runs as uid 10002, with a read-only root filesystem and no capabilities. It shares two things with `heptgond`: the
   network, because the API listens on loopback, and the directory with the token copy, which is in memory and read-only for the UI.
-- The health check is `heptgon-ui health`: it connects to `listen` and accepts only the certificate in the settings.
+- The health check is `heptgon-ui health`: it connects to `listen` and accepts only the certificate in the settings. It does not check
+  whether that certificate has expired.
 - **After `heptgond` restarted by itself** (`restart: unless-stopped`) or with `docker restart`, the UI is still on the old network and
   cannot be reached, although Docker shows it as healthy. Run `docker compose restart heptgon-ui`. `docker compose restart heptgon` does
   both.
 
 ## Browsers
 
-Safari 16, Firefox 104, Chrome or Edge 107, or later. The pages load nothing from the internet. Languages: English and Indonesian.
+Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing from the internet. Languages: English and Indonesian.
 
 ## What it cannot do
 
 - **Change anything.** It is read-only in this version: no configuration, no reload, no test read. It never writes to a device.
 - **Show history.** It shows the last value of each point. For trends, use a consumer of the broker.
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.
-  The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`).
+  The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`). Only the newest 500 of each are in memory, so many sign-ins
+  can push older ones out of Activity. The journal is the record of who signed in, not this list.
 - **Use central accounts** (LDAP, OpenID Connect). Users are local to each gateway.
 - **Manage several gateways.** Each has its own UI.
 
@@ -173,7 +183,8 @@ Like the rest of Heptgon, it was tested with simulators only, never with real PL
 
 ## When it does not start
 
-`systemctl status heptgon-ui` and `journalctl -u heptgon-ui` show the reason. `sudo heptgon-ui health` asks the running service.
+`systemctl status heptgon-ui` and `journalctl -u heptgon-ui` show the reason. `sudo heptgon-ui health` asks the running service: exit code 0 if it
+answers, 1 if not, 2 if the settings cannot be used. It does not notice an expired certificate.
 
 | Exit code | Meaning | What to do |
 |---|---|---|
@@ -196,12 +207,16 @@ Both packages must have the same version. Give both in one command; with `heptgo
 
 ```
 sudo apt install ./heptgon_<version>_amd64.deb ./heptgon-ui_<version>_amd64.deb
+# or: sudo dnf install ./heptgon-<version>.x86_64.rpm ./heptgon-ui-<version>.x86_64.rpm
 sudo systemctl restart heptgond
 ```
 
 The package `heptgon` stops `heptgond` for its upgrade and does not start it again, so the second command is needed. A running UI
 restarts by itself. Settings, users and certificate stay, and so do modes and owners that you set in `/etc/heptgon-ui`. The directory
 `/var/lib/heptgon-ui` always belongs to the service: systemd sets it to mode `0700` at each start.
+
+**Containers:** build or load both images of the new version, then run `docker compose up -d` in the directory of `compose.yaml`. If the
+images have new names, set `HEPTGON_IMAGE` and `HEPTGON_UI_IMAGE`. Queues, users and certificate are in volumes and stay.
 
 ## Remove
 
@@ -213,6 +228,9 @@ sudo apt remove heptgon-ui        # or: sudo dnf remove heptgon-ui
 with `apt purge`. If you do not want them any more:
 
 ```
+sudo apt purge heptgon-ui         # Debian and Ubuntu only
 sudo rm -r /etc/heptgon-ui /var/lib/heptgon-ui
 sudo userdel heptgon-ui
 ```
+
+Without `apt purge` first, a later installation counts as an upgrade: it prints no next steps and does not close `/etc/heptgon-ui` to others.

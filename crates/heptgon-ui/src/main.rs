@@ -40,8 +40,8 @@ struct Cli {
 enum Command {
     /// Run the web UI.
     Serve,
-    /// Ask the running web UI whether it answers (exit code 0 or 1), for the health check of a
-    /// container.
+    /// Ask the running web UI whether it answers, for the health check of a container. Exit code 0:
+    /// yes, 1: no, 2: the settings cannot be used.
     Health,
     /// Manage the local accounts.
     #[command(subcommand)]
