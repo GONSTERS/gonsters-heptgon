@@ -96,7 +96,8 @@ reason, and if `heptgond` may need a restart, the command for it.
 - If the service or the machine stops between saving and reloading, the file is new and `heptgond` still runs the old one. The
   **Config** page says that `heptgond` does not run this file, and the log of `heptgon-ui` says so at its start. Check and apply it,
   or go back to a version.
-- A hand edit that was not reloaded shows the same way.
+- A hand edit that was not reloaded shows the same way, also one that is not valid YAML, with its line. Apply and rollback over a
+  broken file stay refused: fix it by hand.
 
 Read [what this gives an Engineer](security.md#changing-the-config) before you give somebody the role.
 

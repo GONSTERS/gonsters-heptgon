@@ -469,6 +469,18 @@ async fn a_new_secret_reference_never_reaches_the_daemon() {
 }
 
 #[tokio::test]
+async fn a_broken_hand_edit_is_named_as_a_difference_with_its_line() {
+    let ui = Ui::new().await;
+    std::fs::write(ui.file(), "a: 1\nb: [").unwrap();
+    let page = ui.get("/api/config/file").await;
+    assert_eq!(page.body["running"]["state"], "differs", "{}", page.body);
+    let problem = &page.body["running"]["check"]["diagnostics"][0];
+    assert!(problem["line"].is_u64(), "{}", page.body);
+    // Nothing of it goes to the daemon.
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+}
+
+#[tokio::test]
 async fn what_the_daemon_would_refuse_is_not_written() {
     let ui = Ui::new().await;
     let mut check = unchanged();

@@ -171,7 +171,7 @@ async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<Config
     let (disk, draft) = (disk.to_owned(), text.to_owned());
     let found = task::spawn_blocking(move || (secret_references(&disk), secret_references(&draft)));
     let (disk, draft) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
-    let disk = disk.map_err(|_| Refused::FileUnparsable)?;
+    // The draft first: a broken file then has its lines told when it is compared with itself.
     let draft = match draft {
         Ok(draft) => draft,
         // Not sent; the lines are told from here.
@@ -188,6 +188,7 @@ async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<Config
             });
         }
     };
+    let disk = disk.map_err(|_| Refused::FileUnparsable)?;
     let new: Vec<String> = draft.difference(&disk).cloned().collect();
     if !new.is_empty() {
         return Err(Refused::NewSecretReference(new));
