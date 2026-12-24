@@ -1192,6 +1192,7 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
+ "heptgon-config",
  "serde",
  "serde-saphyr",
  "serde_json",

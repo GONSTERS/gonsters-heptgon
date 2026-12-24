@@ -274,6 +274,19 @@ pub(crate) fn state_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("heptgon-state"))
 }
 
+/// The queue directory of `sink`.
+pub(crate) fn queue_dir(state_dir: &std::path::Path, sink: &SinkConfig) -> std::path::PathBuf {
+    sink.queue
+        .dir
+        .clone()
+        .unwrap_or_else(|| state_dir.join("queues").join(sink.id.as_str()))
+}
+
+/// A queue that cannot be opened, worded the same at start, reload and config check.
+pub(crate) fn queue_error(sink: &SinkConfig, e: heptgon_buffer::QueueError) -> StartError {
+    StartError::Other(format!("sink '{}': queue: {e}", sink.id))
+}
+
 /// The queue limits of `sink` (FR-R01).
 pub(crate) fn queue_config(sink: &SinkConfig) -> heptgon_buffer::QueueConfig {
     use heptgon_config::model::OverflowPolicy;

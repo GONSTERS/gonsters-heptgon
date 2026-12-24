@@ -1,10 +1,22 @@
 //! Hot reload: what changed between two configs, and the request channel (ADR-0011).
 
 use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use heptgon_api::{ApiError, ReloadResult};
 use heptgon_config::Config;
+use heptgon_config::model::{SinkConfig, SinkKind};
+use heptgon_core::epoch::Epoch;
+use heptgon_core::time::UtcTime;
 use tokio::sync::oneshot;
+
+use crate::control::diagnostics;
+use crate::pipeline::{ConnectionPlan, build_plan};
+use crate::settings::{
+    link_settings, node_info, queue_dir, queue_error, sparkplug_link_settings, sparkplug_setup,
+};
 
 /// A reload asked for by the API or by SIGHUP.
 #[derive(Debug)]
@@ -41,6 +53,149 @@ impl Diff {
     pub(crate) fn is_empty(&self) -> bool {
         self.sinks.is_empty() && self.connections.is_empty()
     }
+
+    /// The ids as `sink:<id>` and `connection:<id>`, as answers show them.
+    pub(crate) fn lists(&self) -> Lists {
+        let both = |sinks: &[String], connections: &[String]| -> Vec<String> {
+            let sinks = sinks.iter().map(|i| format!("sink:{i}"));
+            sinks
+                .chain(connections.iter().map(|i| format!("connection:{i}")))
+                .collect()
+        };
+        let (s, c) = (&self.sinks, &self.connections);
+        Lists {
+            added: both(&s.added, &c.added),
+            removed: both(&s.removed, &c.removed),
+            restarted: both(&s.changed, &c.changed),
+            unchanged: both(&s.same, &c.same),
+        }
+    }
+}
+
+/// [`Diff::lists`].
+pub(crate) struct Lists {
+    pub(crate) added: Vec<String>,
+    pub(crate) removed: Vec<String>,
+    pub(crate) restarted: Vec<String>,
+    pub(crate) unchanged: Vec<String>,
+}
+
+/// A config that passed every check, ready to be applied.
+pub(crate) struct Prepared {
+    pub(crate) config: Config,
+    pub(crate) changes: Diff,
+    /// Every connection of the new config; empty if nothing changes.
+    pub(crate) plan: HashMap<String, ConnectionPlan>,
+}
+
+/// Everything a reload does before it touches anything (ADR-0011 section 2). Reload and
+/// `POST /v1/config/check` both use it. It changes, counts and records nothing.
+pub(crate) fn prepare_reload(
+    running: &Config,
+    bytes: &[u8],
+    state_dir: &Path,
+    epoch: Epoch,
+    started: UtcTime,
+) -> Result<Prepared, ApiError> {
+    let invalid = |message: String| ApiError::new(422, "reload_invalid", message);
+    let config = Config::parse(&String::from_utf8_lossy(bytes)).map_err(|e| {
+        let mut err = invalid(e.to_string());
+        err.diagnostics = diagnostics(&e);
+        err
+    })?;
+    let changes =
+        diff(running, &config).map_err(|why| ApiError::new(409, "reload_refused", why))?;
+    if changes.is_empty() {
+        return Ok(Prepared {
+            config,
+            changes,
+            plan: HashMap::new(),
+        });
+    }
+    let plan = build_plan(&config)
+        .map_err(|e| invalid(e.to_string()))?
+        .into_iter()
+        .map(|p| (p.id.to_string(), p))
+        .collect();
+    for sink in &config.sinks {
+        let id = sink.id.to_string();
+        if !(changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id)) {
+            continue;
+        }
+        match sink.kind {
+            SinkKind::MqttJson => {
+                let node = node_info(&config, sink, epoch, started);
+                link_settings(&config, sink, &node).map(drop)
+            }
+            SinkKind::MqttSparkplug => sparkplug_setup(&config, sink, epoch, None)
+                .and_then(|setup| sparkplug_link_settings(&config, sink, &setup))
+                .map(drop),
+        }
+        .map_err(|e| invalid(e.to_string()))?;
+        check_queue(running, sink, state_dir).map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok(Prepared {
+        config,
+        changes,
+        plan,
+    })
+}
+
+/// Whether the queue of an added or changed sink can be opened, without opening it: opening
+/// creates the directory and repairs the queue.
+fn check_queue(
+    running: &Config,
+    sink: &SinkConfig,
+    state_dir: &Path,
+) -> Result<(), crate::settings::StartError> {
+    let dir = queue_dir(state_dir, sink);
+    let mut old = running.sinks.iter().filter(|s| s.id == sink.id);
+    // The sink keeps its own queue, which is open and locked by itself.
+    if old.any(|s| queue_dir(state_dir, s) == dir) {
+        return Ok(());
+    }
+    probe_dir(&dir).map_err(|e| queue_error(sink, e.into()))
+}
+
+/// Fails if `dir` is locked by another queue, or cannot be used or created. Leaves nothing.
+fn probe_dir(dir: &Path) -> io::Result<()> {
+    static PROBES: AtomicU64 = AtomicU64::new(0);
+    // The closest part of the path that exists; a relative path ends at ".".
+    let mut existing = dir;
+    loop {
+        match std::fs::metadata(existing) {
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                existing = existing
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if existing == dir {
+        match std::fs::File::open(dir)?.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!(
+                        "queue directory {} is in use by another instance",
+                        dir.display()
+                    ),
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    let probe = existing.join(format!(
+        ".check-{}-{}",
+        std::process::id(),
+        PROBES.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&probe)?;
+    std::fs::remove_dir(&probe)
 }
 
 fn compare<T: PartialEq>(old: &[T], new: &[T], id: impl Fn(&T) -> String) -> Change {

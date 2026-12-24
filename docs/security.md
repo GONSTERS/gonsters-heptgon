@@ -66,6 +66,7 @@ Every management action writes one structured log line with the target `audit`:
 | `test-read` | `POST /v1/connections/{id}/test-read` | `target` = connection id |
 | `browse` | `GET /v1/connections/{id}/browse` | `target` = connection id |
 | `config-view` | `GET /v1/config` | |
+| `config-check` | `POST /v1/config/check` (`result` is `failed` for an invalid, refused or oversized file) | |
 | `auth` | a request with a missing or wrong token (`result` = `denied`, level `warn`, no `actor`) | |
 
 `actor` is the first 8 hex digits of the SHA-256 of the API token, never the token. No request body, no header and no wrong token is logged.

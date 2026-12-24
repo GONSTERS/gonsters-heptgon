@@ -12,11 +12,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use heptgon_config::MAX_CONFIG_BYTES;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -281,6 +282,24 @@ pub struct DiagnosticReport {
     pub message: String,
 }
 
+/// The answer of `POST /v1/config/check`: what a reload of the sent text would do. Nothing is
+/// applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigCheck {
+    /// Why the file is invalid (a reload would answer `reload_invalid`). Empty if it is valid.
+    pub diagnostics: Vec<DiagnosticReport>,
+    /// Why a reload would be refused (`reload_refused`).
+    pub refused: Option<String>,
+    /// Ids a reload would add. All four lists are empty if the file is invalid or refused.
+    pub added: Vec<String>,
+    /// Ids it would remove.
+    pub removed: Vec<String>,
+    /// Ids it would restart.
+    pub restarted: Vec<String>,
+    /// Ids it would not touch.
+    pub unchanged: Vec<String>,
+}
+
 /// An API failure, shown as `{"error", "code"}` with the matching status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
@@ -475,6 +494,8 @@ pub trait StatusSource: Send + Sync + 'static {
     fn readiness(&self) -> Readiness;
     /// The running config as JSON, secrets as references only.
     fn config(&self) -> serde_json::Value;
+    /// What a reload of `yaml` would answer. Applies, records and counts nothing.
+    fn check(&self, yaml: &[u8]) -> ConfigCheck;
     /// One page of a connection's points and their last readings. `404` for an unknown
     /// connection.
     fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError>;
@@ -509,6 +530,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/sinks/{id}"),
     ("get", "/v1/events"),
     ("get", "/v1/config"),
+    ("post", "/v1/config/check"),
     ("post", "/v1/reload"),
 ];
 
@@ -759,6 +781,33 @@ async fn config<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: Header
     })
 }
 
+async fn config_check<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    body: Result<axum::body::Bytes, BytesRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        let actor = token_id(&app.token);
+        match body {
+            Ok(body) => {
+                let check = app.source.check(&body);
+                let ok = check.diagnostics.is_empty() && check.refused.is_none();
+                audit(&actor, "config-check", "", if ok { "ok" } else { "failed" });
+                axum::Json(check).into_response()
+            }
+            Err(rejection) => {
+                audit(&actor, "config-check", "", "failed");
+                ApiError::new(
+                    rejection.status().as_u16(),
+                    "invalid_request",
+                    format!("the body must be at most {MAX_CONFIG_BYTES} bytes"),
+                )
+                .into_response()
+            }
+        }
+    })
+}
+
 /// Most points one test read may ask for.
 pub const MAX_TEST_READ_POINTS: usize = 50;
 
@@ -835,6 +884,12 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
         .route("/v1/sinks/{id}", get(sink::<S>))
         .route("/v1/events", get(events::<S>))
         .route("/v1/config", get(config::<S>))
+        .route(
+            "/v1/config/check",
+            post(config_check::<S>).layer(DefaultBodyLimit::max(
+                usize::try_from(MAX_CONFIG_BYTES).unwrap_or(usize::MAX),
+            )),
+        )
         .route("/v1/reload", post(reload::<S>))
         .with_state(Arc::new(App { token, source }))
 }
@@ -949,6 +1004,12 @@ mod tests {
                 "another reload is running",
             ))
         }
+        fn check(&self, yaml: &[u8]) -> ConfigCheck {
+            ConfigCheck {
+                refused: Some(format!("{} bytes", yaml.len())),
+                ..ConfigCheck::default()
+            }
+        }
         fn report(&self) -> Report {
             Report {
                 status: "ok".into(),
@@ -1056,12 +1117,26 @@ mod tests {
         // No write or control method exists anywhere (FR-M07).
         assert!(declared.iter().all(|(m, _)| m == "get" || m == "post"));
         assert!(
-            declared
-                .iter()
-                .filter(|(m, _)| m == "post")
-                .all(|(_, p)| { p == "/v1/reload" || p.ends_with("/test-read") }),
-            "the only POST routes are reload and test-read"
+            declared.iter().filter(|(m, _)| m == "post").all(|(_, p)| {
+                p == "/v1/reload" || p == "/v1/config/check" || p.ends_with("/test-read")
+            }),
+            "the only POST routes are reload, config check and test-read"
         );
+    }
+
+    #[tokio::test]
+    async fn a_config_check_takes_a_body_up_to_the_config_limit() {
+        let (addr, _stop) = start("secret").await;
+        let auth = Some("Bearer secret");
+        let max = usize::try_from(heptgon_config::MAX_CONFIG_BYTES).unwrap();
+        let (code, _, body) = post_raw(addr, "/v1/config/check", auth, &"x".repeat(max)).await;
+        assert_eq!(code, 200, "{body}");
+        let check: ConfigCheck = serde_json::from_str(&body).unwrap();
+        assert_eq!(check.refused, Some(format!("{max} bytes")));
+        let (code, _, _) = post_raw(addr, "/v1/config/check", auth, &"x".repeat(max + 1)).await;
+        assert_eq!(code, 413);
+        let (code, _, _) = post_raw(addr, "/v1/config/check", None, "a: 1").await;
+        assert_eq!(code, 401);
     }
 
     #[tokio::test]

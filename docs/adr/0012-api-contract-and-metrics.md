@@ -33,6 +33,7 @@ Phase 4 (Q-P2-4).
 | `GET /v1/sinks`, `GET /v1/sinks/{id}` | yes | Connected, counters, queue depth, bytes, oldest age, drops by reason, replaying. |
 | `GET /v1/events` | yes | The newest 500 events (start, connection and sink state changes, reloads) with an id above `after`, plus the daemon epoch and time. Error codes only, never free text. Not audited. |
 | `GET /v1/config` | yes | The running config as JSON. Passwords and every secret appear only as their reference (`${env:NAME}`), never resolved. |
+| `POST /v1/config/check` | yes | What a reload of the YAML in the body would do; nothing is applied (FR-U05). 200 whenever the body was read, 413 above 1 MiB. |
 | `POST /v1/reload` | yes | Same as SIGHUP (ADR-0011). 200 applied or unchanged, 422 invalid (diagnostics with path, line, column), 409 refused (node identity change) or another reload running. |
 
 **Errors.** Every non-2xx answer is JSON `{"error": "<short text>", "code": "<stable code>"}`.
