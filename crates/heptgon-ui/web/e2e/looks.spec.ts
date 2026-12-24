@@ -48,11 +48,13 @@ async function fits(page: Page) {
     const found: string[] = [];
     for (const e of document.querySelectorAll('body *')) {
       let part: Element | null = e;
+      // Code scrolls sideways by design; its box must still fit (the checks below look at it).
+      if (e.parentElement?.closest('.diff')) continue;
       // Clipped away: only for screen readers.
       while (part && getComputedStyle(part).clipPath === 'none') part = part.parentElement;
       if (part || !e.checkVisibility() || (mayPush && e.closest('.scroll'))) continue;
       const style = getComputedStyle(e);
-      const pushed = /auto|scroll/.test(style.overflowX) && e.scrollWidth > e.clientWidth;
+      const pushed = !e.matches('textarea, .diff') && /auto|scroll/.test(style.overflowX) && e.scrollWidth > e.clientWidth;
       if (pushed || e.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5) {
         found.push(`${e.tagName} ${e.getAttribute('class')} ${e.textContent!.trim().slice(0, 40)}`);
       }
@@ -114,6 +116,40 @@ async function checkAll(page: Page, gateway: Gateway) {
   await page.keyboard.press('Escape');
 }
 
+/**
+ * The states of the config screens that only input brings up. Leaves two versions and no draft.
+ * No texts are used: the language changes them.
+ */
+async function checkConfig(page: Page, gateway: Gateway) {
+  const editor = page.locator('textarea[name=config]');
+  const check_ = page.locator('.acts button').first();
+  await open(page, gateway, 'yaml');
+  const text = await editor.inputValue();
+
+  await editor.fill(`${text}connections: [\n`);
+  await check_.click();
+  await expect(page.locator('[aria-live] li')).not.toHaveCount(0);
+  await check(page, 'config with problems');
+
+  const changed = text.replace('step=1 ', 'step=1000 ').replace("'counter:step=1'", "'counter:step=100'");
+  expect(changed).not.toBe(text);
+  await editor.fill(changed);
+  await check_.click();
+  await expect(page.locator('.diff .a')).not.toHaveCount(0);
+  await check(page, 'config with changes');
+
+  await page.locator('.apply button').click();
+  await expect(page.locator('.apply')).toHaveCount(0);
+  await expect(page.locator('p[role=status][tabindex]')).toHaveText(/\S/);
+  await check(page, 'config applied');
+
+  await open(page, gateway, 'changes');
+  await expect(page.locator('tbody tr')).toHaveCount(2);
+  await page.locator('tbody button').last().click();
+  await expect(page.locator('.diff .d')).not.toHaveCount(0);
+  await check(page, 'versions compared');
+}
+
 for (const lang of ['en', 'id']) {
   for (const theme of ['light', 'dark'] as const) {
     test(`every screen fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway }) => {
@@ -134,6 +170,7 @@ for (const lang of ['en', 'id']) {
       await expect(page.getByRole('navigation')).toBeVisible();
       await expect(page.locator('h1')).toContainText('oven-02');
       await checkAll(page, gateway);
+      await checkConfig(page, gateway);
 
       gateway.proxy.cut();
       await page.goto(`${gateway.url}#overview`);
