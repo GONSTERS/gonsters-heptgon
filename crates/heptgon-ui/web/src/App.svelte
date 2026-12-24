@@ -1,0 +1,153 @@
+<script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
+  import Language from './components/Language.svelte';
+  import Menu from './components/Menu.svelte';
+  import { ApiError, checkUser, resume } from './lib/api';
+  import { gateway, watchGateway } from './lib/gateway.svelte';
+  import { t } from './lib/i18n';
+  import { parse, SCREENS, type Route } from './lib/route';
+  import { session } from './lib/session.svelte';
+  import Activity from './screens/Activity.svelte';
+  import Assets from './screens/Assets.svelte';
+  import Connection from './screens/Connection.svelte';
+  import Connections from './screens/Connections.svelte';
+  import Login from './screens/Login.svelte';
+  import Outputs from './screens/Outputs.svelte';
+  import Overview from './screens/Overview.svelte';
+
+  let starting = $state(true);
+  let startError = $state.raw<ApiError>();
+  let route = $state.raw(current());
+  let main = $state<HTMLElement>();
+  let lastUser = $state('');
+  let shown = false;
+
+  function current(): Route {
+    const route = parse(location.hash);
+    if (route) return route;
+    history.replaceState(null, '', '#overview');
+    return { name: 'overview' };
+  }
+
+  function title(): string {
+    if (!session.user) return t('sign_in');
+    return route.name === 'connection' ? route.id : t(`nav_${route.name}`);
+  }
+
+  resume()
+    .catch((e: ApiError) => {
+      if (e.code !== 'signed_out') startError = e;
+    })
+    .finally(() => (starting = false));
+
+  $effect(() => {
+    if (!session.user) return;
+    lastUser = session.user.user;
+    startError = undefined;
+    return watchGateway();
+  });
+
+  // Only another fault or target is said, not each new duration, and nothing at the start.
+  let said = $state('');
+  let last = '';
+  $effect(() => {
+    const first = gateway.down ?? gateway.found[0];
+    const next = first ? `${first.kind} ${first.target}` : '';
+    if (next === last) return;
+    said = first && last ? gateway.say(first).title : '';
+    last = next;
+  });
+  // Spoken by then. Who reads through the page later must not find an old text.
+  $effect(() => {
+    if (!said) return;
+    const timer = setTimeout(() => (said = ''), 10_000);
+    return () => clearTimeout(timer);
+  });
+
+  // A new screen: from its top, with the focus on its heading. Not when the page was just opened.
+  $effect(() => {
+    void route;
+    if (starting) return;
+    const opened = !shown;
+    shown = true;
+    if (!session.user || opened) return;
+    scrollTo(0, 0);
+    const heading = document.querySelector<HTMLElement>('main h1');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  });
+
+  // The same width as in base.css. There the menu stands before the navigation, also for the keyboard.
+  const narrow = new MediaQuery('max-width: 960px', false);
+
+  let checked = -Infinity;
+  function seen() {
+    // A change of tabs gives two events, a change of windows only the focus.
+    if (document.hidden || performance.now() - checked < 1000) return;
+    checked = performance.now();
+    // When that fails, the usual requests tell why.
+    checkUser().catch(() => {});
+  }
+
+  function skip(event: MouseEvent) {
+    // The address names the screen, so the link must not change it.
+    event.preventDefault();
+    main?.focus();
+  }
+</script>
+
+<svelte:head><title>{title()} - Heptgon</title></svelte:head>
+<svelte:window onhashchange={() => (route = current())} onfocus={seen} />
+<svelte:document onvisibilitychange={seen} />
+
+{#snippet menu()}
+  {#key session.user}<Menu user={session.user!} />{/key}
+{/snippet}
+
+{#if !starting}
+  <a class="skip" href="#main" onclick={skip}>{t('skip')}</a>
+  <header>
+    <b>Heptgon</b>
+    {#if session.user}
+      {#if session.node}<span class="m">{session.node}</span>{/if}
+      {#if narrow.current}{@render menu()}{/if}
+      <nav aria-label={t('nav')}>
+        {#each SCREENS as screen (screen)}
+          <a
+            href="#{screen}"
+            aria-current={route.name === screen
+              ? 'page'
+              : route.name === 'connection' && screen === 'connections'
+                ? 'true'
+                : undefined}>{t(`nav_${screen}`)}</a
+          >
+        {/each}
+      </nav>
+      {#if !narrow.current}{@render menu()}{/if}
+    {/if}
+  </header>
+  <p class="unseen" role="status">{said}</p>
+  <main id="main" tabindex="-1" bind:this={main}>
+    <!-- Another user begins with new screens. -->
+    {#key session.user}
+      {#if !session.user}
+        <Login name={session.ended ? lastUser : ''} error={startError} />
+        <div class="language"><Language /></div>
+      {:else if route.name === 'overview'}
+        <Overview />
+      {:else if route.name === 'outputs'}
+        <Outputs />
+      {:else if route.name === 'connections'}
+        <Connections />
+      {:else if route.name === 'connection'}
+        {#key route}<Connection id={route.id} search={route.search} />{/key}
+      {:else if route.name === 'assets'}
+        <Assets />
+      {:else}
+        <Activity />
+      {/if}
+    {/key}
+  </main>
+{/if}

@@ -1,9 +1,11 @@
 //! `heptgond`: the Heptgon edge connectivity daemon.
 //!
-//! Exit codes: 0 clean stop, 2 configuration or start-up error, 1 runtime failure.
+//! Exit codes: 0 clean stop, 2 configuration or connector error, 1 any other failure, for example an
+//! API address in use.
 
 mod connectors;
 mod control;
+mod events;
 mod pipeline;
 mod reload;
 mod runtime;
@@ -12,9 +14,11 @@ mod sparkplug_feed;
 mod status;
 mod transform;
 
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use clap::{Parser, ValueEnum};
 use heptgon_config::Config;
@@ -94,16 +98,61 @@ fn reload_on_sighup(
     Ok(())
 }
 
+/// Names a second, group-readable copy of the API token, for a service that runs as another user.
+const SHARED_TOKEN_VAR: &str = "HEPTGON_SHARED_TOKEN_FILE";
+
+/// The path of the shared token copy. An empty value counts as not set.
+fn shared_token_path(value: Option<&OsStr>) -> io::Result<Option<PathBuf>> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    match value.to_str().map(Path::new).filter(|p| p.is_absolute()) {
+        Some(path) => Ok(Some(path.to_owned())),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{SHARED_TOKEN_VAR} must be an absolute path in UTF-8"),
+        )),
+    }
+}
+
+/// Writes the token file (`0600`) and, if asked for, the shared copy (`0640`).
+fn write_token_files(path: &Path, shared: Option<&Path>, token: &str) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    heptgon_api::write_token_file(path, token, 0o600)?;
+    let Some(shared) = shared else {
+        return Ok(());
+    };
+    let failed = |e: io::Error| {
+        let shared = shared.display();
+        io::Error::new(e.kind(), format!("{SHARED_TOKEN_VAR} ({shared}): {e}"))
+    };
+    // Compared as files, not as text: another spelling of the path would make the main file 0640.
+    let main = std::fs::metadata(path)?;
+    if std::fs::symlink_metadata(shared)
+        .is_ok_and(|m| (m.dev(), m.ino()) == (main.dev(), main.ino()))
+    {
+        return Err(failed(io::Error::other("is the main token file")));
+    }
+    heptgon_api::write_token_file(shared, token, 0o640).map_err(failed)
+}
+
 async fn start_api(
     config: &Config,
     backend: Arc<control::Backend>,
     mut stop: watch::Receiver<bool>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    // Before the token is made: if another program has the port, no reader of the file sends it a valid token.
     let listener = tokio::net::TcpListener::bind(config.node.api.bind).await?;
     let token = heptgon_api::generate_token()?;
     let path = config.node.api.token_path();
-    heptgon_api::write_token_file(&path, &token)?;
-    tracing::info!(bind = %config.node.api.bind, token_file = %path.display(), "management API listening");
+    let shared = shared_token_path(std::env::var_os(SHARED_TOKEN_VAR).as_deref())?;
+    write_token_files(&path, shared.as_deref(), &token)?;
+    tracing::info!(
+        bind = %config.node.api.bind,
+        token_file = %path.display(),
+        shared_token_file = shared.as_ref().map(|p| tracing::field::display(p.display())),
+        "management API listening"
+    );
     Ok(tokio::spawn(async move {
         let shutdown = async move {
             let _ = stop.wait_for(|s| *s).await;
@@ -151,11 +200,13 @@ async fn main() -> ExitCode {
         Ok(bytes) => control::sha256_hex(&bytes),
         Err(_) => String::new(),
     };
+    let mapper = Arc::new(Mutex::new(mapper));
     let (reload_tx, reload_rx) = tokio::sync::mpsc::channel(4);
     let backend = Arc::new(control::Backend::new(
         Arc::clone(&status),
         Arc::new(config.clone()),
         reload_tx.clone(),
+        Arc::clone(&mapper),
     ));
     if let Err(e) = reload_on_sighup(reload_tx) {
         tracing::error!(error = %e, "cannot install the SIGHUP handler");
@@ -209,5 +260,21 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_shared_token_path_must_be_absolute_utf8_or_empty() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let parse = |v: &[u8]| shared_token_path(Some(OsStr::from_bytes(v)));
+        assert_eq!(shared_token_path(None).unwrap(), None);
+        assert_eq!(parse(b"").unwrap(), None);
+        assert_eq!(
+            parse(b"/run/x/token").unwrap(),
+            Some(PathBuf::from("/run/x/token"))
+        );
+        for bad in [&b"token"[..], b"./token", b"/run/\xff"] {
+            let error = parse(bad).unwrap_err().to_string();
+            assert!(error.contains("HEPTGON_SHARED_TOKEN_FILE"), "{error}");
+        }
     }
 }

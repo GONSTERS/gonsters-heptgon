@@ -26,10 +26,12 @@ Phase 4 (Q-P2-4).
 | `GET /readyz` | no | 200 when config loaded and every sink is connected **or** queueing with a writable queue; else 503. Body lists each check. A broker outage with a healthy queue is still ready (the node keeps its data), so a broker outage does not restart the container. |
 | `GET /metrics` | yes | Prometheus text 0.0.4. |
 | `GET /v1/status` | yes | Phase 1 summary. Sinks gain queue fields. Additive only. |
-| `GET /v1/connections`, `GET /v1/connections/{id}` | yes | State, since, error code, counters, read errors by code. |
+| `GET /v1/connections`, `GET /v1/connections/{id}` | yes | State, since, error code, counters, read errors by code, points by the quality of their last reading. |
 | `POST /v1/connections/{id}/test-read` | yes | One read of up to 50 listed points through a **separate, temporary connector instance**. Nothing is published, queued or counted as data. At most one call per second per connection (else 429). Read-only: there is no write endpoint anywhere (FR-M07). |
 | `GET /v1/connections/{id}/browse` | yes | 501 until a connector declares `browse` (Q-P2-6). 404 for an unknown id. |
+| `GET /v1/connections/{id}/values` | yes | Last value, times and quality per point, paged (`q`, `offset`, `limit` 1 to 500). Includes readings a deadband suppressed. Not audited. |
 | `GET /v1/sinks`, `GET /v1/sinks/{id}` | yes | Connected, counters, queue depth, bytes, oldest age, drops by reason, replaying. |
+| `GET /v1/events` | yes | The newest 500 events (start, connection and sink state changes, reloads) with an id above `after`, plus the daemon epoch and time. Error codes only, never free text. Not audited. |
 | `GET /v1/config` | yes | The running config as JSON. Passwords and every secret appear only as their reference (`${env:NAME}`), never resolved. |
 | `POST /v1/reload` | yes | Same as SIGHUP (ADR-0011). 200 applied or unchanged, 422 invalid (diagnostics with path, line, column), 409 refused (node identity change) or another reload running. |
 

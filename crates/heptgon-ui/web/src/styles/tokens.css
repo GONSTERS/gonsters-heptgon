@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light dark;
+  --field: light-dark(#cfd4d3, #23292b); /* panel grey: the ground */
+  --plate: light-dark(#e6e9e7, #2f3739); /* raised working surface */
+  --well: light-dark(#f6f7f5, #1b2022); /* inputs, code */
+  --ink: light-dark(#182124, #e8ecea);
+  --soft: light-dark(#475357, #aeb9ba);
+  --rule: light-dark(#a9b2b2, #4b5659);
+  --pipe: light-dark(#66767a, #83959a);
+  --act: light-dark(#0b4f66, #8fd0e6); /* anything you can press */
+  --onact: light-dark(#ffffff, #0f2129);
+  --fault: light-dark(#a3122e, #ff93a0);
+  --warn: light-dark(#7a4600, #f3bd62);
+  --add: light-dark(#d3e4ea, #21414c);
+  --del: light-dark(#efd3d5, #51292f);
+  --text: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
+  --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}

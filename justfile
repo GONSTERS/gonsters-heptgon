@@ -28,6 +28,28 @@ sbom:
 # Everything CI runs on x86_64 (aarch64 runs in CI under QEMU).
 ci: lint test deny audit
 
+# The pages of heptgon-ui; a cargo build after it embeds them.
+[working-directory: 'crates/heptgon-ui/web']
+web-build:
+    npm ci --ignore-scripts
+    npm run build
+
+# What the CI job `web` runs. `npm test` also refuses markup that the security policy forbids.
+[working-directory: 'crates/heptgon-ui/web']
+web-ci:
+    npm ci --ignore-scripts
+    node scripts/licenses.mjs
+    npm audit --audit-level=high
+    npm run check
+    npm test
+    npm run build
+
+# The pages in a browser against the real services; needs the test broker. The dev image has no browser.
+# Once, in crates/heptgon-ui/web: `npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
+ui-e2e: web-build
+    HEPTGON_UI_REQUIRE_WEB=1 cargo build -p heptgond -p heptgon-ui --locked
+    cd crates/heptgon-ui/web && npm run e2e
+
 # Run on the host, not in the dev container.
 testenv-up:
     testenv/compose/gen-certs.sh

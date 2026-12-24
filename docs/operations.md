@@ -119,6 +119,20 @@ heptgonctl config                    # secrets are shown as references
 All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
 `--json`. They only talk to loopback addresses.
 
+## The web UI
+
+`heptgon-ui` ([ui.md](ui.md)) shows status, last values, queues and events in a browser. It is optional: metrics and alerts do not
+need it, and stopping, upgrading or removing it does not touch `heptgond`.
+
+```
+systemctl status heptgon-ui
+journalctl -u heptgon-ui             # sign-ins, and why it did not start
+sudo heptgon-ui health               # exit 0: the running service answers
+```
+
+It asks `heptgond` through the local API, at most 8 requests at a time, and gives the same answer to all browsers for one second, so
+many open pages cost little more than one. When `heptgond` restarts, the UI finds the new token by itself.
+
 ## The Sparkplug B sink
 
 It has its own queue (`queues/<sink id>` under the state directory), its own delivery loop and its own
@@ -167,6 +181,22 @@ HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgond --test chaos_sparkplug
 
 The end-to-end tests with the independent decoder run from the host with
 `testenv/sparkplug/run-e2e.sh` (see `testenv/sparkplug/README.md`).
+
+## Running the tests of the web UI
+
+They need the test broker and `mosquitto_sub` too. Inside the dev container:
+
+```
+cargo build -p heptgond
+HEPTGON_REQUIRE_BROKER=1 cargo test -p heptgon-ui --test isolation   # kill -9 of the web UI loses no sample
+just ui-e2e                                                          # the pages in Chromium, with both services
+```
+
+The dev image has no browser. `just ui-e2e` needs these two commands once, in `crates/heptgon-ui/web` after `npm ci`:
+`npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
+
+`testenv/ui-load.sh` (inside the dev container) measures throughput, latency, memory and CPU of `heptgond` without the UI, and with
+the UI and one and ten browsers. Its numbers count for the machine it ran on.
 
 ## Connectors in operation
 

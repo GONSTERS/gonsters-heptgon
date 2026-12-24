@@ -1,0 +1,21 @@
+# Example settings of heptgon-ui, the optional web UI (docs/ui.md).
+# Copy it to /etc/heptgon-ui/heptgon-ui.yaml. A change counts from the next restart of heptgon-ui.
+
+# Users and the generated certificate. Only the user heptgon-ui may read this directory.
+state_dir: /var/lib/heptgon-ui
+# Copy of the API token that heptgond writes for the UI.
+token_file: /run/heptgon/ui-token
+# The API of heptgond: `node.api.bind` in heptgon.yaml. Loopback only.
+api: 127.0.0.1:8080
+
+# As it is here, only this machine can open the UI: http://localhost:8443
+listen: 127.0.0.1:8443
+
+# To open it from other machines, remove the line `listen` above, use the lines below and replace the names.
+# `hosts` are the names and addresses that people type into the browser, without the port.
+# Then run: sudo heptgon-ui cert create --host gateway.example --host 192.0.2.10
+#listen: 0.0.0.0:8443
+#hosts: [gateway.example, 192.0.2.10]
+#tls:
+#  cert: /var/lib/heptgon-ui/tls/cert.pem
+#  key: /var/lib/heptgon-ui/tls/key.pem

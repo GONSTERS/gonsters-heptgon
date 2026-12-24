@@ -2,6 +2,9 @@
 name: heptgon-dev
 services:
   dev:
+    # The UI keeps up to 1024 connections open; Docker 29 gives a container 1024 open files.
+    ulimits:
+      nofile: 65536
     build:
       context: .
       dockerfile: Dockerfile

@@ -1,6 +1,6 @@
 # Heptgon: Product Requirements Document
 
-**Version:** 0.7 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
+**Version:** 0.8 draft | **Status:** Ready for architecture review | **License:** Apache-2.0 | **Platform:** Linux x86_64 / aarch64 | **Project:** Company-owned (GONSTERS) open source | **Repository:** `GONSTERS/gonsters-heptgon` (private until public release)
 
 **Tagline:** Connect Anything. Unify Everything.
 
@@ -36,6 +36,8 @@ OPC UA | S7 | Modbus | MQTT | future connectors
 | OT engineer | Configure PLC endpoints, browse OPC UA nodes, import tag mappings | Data visible in UNS without writing to devices |
 | IT/OT integrator | Deploy as Linux service/container, monitor connections and queue | Stable and diagnosable gateway |
 | Application developer | Subscribe to JSON or Sparkplug B namespace | Protocol-independent machine data |
+| OT engineer without YAML or CLI habits | Install, connect a device and find a fault from a browser (optional UI) | Same result as with the config file |
+| AI agent, on behalf of an engineer | Diagnose a connection, propose a config change over MCP | A person reviews and applies it |
 | Open-source contributor | Implement another adapter with SDK/test harness | No core fork required |
 
 ## 4. Architecture and boundaries
@@ -120,7 +122,24 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-M05 P0:** API token authentication, TLS when exposed remotely, least privilege, non-root service, audit of configuration changes.
 - **FR-M06 P0:** Structured logs, Prometheus metrics, liveness/readiness, per-connection error/latency, queue utilization and dropped samples.
 - **FR-M07 P0:** No PLC writes in v1.0; all connectors operate read-only by default.
-- **FR-M08 P1:** UI and write-back are not authorized for development until explicitly reprioritized.
+- **FR-M08 P1:** Write-back is not authorized for development until explicitly reprioritized. The web UI was authorized by the maintainer on 2026-12-23 as an optional, separate component (sections 5.7 and 5.8).
+
+### 5.7 Web UI (optional component `heptgon-ui`)
+- **FR-U01 P1:** Separate, optional service and package. A fault or crash of it never interrupts acquisition or delivery. The daemon needs no write access to its config.
+- **FR-U02 P1:** Login with local accounts, Viewer and Engineer roles; any non-loopback address requires TLS.
+- **FR-U03 P1:** Live status, last values with quality and age, queues, asset tree with topics, recent events. Old values are never shown as current. No historian.
+- **FR-U04 P1:** Create, edit and delete connections, points and sinks, with a read-only test read and browse before saving; bulk editing and CSV import of points; raw YAML editor.
+- **FR-U05 P1:** Every change is validated by the daemon, shown as a diff with the affected connections, applied atomically and restored if refused. Version history and rollback. An outside edit of the file is never overwritten silently.
+- **FR-U06 P1:** Secrets can be set and replaced, never read back.
+- **FR-U07 P1:** Create the first config on a new installation.
+- **FR-U08 P1:** English and Indonesian; light and dark; WCAG 2.2 AA; usable offline without external resources.
+- **FR-U09 P1:** Audit entry with the user name for logins, tests, changes and secret updates.
+
+### 5.8 AI agent access (MCP, part of `heptgon-ui`)
+- **FR-A01 P1:** MCP server, off by default, with read-only tools for status, values, events, config and diagnosis.
+- **FR-A02 P1:** Agents can check and propose config changes with a reason.
+- **FR-A03 P1:** Only a signed-in Engineer can apply a proposal. No MCP tool applies a change, stores a secret or writes to a device.
+- **FR-A04 P1:** One revocable, expiring token per agent, with a scope; every call that reads a source or proposes a change is audited.
 
 ## 6. Configuration example (illustrative, final schema generated from code)
 ```yaml
@@ -226,6 +245,7 @@ heptgon/
 | M2 Connectors | Modbus, OPC UA, S7, MQTT ingest, conformance suite | Simulator integrations pass; limitations documented |
 | M3 v1.0 | Linux packaging, hardening, documentation, performance/soak tests | Release checklist, SBOM, signed artifacts |
 | M4 Later | gRPC plugins, more protocols, asset templates | Separate approval |
+| M5 UI and agents | `heptgon-ui`: monitoring, then management, then MCP | A stop gate per step |
 
 ## 12. Open-source governance
 Apache-2.0 `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `GOVERNANCE.md`; SemVer; issue templates; dependency license scanning; SBOM; reproducible release documentation; ADRs. Heptgon is a GONSTERS company project released as open source: GONSTERS is the copyright holder (exact legal entity name to be confirmed before public release). Contributions use DCO sign-off. Do not commit credentials, customer data, customer configurations, or proprietary code or assets that are not cleared for Apache-2.0 release.
@@ -236,10 +256,11 @@ Apache-2.0 `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURI
 - **Simulator mismatch:** Virtual devices may not emulate production PLC access, security or timing; publish compatibility caveats.
 - **Retained state vs replay:** Historical replay must not replace newer current state; explicit contract and tests.
 - **MQTT loops:** Ingest and publishing on same broker must use loop prevention (topic separation, source id).
-- **Scope creep:** No UNS consumer, historian, UI or device control in v1.0.
+- **Scope creep:** No UNS consumer, historian, UI or device control in v1.0. The later UI manages the gateway only; it is not a plant dashboard.
+- **Management exposure:** the UI makes config changes reachable over the network; login, TLS, roles, audit and a separate process limit it. A stolen Engineer session can still redirect published data.
 
 ## 14. Decisions and remaining questions
-**Confirmed:** Heptgon; GONSTERS company-owned open source; Apache-2.0; DCO contributions; private repository until a chosen public release gate; Linux; JSON and Sparkplug B output; no write-back/UI in v1.0; simulator-only validation.
+**Confirmed:** Heptgon; GONSTERS company-owned open source; Apache-2.0; DCO contributions; private repository until a chosen public release gate; Linux; JSON and Sparkplug B output; no write-back/UI in v1.0; simulator-only validation. After v1.0: optional web UI and MCP access (2026-12-23).
 
 **Implementation defaults to confirm during Phase 0/ADRs:**
 1. Reference broker(s): Mosquitto baseline, optionally EMQX for interoperability.

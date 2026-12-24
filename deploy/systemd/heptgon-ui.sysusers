@@ -1,0 +1,2 @@
+# Service account for heptgon-ui: no login, no home. The unit adds the group heptgon, the account is not a member.
+u heptgon-ui - "Heptgon web UI" /var/lib/heptgon-ui /usr/sbin/nologin

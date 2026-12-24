@@ -7,21 +7,29 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, BrowseEntry, BrowseResult, Check, DiagnosticReport, MAX_TEST_READ_POINTS, Readiness,
-    ReloadResult, Report, StatusSource, TestReadResult, TestReading,
+    ApiError, BrowseEntry, BrowseResult, Check, ConnectionValues, DiagnosticReport, EventPage,
+    MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
+    TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
 use heptgon_connector_sdk::{Connector, Reading};
+use heptgon_core::time::UtcTime;
+use heptgon_core::topic::Branch;
+use heptgon_core::value::{ArrayValue, Value};
+use heptgon_sink_json::encode::encode_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::pipeline::{build_connector, point_specs};
+use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
 use crate::reload::ReloadRequest;
 use crate::status::DaemonStatus;
 
 /// Least time between two test reads of one connection.
 const TEST_READ_GAP: Duration = Duration::from_secs(1);
+
+/// Most characters of a value the values list shows.
+const MAX_VALUE_CHARS: usize = 256;
 
 /// The daemon side of the API.
 pub(crate) struct Backend {
@@ -30,6 +38,7 @@ pub(crate) struct Backend {
     reloads: mpsc::Sender<ReloadRequest>,
     reload_busy: Arc<AtomicBool>,
     last_test_read: Mutex<HashMap<String, Instant>>,
+    mapper: Arc<Mutex<Mapper>>,
 }
 
 /// Clears the busy flag of a reload when the request ends, however it ends.
@@ -46,6 +55,7 @@ impl Backend {
         status: Arc<DaemonStatus>,
         config: Arc<Config>,
         reloads: mpsc::Sender<ReloadRequest>,
+        mapper: Arc<Mutex<Mapper>>,
     ) -> Self {
         Self {
             status,
@@ -53,6 +63,7 @@ impl Backend {
             reloads,
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
+            mapper,
         }
     }
 
@@ -78,6 +89,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The config as JSON for `GET /v1/config`. Secrets are references, never values.
 pub(crate) fn config_json(config: &Config) -> serde_json::Value {
+    let ns = config.namespace();
     let sinks: Vec<serde_json::Value> = config
         .sinks
         .iter()
@@ -139,7 +151,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
         .map(|c| {
             serde_json::json!({
                 "id": c.id.as_str(),
-                "connector": "sim",
+                "connector": c.connector.as_str(),
                 "asset": c.asset.to_string(),
                 "interval_ms": c.interval.as_millis(),
                 "timeout_ms": c.schedule.timeout.as_millis(),
@@ -149,6 +161,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "start_jitter_ms": c.schedule.start_jitter.map(|d| d.as_millis()),
                 "points": c.points.iter().map(|p| serde_json::json!({
                     "path": p.path.to_string(),
+                    "topic": ns.point_topic(Branch::Data, &c.point_id(p)).ok(),
                     "address": p.address,
                     "type": p.data_type.to_string(),
                     "unit": p.unit,
@@ -181,7 +194,110 @@ fn to_test_reading(point: String, reading: Reading) -> TestReading {
         value: reading
             .value
             .as_ref()
-            .and_then(|v| serde_json::from_str(&heptgon_sink_json::encode::encode_value(v)).ok()),
+            .and_then(|v| serde_json::from_str(&encode_value(v)).ok()),
+    }
+}
+
+/// Enough bytes of JSON text for one character more than the list shows.
+const MAX_JSON_BYTES: usize = 4 * (MAX_VALUE_CHARS + 1);
+
+/// Takes the first bytes written to it, then refuses, which stops the serialiser.
+struct Prefix(Vec<u8>);
+
+impl std::io::Write for Prefix {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = bytes.len().min(MAX_JSON_BYTES - self.0.len());
+        self.0.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The start of a JSON value's text. A long string inside it is still scanned once, not copied.
+fn json_prefix(json: &serde_json::Value) -> String {
+    let mut out = Prefix(Vec::with_capacity(MAX_JSON_BYTES));
+    // An error only says that the prefix is full.
+    let _ = serde_json::to_writer(&mut out, json);
+    let mut bytes = out.0;
+    if let Err(e) = std::str::from_utf8(&bytes) {
+        bytes.truncate(e.valid_up_to());
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A copy of `value` that is only as long as the list can show, so that the copy made while the mapper
+/// lock is held stays small. One more than shown is kept, so the cut is seen.
+fn bounded(value: &Value) -> Option<Value> {
+    Some(match value {
+        Value::String(s) => Value::String(s.chars().take(MAX_VALUE_CHARS + 1).collect()),
+        // Base64 is longer than its input, so this many bytes always fill the list.
+        Value::Bytes(b) => Value::Bytes(b[..b.len().min(MAX_VALUE_CHARS)].to_vec()),
+        // Carried as text, which is shown as it is.
+        Value::Json(j) => Value::String(json_prefix(j)),
+        Value::Array(a) => {
+            let items = a.items().iter().take(MAX_VALUE_CHARS + 1);
+            let items = items.filter_map(bounded).collect();
+            // Cannot fail: array items are scalars, and a cut scalar keeps its type.
+            Value::Array(ArrayValue::new(a.item_type().clone(), items).ok()?)
+        }
+        other => other.clone(),
+    })
+}
+
+/// A copy of `last` with a bounded value.
+fn preview(last: &LastReading) -> LastReading {
+    LastReading {
+        value: last.value.as_ref().and_then(bounded),
+        ..*last
+    }
+}
+
+/// A value as plain text: `encode_value` without the JSON quotes and escapes of text-like values.
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::DateTime(t) => t.to_rfc3339_millis(),
+        // Only base64 and the names of non-finite numbers are quoted here.
+        Value::Bytes(_) | Value::F32(_) | Value::F64(_) => {
+            encode_value(value).trim_matches('"').to_owned()
+        }
+        other => encode_value(other),
+    }
+}
+
+fn point_value(
+    point: String,
+    topic: String,
+    declared: &heptgon_config::model::PointConfig,
+    last: Option<LastReading>,
+) -> PointValue {
+    let time = |t: UtcTime| t.to_rfc3339_millis();
+    let mut value = last.as_ref().and_then(|l| l.value.as_ref()).map(value_text);
+    let cut = value
+        .as_ref()
+        .and_then(|v| v.char_indices().nth(MAX_VALUE_CHARS));
+    if let (Some(v), Some((end, _))) = (&mut value, cut) {
+        v.truncate(end);
+    }
+    PointValue {
+        point,
+        topic,
+        address: declared.address.clone(),
+        data_type: declared.data_type.to_string(),
+        unit: declared.unit.clone(),
+        value,
+        truncated: cut.is_some(),
+        value_ts: last.as_ref().and_then(|l| l.value_ts).map(time),
+        source_ts: last.as_ref().and_then(|l| l.source_ts).map(time),
+        quality: last.as_ref().map(|l| quality_name(l.quality).to_owned()),
+        reason: last
+            .as_ref()
+            .and_then(|l| l.reason)
+            .map(|r| r.as_str().to_owned()),
+        read_ts: last.as_ref().map(|l| time(l.read_ts)),
     }
 }
 
@@ -300,11 +416,79 @@ async fn browse_once(
 
 impl StatusSource for Backend {
     fn report(&self) -> Report {
-        self.status.report()
+        let mut report = self.status.report();
+        if let Ok(mapper) = self.mapper.lock() {
+            for c in &mut report.connections {
+                c.points_now = mapper.points_now(&c.id);
+                // A reload changes the two one after the other; the numbers always add up.
+                c.points = c.points_now.map_or(c.points, |now| now.total());
+            }
+        }
+        report
+    }
+
+    fn events(&self, after: u64) -> EventPage {
+        self.status.events(after)
     }
 
     fn metrics(&self) -> String {
         self.status.render_metrics()
+    }
+
+    fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError> {
+        let config = self
+            .running()
+            .ok_or_else(|| ApiError::new(500, "internal", "no config"))?;
+        let conn = config
+            .connections
+            .iter()
+            .find(|c| c.id.as_str() == connection)
+            .ok_or_else(|| ApiError::not_found("connection"))?;
+        let needle = query.q.to_lowercase();
+        let matches: Vec<_> = conn
+            .points
+            .iter()
+            .filter(|p| {
+                needle.is_empty()
+                    || p.path.to_string().to_lowercase().contains(&needle)
+                    || p.address.to_lowercase().contains(&needle)
+            })
+            .collect();
+        let page: Vec<_> = matches
+            .iter()
+            .skip(query.offset)
+            .take(query.limit)
+            .map(|&p| (p, conn.point_id(p)))
+            .collect();
+        // Only the copy happens under the lock: the pipeline waits on it.
+        let (now, last): (UtcTime, Vec<Option<LastReading>>) = {
+            let mapper = self
+                .mapper
+                .lock()
+                .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?;
+            let last = page
+                .iter()
+                .map(|(_, id)| mapper.last(id).map(preview))
+                .collect();
+            (UtcTime::now(), last)
+        };
+        let ns = config.namespace();
+        let values = page
+            .iter()
+            .zip(last)
+            .map(|((p, id), last)| {
+                let topic = ns
+                    .point_topic(Branch::Data, id)
+                    .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+                Ok(point_value(p.path.to_string(), topic, p, last))
+            })
+            .collect::<Result<_, ApiError>>()?;
+        Ok(ConnectionValues {
+            connection: conn.id.to_string(),
+            now: now.to_rfc3339_millis(),
+            total: matches.len(),
+            values,
+        })
     }
 
     fn readiness(&self) -> Readiness {
@@ -398,7 +582,10 @@ pub(crate) fn diagnostics(e: &heptgon_config::ConfigError) -> Vec<DiagnosticRepo
 
 #[cfg(test)]
 mod tests {
+    use heptgon_core::value::DataType;
+
     use super::*;
+    use crate::pipeline::build_plan;
 
     const YAML: &str = "\
 node: { id: edge-01, enterprise: e, site: s, hierarchy: [line, asset] }
@@ -415,10 +602,237 @@ connections:
 ";
 
     fn backend() -> Backend {
-        let config = Arc::new(Config::parse(YAML).unwrap());
+        backend_for(YAML)
+    }
+
+    fn backend_for(yaml: &str) -> Backend {
+        let config = Arc::new(Config::parse(yaml).unwrap());
         let status = Arc::new(DaemonStatus::new("edge-01".into(), "ab".into()));
         let (tx, _rx) = mpsc::channel(1);
-        Backend::new(status, config, tx)
+        let plan = build_plan(&config).unwrap();
+        let mapper = Arc::new(Mutex::new(Mapper::new(&plan).unwrap()));
+        Backend::new(status, config, tx, mapper)
+    }
+
+    fn feed(b: &Backend, slot: usize, value: Value) {
+        let reading = Reading::good(value, None);
+        b.mapper
+            .lock()
+            .unwrap()
+            .map(slot, reading, UtcTime::now(), Instant::now())
+            .unwrap();
+    }
+
+    fn query(q: &str, offset: usize, limit: usize) -> ValuesQuery {
+        ValuesQuery {
+            q: q.into(),
+            offset,
+            limit,
+        }
+    }
+
+    fn names(page: &ConnectionValues) -> Vec<&str> {
+        page.values.iter().map(|v| v.point.as_str()).collect()
+    }
+
+    #[test]
+    fn values_are_paged_filtered_and_in_config_order() {
+        let b = backend();
+        feed(&b, 1, Value::I64(5));
+        let all = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(names(&all), ["speed", "n", "broken"]);
+        assert_eq!((all.connection.as_str(), all.total), ("c1", 3));
+        assert_eq!(all.values[0].topic, "e/s/l1/a1/data/speed");
+        assert_eq!(all.values[0].unit.as_deref(), Some("rpm"));
+        assert_eq!(all.values[0].data_type, "float64");
+        // Never read: everything about a reading is empty.
+        assert_eq!(all.values[0].quality, None);
+        assert_eq!(all.values[0].read_ts, None);
+        let read = &all.values[1];
+        assert_eq!(read.value.as_deref(), Some("5"));
+        assert_eq!(read.quality.as_deref(), Some("good"));
+        assert!(read.value_ts.is_some() && !read.truncated);
+        assert!(read.read_ts.as_ref().unwrap() <= &all.now);
+
+        let page = b.values("c1", &query("", 1, 1)).unwrap();
+        assert_eq!((page.total, names(&page)), (3, vec!["n"]));
+        let past = b.values("c1", &query("", 9, 1)).unwrap();
+        assert_eq!((past.total, past.values.len()), (3, 0));
+        // By path and by address, ignoring case.
+        let by_path = b.values("c1", &query("SPE", 0, 200)).unwrap();
+        assert_eq!(names(&by_path), ["speed"]);
+        let by_address = b.values("c1", &query("Fault=Bad", 0, 200)).unwrap();
+        assert_eq!((by_address.total, names(&by_address)), (1, vec!["broken"]));
+        let e = b.values("zz", &ValuesQuery::default()).unwrap_err();
+        assert_eq!((e.status, e.code), (404, "not_found"));
+    }
+
+    #[test]
+    fn the_status_counts_the_points_as_the_values_list_shows_them() {
+        let b = backend();
+        b.status.register_connection("c1", 3);
+        let agree = || {
+            let values = b.values("c1", &ValuesQuery::default()).unwrap().values;
+            let of = |q: Option<&str>| values.iter().filter(|v| v.quality.as_deref() == q).count();
+            let connection = b.report().connections.remove(0);
+            let now = connection.points_now.unwrap();
+            assert_eq!(connection.points, now.total());
+            assert_eq!(
+                [now.good, now.uncertain, now.bad, now.unread],
+                [
+                    of(Some("good")),
+                    of(Some("uncertain")),
+                    of(Some("bad")),
+                    of(None)
+                ]
+            );
+            [now.good, now.uncertain, now.bad, now.unread]
+        };
+        assert_eq!(agree(), [0, 0, 0, 3]);
+        feed(&b, 0, Value::F64(1.0));
+        feed(&b, 1, Value::String("x".into()));
+        assert_eq!(agree(), [1, 0, 1, 1]);
+        feed(&b, 0, Value::F64(f64::NAN));
+        feed(&b, 1, Value::I64(1));
+        assert_eq!(agree(), [1, 1, 0, 1]);
+    }
+
+    const WIDE: &str = "\
+node: { id: edge-01, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://b', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c1
+    connector: sim
+    asset: a1
+    points:
+      - { path: big, address: counter, type: uint64 }
+      - { path: text, address: counter, type: string }
+      - { path: when, address: counter, type: datetime }
+      - { path: ratio, address: counter, type: float64 }
+      - { path: raw, address: counter, type: bytes }
+      - { path: doc, address: counter, type: json }
+      - { path: nums, address: counter, type: 'array<int32>' }
+      - { path: words, address: counter, type: 'array<string>' }
+";
+
+    #[test]
+    fn a_uint64_keeps_all_digits() {
+        let b = backend_for(WIDE);
+        feed(&b, 0, Value::U64(u64::MAX));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(
+            page.values[0].value.as_deref(),
+            Some("18446744073709551615")
+        );
+    }
+
+    #[test]
+    fn a_long_string_is_cut_at_256_characters_on_a_character_boundary() {
+        let b = backend_for(WIDE);
+        feed(&b, 1, Value::String("é".repeat(1000)));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        let text = page.values[1].value.as_deref().unwrap();
+        assert_eq!(text, "é".repeat(256));
+        assert!(page.values[1].truncated);
+    }
+
+    #[test]
+    fn text_like_values_are_plain_text_without_json_quotes_or_escapes() {
+        let b = backend_for(WIDE);
+        let odd = "say \"hi\"\n<b>x</b> \\";
+        let when = UtcTime::from_unix_nanos(1_700_000_000_000_000_000).unwrap();
+        feed(&b, 1, Value::String(odd.into()));
+        feed(&b, 2, Value::DateTime(when));
+        feed(&b, 3, Value::F64(f64::NAN));
+        feed(&b, 4, Value::Bytes(b"abc".to_vec()));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        let text = |i: usize| page.values[i].value.as_deref().unwrap();
+        assert_eq!(text(1), odd);
+        assert_eq!(text(2), "2023-11-14T22:13:20.000Z");
+        assert_eq!(text(3), "NaN");
+        assert_eq!(text(4), "YWJj");
+        assert!(page.values.iter().all(|v| !v.truncated));
+    }
+
+    fn array(item: DataType, items: Vec<Value>) -> Value {
+        Value::Array(ArrayValue::new(item, items).unwrap())
+    }
+
+    /// Long JSON and arrays, with multi-byte and escaped text across the cut.
+    fn long_values() -> [(usize, Value); 4] {
+        let object = serde_json::json!({ "é😀\"\n": "😀".repeat(2000), "z": [1, 2, 3] });
+        let many = serde_json::json!(vec![serde_json::json!({ "a": "é" }); 10_000]);
+        let nums = (0..10_000).map(Value::I32).collect();
+        let words = vec![Value::String("\"é".repeat(2000)); 1000];
+        [
+            (5, Value::Json(object)),
+            (5, Value::Json(many)),
+            (6, array(DataType::Int32, nums)),
+            (7, array(DataType::String, words)),
+        ]
+    }
+
+    #[test]
+    fn long_json_and_arrays_show_the_first_256_characters_of_their_text() {
+        for (slot, value) in long_values() {
+            let full = encode_value(&value);
+            let b = backend_for(WIDE);
+            feed(&b, slot, value);
+            let page = b.values("c1", &ValuesQuery::default()).unwrap();
+            let want: String = full.chars().take(256).collect();
+            assert_eq!(page.values[slot].value.as_deref(), Some(want.as_str()));
+            assert!(page.values[slot].truncated);
+        }
+    }
+
+    #[test]
+    fn short_json_and_arrays_are_complete() {
+        let b = backend_for(WIDE);
+        let words = vec![Value::String("a".into()), Value::String("b".into())];
+        feed(&b, 5, Value::Json(serde_json::json!({ "k": [1, "é"] })));
+        feed(&b, 6, array(DataType::Int32, vec![]));
+        feed(&b, 7, array(DataType::String, words));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        let text = |i: usize| page.values[i].value.as_deref().unwrap();
+        assert_eq!(text(5), r#"{"k":[1,"é"]}"#);
+        assert_eq!(text(6), "[]");
+        assert_eq!(text(7), r#"["a","b"]"#);
+        assert!(page.values.iter().all(|v| !v.truncated));
+    }
+
+    #[test]
+    fn what_is_copied_under_the_mapper_lock_does_not_grow_with_the_value() {
+        for (slot, value) in long_values() {
+            let b = backend_for(WIDE);
+            feed(&b, slot, value);
+            let mapper = b.mapper.lock().unwrap();
+            let id = b.running().unwrap().connections[0]
+                .point_id(&b.running().unwrap().connections[0].points[slot]);
+            match preview(mapper.last(&id).unwrap()).value.unwrap() {
+                Value::String(json) => assert!(json.len() <= 4 * 257, "{}", json.len()),
+                Value::Array(a) => {
+                    assert!(a.items().len() <= 257);
+                    for item in a.items() {
+                        if let Value::String(s) = item {
+                            assert!(s.chars().count() <= 257);
+                        }
+                    }
+                }
+                other => panic!("copied as {:?}", other.data_type()),
+            }
+        }
+    }
+
+    #[test]
+    fn long_bytes_are_cut_at_256_characters_of_base64() {
+        let b = backend_for(WIDE);
+        feed(&b, 4, Value::Bytes(vec![0; 100_000]));
+        let page = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(
+            page.values[4].value.as_deref(),
+            Some("A".repeat(256).as_str())
+        );
+        assert!(page.values[4].truncated);
     }
 
     #[test]
@@ -429,6 +843,26 @@ connections:
         assert!(text.contains("\"username\":\"u\""));
         assert!(!text.to_lowercase().contains("secret_value"));
         assert!(text.contains("drop_oldest"));
+        assert!(
+            text.contains("\"topic\":\"e/s/l1/a1/data/speed\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_config_view_names_the_real_connector_of_each_connection() {
+        let yaml = format!(
+            "{YAML}  - id: c2
+    connector: modbus
+    asset: l1/a2
+    modbus: {{ transport: tcp, host: 10.0.0.5, unit_id: 1, byte_order: big, word_order: big, address_base: 1 }}
+    points:
+      - {{ path: t, address: 'hr:1', type: int16 }}
+"
+        );
+        let view = config_json(&Config::parse(&yaml).unwrap());
+        assert_eq!(view["connections"][0]["connector"], "sim");
+        assert_eq!(view["connections"][1]["connector"], "modbus");
     }
 
     #[tokio::test]
@@ -475,7 +909,7 @@ connections:
     fn readiness_follows_sinks_and_queue_health() {
         let b = backend();
         let (tx, rx) = tokio::sync::watch::channel(heptgon_sink_json::sink::SinkStatus::default());
-        b.status.register_sink("j", rx);
+        b.status.register_sink("j", rx, (0, 0));
         // Not connected, queue fine: ready (the node is queueing).
         assert!(b.readiness().ready);
         tx.send_modify(|s| s.queue.degraded = true);

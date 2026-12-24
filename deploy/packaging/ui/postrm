@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keeps /etc/heptgon-ui (settings), /var/lib/heptgon-ui (users, certificate) and the service user, also on `purge`.
+# Arguments: deb `remove`, `purge` or `upgrade`, rpm the number of versions that stay (0: removal).
+set -e
+case "$1" in
+    # The copy of the token has no reader any more. heptgond goes on; without the drop-in it writes none at its next start.
+    remove | 0) rm -f /run/heptgon/ui-token ;;
+esac
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+exit 0

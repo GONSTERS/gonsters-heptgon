@@ -8,6 +8,7 @@ on:
     paths:
       - "**/Cargo.toml"
       - "Cargo.lock"
+      - "crates/heptgon-ui/web/package-lock.json"
       - ".github/workflows/sbom.yml"
   workflow_dispatch:
 
@@ -25,7 +26,13 @@ jobs:
         with:
           tool: cargo-cyclonedx
       - run: cargo cyclonedx --format json --all-features --target all
-      - run: mkdir -p sbom && find crates -name '*.cdx.json' -exec cp {} sbom/ \; && ls sbom
+      - run: mkdir -p sbom && find crates -name '*.cdx.json' -exec cp {} sbom/ \;
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      # Build tools are in it too, each with the property cdx:npm:package:development.
+      - run: npm sbom --prefix crates/heptgon-ui/web --package-lock-only --sbom-format cyclonedx > sbom/heptgon-ui-web.cdx.json
+      - run: ls -l sbom
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-cyclonedx

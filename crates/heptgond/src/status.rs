@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use heptgon_api::{
-    ConnectionReport, QueueReport, Report, SampleCounts, SinkReport, SparkplugReport,
+    ConnectionReport, EventPage, QueueReport, Report, SampleCounts, SinkReport, SparkplugReport,
 };
 use std::sync::Arc;
 
@@ -14,10 +16,17 @@ use heptgon_obs::{Counter, Histogram, Page};
 use heptgon_sink_json::sink::{QueueStatus, SinkStatus};
 use heptgon_sink_sparkplug::sink::SinkStatus as SparkplugStatus;
 use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::events::EventLog;
+
+/// For this long after a `degraded` event, changes between degraded and online make no event.
+/// Otherwise one partly failing device would push everything else out of the log.
+const FLAPPING: Duration = Duration::from_secs(60);
 
 /// Where a sink's status comes from. The two kinds have their own status types; what they share
 /// is what the API and the common metrics show.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum SinkRx {
     Json(watch::Receiver<SinkStatus>),
     Sparkplug(watch::Receiver<SparkplugStatus>),
@@ -52,6 +61,28 @@ impl SinkRx {
         }
     }
 
+    /// Connected, and whether a connection problem is reported.
+    fn link(&self) -> (bool, bool) {
+        match self {
+            Self::Json(rx) => {
+                let s = rx.borrow();
+                (s.connected, s.last_error.is_some())
+            }
+            Self::Sparkplug(rx) => {
+                let s = rx.borrow();
+                (s.connected, s.last_error.is_some())
+            }
+        }
+    }
+
+    /// Waits for the next status; `false` when the sink has ended.
+    async fn changed(&mut self) -> bool {
+        match self {
+            Self::Json(rx) => rx.changed().await.is_ok(),
+            Self::Sparkplug(rx) => rx.changed().await.is_ok(),
+        }
+    }
+
     fn sparkplug(&self) -> Option<SparkplugStatus> {
         match self {
             Self::Sparkplug(rx) => Some(rx.borrow().clone()),
@@ -67,6 +98,39 @@ pub(crate) struct ConnectionStatus {
     pub(crate) since: UtcTime,
     pub(crate) error_code: Option<&'static str>,
     pub(crate) points: usize,
+    /// Start of the current outage; `None` when not down.
+    down_since: Option<UtcTime>,
+    /// State and code of the last event, so that reconnect attempts make no more of them.
+    logged: Option<Logged>,
+    /// Until then changes between degraded and online make no event.
+    calm_until: Option<Instant>,
+}
+
+type Logged = (&'static str, Option<&'static str>);
+
+/// The state of a connection as an event names it.
+fn event_state(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Online => "online",
+        ConnectionState::Degraded => "degraded",
+        ConnectionState::Stopped => "stopped",
+        ConnectionState::Disconnected | ConnectionState::Connecting | ConnectionState::Retrying => {
+            "down"
+        }
+    }
+}
+
+/// One registered sink.
+#[derive(Debug)]
+struct SinkEntry {
+    id: String,
+    rx: SinkRx,
+    /// Tells a watcher whether its sink was replaced.
+    seq: u64,
+    down_since: Option<UtcTime>,
+    logged: Option<&'static str>,
+    /// `max_bytes` and `max_age_s` of the queue.
+    limits: (u64, u64),
 }
 
 /// Counters of one connection that the scheduler does not see: samples by quality.
@@ -86,7 +150,9 @@ pub(crate) struct DaemonStatus {
     pub(crate) epoch: String,
     pub(crate) started: UtcTime,
     connections: Mutex<BTreeMap<String, ConnectionStatus>>,
-    sinks: Mutex<Vec<(String, SinkRx)>>,
+    sinks: Mutex<Vec<SinkEntry>>,
+    next_sink: AtomicU64,
+    events: Mutex<EventLog>,
     conn_metrics: Mutex<BTreeMap<String, Arc<ConnectionMetrics>>>,
     sink_latency: Mutex<BTreeMap<String, Arc<Histogram>>>,
     /// Configuration reloads that were applied.
@@ -104,6 +170,8 @@ impl DaemonStatus {
             started: UtcTime::now(),
             connections: Mutex::new(BTreeMap::new()),
             sinks: Mutex::new(Vec::new()),
+            next_sink: AtomicU64::new(0),
+            events: Mutex::new(EventLog::default()),
             conn_metrics: Mutex::new(BTreeMap::new()),
             sink_latency: Mutex::new(BTreeMap::new()),
             reload_ok: Counter::default(),
@@ -119,13 +187,21 @@ impl DaemonStatus {
             Err(_) => Arc::new(ConnectionMetrics::default()),
         };
         if let Ok(mut map) = self.connections.lock() {
+            let now = UtcTime::now();
+            let (logged, calm_until) = map
+                .get(id)
+                .map(|c| (c.logged, c.calm_until))
+                .unwrap_or_default();
             map.insert(
                 id.to_owned(),
                 ConnectionStatus {
                     state: ConnectionState::Disconnected,
-                    since: UtcTime::now(),
+                    since: now,
                     error_code: None,
                     points,
+                    down_since: Some(now),
+                    logged,
+                    calm_until,
                 },
             );
         }
@@ -142,8 +218,10 @@ impl DaemonStatus {
 
     /// Forgets a removed connection.
     pub(crate) fn unregister_connection(&self, id: &str) {
-        if let Ok(mut m) = self.connections.lock() {
-            m.remove(id);
+        if let Ok(mut m) = self.connections.lock()
+            && m.remove(id).is_some()
+        {
+            self.event("connection", id, Some("removed"), None);
         }
         if let Ok(mut m) = self.conn_metrics.lock() {
             m.remove(id);
@@ -152,40 +230,176 @@ impl DaemonStatus {
 
     /// Forgets a removed sink.
     pub(crate) fn unregister_sink(&self, id: &str) {
-        if let Ok(mut s) = self.sinks.lock() {
-            s.retain(|(i, _)| i != id);
+        if let Ok(mut sinks) = self.sinks.lock()
+            && let Some(i) = sinks.iter().position(|s| s.id == id)
+        {
+            sinks.remove(i);
+            self.event("sink", id, Some("removed"), None);
         }
         if let Ok(mut m) = self.sink_latency.lock() {
             m.remove(id);
         }
     }
 
-    pub(crate) fn register_sink(&self, id: &str, status: watch::Receiver<SinkStatus>) {
-        self.register(id, SinkRx::Json(status));
+    pub(crate) fn register_sink(
+        &self,
+        id: &str,
+        status: watch::Receiver<SinkStatus>,
+        limits: (u64, u64),
+    ) {
+        self.register(id, SinkRx::Json(status), limits);
     }
 
     pub(crate) fn register_sparkplug_sink(
         &self,
         id: &str,
         status: watch::Receiver<SparkplugStatus>,
+        limits: (u64, u64),
     ) {
-        self.register(id, SinkRx::Sparkplug(status));
+        self.register(id, SinkRx::Sparkplug(status), limits);
     }
 
-    fn register(&self, id: &str, rx: SinkRx) {
+    fn register(&self, id: &str, rx: SinkRx, limits: (u64, u64)) {
         if let Ok(mut sinks) = self.sinks.lock() {
-            sinks.retain(|(i, _)| i != id);
-            sinks.push((id.to_owned(), rx));
+            let mut logged = None;
+            if let Some(i) = sinks.iter().position(|s| s.id == id) {
+                logged = sinks.remove(i).logged;
+            }
+            sinks.push(SinkEntry {
+                id: id.to_owned(),
+                rx,
+                seq: self.next_sink.fetch_add(1, Ordering::Relaxed),
+                down_since: Some(UtcTime::now()),
+                logged,
+                limits,
+            });
         }
     }
 
-    pub(crate) fn connection_changed(&self, change: &StateChange) {
+    /// Records one event.
+    pub(crate) fn event(&self, kind: &str, target: &str, state: Option<&str>, code: Option<&str>) {
+        if let Ok(mut log) = self.events.lock() {
+            log.push(kind, target, state, code);
+        }
+    }
+
+    /// The recent events with an id larger than `after`.
+    pub(crate) fn events(&self, after: u64) -> EventPage {
+        let (oldest, events) = self
+            .events
+            .lock()
+            .map(|log| (log.oldest(), log.after(after)))
+            .unwrap_or_default();
+        EventPage {
+            epoch: self.epoch.clone(),
+            now: UtcTime::now().to_rfc3339_millis(),
+            oldest,
+            events,
+        }
+    }
+
+    /// Turns a sink's status changes into events and keeps its outage time.
+    pub(crate) fn watch_sink(self: &Arc<Self>, id: &str) {
+        let Some((seq, mut rx)) = self.sinks.lock().ok().and_then(|sinks| {
+            sinks
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| (s.seq, s.rx.clone()))
+        }) else {
+            return;
+        };
+        let status = Arc::clone(self);
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            let mut last = (false, false);
+            loop {
+                let link = rx.link();
+                if link != last {
+                    last = link;
+                    if !status.sink_changed(&id, seq, link) {
+                        return;
+                    }
+                }
+                if !rx.changed().await {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Records a sink's new link state; `false` when registration `seq` is gone.
+    fn sink_changed(&self, id: &str, seq: u64, (connected, failed): (bool, bool)) -> bool {
+        let Ok(mut sinks) = self.sinks.lock() else {
+            return false;
+        };
+        let Some(sink) = sinks.iter_mut().find(|s| s.id == id && s.seq == seq) else {
+            return false;
+        };
+        let state = if connected {
+            // The first connect after start-up ends no logged outage, so it is not an event.
+            sink.down_since = None;
+            sink.logged.is_some().then_some("connected")
+        } else {
+            sink.down_since.get_or_insert_with(UtcTime::now);
+            // A clean stop reports no error: it is not an outage.
+            failed.then_some("disconnected")
+        };
+        if let Some(state) = state
+            && sink.logged.replace(state) != Some(state)
+        {
+            self.event("sink", id, Some(state), None);
+        }
+        true
+    }
+
+    pub(crate) fn connection_changed(self: &Arc<Self>, change: &StateChange) {
+        let id = change.connection.as_str();
         if let Ok(mut map) = self.connections.lock()
-            && let Some(entry) = map.get_mut(change.connection.as_str())
+            && let Some(entry) = map.get_mut(id)
         {
             entry.state = change.state;
             entry.since = change.since;
             entry.error_code = change.error_code;
+            entry.down_since = (event_state(change.state) == "down")
+                .then(|| entry.down_since.unwrap_or(change.since));
+            self.log_connection(id, entry);
+        }
+    }
+
+    /// Records the state of a connection if the last event does not say it already.
+    fn log_connection(self: &Arc<Self>, id: &str, entry: &mut ConnectionStatus) {
+        let (state, code) = (event_state(entry.state), entry.error_code);
+        // Trying again without a new error says nothing, and neither does the first
+        // successful connect.
+        let quiet =
+            (state == "down" && code.is_none()) || (state == "online" && entry.logged.is_none());
+        if quiet || entry.logged == Some((state, code)) {
+            return;
+        }
+        let now = Instant::now();
+        let partly = |state| matches!(state, "online" | "degraded");
+        if partly(state)
+            && entry.logged.is_some_and(|(last, _)| partly(last))
+            && entry.calm_until.is_some_and(|until| now < until)
+        {
+            return;
+        }
+        entry.logged = Some((state, code));
+        self.event("connection", id, Some(state), code);
+        if state == "degraded" {
+            let until = now + FLAPPING;
+            entry.calm_until = Some(until);
+            // The last word must be true also when nothing changes any more.
+            let status = Arc::clone(self);
+            let id = id.to_owned();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(until).await;
+                if let Ok(mut map) = status.connections.lock()
+                    && let Some(entry) = map.get_mut(&id)
+                {
+                    status.log_connection(&id, entry);
+                }
+            });
         }
     }
 
@@ -199,7 +413,7 @@ impl DaemonStatus {
     pub(crate) fn sinks(&self) -> Vec<(String, SinkStatus)> {
         self.sinks
             .lock()
-            .map(|s| s.iter().map(|(id, rx)| (id.clone(), rx.common())).collect())
+            .map(|s| s.iter().map(|s| (s.id.clone(), s.rx.common())).collect())
             .unwrap_or_default()
     }
 
@@ -209,7 +423,7 @@ impl DaemonStatus {
             .lock()
             .map(|s| {
                 s.iter()
-                    .filter_map(|(id, rx)| rx.sparkplug().map(|sp| (id.clone(), sp)))
+                    .filter_map(|s| s.rx.sparkplug().map(|sp| (s.id.clone(), sp)))
                     .collect()
             })
             .unwrap_or_default()
@@ -524,6 +738,7 @@ impl DaemonStatus {
                 since: c.since.to_rfc3339_millis(),
                 error_code: c.error_code.map(str::to_owned),
                 points: c.points,
+                down_since: c.down_since.map(|t| t.to_rfc3339_millis()),
                 reads: metrics.get(&id).map_or(0, |m| m.read.reads.get()),
                 read_errors: metrics
                     .get(&id)
@@ -536,51 +751,71 @@ impl DaemonStatus {
                         uncertain: m.uncertain.get(),
                         bad: m.bad.get(),
                     }),
+                // Only the mapper knows them; the API adds them.
+                points_now: None,
                 id,
             })
             .collect();
         let sparkplug = self.sparkplug_sinks();
+        // `down_since` and the queue limits, which the sinks' own status does not carry.
+        let kept: BTreeMap<String, (Option<UtcTime>, (u64, u64))> = self
+            .sinks
+            .lock()
+            .map(|s| {
+                s.iter()
+                    .map(|s| (s.id.clone(), (s.down_since, s.limits)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let sinks: Vec<SinkReport> = self
             .sinks()
             .into_iter()
-            .map(|(id, s)| SinkReport {
-                kind: if sparkplug.iter().any(|(i, _)| *i == id) {
-                    "mqtt-sparkplug"
-                } else {
-                    "mqtt-json"
-                }
-                .to_owned(),
-                sparkplug: sparkplug.iter().find(|(i, _)| *i == id).map(|(_, sp)| {
-                    SparkplugReport {
-                        bd_seq: sp.bd_seq,
-                        births: sp.births,
-                        rebirths_accepted: sp.rebirths_accepted,
-                        rebirths_rate_limited: sp.rebirths_rate_limited,
-                        rebirths_not_ready: sp.rebirths_not_ready,
-                        ignored_commands: sp.ignored_commands,
-                        unmapped: sp.unmapped,
-                        host_online: sp.host_online,
-                        awaiting_host: sp.awaiting_host,
+            .map(|(id, s)| {
+                let (down_since, limits) = kept.get(&id).copied().unwrap_or_default();
+                SinkReport {
+                    kind: if sparkplug.iter().any(|(i, _)| *i == id) {
+                        "mqtt-sparkplug"
+                    } else {
+                        "mqtt-json"
                     }
-                }),
-                id,
-                connected: s.connected,
-                connects: s.connects,
-                published: s.published,
-                acked: s.acked,
-                rejected: s.rejected,
-                last_error: s.last_error,
-                queue: QueueReport {
-                    depth: s.queue.depth,
-                    bytes: s.queue.bytes,
-                    oldest_age_ms: s.queue.oldest_age_ms,
-                    dropped: heptgon_sink_json::sink::dropped_by_reason(&s.queue)
-                        .into_iter()
-                        .map(|(r, n)| (r.as_str().to_owned(), n))
-                        .collect(),
-                    corrupt_records: s.queue.corrupt_records,
-                    replaying: s.queue.replaying,
-                },
+                    .to_owned(),
+                    sparkplug: sparkplug.iter().find(|(i, _)| *i == id).map(|(_, sp)| {
+                        SparkplugReport {
+                            bd_seq: sp.bd_seq,
+                            births: sp.births,
+                            rebirths_accepted: sp.rebirths_accepted,
+                            rebirths_rate_limited: sp.rebirths_rate_limited,
+                            rebirths_not_ready: sp.rebirths_not_ready,
+                            ignored_commands: sp.ignored_commands,
+                            unmapped: sp.unmapped,
+                            host_online: sp.host_online,
+                            awaiting_host: sp.awaiting_host,
+                        }
+                    }),
+                    id,
+                    connected: s.connected,
+                    connects: s.connects,
+                    published: s.published,
+                    acked: s.acked,
+                    rejected: s.rejected,
+                    last_error: s.last_error,
+                    down_since: down_since
+                        .filter(|_| !s.connected)
+                        .map(|t| t.to_rfc3339_millis()),
+                    queue: QueueReport {
+                        depth: s.queue.depth,
+                        bytes: s.queue.bytes,
+                        oldest_age_ms: s.queue.oldest_age_ms,
+                        dropped: heptgon_sink_json::sink::dropped_by_reason(&s.queue)
+                            .into_iter()
+                            .map(|(r, n)| (r.as_str().to_owned(), n))
+                            .collect(),
+                        corrupt_records: s.queue.corrupt_records,
+                        replaying: s.queue.replaying,
+                        max_bytes: limits.0,
+                        max_age_s: limits.1,
+                    },
+                }
             })
             .collect();
         Report {
@@ -589,6 +824,7 @@ impl DaemonStatus {
             version: self.version.to_owned(),
             epoch: self.epoch.clone(),
             started: self.started.to_rfc3339_millis(),
+            now: UtcTime::now().to_rfc3339_millis(),
             connections,
             sinks,
         }
@@ -597,16 +833,18 @@ impl DaemonStatus {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use heptgon_core::names::Segment;
 
     use super::*;
 
     #[test]
     fn report_reflects_connections_and_sinks() {
-        let s = DaemonStatus::new("edge-01".into(), "abcd".into());
+        let s = status();
         s.register_connection("c1", 3);
         let (tx, rx) = watch::channel(SinkStatus::default());
-        s.register_sink("json", rx);
+        s.register_sink("json", rx, (0, 0));
         let r = s.report();
         assert_eq!(
             (r.status.as_str(), r.connections[0].state.as_str()),
@@ -634,6 +872,283 @@ mod tests {
         assert_eq!(r.connections[0].points, 3);
     }
 
+    fn status() -> Arc<DaemonStatus> {
+        Arc::new(DaemonStatus::new("edge-01".into(), "abcd".into()))
+    }
+
+    fn change(state: ConnectionState, code: Option<&'static str>) -> StateChange {
+        StateChange {
+            connection: Segment::new("c1").unwrap(),
+            state,
+            since: UtcTime::now(),
+            error_code: code,
+        }
+    }
+
+    fn seen(s: &DaemonStatus) -> Vec<(String, Option<String>, Option<String>)> {
+        s.events(0)
+            .events
+            .into_iter()
+            .map(|e| (e.target, e.state, e.code))
+            .collect()
+    }
+
+    fn event(
+        target: &str,
+        state: &str,
+        code: Option<&str>,
+    ) -> (String, Option<String>, Option<String>) {
+        (target.into(), Some(state.into()), code.map(Into::into))
+    }
+
+    #[test]
+    fn reconnect_attempts_make_one_event() {
+        use ConnectionState::{Connecting, Online, Retrying};
+        let s = status();
+        s.register_connection("c1", 1);
+        for (state, code) in [
+            (Connecting, None),
+            (Online, None),
+            (Retrying, Some("timeout")),
+            (Connecting, None),
+            (Retrying, Some("timeout")),
+            (Connecting, None),
+            (Online, None),
+        ] {
+            s.connection_changed(&change(state, code));
+        }
+        assert_eq!(
+            seen(&s),
+            [
+                event("c1", "down", Some("timeout")),
+                event("c1", "online", None)
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flapping_makes_two_events_a_minute_and_the_last_one_is_true() {
+        use ConnectionState::{Degraded, Online};
+        let s = status();
+        s.register_connection("c1", 1);
+        for _ in 0..20 {
+            s.connection_changed(&change(Degraded, Some("timeout")));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            s.connection_changed(&change(Online, None));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let degraded = event("c1", "degraded", Some("timeout"));
+        assert_eq!(seen(&s), std::slice::from_ref(&degraded), "40 s");
+        assert_eq!(s.report().connections[0].state, "online");
+        // Nothing changes any more.
+        tokio::time::sleep(Duration::from_secs(19)).await;
+        assert_eq!(seen(&s).len(), 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(seen(&s), [degraded.clone(), event("c1", "online", None)]);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(seen(&s).len(), 2);
+        // The next fault is not held back.
+        s.connection_changed(&change(Degraded, Some("timeout")));
+        assert_eq!(seen(&s).last(), Some(&degraded));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_held_back_as_flapping_is_recorded_and_an_outage_is_never_held_back() {
+        use ConnectionState::{Degraded, Online, Retrying};
+        let s = status();
+        s.register_connection("c1", 1);
+        let mut expected = Vec::new();
+        for (state, code, name) in [
+            (Degraded, Some("timeout"), "degraded"),
+            (Retrying, Some("refused"), "down"),
+            (Online, None, "online"),
+        ] {
+            s.connection_changed(&change(state, code));
+            expected.push(event("c1", name, code));
+            assert_eq!(seen(&s), expected);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        s.connection_changed(&change(Degraded, Some("decode")));
+        assert_eq!(seen(&s), expected, "held back");
+        // A reload that restarts the connection does not forget it.
+        s.register_connection("c1", 1);
+        s.connection_changed(&change(Degraded, Some("decode")));
+        assert_eq!(seen(&s), expected, "still held back");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        expected.push(event("c1", "degraded", Some("decode")));
+        assert_eq!(seen(&s), expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_removed_while_flapping_ends_with_removed() {
+        let s = status();
+        s.register_connection("c1", 1);
+        s.connection_changed(&change(ConnectionState::Degraded, Some("timeout")));
+        s.connection_changed(&change(ConnectionState::Online, None));
+        s.unregister_connection("c1");
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert_eq!(
+            seen(&s),
+            [
+                event("c1", "degraded", Some("timeout")),
+                event("c1", "removed", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_different_error_while_down_is_a_new_event() {
+        let s = status();
+        s.register_connection("c1", 1);
+        for code in ["timeout", "auth"] {
+            s.connection_changed(&change(ConnectionState::Retrying, Some(code)));
+        }
+        assert_eq!(
+            seen(&s),
+            [
+                event("c1", "down", Some("timeout")),
+                event("c1", "down", Some("auth"))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn down_since_survives_reconnect_attempts_and_clears_when_online() {
+        use ConnectionState::{Connecting, Degraded, Online, Retrying, Stopped};
+        let s = status();
+        s.register_connection("c1", 1);
+        let down = |s: &DaemonStatus| s.report().connections[0].down_since.clone();
+        let registered = down(&s).expect("down from registration");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.connection_changed(&change(Retrying, Some("timeout")));
+        assert_eq!(down(&s), Some(registered.clone()));
+        s.connection_changed(&change(Online, None));
+        assert_eq!(down(&s), None);
+        let lost = change(Retrying, Some("timeout"));
+        s.connection_changed(&lost);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.connection_changed(&change(Connecting, None));
+        assert_eq!(down(&s), Some(lost.since.to_rfc3339_millis()));
+        assert_ne!(down(&s), Some(registered));
+        for up in [Degraded, Stopped] {
+            s.connection_changed(&change(up, None));
+            assert_eq!(down(&s), None, "{up:?}");
+        }
+    }
+
+    #[test]
+    fn a_restarted_connection_reports_online_and_a_removed_one_removed() {
+        let s = status();
+        s.register_connection("c1", 1);
+        s.connection_changed(&change(ConnectionState::Retrying, Some("timeout")));
+        s.connection_changed(&change(ConnectionState::Stopped, None));
+        s.register_connection("c1", 1);
+        s.connection_changed(&change(ConnectionState::Online, None));
+        s.unregister_connection("c1");
+        assert_eq!(
+            seen(&s),
+            [
+                event("c1", "down", Some("timeout")),
+                event("c1", "stopped", None),
+                event("c1", "online", None),
+                event("c1", "removed", None),
+            ]
+        );
+    }
+
+    /// Lets the sink watchers run (the test runtime has one thread).
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    macro_rules! sink_outage {
+        ($name:ident, $register:ident, $status:ident) => {
+            #[tokio::test]
+            async fn $name() {
+                let s = status();
+                let (tx, rx) = watch::channel($status::default());
+                s.$register("out", rx, (1000, 60));
+                s.watch_sink("out");
+                let report = |s: &DaemonStatus| s.report().sinks[0].clone();
+                let first = report(&s);
+                assert_eq!((first.queue.max_bytes, first.queue.max_age_s), (1000, 60));
+                let registered = first.down_since.expect("down from registration");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                settle().await;
+                assert!(seen(&s).is_empty(), "starting up is not an event");
+
+                tx.send_modify(|v| v.last_error = Some("refused".into()));
+                settle().await;
+                assert_eq!(report(&s).down_since, Some(registered.clone()));
+                tx.send_modify(|v| {
+                    v.connected = true;
+                    v.last_error = None;
+                });
+                settle().await;
+                assert_eq!(report(&s).down_since, None);
+
+                tx.send_modify(|v| {
+                    v.connected = false;
+                    v.last_error = Some("lost".into());
+                });
+                settle().await;
+                let lost = report(&s).down_since.expect("down");
+                assert_ne!(lost, registered);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                tx.send_modify(|v| v.last_error = Some("refused".into()));
+                settle().await;
+                assert_eq!(report(&s).down_since, Some(lost));
+                tx.send_modify(|v| {
+                    v.connected = true;
+                    v.last_error = None;
+                });
+                settle().await;
+                // A clean stop is not an outage.
+                tx.send_modify(|v| v.connected = false);
+                settle().await;
+                assert_eq!(
+                    seen(&s),
+                    [
+                        event("out", "disconnected", None),
+                        event("out", "connected", None),
+                        event("out", "disconnected", None),
+                        event("out", "connected", None),
+                    ]
+                );
+                s.unregister_sink("out");
+                assert_eq!(seen(&s).last(), Some(&event("out", "removed", None)));
+            }
+        };
+    }
+    sink_outage!(json_sink_down_since_and_events, register_sink, SinkStatus);
+    sink_outage!(
+        sparkplug_sink_down_since_and_events,
+        register_sparkplug_sink,
+        SparkplugStatus
+    );
+
+    #[tokio::test]
+    async fn a_replaced_sink_makes_no_event() {
+        let s = status();
+        let (old, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("out", rx, (0, 0));
+        s.watch_sink("out");
+        settle().await;
+        let (_new, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("out", rx, (0, 0));
+        s.watch_sink("out");
+        old.send_modify(|v| v.last_error = Some("late".into()));
+        settle().await;
+        assert!(seen(&s).is_empty(), "{:?}", seen(&s));
+        assert_eq!(
+            old.receiver_count(),
+            0,
+            "the old watcher ends once it sees it was replaced"
+        );
+    }
+
     #[test]
     fn metrics_page_has_the_minimum_set_and_no_per_point_series() {
         let s = DaemonStatus::new("edge-01".into(), "abcd".into());
@@ -643,7 +1158,7 @@ mod tests {
         m.read.errors.inc("timeout");
         m.read.latency.observe(std::time::Duration::from_millis(7));
         let (tx, rx) = watch::channel(SinkStatus::default());
-        s.register_sink("json", rx);
+        s.register_sink("json", rx, (0, 0));
         s.sink_latency("json")
             .observe(std::time::Duration::from_millis(2));
         tx.send_modify(|v| {

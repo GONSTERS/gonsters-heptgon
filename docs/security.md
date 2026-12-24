@@ -19,9 +19,38 @@ firewall the plant network. SNMPv3 support is our own implementation and has had
 | OPC UA link | certificates are pinned by SHA-256 in a trust store; an unknown certificate is refused | `untrusted_certificates_fail_closed` in `crates/connectors/opcua/tests/opcua_sim.rs` |
 | Secrets in config | only references (`${env:NAME}`, `${file:/abs/path}`); a plain value is refused and never echoed; a secret file readable by group or others is refused | `heptgon-config` tests, `secrets_never_print` |
 | Secrets at run time | never logged, never in `/v1/config`, `/v1/status`, `/metrics` or the audit trail | `secrets_never_appear_in_logs_or_the_api` in `crates/heptgond/tests/chaos_connectors.rs` |
-| Management API | listens on a loopback address only (the config refuses anything else); bearer token written fresh at every start with mode `0600`; `heptgonctl` never sends the token to a non-loopback address | `crates/heptgon-config/src/load.rs`, `heptgonctl` tests |
+| Management API | listens on a loopback address only (the config refuses anything else); bearer token written fresh at every start with mode `0600`; only if `HEPTGON_SHARED_TOKEN_FILE` is set, a second copy with mode `0640` (every member of the file's group can then manage the daemon), in a directory that only the daemon's user and root may write; `heptgonctl` never sends the token to a non-loopback address | `crates/heptgon-config/src/load.rs`, `crates/heptgond/tests/shared_token.rs`, `heptgonctl` tests |
+| Web UI (optional, `heptgon-ui`) | a service of its own; see [below](#the-web-ui) | `deploy/packaging/smoke.sh`, `crates/heptgon-ui/tests/` |
 | Process | runs as a non-root user; systemd sandbox; container with read-only root and no capabilities | `deploy/systemd/heptgond.service`, `deploy/containers/smoke.sh` |
 | Supply chain | `cargo deny` (licences, bans, sources) and `cargo audit` are required checks; CycloneDX SBOM per release; release artifacts signed (keyless) with build provenance | CI, `docs/release-process.md` |
+
+## The web UI
+
+`heptgon-ui` ([ui.md](ui.md)) is optional and is the only part that other machines can reach, if you configure that. `heptgond` does not
+depend on it and runs on when it stops.
+
+| What | Protection |
+|---|---|
+| Network | loopback by default; any other address needs a certificate, or it does not start; TLS 1.2 or 1.3; only the names in `hosts` are answered |
+| Accounts | local, no default account, passwords of at least 12 characters stored as Argon2id hashes in `/var/lib/heptgon-ui` (`0700`) |
+| Sessions | in memory; end after 30 minutes without use, after 12 hours and at a restart; cookie `HttpOnly`, `SameSite=Strict`, and `Secure` with TLS |
+| Guessing passwords | after 5 failures for an account from one address, or 20 from one address, sign-in is blocked for 1 to 15 minutes |
+| Load | 1024 connections in all, 64 from one address (not on loopback), 2 password checks at a time |
+| To the daemon | sends only `GET`; no function of this version changes the configuration or writes to a device |
+| Process | own user, the same systemd sandbox as `heptgond`; container with read-only root and no capabilities |
+
+**The token copy.** The UI needs the API token of `heptgond`. The package makes `heptgond` write a second copy to
+`/run/heptgon/ui-token`, mode `0640`, group `heptgon`, in a directory that only `heptgond` and root can write (`0750`). Who can read this
+copy can read everything the API gives, reload the configuration, and start `test-read` and `browse`, which send reads to devices.
+
+- Only `heptgond`, root and the running UI service have the group `heptgon`. The unit gives it to the service
+  (`SupplementaryGroups=`); the account `heptgon-ui` is not a member. **Do not add people or other services to the group `heptgon`.**
+- The group can also read `/etc/heptgon`, and so can the UI service: `heptgon.yaml` (secrets are only references in it) and other files
+  there with group rights. It cannot read `/var/lib/heptgon` or a secret file, which must have mode `0600`.
+- A new token is written at every start of `heptgond`. Removing the package deletes the copy.
+- `heptgon-ui` sends the token to whatever program listens on the address `api` in its settings, so this must be the address of `heptgond`.
+
+Not limited: behind a reverse proxy all users count as one address ([ui.md](ui.md#behind-a-reverse-proxy)).
 
 ## Audit trail
 
@@ -40,8 +69,12 @@ Every management action writes one structured log line with the target `audit`:
 | `auth` | a request with a missing or wrong token (`result` = `denied`, level `warn`, no `actor`) | |
 
 `actor` is the first 8 hex digits of the SHA-256 of the API token, never the token. No request body, no header and no wrong token is logged.
+A restart of `heptgond` makes a new token. If a page of the web UI is open at that moment, a few `auth` lines with `denied` can follow from
+requests that still had the old one. Lines at other times, or many of them, have another cause.
 Read access to status, metrics and lists is not audited (they are polled constantly and change nothing).
 With `--log-format json` filter on `"target":"audit"`; under systemd: `journalctl -u heptgond -o cat | grep '"target":"audit"'`.
+`heptgon-ui` logs sign-ins and sign-outs in the same way, with the user name and the address, but as text: `journalctl -u heptgon-ui | grep audit`.
+What it reads from `heptgond` carries the same `actor` as every other use of the token.
 Ship the journal to your log system for retention: Heptgon does not rotate or sign its logs.
 
 ## Hardening checklist
@@ -52,14 +85,15 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 4. Do not expose the API. It is loopback only; reach it with `heptgonctl` on the host or through an SSH tunnel.
 5. Give OPC UA a dedicated client certificate and trust only the server certificates you expect.
 6. Rotate secrets by changing the file or variable and sending SIGHUP (`systemctl reload heptgond`).
-7. Watch the `auth` audit entries and the metrics in [operations.md](operations.md).
+7. If you use the web UI: open its port only to the network of its users, compare the fingerprint of a self-signed certificate once, give people `viewer` unless they need more, and keep the group `heptgon` empty.
+8. Watch the `auth` audit entries and the metrics in [operations.md](operations.md).
 
 ## What Heptgon does not do
 
 - No authentication of the broker beyond TLS and username/password (client certificates for MQTT are not supported in v1.0).
 - No encryption of the queue files on disk. Protect the state directory (`0700`, owned by `heptgon`) and use disk encryption if the device can be stolen.
 - Modbus TCP, S7, SLMP and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
-- No remote management API and no write-back. Both need a separate decision.
+- No remote management API and no write-back; the web UI only shows. Both need a separate decision.
 - No compatibility claim with real PLCs: all device tests run against simulators (see [connectors/](connectors/README.md)).
 
 ## Damaged answers

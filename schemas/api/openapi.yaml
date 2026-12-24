@@ -120,6 +120,48 @@ paths:
         "429": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}/values:
+    get:
+      summary: Last value and age of each point
+      description: One page of the connection's points in configuration order. Includes points whose value is not published because of a deadband.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - name: q
+          in: query
+          description: Keep points whose path or address contains this, ignoring case.
+          schema: { type: string }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConnectionValues" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/events:
+    get:
+      summary: Recent events
+      description: The newest 500 events of this daemon run, kept in memory. Ids start again when `epoch` changes. For 60 seconds after a connection became `degraded`, changes between `degraded` and `online` make no event; after that its state then is recorded, if it is another one.
+      parameters:
+        - name: after
+          in: query
+          description: Return events with a larger id.
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: The events.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EventPage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /v1/sinks:
     get:
       summary: All sinks
@@ -224,6 +266,7 @@ components:
         version: { type: string }
         epoch: { type: string }
         started: { type: string, format: date-time }
+        now: { type: string, format: date-time, description: "The daemon's time of this answer." }
         connections:
           type: array
           items: { $ref: "#/components/schemas/Connection" }
@@ -238,6 +281,7 @@ components:
         state: { type: string, enum: [disconnected, connecting, online, degraded, retrying, stopped] }
         since: { type: string, format: date-time }
         error_code: { type: [string, "null"] }
+        down_since: { type: [string, "null"], format: date-time, description: "Start of the current outage (disconnected, connecting or retrying), kept across reconnect attempts." }
         points: { type: integer }
         reads: { type: integer }
         read_errors:
@@ -249,6 +293,15 @@ components:
             good: { type: integer }
             uncertain: { type: integer }
             bad: { type: integer }
+        points_now:
+          type: [object, "null"]
+          description: "Points by the quality of their last reading, as the values endpoint shows it. The four numbers add up to `points`. Missing or null: not known."
+          required: [good, uncertain, bad, unread]
+          properties:
+            good: { type: integer }
+            uncertain: { type: integer, description: "For example stale points." }
+            bad: { type: integer }
+            unread: { type: integer, description: "No reading since the daemon started or the connection was changed." }
     Sink:
       type: object
       required: [id, connected, connects, published]
@@ -261,6 +314,7 @@ components:
         acked: { type: integer }
         rejected: { type: integer }
         last_error: { type: [string, "null"] }
+        down_since: { type: [string, "null"], format: date-time, description: "When the sink was last lost, or registered if it never connected." }
         queue: { $ref: "#/components/schemas/Queue" }
         sparkplug:
           description: Only for mqtt-sparkplug sinks.
@@ -286,6 +340,28 @@ components:
           additionalProperties: { type: integer }
         corrupt_records: { type: integer }
         replaying: { type: boolean }
+        max_bytes: { type: integer, description: "Configured size limit." }
+        max_age_s: { type: integer, description: "Configured age limit of a record." }
+    EventPage:
+      type: object
+      required: [epoch, now, oldest, events]
+      properties:
+        epoch: { type: string }
+        now: { type: string, format: date-time }
+        oldest: { type: integer, description: "Id of the oldest event kept, 0 if there is none." }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/Event" }
+    Event:
+      type: object
+      required: [id, ts, kind, target]
+      properties:
+        id: { type: integer }
+        ts: { type: string, format: date-time }
+        kind: { type: string, enum: [started, connection, sink, reload] }
+        target: { type: string, description: "Connection or sink id; the node id for started and reload." }
+        state: { type: [string, "null"], description: "connection: online, degraded, down, stopped or removed. sink: connected, disconnected or removed. reload: applied or failed." }
+        code: { type: [string, "null"], description: "A stable error code. Never free text." }
     TestReadRequest:
       type: object
       properties:
@@ -309,6 +385,32 @@ components:
               quality: { type: string, enum: [good, uncertain, bad] }
               reason: { type: [string, "null"] }
               value: {}
+    ConnectionValues:
+      type: object
+      required: [connection, now, total, values]
+      properties:
+        connection: { type: string }
+        now: { type: string, format: date-time, description: "The daemon's time, for computing ages." }
+        total: { type: integer, description: "Matches before paging." }
+        values:
+          type: array
+          items: { $ref: "#/components/schemas/PointValue" }
+    PointValue:
+      type: object
+      required: [point, topic, address, data_type, truncated]
+      properties:
+        point: { type: string }
+        topic: { type: string }
+        address: { type: string }
+        data_type: { type: string }
+        unit: { type: [string, "null"] }
+        value: { type: [string, "null"], description: "The last value as text, at most 256 characters: strings, bytes (base64), date-times and non-finite numbers as plain text, other types as JSON. Kept when quality turns bad." }
+        truncated: { type: boolean }
+        value_ts: { type: [string, "null"], format: date-time }
+        source_ts: { type: [string, "null"], format: date-time }
+        quality: { type: [string, "null"], enum: [good, uncertain, bad, null], description: "Null if never read." }
+        reason: { type: [string, "null"] }
+        read_ts: { type: [string, "null"], format: date-time }
     BrowseResult:
       type: object
       required: [connection, nodes]

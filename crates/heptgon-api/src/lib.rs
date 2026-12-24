@@ -12,7 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -34,6 +35,10 @@ pub struct ConnectionReport {
     pub error_code: Option<String>,
     /// Number of configured points.
     pub points: usize,
+    /// When the current outage started (RFC 3339): set while `disconnected`, `connecting` or
+    /// `retrying`, and kept across reconnect attempts.
+    #[serde(default)]
+    pub down_since: Option<String>,
     /// Read calls finished.
     #[serde(default)]
     pub reads: u64,
@@ -43,6 +48,31 @@ pub struct ConnectionReport {
     /// Samples produced by quality.
     #[serde(default)]
     pub samples: SampleCounts,
+    /// The points by the quality they have now; `None` from a daemon that does not tell it.
+    #[serde(default)]
+    pub points_now: Option<PointsNow>,
+}
+
+/// Points of a connection by the quality of their last reading, as in [`ConnectionValues`].
+/// Together they are all configured points.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointsNow {
+    /// Good points.
+    pub good: usize,
+    /// Uncertain points, for example stale ones.
+    pub uncertain: usize,
+    /// Bad points.
+    pub bad: usize,
+    /// Points without a reading since the daemon started or their connection was changed.
+    pub unread: usize,
+}
+
+impl PointsNow {
+    /// All points.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.good + self.uncertain + self.bad + self.unread
+    }
 }
 
 /// Samples of a connection by quality.
@@ -78,6 +108,9 @@ pub struct SinkReport {
     pub rejected: u64,
     /// The last connection problem. Never contains credentials.
     pub last_error: Option<String>,
+    /// When the sink was last lost, or registered if it never connected (RFC 3339).
+    #[serde(default)]
+    pub down_since: Option<String>,
     /// The sink's queue.
     #[serde(default)]
     pub queue: QueueReport,
@@ -124,6 +157,12 @@ pub struct QueueReport {
     pub corrupt_records: u64,
     /// A backlog is being delivered as replay.
     pub replaying: bool,
+    /// Configured size limit of the queue in bytes.
+    #[serde(default)]
+    pub max_bytes: u64,
+    /// Configured age limit of a record in seconds.
+    #[serde(default)]
+    pub max_age_s: u64,
 }
 
 /// One readiness check.
@@ -298,6 +337,9 @@ pub struct Report {
     pub epoch: String,
     /// When the daemon started (RFC 3339).
     pub started: String,
+    /// The daemon's time of this answer (RFC 3339), for computing ages.
+    #[serde(default)]
+    pub now: String,
     /// The connections.
     pub connections: Vec<ConnectionReport>,
     /// The sinks.
@@ -314,16 +356,128 @@ impl Report {
     }
 }
 
+/// Something that happened, as kept in the daemon's recent events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRecord {
+    /// Counts up from 1 within one daemon epoch.
+    pub id: u64,
+    /// When it was recorded (RFC 3339).
+    pub ts: String,
+    /// `started`, `connection`, `sink` or `reload`.
+    pub kind: String,
+    /// Connection or sink id; the node id for `started` and `reload`.
+    pub target: String,
+    /// Connection: `online`, `degraded`, `down`, `stopped` or `removed`. Sink: `connected`,
+    /// `disconnected` or `removed`. Reload: `applied` or `failed`.
+    pub state: Option<String>,
+    /// A stable error code. Never free text.
+    pub code: Option<String>,
+}
+
+/// The answer of `GET /v1/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventPage {
+    /// Daemon epoch: when it changes, event ids start again.
+    pub epoch: String,
+    /// The daemon's time of this answer (RFC 3339).
+    pub now: String,
+    /// Id of the oldest event still kept, 0 if there is none.
+    pub oldest: u64,
+    /// The events after the asked id, oldest first.
+    pub events: Vec<EventRecord>,
+}
+
+/// The query of `GET /v1/events`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct EventsQuery {
+    /// Return events with a larger id.
+    pub after: u64,
+}
+
+/// The query of `GET /v1/connections/{id}/values`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ValuesQuery {
+    /// Keep points whose path or address contains this, ignoring case.
+    pub q: String,
+    /// Matches to skip.
+    pub offset: usize,
+    /// Most matches to return, 1 to [`MAX_VALUES_LIMIT`].
+    pub limit: usize,
+}
+
+impl Default for ValuesQuery {
+    fn default() -> Self {
+        Self {
+            q: String::new(),
+            offset: 0,
+            limit: 200,
+        }
+    }
+}
+
+/// Largest page of the values list.
+pub const MAX_VALUES_LIMIT: usize = 500;
+
+/// The answer of `GET /v1/connections/{id}/values`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionValues {
+    /// Connection id.
+    pub connection: String,
+    /// The daemon's time of this answer (RFC 3339), for computing ages.
+    pub now: String,
+    /// Number of matches before paging.
+    pub total: usize,
+    /// One page of points, in config order.
+    pub values: Vec<PointValue>,
+}
+
+/// One point and what it last read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointValue {
+    /// Point path.
+    pub point: String,
+    /// JSON UNS data topic.
+    pub topic: String,
+    /// Source address.
+    pub address: String,
+    /// Declared data type.
+    pub data_type: String,
+    /// Engineering unit.
+    pub unit: Option<String>,
+    /// The last value as text: strings, bytes (base64), times and non-finite numbers bare, other
+    /// types as in the data payload. Kept when the quality turns bad.
+    pub value: Option<String>,
+    /// `value` was cut because it was too long.
+    pub truncated: bool,
+    /// Edge time of `value` (RFC 3339).
+    pub value_ts: Option<String>,
+    /// Source time of `value` (RFC 3339).
+    pub source_ts: Option<String>,
+    /// `good`, `uncertain` or `bad`; missing if the point was never read.
+    pub quality: Option<String>,
+    /// Why the quality is not good.
+    pub reason: Option<String>,
+    /// Edge time of the last reading, good or not (RFC 3339).
+    pub read_ts: Option<String>,
+}
+
 /// Where the API gets its data and how it acts. The daemon implements it.
 pub trait StatusSource: Send + Sync + 'static {
     /// The current status.
     fn report(&self) -> Report;
+    /// The recent events with an id larger than `after`.
+    fn events(&self, after: u64) -> EventPage;
     /// The Prometheus text page for `GET /metrics`.
     fn metrics(&self) -> String;
     /// Readiness checks.
     fn readiness(&self) -> Readiness;
     /// The running config as JSON, secrets as references only.
     fn config(&self) -> serde_json::Value;
+    /// One page of a connection's points and their last readings. `404` for an unknown
+    /// connection.
+    fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError>;
     /// The nodes of the source, through a temporary connector. Read-only. `501` when the connector
     /// cannot browse, `404` for an unknown connection.
     fn browse(
@@ -350,8 +504,10 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/connections/{id}"),
     ("post", "/v1/connections/{id}/test-read"),
     ("get", "/v1/connections/{id}/browse"),
+    ("get", "/v1/connections/{id}/values"),
     ("get", "/v1/sinks"),
     ("get", "/v1/sinks/{id}"),
+    ("get", "/v1/events"),
     ("get", "/v1/config"),
     ("post", "/v1/reload"),
 ];
@@ -371,11 +527,11 @@ pub fn generate_token() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Writes `token` to `path` with mode `0600` (replacing an older file).
+/// Writes `token` to `path` with `mode`, replacing an older file or symlink.
 ///
 /// # Errors
 /// Returns an error if the file cannot be written.
-pub fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
+pub fn write_token_file(path: &Path, token: &str, mode: u32) -> io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -388,9 +544,10 @@ pub fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(mode)
         .open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    // The umask narrows the mode given at creation; this sets it exactly.
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
     file.write_all(token.as_bytes())?;
     file.write_all(b"\n")
 }
@@ -517,6 +674,43 @@ async fn connection<S: StatusSource>(
     })
 }
 
+async fn values<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    query: Result<Query<ValuesQuery>, QueryRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        let result = match query {
+            Ok(Query(q)) if (1..=MAX_VALUES_LIMIT).contains(&q.limit) => app.source.values(&id, &q),
+            _ => Err(ApiError::new(
+                400,
+                "invalid_request",
+                format!("offset must be a number and limit 1 to {MAX_VALUES_LIMIT}"),
+            )),
+        };
+        match result {
+            Ok(r) => axum::Json(r).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+}
+
+async fn events<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        match query {
+            Ok(Query(q)) => axum::Json(app.source.events(q.after)).into_response(),
+            Err(_) => {
+                ApiError::new(400, "invalid_request", "after must be a number").into_response()
+            }
+        }
+    })
+}
+
 async fn browse<S: StatusSource>(
     State(app): State<Arc<App<S>>>,
     headers: HeaderMap,
@@ -636,8 +830,10 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
         .route("/v1/connections/{id}", get(connection::<S>))
         .route("/v1/connections/{id}/test-read", post(test_read::<S>))
         .route("/v1/connections/{id}/browse", get(browse::<S>))
+        .route("/v1/connections/{id}/values", get(values::<S>))
         .route("/v1/sinks", get(sinks::<S>))
         .route("/v1/sinks/{id}", get(sink::<S>))
+        .route("/v1/events", get(events::<S>))
         .route("/v1/config", get(config::<S>))
         .route("/v1/reload", post(reload::<S>))
         .with_state(Arc::new(App { token, source }))
@@ -671,6 +867,29 @@ mod tests {
     }
 
     impl StatusSource for Fixed {
+        fn values(
+            &self,
+            connection: &str,
+            query: &ValuesQuery,
+        ) -> Result<ConnectionValues, ApiError> {
+            if connection != "c1" {
+                return Err(ApiError::not_found("connection"));
+            }
+            Ok(ConnectionValues {
+                connection: connection.to_owned(),
+                now: format!("{}|{}|{}", query.q, query.offset, query.limit),
+                total: 0,
+                values: vec![],
+            })
+        }
+        fn events(&self, after: u64) -> EventPage {
+            EventPage {
+                epoch: "9f3c2a1b4d5e6f70".into(),
+                now: format!("after={after}"),
+                oldest: 0,
+                events: vec![],
+            }
+        }
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()
         }
@@ -737,6 +956,7 @@ mod tests {
                 version: "0.1.0".into(),
                 epoch: "9f3c2a1b4d5e6f70".into(),
                 started: "2026-12-19T00:00:00.000Z".into(),
+                now: "2026-12-19T00:00:01.000Z".into(),
                 connections: vec![],
                 sinks: vec![],
             }
@@ -932,6 +1152,57 @@ mod tests {
         assert!(body.contains("reload_busy"));
     }
 
+    #[tokio::test]
+    async fn events_need_the_token_and_take_after() {
+        let (addr, _stop) = start("t0ken").await;
+        let (code, _, _) = get_raw(addr, "/v1/events", None).await;
+        assert_eq!(code, 401);
+        for (path, after) in [("/v1/events", "after=0"), ("/v1/events?after=7", "after=7")] {
+            let (code, _, body) = get_raw(addr, path, Some("Bearer t0ken")).await;
+            assert_eq!(code, 200, "{body}");
+            assert!(body.contains(after), "{body}");
+        }
+        let (code, _, body) = get_raw(addr, "/v1/events?after=x", Some("Bearer t0ken")).await;
+        assert_eq!(code, 400);
+        assert!(body.contains("invalid_request"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn values_need_the_token() {
+        let (addr, _stop) = start("t").await;
+        for path in [
+            "/v1/connections/c1/values",
+            "/v1/connections/c1/values?limit=0",
+        ] {
+            assert_eq!(get_raw(addr, path, None).await.0, 401, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn values_check_the_query_and_report_errors_as_json() {
+        let (addr, _stop) = start("t").await;
+        let a = Some("Bearer t");
+        for (query, seen) in [
+            ("", "|0|200"),
+            ("?q=a%20b&offset=3&limit=1", "a b|3|1"),
+            ("?limit=500", "|0|500"),
+        ] {
+            let path = format!("/v1/connections/c1/values{query}");
+            let (code, _, body) = get_raw(addr, &path, a).await;
+            assert_eq!(code, 200, "{query}");
+            let r: ConnectionValues = serde_json::from_str(&body).unwrap();
+            assert_eq!(r.now, seen);
+        }
+        for query in ["?limit=0", "?limit=501", "?limit=x", "?offset=-1"] {
+            let path = format!("/v1/connections/c1/values{query}");
+            let (code, _, body) = get_raw(addr, &path, a).await;
+            assert_eq!(code, 400, "{query}");
+            let e: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(e["code"], "invalid_request", "{query}");
+        }
+        assert_eq!(get_raw(addr, "/v1/connections/zz/values", a).await.0, 404);
+    }
+
     #[test]
     fn token_ids_do_not_reveal_the_token() {
         let id = token_id("secret");
@@ -1010,13 +1281,47 @@ mod tests {
         let path = dir.join("token");
         std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        write_token_file(&path, &a).unwrap();
+        write_token_file(&path, &a, 0o600).unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), a);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_at_the_path_is_replaced_not_followed() {
+        let dir = std::env::temp_dir().join(format!("heptgon-api-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (target, path) = (dir.join("target"), dir.join("token"));
+        std::fs::write(&target, "untouched").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write_token_file(&path, "fresh", 0o640).unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_connection_of_an_older_daemon_has_no_points_by_quality() {
+        let mut json = serde_json::json!({
+            "id": "c", "state": "online", "since": "t", "error_code": null, "points": 3,
+        });
+        let old: ConnectionReport = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.points_now, None);
+        json["points_now"] =
+            serde_json::json!({ "good": 1, "uncertain": 0, "bad": 0, "unread": 2 });
+        let new: ConnectionReport = serde_json::from_value(json).unwrap();
+        assert_eq!(new.points_now.unwrap().total(), 3);
     }
 
     #[test]
@@ -1027,9 +1332,11 @@ mod tests {
             since: String::new(),
             error_code: None,
             points: 1,
+            down_since: None,
             reads: 0,
             read_errors: Default::default(),
             samples: SampleCounts::default(),
+            points_now: None,
         };
         let retry = ConnectionReport {
             state: "retrying".into(),
@@ -1045,6 +1352,7 @@ mod tests {
             acked: 0,
             rejected: 0,
             last_error: None,
+            down_since: None,
             queue: QueueReport::default(),
         };
         let down = SinkReport {

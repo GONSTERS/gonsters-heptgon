@@ -1,0 +1,180 @@
+import { AxeBuilder } from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { expect, test, type Gateway } from './gateway';
+
+/** Good, uncertain and bad values, more rows than fit, long texts, and a device that does not answer. */
+const CONNECTIONS = `
+  - id: press-01
+    connector: sim
+    asset: line1/press01
+    interval_ms: 500
+    points:
+      - { path: spindle/speed, address: 'ramp:min=0,max=3000,period_s=20', type: float64, unit: rpm }
+      - { path: spindle/drift, address: 'constant:value=-385.55399400000005', type: float64, unit: rpm }
+      - { path: spindle/load, address: 'constant:value=7,fault=uncertain', type: int32, unit: '%' }
+      - { path: hydraulics/pressure, address: 'constant:value=7,fault=bad', type: int32, unit: bar }
+${Array.from({ length: 12 }, (_, i) => `      - { path: c${i}, address: 'counter:step=${i + 1}', type: int32 }`).join('\n')}
+  - id: labels-03
+    connector: sim
+    asset: line2/labels03
+    interval_ms: 500
+    points:
+      - { path: a-long-name/without-a-place-to-break/pressure_behind_the_second_filter, address: 'constant:value=7', type: int32 }
+      - { path: recipe, address: 'constant:value=A text that is longer than the room there is for it in a row of the table', type: string }
+  - id: oven-02
+    connector: modbus
+    asset: line2/oven02
+    interval_ms: 500
+    modbus: { transport: tcp, host: 127.0.0.1, port: 9, unit_id: 1, byte_order: big, word_order: big, address_base: 0 }
+    points:
+      - { path: temperature, address: 'hr:1', type: uint16 }`;
+test.use({ connections: CONNECTIONS });
+
+const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity'];
+/** With a point whose details are opened. */
+const POINTS = [
+  ['connection/press-01', 'spindle/speed'],
+  ['connection/oven-02', 'temperature'],
+  ['connection/labels-03', 'recipe'],
+] as const;
+
+/**
+ * No text and no control is out of reach at the right edge, and no table has to be pushed aside. Only
+ * the one with the long texts may, and not on a phone, where each row is a block.
+ */
+async function fits(page: Page) {
+  const outside = await page.evaluate(() => {
+    const mayPush = innerWidth > 760 && location.hash === '#connection/labels-03';
+    const found: string[] = [];
+    for (const e of document.querySelectorAll('body *')) {
+      let part: Element | null = e;
+      // Clipped away: only for screen readers.
+      while (part && getComputedStyle(part).clipPath === 'none') part = part.parentElement;
+      if (part || !e.checkVisibility() || (mayPush && e.closest('.scroll'))) continue;
+      const style = getComputedStyle(e);
+      const pushed = /auto|scroll/.test(style.overflowX) && e.scrollWidth > e.clientWidth;
+      if (pushed || e.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5) {
+        found.push(`${e.tagName} ${e.getAttribute('class')} ${e.textContent!.trim().slice(0, 40)}`);
+      }
+    }
+    return found;
+  });
+  expect(outside).toEqual([]);
+}
+
+async function accessible(page: Page) {
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    // Belongs to WCAG 2.2 AA, but axe leaves it out unless asked.
+    .options({ rules: { 'target-size': { enabled: true } } })
+    .analyze();
+  expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join('\n')}`)).toEqual([]);
+}
+
+/** `ready` runs at each width before the checks. */
+async function check(page: Page, what: string, ready?: (width: number) => Promise<void>) {
+  for (const width of [390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await test.step(`${what}, ${width} px`, async () => {
+      await ready?.(width);
+      await fits(page);
+      if (width !== 768) await accessible(page);
+    });
+  }
+}
+
+async function open(page: Page, gateway: Gateway, screen: string) {
+  await page.goto(`${gateway.url}#${screen}`);
+  const [name, id] = screen.split('/');
+  await expect(page.locator('nav [aria-current]')).toHaveAttribute('href', id ? '#connections' : `#${name}`);
+  if (id) await expect(page.locator('h1')).toHaveText(id);
+  await expect(page.locator('main')).not.toContainText(/Loading|Memuat/);
+}
+
+/** Every screen, with the details of a point and with the menu open. */
+async function checkAll(page: Page, gateway: Gateway) {
+  for (const screen of SCREENS) {
+    await open(page, gateway, screen);
+    await check(page, screen);
+  }
+  for (const [screen, point] of POINTS) {
+    await open(page, gateway, screen);
+    await check(page, screen);
+    await page.getByRole('button', { name: point }).click();
+    await check(page, `${screen} with details`);
+  }
+  await check(page, 'menu', async (width) => {
+    // At 960 px another menu takes its place, a closed one.
+    await expect(page.locator(width > 960 ? 'nav + details' : 'details + nav')).toBeVisible();
+    const menu = page.locator('header details');
+    if ((await menu.getAttribute('open')) === null) await menu.locator('summary').click();
+    await expect(menu).toHaveAttribute('open');
+    await expect(menu.getByRole('button')).toBeVisible();
+  });
+  await page.keyboard.press('Escape');
+}
+
+for (const lang of ['en', 'id']) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`every screen fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway }) => {
+      test.setTimeout(300_000);
+      // The language as chosen before, the theme as the system says.
+      await page.emulateMedia({ colorScheme: theme });
+      await page.addInitScript((l) => localStorage.setItem('heptgon.lang', l), lang);
+      await page.goto(gateway.url);
+      await expect(page.locator('html')).toHaveAttribute('lang', lang);
+      await check(page, 'sign-in');
+      await page.locator('input[name=username]').fill(gateway.user);
+      await page.locator('input[name=password]').fill('wrong');
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('alert')).toBeVisible();
+      await check(page, 'failed sign-in');
+      await page.locator('input[name=password]').fill(gateway.password);
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('navigation')).toBeVisible();
+      await expect(page.locator('h1')).toContainText('oven-02');
+      await checkAll(page, gateway);
+
+      gateway.proxy.cut();
+      await page.goto(`${gateway.url}#overview`);
+      await expect(page.locator('h1')).toContainText('json-uns');
+      await checkAll(page, gateway);
+
+      // A page that was open keeps its values, now old ones; others only say what is wrong.
+      await open(page, gateway, POINTS[0][0]);
+      await page.getByRole('button', { name: POINTS[0][1] }).click();
+      await gateway.stopDaemon();
+      await expect(page.locator('.old').first()).toBeVisible();
+      await check(page, 'old values');
+      for (const screen of [...SCREENS, POINTS[0][0]]) {
+        await open(page, gateway, screen);
+        await check(page, `${screen} without the gateway service`);
+      }
+    });
+  }
+}
+
+test('on a phone screen readers still get the heads of the columns, and each day has its name', async ({ page, gateway }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await gateway.signIn(page);
+  // As the browser gives them away: its roles also depend on the styles.
+  const cdp = await page.context().newCDPSession(page);
+  const tables = async () => {
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const names = (role: string) =>
+      nodes.filter((n) => !n.ignored && n.role?.value === role).map((n) => String(n.name?.value));
+    return { tables: names('table'), heads: names('columnheader'), cells: names('cell').length };
+  };
+
+  await open(page, gateway, 'connections');
+  const list = await tables();
+  expect(list.heads).toEqual(['Name', 'Status', 'Protocol', 'Asset', 'Points', 'Values per second']);
+  expect(list.cells).toBe(3 * list.heads.length);
+  await open(page, gateway, 'connection/oven-02');
+  expect((await tables()).heads).toEqual(['Point', 'Value', 'Unit', 'Quality', 'Age', 'Address in device']);
+  await open(page, gateway, 'activity');
+  await expect(page.getByRole('row').first()).toBeAttached();
+  const log = await tables();
+  expect(log.heads).toEqual(['Time', 'Event']);
+  expect(log.tables).toEqual(await page.locator('main h2').allTextContents());
+});
