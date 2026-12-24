@@ -262,14 +262,6 @@ test('a restart is visible, and what was before it stays', async () => {
     `${t(-6)} No answer from press-01. The gateway could not connect to the device.`,
   ]);
   expect($$('tbody time')).toHaveLength(8);
-  audit = page('ui-2', [entry(1, 3, 'login', 'bo', 'ok')]);
-  await later(5000);
-  expect(asked.slice(-2)).toEqual(['/api/audit?after=2', '/api/audit?after=0']);
-  expect(rows().slice(0, 2)).toEqual([
-    `${t(3)} bo signed in`,
-    'The web service has started again. Older sign-ins are only on this page, and the last ones before the start may be missing.',
-  ]);
-  expect($$('tbody time')).toHaveLength(9);
 });
 
 test('a gap is named where it is, in both languages', async () => {
@@ -277,14 +269,14 @@ test('a gap is named where it is, in both languages', async () => {
   await open(page('A', [entry(1, -10, 'started', 'e', null)]));
   gateway.takeEvents(page('A', [entry(5, -1, 'reload', 'e', 'applied')]));
   await later(1);
-  const [events, signIns] = [
-    'Older events are no longer kept. The log on the gateway goes back further: journalctl -u heptgond.',
+  const [between, signIns] = [
+    'Some events between these are no longer kept.',
     'Older sign-ins are no longer kept. The log on the gateway goes back further: journalctl -u heptgon-ui.',
   ];
-  expect(rows()).toEqual([`${t(-1)} New config loaded`, events, `${t(-10)} Gateway started`, `${t(-300)} ana signed in`, signIns]);
+  expect(rows()).toEqual([`${t(-1)} New config loaded`, between, `${t(-10)} Gateway started`, `${t(-300)} ana signed in`, signIns]);
   setLang('id');
   await later(1);
-  expect(rows()[1]).toMatch(/^Kejadian yang lebih lama sudah tidak disimpan\./);
+  expect(rows()[1]).toBe('Beberapa kejadian di antara keduanya sudah tidak disimpan.');
   expect(rows()[4]).toMatch(/^Catatan masuk yang lebih lama sudah tidak disimpan\./);
 });
 
@@ -337,6 +329,7 @@ test('at the cap the list shows what is left, with the same rows and the focus',
   gateway.takeEvents(page('A', [entry(1001, 1, 'sink', 'new', 'connected')], 1));
   await later(1);
   // The oldest one gives way, and the row after the new oldest one says that older ones are gone.
+  expect(rows().at(-1)).toMatch(/^Older events are no longer kept\./);
   expect($$('tbody time')).toHaveLength(1000);
   expect(rows()[0]).toContain('new ');
   expect($$('tbody tr:has(time)').slice(1)).toEqual(before.slice(0, 999));

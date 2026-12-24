@@ -48,6 +48,10 @@
       (audited || !engineer) &&
       (!place || (visible && !auditError)),
   );
+  /** Of each source. Entries missing before any other one are missing between two of this list. */
+  const oldest = $derived(
+    new Set((['daemon', 'ui'] as const).map((source) => entries.find((e) => e.source === source))),
+  );
   const beyond = $derived(Math.max(0, entries.length - wanted));
   /** How many of the oldest are not shown. The oldest one shown that is still there stays the last row. */
   const hidden = $derived.by(() => {
@@ -233,8 +237,11 @@
                     >{/if}{after}
                 </td>
               </tr>
-              {#if entry.gap}{@render remark(audit ? 'audit_gone' : 'events_gone')}{/if}
-              {#if entry.restart}{@render remark(audit ? 'audit_restart' : 'events_restart')}{/if}
+              {#if entry.gap}
+                {@render remark(!oldest.has(entry) ? 'between_gone' : audit ? 'audit_gone' : 'events_gone')}
+              {/if}
+              <!-- A start of the web service ends all sessions, and with them this page. -->
+              {#if entry.restart && !audit}{@render remark('events_restart')}{/if}
             {/each}
           </tbody>
         </table>

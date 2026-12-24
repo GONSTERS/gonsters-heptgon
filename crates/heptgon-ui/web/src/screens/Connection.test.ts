@@ -151,6 +151,13 @@ test('a bad value is grey and old, with the reason; a point without a reading sa
   expect(row('b').classList).toContain('past');
 });
 
+test('a connection that is down and never had a value does not speak of last ones', async () => {
+  reply = pageOf([point('speed', { value: null, value_ts: null, quality: null, reason: null })]);
+  await open('deviceDown');
+  expect(cell('speed', 'q')).toBe('Not read yet');
+  expect(words(document.body)).not.toContain('last ones received');
+});
+
 test('a connection that is down: values grey with their age, no line, and it says so', async () => {
   let ts = 0;
   reply = (a) => pageOf([point('speed', { value: String(ts), value_ts: at(ts) })])(a);

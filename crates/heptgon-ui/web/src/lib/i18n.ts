@@ -221,10 +221,9 @@ const en = {
     'Older events are no longer kept. The log on the gateway goes back further: journalctl -u heptgond.',
   audit_gone:
     'Older sign-ins are no longer kept. The log on the gateway goes back further: journalctl -u heptgon-ui.',
+  between_gone: 'Some events between these are no longer kept.',
   events_restart:
     'The gateway service has started again. Its older events are only on this page, and the last ones before the start may be missing.',
-  audit_restart:
-    'The web service has started again. Older sign-ins are only on this page, and the last ones before the start may be missing.',
   show_older: 'Show older',
 
   counters:
@@ -608,10 +607,9 @@ const id: Record<Key, string> = {
     'Kejadian yang lebih lama sudah tidak disimpan. Log di gateway mencatat lebih jauh ke belakang: journalctl -u heptgond.',
   audit_gone:
     'Catatan masuk yang lebih lama sudah tidak disimpan. Log di gateway mencatat lebih jauh ke belakang: journalctl -u heptgon-ui.',
+  between_gone: 'Beberapa kejadian di antara keduanya sudah tidak disimpan.',
   events_restart:
     'Layanan gateway sudah dimulai lagi. Kejadian yang lebih lama hanya ada di halaman ini, dan yang terakhir sebelum layanan dimulai mungkin tidak tercatat.',
-  audit_restart:
-    'Layanan web sudah dimulai lagi. Catatan masuk yang lebih lama hanya ada di halaman ini, dan yang terakhir sebelum layanan dimulai mungkin tidak tercatat.',
   show_older: 'Tampilkan yang lebih lama',
 
   counters:

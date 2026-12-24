@@ -141,7 +141,7 @@
       <p class="notes">
         {t('seen', { time: moment((answer?.page ?? gateway.status).now, prefs.lang) })}
       </p>
-    {:else if !online && connection?.state !== 'degraded'}
+    {:else if !online && connection?.state !== 'degraded' && answer?.page.values.some((v) => v.value !== null)}
       <p class="notes">{t('last_received')}</p>
     {/if}
 
