@@ -23,6 +23,8 @@ use tokio_rustls::TlsConnector;
 
 const EXIT_CONFIG: u8 = 2;
 const HEALTH_LIMIT: Duration = Duration::from_secs(4);
+/// For an apply that runs at shutdown.
+const SETTLE_LIMIT: Duration = Duration::from_secs(60);
 /// Set for the process that replaces a root one, so that it cannot happen twice.
 const SWITCHED: &str = "HEPTGON_UI_SWITCHED";
 
@@ -289,7 +291,16 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
             _ = int.recv() => tracing::info!("SIGINT received"),
         }
     };
-    server::serve(listener, tls, server::app(state), stop).await;
+    let comparing = state.clone();
+    tokio::spawn(async move { comparing.report_running().await });
+    server::serve(listener, tls, server::app(state.clone()), stop).await;
+    // Longer than a reload takes; systemd waits 90 seconds.
+    if tokio::time::timeout(SETTLE_LIMIT, state.settle())
+        .await
+        .is_err()
+    {
+        tracing::warn!("stopped while a config change was not finished");
+    }
     Ok(())
 }
 

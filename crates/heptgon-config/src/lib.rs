@@ -7,11 +7,13 @@ mod error;
 mod load;
 pub mod model;
 mod raw;
+mod refs;
 pub mod secret;
 
 pub use error::{ConfigError, Diagnostic};
 pub use load::MAX_CONFIG_BYTES;
 pub use model::Config;
+pub use refs::secret_references;
 
 /// Reads a file that the config names (secret, certificate, key). The config can come from a
 /// caller of `POST /v1/config/check`, so only a regular file of at most [`MAX_CONFIG_BYTES`] is

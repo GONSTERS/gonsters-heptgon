@@ -1,0 +1,640 @@
+//! Check and apply a config from the browser (FR-U05, FR-U02, FR-U09).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::net::SocketAddr;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{Request, StatusCode, Uri};
+use axum::response::IntoResponse;
+use heptgon_ui::server::{AppState, app};
+use heptgon_ui::settings::{Settings, TlsFiles};
+use heptgon_ui::users::{Role, UserStore};
+use hyper::service::Service as _;
+use hyper_util::service::TowerToHyperService;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+
+const PASSWORD: &str = "correct horse battery";
+/// On disk. No part of it may reach the log.
+const OLD: &str = "# OLDMARKER\npassword: ${env:KEPT_SECRET}\n";
+const NEW: &str = "# NEWMARKER\npassword: ${env:KEPT_SECRET}\n";
+
+/// The daemon: what it was asked, and what it answers.
+#[derive(Default)]
+struct Daemon {
+    seen: Mutex<Vec<(String, String)>>,
+    check: Mutex<Option<Value>>,
+    /// Taken from the front; then every reload is applied.
+    reloads: Mutex<Vec<(u16, Value)>>,
+    /// Closed means that a reload waits.
+    gate: OnceLock<Semaphore>,
+}
+
+impl Daemon {
+    fn requests(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().map(|(path, _)| path.clone()).collect()
+    }
+    fn hold(&self) {
+        self.gate.set(Semaphore::new(0)).unwrap();
+    }
+    fn release(&self) {
+        self.gate.get().unwrap().add_permits(100);
+    }
+}
+
+fn unchanged() -> Value {
+    json!({"diagnostics": [], "refused": null, "added": [], "removed": [], "restarted": [],
+           "unchanged": ["a"]})
+}
+
+fn applied() -> Value {
+    json!({"result": "applied", "added": [], "removed": [], "restarted": ["a"], "unchanged": []})
+}
+
+async fn answer(State(daemon): State<Arc<Daemon>>, uri: Uri, body: Bytes) -> impl IntoResponse {
+    let path = uri.path().to_owned();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    daemon.seen.lock().unwrap().push((path.clone(), text));
+    let (status, body) = if path == "/v1/config/check" {
+        let check = daemon.check.lock().unwrap().clone();
+        (200, check.unwrap_or_else(unchanged))
+    } else {
+        if let Some(gate) = daemon.gate.get() {
+            drop(gate.acquire().await.unwrap());
+        }
+        let mut reloads = daemon.reloads.lock().unwrap();
+        if reloads.is_empty() {
+            (200, applied())
+        } else {
+            reloads.remove(0)
+        }
+    };
+    (StatusCode::from_u16(status).unwrap(), body.to_string())
+}
+
+/// The log of the whole test binary.
+static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Sink;
+
+impl std::io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        LOG.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn log() -> String {
+    String::from_utf8(LOG.lock().unwrap().clone()).unwrap()
+}
+
+struct Ui {
+    dir: TempDir,
+    state: AppState,
+    app: Router,
+    daemon: Arc<Daemon>,
+    viewer: String,
+    engineer: String,
+}
+
+struct Page {
+    status: u16,
+    body: Value,
+}
+
+impl Page {
+    #[track_caller]
+    fn is(&self, status: u16, code: &str) {
+        assert_eq!(
+            (self.status, &self.body["code"]),
+            (status, &json!(code)),
+            "{}",
+            self.body
+        );
+    }
+}
+
+impl Ui {
+    async fn new() -> Self {
+        Self::with(true, true).await
+    }
+
+    async fn with(tls: bool, daemon_runs: bool) -> Self {
+        static ONCE: OnceLock<()> = OnceLock::new();
+        ONCE.get_or_init(|| {
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(|| Sink)
+                .init();
+        });
+        let daemon = Arc::new(Daemon::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = listener.local_addr().unwrap();
+        if daemon_runs {
+            let router = Router::new()
+                .fallback(answer)
+                .with_state(Arc::clone(&daemon));
+            tokio::spawn(async { axum::serve(listener, router).await });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        std::fs::create_dir(path.join("managed")).unwrap();
+        std::fs::write(path.join("managed/heptgon.yaml"), OLD).unwrap();
+        symlink("managed/heptgon.yaml", path.join("heptgon.yaml")).unwrap();
+        std::fs::write(path.join("token"), "0123token").unwrap();
+        let users = UserStore::open(path).unwrap();
+        users.add("vic", Role::Viewer, PASSWORD).unwrap();
+        users.add("eng", Role::Engineer, PASSWORD).unwrap();
+        let settings = Settings {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            hosts: vec!["gw".into()],
+            tls: tls.then(|| TlsFiles {
+                cert: "/nonexistent".into(),
+                key: "/nonexistent".into(),
+            }),
+            api,
+            token_file: path.join("token"),
+            state_dir: path.to_owned(),
+            state_dir_from_env: false,
+            config_file: path.join("heptgon.yaml"),
+        };
+        let state = AppState::new(&settings, users).unwrap();
+        let mut ui = Self {
+            app: app(state.clone()),
+            state,
+            dir,
+            daemon,
+            viewer: String::new(),
+            engineer: String::new(),
+        };
+        ui.viewer = ui.sign_in("vic").await;
+        ui.engineer = ui.sign_in("eng").await;
+        ui
+    }
+
+    async fn sign_in(&self, user: &str) -> String {
+        let body = json!({"user": user, "password": PASSWORD}).to_string();
+        let request = request("/api/login", "", Some(body), &[]);
+        let app = TowerToHyperService::new(self.app.clone());
+        let response = app.call(request).await.unwrap();
+        let cookie = response.headers()["set-cookie"].to_str().unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    /// `drop_headers` leaves out headers that a page sends.
+    async fn send(
+        &self,
+        path: &str,
+        cookie: &str,
+        body: Option<String>,
+        drop_headers: &[&str],
+    ) -> Page {
+        send(self.app.clone(), request(path, cookie, body, drop_headers)).await
+    }
+
+    async fn get(&self, path: &str) -> Page {
+        self.send(path, &self.engineer, None, &[]).await
+    }
+
+    async fn check(&self, text: &str) -> Page {
+        let body = json!({ "text": text }).to_string();
+        self.send("/api/config/check", &self.engineer, Some(body), &[])
+            .await
+    }
+
+    async fn base(&self) -> String {
+        let page = self.get("/api/config/file").await;
+        page.body["sha256"].as_str().unwrap().to_owned()
+    }
+
+    async fn apply_from(&self, base: &str, text: &str) -> Page {
+        let body = apply_body(base, text);
+        self.send("/api/config/apply", &self.engineer, Some(body), &[])
+            .await
+    }
+
+    async fn apply(&self, text: &str) -> Page {
+        let base = self.base().await;
+        self.daemon.seen.lock().unwrap().clear();
+        self.apply_from(&base, text).await
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("managed/heptgon.yaml")
+    }
+
+    fn on_disk(&self) -> String {
+        std::fs::read_to_string(self.file()).unwrap()
+    }
+
+    /// `(actor, action, result)`.
+    async fn audit(&self) -> Vec<(String, String, String)> {
+        let page = self.get("/api/audit").await;
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let events = page.body["events"].as_array().unwrap();
+        events
+            .iter()
+            .map(|e| (text(&e["target"]), text(&e["kind"]), text(&e["state"])))
+            .filter(|(_, action, _)| action.starts_with("config-"))
+            .collect()
+    }
+
+    async fn audited(&self, action: &str, result: &str) {
+        let audit = self.audit().await;
+        let wanted = ("eng".to_owned(), action.to_owned(), result.to_owned());
+        assert!(audit.contains(&wanted), "{wanted:?} not in {audit:?}");
+    }
+}
+
+fn apply_body(base: &str, text: &str) -> String {
+    json!({"base_sha256": base, "text": text, "note": "NOTEMARKER"}).to_string()
+}
+
+fn request(path: &str, cookie: &str, body: Option<String>, drop_headers: &[&str]) -> Request<Body> {
+    let mut builder = match body {
+        Some(_) => Request::post(path),
+        None => Request::get(path),
+    }
+    .header("host", "gw");
+    for (name, value) in [
+        ("origin", "https://gw"),
+        ("content-type", "application/json"),
+        ("x-heptgon-active", "1"),
+        ("cookie", cookie),
+    ] {
+        if !drop_headers.contains(&name) {
+            builder = builder.header(name, value);
+        }
+    }
+    let peer: SocketAddr = "10.0.0.7:5000".parse().unwrap();
+    builder
+        .extension(ConnectInfo(peer))
+        .body(body.map_or_else(Body::empty, Body::from))
+        .unwrap()
+}
+
+async fn send(app: Router, request: Request<Body>) -> Page {
+    let response = TowerToHyperService::new(app).call(request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 32 << 20)
+        .await
+        .unwrap();
+    Page {
+        status,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+const READS: [&str; 3] = [
+    "/api/config/file",
+    "/api/config/versions",
+    "/api/config/versions/1",
+];
+const WRITES: [&str; 2] = ["/api/config/check", "/api/config/apply"];
+
+/// Every route of the group with the request it takes.
+fn routes(base: &str) -> Vec<(&'static str, Option<String>)> {
+    let reads = READS.map(|path| (path, None));
+    let writes = WRITES.map(|path| (path, Some(apply_body(base, NEW))));
+    reads.into_iter().chain(writes).collect()
+}
+
+#[tokio::test]
+async fn only_an_engineer_over_tls_who_is_active_gets_in() {
+    let ui = Ui::new().await;
+    for (path, body) in routes("x") {
+        let viewer = ui.send(path, &ui.viewer, body.clone(), &[]).await;
+        viewer.is(403, "forbidden");
+        ui.send(path, "", body.clone(), &[])
+            .await
+            .is(401, "signed_out");
+        ui.send(path, &ui.engineer, body.clone(), &["x-heptgon-active"])
+            .await
+            .is(403, "not_active");
+        if body.is_some() {
+            ui.send(path, &ui.engineer, body, &["origin"])
+                .await
+                .is(403, "bad_origin");
+        }
+    }
+    assert_eq!(ui.on_disk(), OLD);
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+    let audit = ui.audit().await;
+    assert!(
+        audit
+            .iter()
+            .any(|a| a == &("vic".into(), "config-apply".into(), "forbidden".into()))
+    );
+    ui.audited("config-apply", "not_active").await;
+
+    let ui = Ui::with(false, true).await;
+    for (path, body) in routes("x") {
+        let request = request(path, &ui.engineer, body, &["origin"]);
+        let (mut parts, body) = request.into_parts();
+        parts.headers.insert("origin", "http://gw".parse().unwrap());
+        // The cookie name has no prefix without TLS.
+        let page = send(ui.app.clone(), Request::from_parts(parts, body)).await;
+        page.is(403, "tls_required");
+    }
+    assert_eq!(ui.on_disk(), OLD);
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+}
+
+#[tokio::test]
+async fn the_file_its_versions_and_an_apply() {
+    let ui = Ui::new().await;
+    let page = ui.get("/api/config/file").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.body["text"], OLD);
+    assert_eq!(
+        (
+            &page.body["managed"],
+            &page.body["writable"],
+            &page.body["reason"]
+        ),
+        (&json!(true), &json!(true), &Value::Null)
+    );
+    assert_eq!(
+        page.body["running"],
+        json!({"state": "same", "check": null})
+    );
+    let base = ui.base().await;
+    ui.daemon.seen.lock().unwrap().clear();
+
+    let page = ui.apply_from(&base, NEW).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.body["result"]["result"], "applied");
+    assert_eq!(
+        (&page.body["version"]["user"], &page.body["version"]["note"]),
+        (&json!("eng"), &json!("NOTEMARKER"))
+    );
+    assert_eq!(ui.on_disk(), NEW);
+    assert_eq!(ui.daemon.requests(), ["/v1/config/check", "/v1/reload"]);
+    assert_eq!(ui.daemon.seen.lock().unwrap()[0].1, NEW);
+    ui.audited("config-apply", "ok").await;
+
+    // The base is stale now: nothing is asked or written.
+    ui.daemon.seen.lock().unwrap().clear();
+    ui.apply_from(&base, OLD).await.is(409, "changed");
+    assert_eq!(ui.on_disk(), NEW);
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+    ui.audited("config-apply", "changed").await;
+
+    let page = ui.get("/api/config/versions").await;
+    let versions = page.body["versions"].as_array().unwrap();
+    let current: Vec<_> = versions.iter().map(|v| v["current"].clone()).collect();
+    assert_eq!(current, [json!(true), json!(false)], "{}", page.body);
+    let page = ui.get("/api/config/versions/1").await;
+    assert_eq!(page.body, json!({"id": 1, "text": OLD}));
+    ui.get("/api/config/versions/9").await.is(404, "not_found");
+    ui.get("/api/config/versions/x").await.is(404, "not_found");
+
+    for secret in [
+        "OLDMARKER",
+        "NEWMARKER",
+        "NOTEMARKER",
+        "KEPT_SECRET",
+        "0123token",
+    ] {
+        assert!(!log().contains(secret), "{secret} is in the log");
+    }
+    assert!(log().contains("action=config-apply"), "{}", log());
+}
+
+#[tokio::test]
+async fn a_new_secret_reference_never_reaches_the_daemon() {
+    let ui = Ui::new().await;
+    for text in [
+        "password: ${file:/etc/shadow}",
+        "password: \"\\x24{file:/etc/shadow}\"",
+        "a: &s ${file:/etc/shadow}\npassword: *s",
+        "password: !!binary JHtmaWxlOi9ldGMvc2hhZG93fQ==",
+        "base: &m {password: '${file:/etc/shadow}'}\nsink: {<<: *m}",
+    ] {
+        for page in [ui.check(text).await, ui.apply(text).await] {
+            page.is(422, "new_secret_reference");
+            assert_eq!(page.body["references"], json!(["${file:/etc/shadow}"]));
+        }
+        assert_eq!(ui.daemon.requests(), [""; 0], "{text}");
+        assert_eq!(ui.on_disk(), OLD);
+    }
+    ui.audited("config-apply", "new_secret_reference").await;
+    ui.audited("config-check", "new_secret_reference").await;
+    assert!(!log().contains("shadow"));
+
+    // A draft that cannot be read is reported by line and goes nowhere.
+    let page = ui.check("a: 1\nb: [").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body["diagnostics"][0]["line"].is_u64(),
+        "{}",
+        page.body
+    );
+    ui.apply("a: [").await.is(422, "invalid");
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+
+    // So does any draft while the file on disk cannot be read.
+    std::fs::write(ui.file(), "a: [").unwrap();
+    ui.check(NEW).await.is(422, "file_unparsable");
+    ui.apply(NEW).await.is(422, "file_unparsable");
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+    assert_eq!(ui.on_disk(), "a: [");
+}
+
+#[tokio::test]
+async fn what_the_daemon_would_refuse_is_not_written() {
+    let ui = Ui::new().await;
+    let mut check = unchanged();
+    check["refused"] = json!("node.site cannot change");
+    *ui.daemon.check.lock().unwrap() = Some(check.clone());
+    let page = ui.check(NEW).await;
+    assert_eq!((page.status, &page.body), (200, &check));
+    let page = ui.apply(NEW).await;
+    page.is(422, "invalid");
+    assert_eq!(page.body["check"], check);
+    assert_eq!(ui.daemon.requests(), ["/v1/config/check"]);
+    assert_eq!(ui.on_disk(), OLD);
+    ui.audited("config-apply", "invalid").await;
+
+    // The start check, and the same in the answer for the file.
+    ui.state.report_running().await;
+    let page = ui.get("/api/config/file").await;
+    assert_eq!(
+        page.body["running"],
+        json!({"state": "differs", "check": check})
+    );
+    assert!(log().contains("differs from the running one"), "{}", log());
+}
+
+#[tokio::test]
+async fn a_refused_reload_puts_the_old_file_back() {
+    let ui = Ui::new().await;
+    *ui.daemon.reloads.lock().unwrap() = vec![(
+        422,
+        json!({"error": "REASON", "code": "reload_invalid",
+               "diagnostics": [{"path": "a", "line": 2, "column": 1, "message": "m"}]}),
+    )];
+    let page = ui.apply(NEW).await;
+    page.is(422, "reload_failed");
+    assert_eq!(page.body["reason"], "REASON");
+    assert_eq!(page.body["diagnostics"][0]["line"], 2);
+    assert_eq!(
+        (&page.body["restored"], &page.body["reloaded"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(ui.on_disk(), OLD);
+    assert_eq!(
+        ui.daemon.requests(),
+        ["/v1/config/check", "/v1/reload", "/v1/reload"]
+    );
+    ui.audited("config-apply", "reload_failed").await;
+    ui.audited("config-restore", "ok").await;
+    // Both texts are kept.
+    let page = ui.get("/api/config/versions").await;
+    assert_eq!(page.body["versions"].as_array().unwrap().len(), 3);
+
+    // The daemon fails half way: its message is still shown.
+    *ui.daemon.reloads.lock().unwrap() = vec![(
+        500,
+        json!({"error": "sink did not start", "code": "internal"}),
+    )];
+    let page = ui.apply(NEW).await;
+    page.is(422, "reload_failed");
+    assert_eq!(page.body["reason"], "sink did not start");
+    assert_eq!(ui.on_disk(), OLD);
+
+    // Another reload runs: it is waited for.
+    *ui.daemon.reloads.lock().unwrap() =
+        vec![(409, json!({"error": "busy", "code": "reload_busy"}))];
+    assert_eq!(ui.apply(NEW).await.status, 200);
+    assert_eq!(ui.on_disk(), NEW);
+}
+
+#[tokio::test]
+async fn a_daemon_that_does_not_answer_leaves_the_old_file() {
+    // It is down from the start: the check fails and nothing is written.
+    let ui = Ui::with(true, false).await;
+    ui.state.report_running().await;
+    let page = ui.get("/api/config/file").await;
+    assert_eq!(
+        page.body["running"],
+        json!({"state": "unknown", "check": null})
+    );
+    ui.apply(NEW).await.is(502, "daemon_unreachable");
+    assert_eq!(ui.on_disk(), OLD);
+    ui.audited("config-apply", "daemon_unreachable").await;
+
+    // It takes the check and then goes away.
+    let ui = Ui::new().await;
+    *ui.daemon.reloads.lock().unwrap() = vec![(200, json!("junk")), (200, json!("junk"))];
+    let page = ui.apply(NEW).await;
+    page.is(422, "reload_failed");
+    assert_eq!(page.body["reason"], "the daemon sent an invalid answer");
+    assert_eq!(
+        (&page.body["restored"], &page.body["reloaded"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(ui.on_disk(), OLD);
+}
+
+#[tokio::test]
+async fn a_hand_edit_during_the_reload_is_not_overwritten() {
+    let ui = Ui::new().await;
+    ui.daemon.hold();
+    *ui.daemon.reloads.lock().unwrap() =
+        vec![(422, json!({"error": "no", "code": "reload_invalid"}))];
+    let base = ui.base().await;
+    let apply = ui.apply_from(&base, NEW);
+    let edit = async {
+        while !ui.daemon.requests().contains(&"/v1/reload".to_owned()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::write(ui.file(), "by: hand").unwrap();
+        ui.daemon.release();
+    };
+    let (page, ()) = tokio::join!(apply, edit);
+    page.is(500, "restore_failed");
+    assert_eq!(ui.on_disk(), "by: hand");
+    ui.audited("config-restore", "failed").await;
+}
+
+#[tokio::test]
+async fn one_apply_at_a_time_and_it_finishes_without_its_client() {
+    let ui = Ui::new().await;
+    ui.daemon.hold();
+    *ui.daemon.reloads.lock().unwrap() =
+        vec![(422, json!({"error": "no", "code": "reload_invalid"}))];
+    let base = ui.base().await;
+    let request = request(
+        "/api/config/apply",
+        &ui.engineer,
+        Some(apply_body(&base, NEW)),
+        &[],
+    );
+    let first = tokio::spawn(send(ui.app.clone(), request));
+    while !ui.daemon.requests().contains(&"/v1/reload".to_owned()) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    ui.apply_from(&base, NEW).await.is(409, "apply_busy");
+    // The client leaves.
+    first.abort();
+    assert!(first.await.is_err());
+    ui.daemon.release();
+    ui.state.settle().await;
+    assert_eq!(ui.on_disk(), OLD);
+    ui.audited("config-restore", "ok").await;
+    ui.audited("config-apply", "reload_failed").await;
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_used_is_named() {
+    let ui = Ui::new().await;
+    let reason = async |ui: &Ui| {
+        let page = ui.get("/api/config/file").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert_eq!(page.body["writable"], false);
+        page.body["reason"].as_str().unwrap().to_owned()
+    };
+    std::fs::write(ui.file(), b"\xff").unwrap();
+    assert_eq!(reason(&ui).await, "not_utf8");
+    ui.apply_from("x", NEW).await.is(409, "file_unreadable");
+    std::fs::write(ui.file(), "#".repeat((1 << 20) + 1)).unwrap();
+    assert_eq!(reason(&ui).await, "too_large");
+    std::fs::remove_file(ui.file()).unwrap();
+    assert_eq!(reason(&ui).await, "missing");
+    // A FIFO has no writer: opening it would wait for ever.
+    let made = std::process::Command::new("mkfifo").arg(ui.file()).status();
+    assert!(made.unwrap().success());
+    assert_eq!(reason(&ui).await, "not_regular");
+
+    // A plain file instead of the link: shown, not written.
+    let link = ui.dir.path().join("heptgon.yaml");
+    std::fs::remove_file(&link).unwrap();
+    std::fs::write(&link, OLD).unwrap();
+    assert_eq!(reason(&ui).await, "not_managed");
+    let base = ui.base().await;
+    ui.apply_from(&base, NEW).await.is(409, "not_managed");
+
+    let long = "n".repeat(501);
+    let body = json!({"base_sha256": base, "text": NEW, "note": long}).to_string();
+    ui.send("/api/config/apply", &ui.engineer, Some(body), &[])
+        .await
+        .is(400, "bad_request");
+    ui.apply_from(&base, &"#".repeat((1 << 20) + 1))
+        .await
+        .is(413, "too_large");
+}

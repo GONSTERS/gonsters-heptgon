@@ -75,13 +75,11 @@ impl Store {
     /// # Errors
     /// The file cannot be read, is not UTF-8 or is too large.
     pub fn current(&self) -> Result<(String, String), StoreError> {
-        let mut bytes = Vec::new();
-        File::open(&self.config)?
-            .take(MAX_CONFIG_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(StoreError::TooLarge);
-        }
+        // Not `File::open`: that waits for ever on a FIFO.
+        let bytes = heptgon_config::read_small_file(&self.config).map_err(|e| match e.kind() {
+            io::ErrorKind::FileTooLarge => StoreError::TooLarge,
+            _ => StoreError::Io(e),
+        })?;
         let text = String::from_utf8(bytes)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the config is not UTF-8"))?;
         let sha = sha256(&text);
@@ -253,6 +251,8 @@ impl Store {
     /// # Errors
     /// The directory cannot be listed.
     pub fn versions(&self) -> Result<Vec<Version>, StoreError> {
+        // A write records its version before it replaces the file.
+        let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let ids = self.ids()?.into_iter();
         Ok(ids
             .filter_map(|id| self.open(id).ok().flatten().map(|(v, _)| v))
@@ -264,6 +264,7 @@ impl Store {
     /// # Errors
     /// The file cannot be read.
     pub fn text(&self, id: u64) -> Result<Option<String>, StoreError> {
+        let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(self.load(id)?.map(|(_, text)| text))
     }
 }
