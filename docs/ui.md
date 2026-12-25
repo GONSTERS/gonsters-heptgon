@@ -6,6 +6,8 @@ separate: its own package, service and user. If it stops or crashes, `heptgond` 
 An Engineer can also [change the configuration](#change-the-config-from-the-browser) there, over TLS, after you run `heptgon-ui setup`.
 See [what it cannot do](#what-it-cannot-do).
 
+AI agents can read the gateway and propose changes over MCP, off by default: [mcp.md](mcp.md).
+
 ## Install
 
 You need a running `heptgond` ([packaging.md](packaging.md)) and the package `heptgon-ui` of the same version. If the gateway has no
@@ -232,12 +234,17 @@ reason, and if `heptgond` may need a restart, the command for it.
 
 Read [what this gives an Engineer](security.md#changing-the-config) before you give somebody the role.
 
+## Agents and proposals
+
+On **Agents** an Engineer creates and revokes the tokens of AI agents; on **Proposals** they apply or reject what agents propose. Both
+need TLS. See [mcp.md](mcp.md), and read its [risks](mcp.md#risks) first.
+
 ## Users and roles
 
 | Role | May |
 |---|---|
 | `viewer` | see everything except the sign-ins of others |
-| `engineer` | the same, see who signed in and out and who changed the config (Activity), read and change the config file, test a connection and set passwords |
+| `engineer` | the same, see who signed in and out and who changed the config (Activity), read and change the config file, test a connection, set passwords, create agent tokens and apply proposals |
 
 ```
 sudo heptgon-ui user add maria --role viewer
@@ -247,7 +254,8 @@ sudo heptgon-ui user remove maria
 
 The name `unknown` is reserved: the list of sign-ins uses it for names that nobody has.
 
-Changes count at once, without a restart. Removing a user also ends their sessions.
+Changes count at once, without a restart. Removing a user also ends their sessions. It also stops the
+[agents](mcp.md#make-a-token) whose tokens they created.
 
 **Forgotten password:** remove the user and add them again. Nobody can read a password back; only a hash (Argon2id) is stored.
 

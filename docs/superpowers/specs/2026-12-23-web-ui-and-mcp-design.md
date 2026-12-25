@@ -194,7 +194,7 @@ the official Rust SDK `rmcp` (Apache-2.0), confirmed in an ADR.
 | `propose_change` | propose | stores a change with a reason for a person to review |
 
 - There is no tool to apply, approve, roll back, reload, store a secret or write to a device.
-- A proposal appears under Changes with agent name, reason, diff and affected connections. An Engineer
+- A proposal appears on the Proposals page with agent name, reason, diff and affected connections. An Engineer
   applies it through section 5.3 or rejects it. If the config changed since, it is marked outdated and must
   be checked again.
 - An agent cannot make the gateway contact a new address: unsaved connections cannot be tested through MCP.
@@ -225,7 +225,7 @@ This is Phase 6. Each step has its own plan, STOP GATE and release.
 | 6.2b | connection and sink forms, points table, paste, CSV | changes without writing YAML |
 | 6.2c (built) | test read and browse of an unsaved connection, secret store | try before saving; new passwords from the UI |
 | 6.2d (built) | first run on an empty install | a new user connects the simulator |
-| 6.3 | MCP, agent tokens, proposals | agents can diagnose and propose |
+| 6.3 (built) | MCP, agent tokens, proposals | agents can diagnose and propose |
 
 6.2 needs the open connector and CSV pull requests merged first, because forms and import build on them.
 

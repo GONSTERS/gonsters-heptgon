@@ -69,6 +69,22 @@ a compromised `heptgon-ui` process can change what the gateway reads and where i
 | Versions | the last 50, in `/var/lib/heptgon-ui/versions` (`0700`) |
 | Trail | `config-file` and `config-versions` (reads of the file and of versions), `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page; for the [forms](#what-the-forms-ask) only refusals |
 
+#### AI agents
+
+Off unless `mcp.enabled` is set ([mcp.md](mcp.md)). `/mcp` has no session cookie and no CSRF header; it has these:
+
+| What | Protection |
+|---|---|
+| Who | a bearer token of one agent: 32 random bytes, stored as a SHA-256 hash (`agents.json`), 1 to 365 days, at most 50; refused once revoked, expired, or its creator is removed or no Engineer |
+| Transport | TLS, or a loopback client; `Host` checked, an `Origin` only of this server. A reverse proxy must do TLS itself |
+| What | a fixed tool list: reads, test read and browse of saved connections, check and propose. No tool applies, reloads, rolls back, touches a secret or writes to a device |
+| Changes | only an Engineer applies; an agent may add no secret reference and change no setting of an entry that holds one |
+| Load | 60 requests a minute per token, 64 KiB per request, 256 KiB per answer, 120 s per call, 20 open proposals per agent and 100 in all |
+| Trail | token creation and revocation, test reads, browses, proposals, apply and reject, and refused tokens (at most one a minute); other reads are not audited |
+
+Not prevented: prompt injection through device text, config and plant addresses reaching the model provider of the AI client, and
+misuse of a stolen token within its access. See [the risks](mcp.md#risks).
+
 #### The first config
 
 On an install without a config, `POST /api/first-run` writes the first file ([ui.md](ui.md#first-run-on-an-empty-install)). `heptgond`
