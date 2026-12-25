@@ -33,7 +33,6 @@ const MAX_ID: usize = 128;
 
 /// Who calls a tool.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Read by the tools that follow.
 pub(crate) struct Caller {
     pub(crate) agent: String,
     pub(crate) scope: Scope,

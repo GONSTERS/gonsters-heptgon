@@ -8,6 +8,7 @@ mod files;
 mod first_run;
 mod limiter;
 mod mcp;
+mod proposals;
 pub mod server;
 mod sessions;
 pub mod settings;

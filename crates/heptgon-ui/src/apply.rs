@@ -36,6 +36,8 @@ pub(crate) enum Refused {
     /// The secret references of the file on disk cannot be known.
     FileUnparsable,
     NewSecretReference(Vec<String>),
+    /// Why a proposal cannot be applied or rejected.
+    Proposal(&'static str),
     /// What the check says against the text.
     Invalid(Box<ConfigCheck>),
     Daemon(DaemonError),
@@ -69,6 +71,7 @@ impl Refused {
             Self::Unreadable(_) => "file_unreadable",
             Self::FileUnparsable => "file_unparsable",
             Self::NewSecretReference(_) => "new_secret_reference",
+            Self::Proposal(code) => code,
             Self::Invalid(_) => "invalid",
             Self::Daemon(DaemonError::Unreachable) => "daemon_unreachable",
             Self::Daemon(DaemonError::Refused) => "daemon_refused",
@@ -84,9 +87,12 @@ impl Refused {
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::NotManaged | Self::Changed | Self::Unreadable(_) | Self::NotApplied { .. } => {
-                StatusCode::CONFLICT
-            }
+            Self::Proposal("no_proposal") => StatusCode::NOT_FOUND,
+            Self::NotManaged
+            | Self::Changed
+            | Self::Proposal(_)
+            | Self::Unreadable(_)
+            | Self::NotApplied { .. } => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Daemon(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_)
@@ -161,7 +167,7 @@ fn reason(error: &StoreError) -> &'static str {
 }
 
 /// The text on disk and its SHA-256.
-async fn current(store: &Arc<Store>) -> Result<(String, String), Refused> {
+pub(crate) async fn current(store: &Arc<Store>) -> Result<(String, String), Refused> {
     let read = blocking(store, Store::current).await?;
     read.map_err(|e| Refused::Unreadable(reason(&e)))
 }

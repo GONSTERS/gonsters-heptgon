@@ -27,7 +27,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 /// The tools an agent has. None applies, approves, stores a secret or writes (FR-M07).
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 13] = [
     "get_status",
     "list_connections",
     "get_connection",
@@ -39,6 +39,8 @@ const TOOLS: [&str; 11] = [
     "diagnose_connection",
     "test_read",
     "browse_source",
+    "check_change",
+    "propose_change",
 ];
 
 const PASSWORD: &str = "correct horse battery";

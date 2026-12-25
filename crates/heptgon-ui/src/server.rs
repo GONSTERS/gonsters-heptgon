@@ -45,6 +45,7 @@ use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::first_run::{self, FirstRun};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::mcp;
+use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::store::{Store, StoreError, Version};
@@ -267,6 +268,30 @@ pub const ROUTES: &[Route] = &[
         session: true,
         handler: || delete(agent_revoke),
     },
+    Route {
+        method: "GET",
+        path: "/api/proposals",
+        session: true,
+        handler: || get(proposal_list),
+    },
+    Route {
+        method: "GET",
+        path: "/api/proposals/{id}",
+        session: true,
+        handler: || get(proposal_detail),
+    },
+    Route {
+        method: "POST",
+        path: "/api/proposals/{id}/apply",
+        session: true,
+        handler: || post(proposal_apply),
+    },
+    Route {
+        method: "POST",
+        path: "/api/proposals/{id}/reject",
+        session: true,
+        handler: || post(proposal_reject),
+    },
 ];
 
 /// What the handlers share.
@@ -278,6 +303,7 @@ struct Shared {
     tls: bool,
     users: UserStore,
     agents: AgentStore,
+    proposals: Arc<ProposalStore>,
     mcp: bool,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
@@ -402,6 +428,7 @@ impl AppState {
             tls: settings.tls.is_some(),
             users,
             agents: AgentStore::new(&settings.state_dir),
+            proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
             mcp: settings.mcp_enabled,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
@@ -433,6 +460,34 @@ impl AppState {
 
     pub(crate) fn daemon(&self) -> &DaemonClient {
         &self.0.daemon
+    }
+
+    pub(crate) fn store(&self) -> &Arc<Store> {
+        &self.0.store
+    }
+
+    /// Runs `work` off the async threads, as one of the few texts that are worked on at a time.
+    /// `None` if there was no turn in time or `work` did not end.
+    pub(crate) async fn in_a_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let turn = Arc::clone(&self.0.text_jobs).acquire_owned();
+        let turn = timeout(TEXT_QUEUE_LIMIT, turn).await.ok()?.ok()?;
+        let done = task::spawn_blocking(move || {
+            let _turn = turn;
+            work()
+        });
+        done.await.ok()
+    }
+
+    /// The proposals block on their file.
+    pub(crate) async fn on_proposals<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ProposalStore) -> T + Send + 'static,
+    ) -> Option<T> {
+        let store = Arc::clone(&self.0.proposals);
+        task::spawn_blocking(move || work(&store)).await.ok()
     }
 
     /// Logs a config file that differs from what the daemon runs, as after a death between
@@ -864,6 +919,10 @@ impl FromRequestParts<AppState> for Writer {
             "/api/agents" if parts.method == Method::POST => "agent-create",
             "/api/agents" => "agent-list",
             "/api/agents/{name}" => "agent-revoke",
+            "/api/proposals" => "proposal-list",
+            "/api/proposals/{id}" => "proposal-show",
+            "/api/proposals/{id}/apply" => "proposal-apply",
+            "/api/proposals/{id}/reject" => "proposal-reject",
             _ => "config-versions",
         };
         let active = HeaderName::from_static(ACTIVE_HEADER);
@@ -1422,6 +1481,211 @@ async fn agent_revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A proposal as the list shows it. `reason` is text of the agent.
+#[derive(Serialize)]
+struct ShownProposal {
+    id: u64,
+    agent: String,
+    reason: String,
+    created: String,
+    state: ProposalState,
+    base_sha256: String,
+    /// Open, and the file is no longer the one it was made for.
+    outdated: bool,
+}
+
+impl ShownProposal {
+    fn new(p: Proposal, sha256: Option<&str>) -> Self {
+        Self {
+            outdated: p.state == ProposalState::Open && sha256 != Some(&p.base_sha256),
+            id: p.id,
+            agent: p.agent,
+            reason: p.reason,
+            created: p.created,
+            state: p.state,
+            base_sha256: p.base_sha256,
+        }
+    }
+}
+
+async fn stored_proposal(state: &AppState, id: u64) -> Result<Proposal, Refused> {
+    let found = state.on_proposals(move |store| store.get(id)).await;
+    found
+        .ok_or(Refused::Internal("the task did not end".into()))?
+        .map_err(|e| Refused::Internal(e.to_string()))?
+        .ok_or(Refused::Proposal("no_proposal"))
+}
+
+async fn open_proposal(state: &AppState, id: u64) -> Result<Proposal, Refused> {
+    let proposal = stored_proposal(state, id).await?;
+    let open = proposal.state == ProposalState::Open;
+    open.then_some(proposal).ok_or(Refused::Proposal("closed"))
+}
+
+/// Newest first.
+async fn proposal_list(State(state): State<AppState>, _: Writer) -> Result<Response, Failure> {
+    let listed = state.on_proposals(ProposalStore::list).await;
+    let listed = listed.ok_or(Failure::Internal)?.map_err(internal)?;
+    let current = apply::current(&state.0.store).await.ok();
+    let sha256 = current.as_ref().map(|(_, sha)| sha.as_str());
+    let proposals: Vec<ShownProposal> = listed
+        .into_iter()
+        .rev()
+        .map(|p| ShownProposal::new(p, sha256))
+        .collect();
+    Ok(Json(serde_json::json!({ "proposals": proposals })).into_response())
+}
+
+#[derive(Serialize)]
+struct Detail {
+    #[serde(flatten)]
+    listed: ShownProposal,
+    change: serde_json::Value,
+    /// Of the file as it is, to be sent back with an apply.
+    sha256: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+    /// Why there is no `after`, or why it cannot be applied.
+    problem: Option<&'static str>,
+}
+
+async fn proposal_detail(
+    State(state): State<AppState>,
+    _: Writer,
+    Path(id): Path<u64>,
+) -> Result<Response, Response> {
+    let proposal = stored_proposal(&state, id).await;
+    let proposal = proposal.map_err(IntoResponse::into_response)?;
+    let change = proposal.change.clone();
+    let open = proposal.state == ProposalState::Open;
+    let current = apply::current(&state.0.store).await;
+    let (before, sha256, problem) = match current {
+        Ok((text, sha)) => (Some(text), Some(sha), None),
+        Err(e) => (None, None, Some(e.code())),
+    };
+    let mut detail = Detail {
+        listed: ShownProposal::new(proposal, sha256.as_deref()),
+        change,
+        sha256,
+        before: None,
+        after: None,
+        problem,
+    };
+    // A closed one has no before and after: the versions hold the texts.
+    if let (true, Some(old)) = (open, before) {
+        let change = detail.change.clone();
+        let done = state.in_a_turn(move || {
+            let change = proposals::change(&change).ok_or("bad_arguments");
+            let edited = change.and_then(|c| proposals::edited(&old, &c));
+            (old, edited)
+        });
+        let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
+        detail.before = Some(old);
+        match edited {
+            Ok(edited) => {
+                detail.problem = (!edited.allowed).then_some("secret_rule");
+                detail.after = Some(edited.text);
+            }
+            Err(code) => detail.problem = Some(code),
+        }
+    }
+    Ok(Json(detail).into_response())
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    /// Of the file that the Engineer saw the change on.
+    base_sha256: String,
+}
+
+/// Checks the proposal again against the file as it is, and applies it as any change.
+async fn apply_proposal(
+    state: &AppState,
+    id: u64,
+    seen: String,
+    user: String,
+) -> Result<apply::Applied, Refused> {
+    let proposal = open_proposal(state, id).await?;
+    let (old, sha256) = apply::current(&state.0.store).await?;
+    if seen != proposal.base_sha256 || sha256 != proposal.base_sha256 {
+        return Err(Refused::Changed);
+    }
+    let change = proposals::change(&proposal.change).ok_or(Refused::Proposal("bad_arguments"))?;
+    let edited = state
+        .in_a_turn(move || proposals::edited(&old, &change))
+        .await
+        .ok_or(Refused::Proposal("busy"))?
+        .map_err(Refused::Proposal)?;
+    if !edited.allowed {
+        return Err(Refused::Proposal("secret_rule"));
+    }
+    // Not the reason: a version note is no place for text of an agent.
+    let note = format!("proposal {id} by agent {}", proposal.agent);
+    let (store, daemon) = (&state.0.store, &state.0.daemon);
+    let applied = apply::apply(store, daemon, sha256, edited.text, user, note).await?;
+    let closed = state
+        .on_proposals(move |store| store.close(id, ProposalState::Applied))
+        .await;
+    if !matches!(closed, Some(Ok(()))) {
+        // It stays open, but the file is no longer the one it was made for.
+        tracing::error!(proposal = id, "applied, but not marked so");
+    }
+    Ok(applied)
+}
+
+async fn proposal_apply(
+    State(state): State<AppState>,
+    writer: Writer,
+    Path(id): Path<u64>,
+    Body(Seen { base_sha256 }): Body<Seen>,
+) -> Result<Response, Failure> {
+    if writer.user.len() > MAX_USER {
+        return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
+    }
+    // The lock of every apply, so that a proposal is looked at and closed by one at a time.
+    let Ok(one) = Arc::clone(&state.0.applying).try_lock_owned() else {
+        state.audit(&writer.user, "proposal-apply", "apply_busy", writer.peer);
+        return Err(Failure::ApplyBusy);
+    };
+    // A task, so that it ends also when the client leaves.
+    let applying = tokio::spawn(async move {
+        let _one = one;
+        let outcome = apply_proposal(&state, id, base_sha256, writer.user.clone()).await;
+        if let Err(Refused::Reload { restored, .. } | Refused::NotApplied { restored, .. }) =
+            &outcome
+        {
+            let result = if *restored { "ok" } else { "failed" };
+            state.audit(&writer.user, "config-restore", result, writer.peer);
+        }
+        audited(&state, &writer, "proposal-apply", outcome)
+    });
+    applying.await.map_err(internal)
+}
+
+async fn proposal_reject(
+    State(state): State<AppState>,
+    writer: Writer,
+    Path(id): Path<u64>,
+) -> Result<Response, Failure> {
+    // Not while it is applied.
+    let Ok(_one) = state.0.applying.try_lock() else {
+        state.audit(&writer.user, "proposal-reject", "apply_busy", writer.peer);
+        return Err(Failure::ApplyBusy);
+    };
+    let outcome = async {
+        open_proposal(&state, id).await?;
+        let closed = state
+            .on_proposals(move |store| store.close(id, ProposalState::Rejected))
+            .await;
+        closed
+            .ok_or(Refused::Internal("the task did not end".into()))?
+            .map_err(|e| Refused::Internal(e.to_string()))?;
+        Ok(serde_json::json!({ "id": id, "state": "rejected" }))
+    }
+    .await;
+    Ok(audited(&state, &writer, "proposal-reject", outcome))
+}
+
 async fn not_found() -> Failure {
     Failure::NotFound
 }
@@ -1566,6 +1830,7 @@ mod tests {
             tls: true,
             users,
             agents: AgentStore::new(dir.path()),
+            proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,
             sessions: Mutex::default(),
             limiter: Mutex::default(),

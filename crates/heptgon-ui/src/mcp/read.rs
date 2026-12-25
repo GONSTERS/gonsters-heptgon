@@ -38,14 +38,14 @@ const RUNBOOK: &str = "## Connectors in operation";
 type Code = &'static str;
 
 /// What is left of an answer. `rmcp` sends the JSON twice, the second time as a string.
-struct Budget(usize);
+pub(super) struct Budget(usize);
 
 impl Budget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(MAX_ANSWER - ENVELOPE)
     }
 
-    fn take(&mut self, json: &str) -> bool {
+    pub(super) fn take(&mut self, json: &str) -> bool {
         let escaped = json.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
         let cost = 2 * json.len() + escaped + 2;
         let fits = cost <= self.0;
@@ -97,6 +97,23 @@ fn scrub(value: &mut Value) {
         Value::String(text) if text.contains("://") => *text = without_userinfo(text),
         Value::Array(items) => items.iter_mut().for_each(scrub),
         Value::Object(fields) => fields.values_mut().for_each(scrub),
+        _ => {}
+    }
+}
+
+/// [`scrub`] for text of the config file, which the daemon has not refused: also a password
+/// with a `/`, `?`, `#` or space in it goes, and with it whatever else is before the last `@`.
+pub(super) fn userinfo_free(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some((scheme, rest)) = text.split_once("://")
+                && let Some((_, host)) = rest.rsplit_once('@')
+            {
+                *text = format!("{scheme}://{host}");
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(userinfo_free),
+        Value::Object(fields) => fields.values_mut().for_each(userinfo_free),
         _ => {}
     }
 }
