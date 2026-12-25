@@ -4,6 +4,7 @@ mod apply;
 mod assets;
 pub mod daemon;
 mod files;
+mod first_run;
 mod limiter;
 pub mod server;
 mod sessions;

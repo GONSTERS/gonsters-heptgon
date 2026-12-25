@@ -19,7 +19,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
-use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name};
+use heptgon_api::{
+    DiagnosticReport, EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name,
+};
 use heptgon_config::{ConfigError, EditError, Item, MAX_CONFIG_BYTES};
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
@@ -39,6 +41,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::apply::{self, Refused};
 use crate::assets;
 use crate::daemon::{Answer, DaemonClient, DaemonError};
+use crate::first_run::{self, FirstRun};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -177,6 +180,12 @@ pub const ROUTES: &[Route] = &[
         path: "/api/config/apply",
         session: true,
         handler: || post(config_apply).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/first-run",
+        session: true,
+        handler: || post(first_config).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
     },
     Route {
         method: "GET",
@@ -785,6 +794,7 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/file" => "config-file",
             "/api/config/check" => "config-check",
             "/api/config/apply" => "config-apply",
+            "/api/first-run" => "first-run",
             "/api/config/schema" => "config-schema",
             "/api/config/items" => "config-items",
             "/api/config/change" => "config-change",
@@ -895,6 +905,25 @@ async fn config_apply(
     applying.await.map_err(internal)
 }
 
+async fn first_config(
+    State(state): State<AppState>,
+    writer: Writer,
+    // As for a change: taken apart only in its turn.
+    Body(raw): Body<Box<RawValue>>,
+) -> Result<Response, Failure> {
+    // Goes on when the client leaves, so the write is audited in here.
+    let shared = state.clone();
+    in_turn(&state, move || {
+        let run: FirstRun = serde_json::from_str(raw.get())
+            .map_err(|_| Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+        let outcome = first_run::create(&shared.0.store, run);
+        let result = outcome.as_ref().err().map_or("ok", |e| e.code);
+        shared.audit(&writer.user, "first-run", result, writer.peer);
+        Ok(outcome)
+    })
+    .await
+}
+
 async fn config_schema(_: Writer) -> impl IntoResponse {
     let json = [(header::CONTENT_TYPE, "application/json")];
     (json, heptgon_config::json_schema())
@@ -902,22 +931,28 @@ async fn config_schema(_: Writer) -> impl IntoResponse {
 
 /// Why a draft or a CSV text could not be used. The message may quote it, so it is not logged.
 #[derive(Serialize)]
-struct Unusable {
+pub(crate) struct Unusable {
     #[serde(skip)]
-    status: StatusCode,
-    code: &'static str,
-    message: String,
+    pub(crate) status: StatusCode,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<u64>,
+    pub(crate) line: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) diagnostics: Vec<DiagnosticReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) references: Vec<String>,
 }
 
 impl Unusable {
-    fn new(code: &'static str, message: impl ToString) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl ToString) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code,
             message: message.to_string(),
             line: None,
+            diagnostics: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -928,7 +963,7 @@ impl Unusable {
         }
     }
 
-    fn edit(error: EditError) -> Self {
+    pub(crate) fn edit(error: EditError) -> Self {
         let code = match &error {
             EditError::TooLarge => "too_large",
             EditError::Unparsable(cause) => return Self::unparsable(cause),

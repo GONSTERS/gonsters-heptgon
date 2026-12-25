@@ -193,7 +193,7 @@ async fn not_stored(daemon: &DaemonClient, mut new: Vec<String>) -> Result<Vec<S
 }
 
 /// What is wrong with a draft that cannot be read.
-fn unreadable(error: ConfigError) -> ConfigCheck {
+pub(crate) fn unreadable(error: ConfigError) -> ConfigCheck {
     let diagnostics = error.diagnostics.into_iter().map(|d| DiagnosticReport {
         path: d.path,
         line: d.line,
@@ -412,7 +412,8 @@ pub(crate) struct ConfigFile {
 }
 
 pub(crate) async fn file(store: &Arc<Store>, daemon: &DaemonClient) -> Result<ConfigFile, Refused> {
-    let (managed, read) = blocking(store, |s| (s.is_managed(), s.current())).await?;
+    let (managed, empty, read) =
+        blocking(store, |s| (s.is_managed(), s.is_empty(), s.current())).await?;
     let (text, sha256, unreadable, running) = match read {
         Ok((text, sha)) => {
             let running = timeout(COMPARE_LIMIT, running(daemon, &text)).await;
@@ -430,7 +431,8 @@ pub(crate) async fn file(store: &Arc<Store>, daemon: &DaemonClient) -> Result<Co
             (None, None, Some(reason(&e)), unknown)
         }
     };
-    let reason = unreadable.or((!managed).then_some("not_managed"));
+    let reason = if empty { Some("empty") } else { unreadable };
+    let reason = reason.or((!managed).then_some("not_managed"));
     Ok(ConfigFile {
         text,
         sha256,
