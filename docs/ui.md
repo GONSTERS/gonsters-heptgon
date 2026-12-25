@@ -6,9 +6,12 @@ separate: its own package, service and user. If it stops or crashes, `heptgond` 
 An Engineer can also [change the configuration](#change-the-config-from-the-browser) there, over TLS, after you run `heptgon-ui setup`.
 See [what it cannot do](#what-it-cannot-do).
 
+AI agents can read the gateway and propose changes over MCP, off by default: [mcp.md](mcp.md).
+
 ## Install
 
-You need a running `heptgond` ([packaging.md](packaging.md)) and the package `heptgon-ui` of the same version.
+You need a running `heptgond` ([packaging.md](packaging.md)) and the package `heptgon-ui` of the same version. If the gateway has no
+config yet, install both packages and follow [First run](#first-run-on-an-empty-install) instead.
 
 ```
 sudo apt install ./heptgon-ui_<version>_amd64.deb        # or: sudo dnf install ./heptgon-ui-<version>.x86_64.rpm
@@ -50,6 +53,54 @@ Open <http://localhost:8443> on this machine. From your own computer you can use
 If other people have accounts on the gateway or on your computer, set `tls` also for `localhost`
 ([certificate](#reach-it-from-another-machine), with `--host localhost`), and open `https://localhost:8443`. Without it, the browser gives
 the session cookie also to another program on `localhost` whose page you open, on any port.
+
+## First run on an empty install
+
+With no `/etc/heptgon/heptgon.yaml`, an Engineer writes the first config in the browser. Install the packages `heptgon` and `heptgon-ui`,
+then do these steps in a terminal:
+
+1. **Settings**, as in step 1 of [Install](#install).
+2. **TLS**, also on `localhost`, because the config can be read and written only over TLS. Add these lines to
+   `/etc/heptgon-ui/heptgon-ui.yaml`:
+
+   ```yaml
+   tls:
+     cert: /var/lib/heptgon-ui/tls/cert.pem
+     key: /var/lib/heptgon-ui/tls/key.pem
+   ```
+
+   Then run `sudo heptgon-ui cert create --host localhost`. To use the UI from another machine, follow
+   [Reach it from another machine](#reach-it-from-another-machine) instead.
+3. **First user:** `sudo heptgon-ui user add admin --role engineer`
+4. **Hand over and start:**
+
+```
+sudo heptgon-ui setup
+sudo systemctl enable --now heptgon-first-run.path heptgon-ui
+sudo systemctl restart heptgon-ui
+```
+
+The restart matters only if the UI was already running. Do not start `heptgond` yourself.
+
+Then open <https://localhost:8443>, sign in and choose **Set up this gateway** on **Overview**. The page asks for:
+
+- **This gateway:** `id`, `enterprise`, `site`, `hierarchy`.
+- **Broker:** `url` and `mqtt_version`. No password or `${...}` reference can be given yet; add it on **Outputs** after the gateway runs.
+- **First connection:** a simulator with three points, so that values flow before a machine is connected. Any other connector except SNMP,
+  which needs a secret, can be chosen instead: the page then shows its settings and an empty points table. The address is not tried before
+  the gateway runs, and no password can be given yet; add it afterwards on **Connections**. More machines are added there too.
+
+**Start the gateway** writes `/etc/heptgon/managed/heptgon.yaml` once; an existing file is never replaced. `heptgon-first-run.path` sees
+the file, runs `systemctl enable --now heptgond` and turns itself off. The page then opens the connection.
+
+If `heptgond` does not answer after 30 seconds, the page says so and keeps waiting. Look with `sudo systemctl status heptgond` and
+`journalctl -u heptgond`. Correct the file as root in `/etc/heptgon/managed/heptgon.yaml`, then run
+`sudo systemctl enable --now heptgond`: the path unit does not start it a second time.
+
+To give up before a file is written, run `sudo systemctl stop heptgon-ui`, `sudo heptgon-ui setup --undo` and
+`sudo systemctl disable --now heptgon-first-run.path`.
+
+Containers have no first run: the UI container does not see the config file.
 
 ## Change the config from the browser
 
@@ -183,12 +234,17 @@ reason, and if `heptgond` may need a restart, the command for it.
 
 Read [what this gives an Engineer](security.md#changing-the-config) before you give somebody the role.
 
+## Agents and proposals
+
+On **Agents** an Engineer creates and revokes the tokens of AI agents; on **Proposals** they apply or reject what agents propose. Both
+need TLS. See [mcp.md](mcp.md), and read its [risks](mcp.md#risks) first.
+
 ## Users and roles
 
 | Role | May |
 |---|---|
 | `viewer` | see everything except the sign-ins of others |
-| `engineer` | the same, see who signed in and out and who changed the config (Activity), read and change the config file, test a connection and set passwords |
+| `engineer` | the same, see who signed in and out and who changed the config (Activity), read and change the config file, test a connection, set passwords, create agent tokens and apply proposals |
 
 ```
 sudo heptgon-ui user add maria --role viewer
@@ -198,9 +254,10 @@ sudo heptgon-ui user remove maria
 
 The name `unknown` is reserved: the list of sign-ins uses it for names that nobody has.
 
-Changes count at once, without a restart. Removing a user also ends their sessions.
+Changes count at once, without a restart. Removing a user also ends their sessions. It also stops the
+[agents](mcp.md#make-a-token) whose tokens they created.
 
-**Forgotten password:** remove the user and add them again. Nobody can read a password back; only a hash (Argon2id) is stored.
+**Forgotten password:** remove the user and add them again. This ends the [agent tokens](mcp.md) the user made. Nobody can read a password back; only a hash (Argon2id) is stored.
 
 A session ends after 30 minutes without use, after 12 hours, and when `heptgon-ui` restarts. After 5 wrong passwords for an account from
 one address, or 20 from one address for any accounts, sign-in from there is blocked for 1 minute, then longer after each further failure,
@@ -304,7 +361,7 @@ Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing f
 
 ## What it cannot do
 
-- **Set up an empty install.** The config file has to exist and be valid first.
+- **Set up an empty install in containers.** There the config file has to exist and be valid first.
 - **Write to a device.** A test connects, reads or browses, and disconnects.
 - **Show history.** It shows the last value of each point. For trends, use a consumer of the broker.
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.

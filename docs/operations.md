@@ -135,6 +135,10 @@ sudo heptgon-ui setup                # hands heptgon.yaml to the UI; `setup --un
 After `setup` the file is `/etc/heptgon/managed/heptgon.yaml`. Edit it there as root, then reload. An apply from the browser can
 take a few minutes when a reload fails; stopping the UI waits for it (`TimeoutStopSec` of the unit).
 
+AI agents reach it at `/mcp` when `mcp.enabled` is set ([mcp.md](mcp.md)). Revoke a token on the **Agents** page; it counts from the
+next request. Their actions are in the journal with `actor=agent:<name>`. If you set `RUST_LOG` for `heptgon-ui`, keep `rmcp=off` in it
+([why](mcp.md#logs)).
+
 It asks `heptgond` through the local API, at most 8 requests at a time, and gives the same answer to all browsers for one second, so
 many open pages cost little more than one. When `heptgond` restarts, the UI finds the new token by itself.
 
@@ -201,7 +205,8 @@ The dev image has no browser. `just ui-e2e` needs these two commands once, in `c
 `npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
 
 `testenv/ui-load.sh` (inside the dev container) measures throughput, latency, memory and CPU of `heptgond` without the UI, and with
-the UI and one and ten browsers. Its numbers count for the machine it ran on.
+the UI and one and ten browsers. Its numbers count for the machine it ran on. `MCP=1` turns the MCP endpoint on, and
+`CASES='0 idle'` compares no UI with a UI that nobody asks.
 
 ## Connectors in operation
 

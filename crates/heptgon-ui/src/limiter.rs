@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
@@ -142,6 +143,21 @@ impl Limiter {
                 self.entries.remove(&key);
             }
         }
+    }
+}
+
+/// Lets a log or audit line through once a minute, so that who sends requests cannot flood them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Throttle(Arc<Mutex<Option<std::time::Instant>>>);
+
+impl Throttle {
+    pub(crate) fn ready(&self) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let ready = last.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+        if ready {
+            *last = Some(std::time::Instant::now());
+        }
+        ready
     }
 }
 

@@ -16,6 +16,8 @@ export type Held = {
   start: Record<string, unknown>;
   value: Record<string, unknown>;
   pasted: string;
+  /** First run only: what was entered for other connectors. */
+  others?: unknown;
 };
 
 /** `run` when the server ends the session, while the pages are still there. */

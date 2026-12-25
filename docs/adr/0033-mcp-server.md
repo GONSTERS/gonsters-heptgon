@@ -37,10 +37,39 @@ brokers can contain instructions aimed at it.
 - Read scope shows the config, including addresses in the plant network, to the agent and its model provider. The screen
   that creates a token says so.
 
+## How the endpoint is protected
+
+`/mcp` is outside the browser session and the CSRF check. In this order:
+
+1. Connections: the limits of the UI server (1,024, 64 per client that is not loopback, time limits for TLS and headers).
+2. `Host` must be one of `hosts` (against DNS rebinding). An `Origin`, sent by browsers only, must be this server, also on
+   `GET`. Every other route still requires `Origin` on writes.
+3. Without TLS only a loopback client gets in. A reverse proxy on the gateway makes every client look local, so it must
+   do TLS itself.
+4. `Authorization: Bearer <agent token>`, checked on every request (no sessions), so a revoked or expired token fails on
+   the next call. The cookie is never used. The token is also refused once the Engineer who made it is removed or is no
+   longer an Engineer.
+5. 60 requests a minute per agent, handshake included.
+6. Only then the body is read: at most 64 KiB within 30 seconds. A call ends after 120 seconds. A string id of more than 128 bytes or
+   with control characters is refused.
+7. `rmcp` writes the id of a request into its log lines as it is, so the default filter is `info,rmcp=off` and `/mcp`
+   logs its refusals itself, without text of the request. A refused token is audited, at most once a minute.
+
+The token and cookie headers are removed before `rmcp` sees the request.
+
 ## Compatibility and licensing impact
 
-`rmcp` is Apache-2.0. Its dependency tree is checked with `cargo deny` in Phase 6.3.
+`rmcp` is Apache-2.0, without default features: `server` and `transport-streamable-http-server` (no macros, stdio or
+client). The tests add its `client` and reqwest transport as a development dependency, without TLS. `cargo deny` passes
+without a new exception or a change to `deny.toml`.
 
 ## Evidence
 
-crates.io, 2026-12-23: rmcp 3.17.0, minimum Rust 1.88. No code yet.
+crates.io, 2026-12-23: rmcp 3.17.0, minimum Rust 1.88.
+
+Phase 6.3, 2026-12-25, rmcp 3.17.0 on Rust 1.100.1, read in the crate sources and tested in `tests/mcp.rs`:
+
+- Stateless with `legacy_session_mode(false)` and `NeverSessionManager`: `GET` and `DELETE` answer 405.
+- `subscriptions/listen` is refused because `ServerHandler` accepts no filter, so no stream stays open.
+- `rmcp` checks `Host` only against loopback names by default; that check is off because the server's own runs first.
+- `just deny` and `just audit` pass.

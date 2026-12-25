@@ -1,0 +1,14 @@
+# Waits for the first config of a new gateway (FR-U07). Enabled by the operator, never by a package.
+[Unit]
+Description=Start heptgond when the first config is written
+Documentation=https://github.com/GONSTERS/gonsters-heptgon/blob/main/docs/ui.md
+
+[Path]
+PathExists=/etc/heptgon/heptgon.yaml
+# After `setup` the path above is a link to nothing, and systemd does not watch where such a link
+# leads: the file appearing there goes unnoticed without this line.
+PathExists=/etc/heptgon/managed/heptgon.yaml
+Unit=heptgon-first-run.service
+
+[Install]
+WantedBy=multi-user.target

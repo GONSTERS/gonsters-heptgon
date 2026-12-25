@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use heptgon_api::{ConfigCheck, DiagnosticReport, ReloadResult, valid_secret_name};
-use heptgon_config::model::{OpcUaAuth, SnmpSecurity};
+use heptgon_config::model::{HttpCredentials, OpcUaAuth, SnmpSecurity};
 use heptgon_config::{Config, ConfigError, MAX_CONFIG_BYTES, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -36,6 +36,8 @@ pub(crate) enum Refused {
     /// The secret references of the file on disk cannot be known.
     FileUnparsable,
     NewSecretReference(Vec<String>),
+    /// Why a proposal cannot be applied or rejected.
+    Proposal(&'static str),
     /// What the check says against the text.
     Invalid(Box<ConfigCheck>),
     Daemon(DaemonError),
@@ -69,6 +71,7 @@ impl Refused {
             Self::Unreadable(_) => "file_unreadable",
             Self::FileUnparsable => "file_unparsable",
             Self::NewSecretReference(_) => "new_secret_reference",
+            Self::Proposal(code) => code,
             Self::Invalid(_) => "invalid",
             Self::Daemon(DaemonError::Unreachable) => "daemon_unreachable",
             Self::Daemon(DaemonError::Refused) => "daemon_refused",
@@ -84,9 +87,12 @@ impl Refused {
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::NotManaged | Self::Changed | Self::Unreadable(_) | Self::NotApplied { .. } => {
-                StatusCode::CONFLICT
-            }
+            Self::Proposal("no_proposal") => StatusCode::NOT_FOUND,
+            Self::NotManaged
+            | Self::Changed
+            | Self::Proposal(_)
+            | Self::Unreadable(_)
+            | Self::NotApplied { .. } => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Daemon(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_)
@@ -161,7 +167,7 @@ fn reason(error: &StoreError) -> &'static str {
 }
 
 /// The text on disk and its SHA-256.
-async fn current(store: &Arc<Store>) -> Result<(String, String), Refused> {
+pub(crate) async fn current(store: &Arc<Store>) -> Result<(String, String), Refused> {
     let read = blocking(store, Store::current).await?;
     read.map_err(|e| Refused::Unreadable(reason(&e)))
 }
@@ -193,7 +199,7 @@ async fn not_stored(daemon: &DaemonClient, mut new: Vec<String>) -> Result<Vec<S
 }
 
 /// What is wrong with a draft that cannot be read.
-fn unreadable(error: ConfigError) -> ConfigCheck {
+pub(crate) fn unreadable(error: ConfigError) -> ConfigCheck {
     let diagnostics = error.diagnostics.into_iter().map(|d| DiagnosticReport {
         path: d.path,
         line: d.line,
@@ -207,7 +213,7 @@ fn unreadable(error: ConfigError) -> ConfigCheck {
 }
 
 /// The references that a test of the connection `id` of `draft` would send to a server that no
-/// connection of `disk` has them for: its `mqtt`, `opcua` and `snmp` settings are the only ones of
+/// connection of `disk` has them for: its `mqtt`, `opcua`, `http` and `snmp` settings are the only ones of
 /// a connection that hold a secret, and a test uses no sink.
 fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> {
     let draft = Config::parse(draft)?;
@@ -232,6 +238,15 @@ fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> 
         && !disk.iter().any(|c| c.opcua.as_ref() == Some(tested))
     {
         moved.push(password);
+    }
+    if let Some(tested) = &tested.http
+        && let Some(auth) = &tested.auth
+        && !disk.iter().any(|c| c.http.as_ref() == Some(tested))
+    {
+        moved.push(match auth {
+            HttpCredentials::Bearer(token) => token,
+            HttpCredentials::Basic { password, .. } => password,
+        });
     }
     if let Some(tested) = &tested.snmp
         && !disk.iter().any(|c| c.snmp.as_ref() == Some(tested))
@@ -412,7 +427,8 @@ pub(crate) struct ConfigFile {
 }
 
 pub(crate) async fn file(store: &Arc<Store>, daemon: &DaemonClient) -> Result<ConfigFile, Refused> {
-    let (managed, read) = blocking(store, |s| (s.is_managed(), s.current())).await?;
+    let (managed, empty, read) =
+        blocking(store, |s| (s.is_managed(), s.is_empty(), s.current())).await?;
     let (text, sha256, unreadable, running) = match read {
         Ok((text, sha)) => {
             let running = timeout(COMPARE_LIMIT, running(daemon, &text)).await;
@@ -430,7 +446,8 @@ pub(crate) async fn file(store: &Arc<Store>, daemon: &DaemonClient) -> Result<Co
             (None, None, Some(reason(&e)), unknown)
         }
     };
-    let reason = unreadable.or((!managed).then_some("not_managed"));
+    let reason = if empty { Some("empty") } else { unreadable };
+    let reason = reason.or((!managed).then_some("not_managed"));
     Ok(ConfigFile {
         text,
         sha256,

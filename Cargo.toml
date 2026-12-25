@@ -89,6 +89,8 @@ rpassword = "7"
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# MCP server (ADR-0033). No default features: no macros, no client, no stdio.
+rmcp = { version = "3.17", default-features = false }
 # MQTT client: vendored + security-patched rumqttc (ADR-0004, third_party/rumqttc/PATCHES.md).
 # TLS provider is chosen in Phase 1 (default features off: no aws-lc build dependency).
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
