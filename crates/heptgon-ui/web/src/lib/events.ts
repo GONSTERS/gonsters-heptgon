@@ -51,6 +51,15 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['secret-set', ['audit_secret_set', 'audit_secret_set_not']],
 ]);
 
+/** In place of `CONFIG` when the action names a connection. */
+const ON_CONNECTION = new Map<string, [Key, Key]>([
+  ['config-test-read', ['audit_test_read_of', 'audit_test_read_not_of']],
+  ['config-browse', ['audit_browse_of', 'audit_browse_not_of']],
+]);
+
+/** In place of `CONFIG` when the action lacks its name: a refusal before the name was read. */
+const UNNAMED = new Map<string, [Key, Key]>([['secret-set', ['audit_secret_set', 'audit_secret_set_unnamed']]]);
+
 /** A text with the name in it apart, both harmless. `name` is empty if the text has none. */
 export type Parts = { before: string; name: string; after: string };
 
@@ -93,11 +102,17 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
   // The service does not keep a name that no user has: it may be a password in the wrong field.
   if (key === 'audit_denied' && entry.target === 'unknown') key = 'audit_no_user';
   // `secret-set:<name>` names the secret after the action.
-  const [action = '', ...secret] = entry.kind.split(':');
+  // `config-test-read:<id>` and `config-browse:<id>` name the connection the same way.
+  const [action = '', ...rest] = entry.kind.split(':');
+  const named = rest.join(':');
   const config = CONFIG.get(action);
-  if (config && entry.state) key = config[entry.state === 'ok' ? 0 : 1];
+  if (config && entry.state) {
+    const set = (named ? ON_CONNECTION.get(action) : UNNAMED.get(action)) ?? config;
+    key = set[entry.state === 'ok' ? 0 : 1];
+  }
+  const params = { result: plain(entry.state ?? ''), secret: plain(named), connection: plain(named) };
   const what = key
-    ? around(text(lang, key, { result: plain(entry.state ?? ''), secret: plain(secret.join(':')) }), entry.target)
+    ? around(text(lang, key, params), entry.target)
     : unknown(entry);
   if (!entry.code) return what;
   const from = `. ${text(lang, 'audit_address', { address: plain(entry.code) })}`;

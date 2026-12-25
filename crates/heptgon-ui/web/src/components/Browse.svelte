@@ -55,11 +55,16 @@
   const current = $derived(Math.min(page, pages - 1));
   const rows = $derived(matches.slice(current * ROWS, (current + 1) * ROWS));
 
+  const have = $derived(
+    new Set(Array.isArray(points) ? points.map((p) => (object(p) ? String(p.address ?? '') : '')) : []),
+  );
+  const chosen = $derived([...ticked].filter((i) => !have.has(nodes[i]!.address)));
+
   function add() {
-    if (!ticked.size) return;
+    if (!chosen.length) return;
     const own = Array.isArray(points) ? (points as unknown[]) : [];
     const taken = new Set(own.map((p) => (object(p) ? String(p.path ?? '') : '')));
-    const fresh = [...ticked]
+    const fresh = chosen
       .sort((a, b) => a - b)
       .map((i) => {
         const n = nodes[i]!;
@@ -118,7 +123,7 @@
         }}
       />
     </div>
-    <p>
+    <p role="status">
       {t('points_shown', {
         from: String(rows.length ? current * ROWS + 1 : 0),
         to: String(current * ROWS + rows.length),
@@ -148,12 +153,14 @@
           <label>
             <input
               type="checkbox"
-              checked={ticked.has(i)}
+              checked={ticked.has(i) && !have.has(nodes[i]!.address)}
+              disabled={have.has(nodes[i]!.address)}
               onkeydown={noSend}
               onchange={(e) => (e.currentTarget.checked ? ticked.add(i) : ticked.delete(i))}
             />
             <bdi>{plain(nodes[i]!.name)}</bdi>
             <bdi class="m soft">{plain(nodes[i]!.address)}</bdi>
+            {#if have.has(nodes[i]!.address)}<span class="soft">{t('browse_have')}</span>{/if}
           </label>
         </li>
       {/each}
@@ -170,8 +177,8 @@
       />
     </div>
     <div class="acts">
-      <button class="b" type="button" aria-disabled={!ticked.size} onclick={add}
-        >{t('browse_add', { n: String(ticked.size) })}</button
+      <button class="b" type="button" aria-disabled={!chosen.length} onclick={add}
+        >{t('browse_add', { n: String(chosen.length) })}</button
       >
     </div>
   </div>

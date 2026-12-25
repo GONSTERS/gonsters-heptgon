@@ -123,8 +123,9 @@ in the packages), and the field gets the reference `${file:/var/lib/heptgon/secr
 - The page lists the names, never a password. Nothing reads a password back, and nothing in the browser deletes one. To delete one, remove
   its file as root once no config and no saved version that you want names it.
 - The store holds at most 256 names. A new name past that is refused; a name that is there can still be replaced.
-- **Replacing a password changes no text**, after a question that names it. Every connection and output that uses the name keeps the old
-  one until it is restarted. **Apply** restarts nothing if the text did not change, and neither does `systemctl reload heptgond`. Run
+- A password that is typed and not saved stops **Save to the draft** and tests, and leaving the form asks first.
+- **Replacing a password changes no text**, after a question that names it. To have the new password used by Apply, save it under a new
+  name instead. Every connection and output that uses the name keeps the old one until it is restarted. **Apply** restarts nothing if the text did not change, and neither does `systemctl reload heptgond`. Run
   `sudo systemctl restart heptgond` (reading stops for a moment), or change that entry and apply.
 - The password crosses the network only over TLS. Your browser may offer to keep it; that is up to the browser.
 
@@ -136,8 +137,8 @@ publishes nothing.
 - **Read values** connects, reads the first 50 points once and disconnects. It shows value, quality and reason. A change of the form
   drops the result.
 - **Browse** (OPC UA without `template` only) lists the variables of the server. Tick some and add them to the points table; the path is
-  made from the name. The server says no data type, so choose one and check it. Browse needs at least one point with an address, and
-  stops at 2,000 nodes or 6 levels, so the list can be incomplete.
+  made from the name. The server says no data type, so choose one and check it. A node whose address is already in the table cannot be
+  ticked. A new connection needs no point to be browsed. Browse stops at 2,000 nodes or 6 levels, so the list can be incomplete.
 - **A test is a second session to the device.** A device that allows only one master (IEC 104, DNP3, some PLCs) may drop the running
   connection or refuse the test.
 - A test of an `mqtt` connection proves only the sign-in: it does not subscribe, so the points read as bad or stale. It uses a client id

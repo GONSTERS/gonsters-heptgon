@@ -60,10 +60,13 @@
   /** The name of a new map entry, typed and not added. */
   const named = () =>
     [...(form?.querySelectorAll<HTMLInputElement>('[data-new-name]') ?? [])].some((i) => i.value);
+  /** A password typed under a field, and not saved. Only asked whether it is empty. */
+  const unkept = () =>
+    [...(form?.querySelectorAll<HTMLInputElement>('[data-new-secret]') ?? [])].some((i) => i.value !== '');
   const changed = () =>
     !saved &&
     !!ready &&
-    (typing || !!pasted.trim() || named() || keep(ready.start, value) !== ready.start);
+    (typing || !!pasted.trim() || named() || unkept() || keep(ready.start, value) !== ready.start);
   openForm.changed = changed;
   onDestroy(() => {
     left = true;
@@ -206,12 +209,13 @@
   }
 
   /** What saving would ask for, or why it cannot be asked. */
-  function changeOf(): { next: Values; change?: object } | Refusal {
+  function changeOf(of = value): { next: Values; change?: object } | Refusal {
     // Only while the box is there to be seen.
     if (which === 'connection' && value.template == null && pasted.trim()) {
       return new Refusal(() => t('edit_pasted'));
     }
-    const next = keep(ready!.start, value) as Values;
+    if (unkept()) return new Refusal(() => t('edit_secret_unsaved'));
+    const next = keep(ready!.start, of) as Values;
     if (wanted !== undefined && next === ready!.start) return { next };
     if (next.id === undefined || next.id === '') return new Refusal(() => t('edit_need_id'));
     const change =
@@ -234,11 +238,11 @@
   }
 
   /** For a test read or a browse: the draft as Save would make it, and nothing saved. */
-  const drafted: Drafted = async () => {
+  const drafted = async (of = value) => {
     const text = ready!.text;
     const moved = new Refusal(() => t('edit_moved'));
     if (d.text !== text) throw moved;
-    const made = changeOf();
+    const made = changeOf(of);
     if (made instanceof Refusal) throw made;
     const connection = String(made.next.id);
     if (!made.change) return { text, connection };
@@ -251,6 +255,10 @@
       throw new Refusal(() => formMessage(code, line));
     }
   };
+
+  // A connection needs a point to be valid. This one is only sent for a browse (OPC UA), never kept.
+  const PLACEHOLDER = { path: 'browse-placeholder', address: 'i=2258', type: 'f64' };
+  const browsed: Drafted = () => drafted(own.length ? value : { ...value, points: [PLACEHOLDER] });
 
   function remove() {
     if (saving || !confirm(t(`edit_remove_${which}`, { id: plain(wanted!) }))) return;
@@ -328,7 +336,7 @@
         {/if}
         {#if value.template == null && connector}
           {#if connector === 'opcua'}
-            <Browse draft={drafted} of={settings} points={value.points} onchange={setPoints} />
+            <Browse draft={browsed} of={settings} points={value.points} onchange={setPoints} />
           {:else}
             <p class="soft">{t('browse_none')}</p>
           {/if}

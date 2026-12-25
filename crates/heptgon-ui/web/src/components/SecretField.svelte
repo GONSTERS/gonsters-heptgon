@@ -40,7 +40,8 @@
     try {
       store = await get<Store>('/api/secrets');
     } catch (e) {
-      failed = () => words(e);
+      const { code } = e as ApiError;
+      failed = () => (code === 'no_connection' ? t('no_connection') : t('secret_err_list', { code: plain(code) }));
     }
   }
 
@@ -127,6 +128,7 @@
     <input
       id={`${uid}-value`}
       type="password"
+      data-new-secret
       autocomplete="new-password"
       bind:this={password}
       onkeydown={keys}

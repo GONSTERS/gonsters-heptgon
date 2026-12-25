@@ -746,13 +746,17 @@ test('a read that runs says so; its result is dropped when the form changes or i
 test('what a test refuses is said in words', async () => {
   await open('#edit/connection/sim-1');
   for (const [status, body, words] of [
-    [422, { code: 'new_secret_reference', references: ['x'] }, 'Apply the draft first, or use "Set a new password"'],
+    [422, { code: 'new_secret_reference', references: ['x'] }, 'Use "Set a new password"'],
     [422, { code: 'reload_invalid', diagnostics: [{ path: 'p.address', message: 'bad address' }] }, 'p.address: bad address'],
     [422, { code: 'invalid', check: { diagnostics: [{ path: 'id', message: 'duplicate' }] } }, 'id: duplicate'],
     [429, { code: 'rate_limited' }, 'Another test'],
     [501, { code: 'not_supported' }, 'cannot do this'],
     [502, { code: 'source_error', error: 'connect failed' }, 'connect failed'],
-    [502, { code: 'daemon_unreachable' }, 'daemon_unreachable'],
+    [502, { code: 'daemon_unreachable' }, 'heptgond is not answering'],
+    [502, { code: 'daemon_refused' }, 'refused the request'],
+    [403, { code: 'not_active' }, 'no recent input'],
+    [409, { code: 'file_unparsable' }, 'not readable YAML'],
+    [500, { code: 'internal' }, 'The request failed (internal)'],
   ] as const) {
     answers['POST /api/config/test-read'] = () => [status, body];
     await click('Read values');
@@ -832,13 +836,53 @@ test('a password set on a sink goes to the draft only as its reference', async (
   expect(kept.join()).not.toContain('hunter2');
 });
 
-test('a password that was typed and not saved is not a change of the form', async () => {
+test('a password that was typed and not saved is refused by Save, and leaving asks', async () => {
   answers['GET /api/secrets'] = () => [200, { dir: '/s', names: [] }];
   vi.stubGlobal('confirm', vi.fn(() => false));
   await open('#edit/sink/uns');
   await click('Set a new password for password');
   await set($<HTMLInputElement>('input[type=password]')!, 'hunter2-very-secret');
+  await click('Save to the draft');
+  expect($('main > form [role=alert]')!.textContent).toContain('Save the password you typed');
+  expect(changes()).toEqual([]);
+  expect(unload()).toBe(true);
   await go('#overview');
-  expect(confirm).not.toHaveBeenCalled();
-  expect($('input[type=password]')).toBeNull();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(location.hash).toBe('#edit/sink/uns');
+  expect(document.body.innerHTML).not.toContain('hunter2');
+  await set($<HTMLInputElement>('input[type=password]')!, '');
+  expect(unload()).toBe(false);
+});
+
+const fresh = { id: 'ua', connector: 'opcua', asset: 'a' };
+
+test.each([undefined, []])('a browse of a connection with points %j sends a placeholder point, and keeps none', async (points) => {
+  connections = [{ id: 'ua', value: points ? { ...fresh, points } : fresh, editable: true }];
+  answers['POST /api/config/browse'] = () => [200, { connection: 'ua', nodes: nodes(1) }];
+  await open('#edit/connection/ua');
+  await click('Browse');
+  expect(changes()[0].change.value.points).toEqual([{ path: 'browse-placeholder', address: 'i=2258', type: 'f64' }]);
+  expect(sent('/api/config/browse')[0]!.body).toEqual({ text: AFTER, connection: 'ua' });
+  expect(main()).not.toContain('browse-placeholder');
+  expect(unload()).toBe(false);
+  await click('Read values');
+  expect(changes()).toHaveLength(1);
+  document.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+  await settle();
+  await click('Add 1 ticked to the points');
+  await click('Save to the draft');
+  expect(changes().at(-1).change.value.points).toEqual([{ path: 'Node_0', address: 'ns=2;s=N0', type: 'f64' }]);
+});
+
+test('a node whose address is in the points cannot be ticked again', async () => {
+  answers['POST /api/config/browse'] = () => [200, { connection: 'ua', nodes: nodes(2) }];
+  await openOpc();
+  await click('Browse');
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+  expect($('.nodes [role=status]')!.textContent).toContain('2');
+  boxes()[0]!.click();
+  await settle();
+  await click('Add 1 ticked to the points');
+  expect(boxes().map((b) => [b.disabled, b.checked])).toEqual([[true, false], [false, false]]);
+  expect(main()).toContain('already in the points');
 });

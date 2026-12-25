@@ -163,12 +163,20 @@ test('a list that cannot be read sends nothing and clears the input', async () =
   nowhere();
 });
 
+test('names that cannot be listed are not a password that could not be saved', async () => {
+  answers.list = () => [502, { code: 'daemon_unreachable' }];
+  await show();
+  await openPanel();
+  expect(document.querySelector('[role=alert]')!.textContent).toContain('stored names could not be read (daemon_unreachable)');
+});
+
 test('a name that has a password is replaced only after a yes', async () => {
   vi.mocked(confirm).mockReturnValueOnce(false);
   const value = await show();
   await openPanel();
   await save('old');
   expect(vi.mocked(confirm).mock.calls[0]![0]).toContain('old');
+  expect(vi.mocked(confirm).mock.calls[0]![0]).toContain('save it under a new name');
   expect(puts()).toEqual([]);
   expect(value()).toEqual({});
   nowhere();

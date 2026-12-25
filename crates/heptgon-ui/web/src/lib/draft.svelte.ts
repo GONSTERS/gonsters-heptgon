@@ -93,7 +93,18 @@ export function formMessage(code: string, line?: number): string {
     'busy',
     'not_active',
   ];
-  const usual = ['signed_out', 'forbidden', 'tls_required', 'bad_origin', 'bad_request'];
+  const usual = [
+    'signed_out',
+    'forbidden',
+    'tls_required',
+    'bad_origin',
+    'bad_request',
+    'apply_busy',
+    'file_unparsable',
+    'daemon_unreachable',
+    'daemon_refused',
+    'daemon_invalid',
+  ];
   const why =
     code === 'no_connection'
       ? t('no_connection')

@@ -1,6 +1,7 @@
 // A test read or a browse of the connection that a form holds, before it is saved (FR-U04).
 
 import { ApiError, post } from './api';
+import { formMessage } from './draft.svelte';
 import { plain } from './format';
 import { t } from './i18n';
 
@@ -19,7 +20,6 @@ function words(error: ApiError): string {
   const body = error.body as
     | { error?: string; diagnostics?: Said[]; check?: { diagnostics: Said[] } }
     | undefined;
-  if (error.code === 'no_connection') return t('no_connection');
   if (error.code === 'new_secret_reference') return t('probe_err_secret');
   if (error.code === 'rate_limited') return t('probe_err_rate');
   if (error.code === 'not_supported') return t('probe_err_unsupported');
@@ -27,7 +27,8 @@ function words(error: ApiError): string {
   const why = found?.length
     ? found.slice(0, 5).map((d) => (d.path ? `${d.path}: ${d.message}` : d.message)).join('; ')
     : body?.error;
-  return t('probe_err', { why: plain(why ?? error.code) });
+  // A code alone says nothing to the reader.
+  return why === undefined ? formMessage(plain(error.code)) : t('probe_err', { why: plain(why) });
 }
 type Said = { path: string; message: string };
 
