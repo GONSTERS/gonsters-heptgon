@@ -4,7 +4,7 @@ use heptgon_connector_sdk::{ConnectorError, Reading};
 use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::time::UtcTime;
 use heptgon_core::value::{ArrayValue, DataType, Value};
-use opcua::types::{DataValue, StatusCode, Variant};
+use opcua::types::{DataValue, Identifier, StatusCode, Variant};
 
 /// The value of a variant, in the type the source gave. The pipeline converts it exactly to the
 /// point's declared type or marks the sample bad (FR-D01); nothing is converted here.
@@ -45,6 +45,40 @@ pub(crate) fn value(v: &Variant) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// The point type that holds what a variable with these `DataType` and `ValueRank` attributes
+/// reads as. Only the built-in types, and only scalars and one dimensional arrays of them.
+pub(crate) fn data_type(id: &DataValue, rank: &DataValue) -> Option<DataType> {
+    let (Variant::NodeId(id), Variant::Int32(rank)) = (id.value.as_ref()?, rank.value.as_ref()?)
+    else {
+        return None;
+    };
+    let (0, Identifier::Numeric(n)) = (id.namespace, &id.identifier) else {
+        return None;
+    };
+    let item = match n {
+        1 => DataType::Bool,
+        2 => DataType::Int8,
+        3 => DataType::UInt8,
+        4 => DataType::Int16,
+        5 => DataType::UInt16,
+        6 => DataType::Int32,
+        7 => DataType::UInt32,
+        8 => DataType::Int64,
+        9 => DataType::UInt64,
+        10 => DataType::Float32,
+        11 => DataType::Float64,
+        12 => DataType::String,
+        15 => DataType::Bytes,
+        _ => return None,
+    };
+    // 0 is "one or more dimensions": what servers declare for a plain array too.
+    match rank {
+        -1 => Some(item),
+        0 | 1 => DataType::array_of(item).ok(),
+        _ => None,
+    }
 }
 
 /// The source timestamp of a data value, if it has a valid one.
@@ -127,6 +161,30 @@ mod tests {
             status: Some(status),
             ..DataValue::null()
         }
+    }
+
+    #[test]
+    fn a_data_type_is_named_only_when_a_point_can_hold_it() {
+        let of = |ns: u16, n: u32, rank: i32| {
+            let value = |v| DataValue {
+                value: Some(v),
+                ..DataValue::default()
+            };
+            let id = value(Variant::from(opcua::types::NodeId::new(ns, n)));
+            data_type(&id, &value(Variant::Int32(rank))).map(|t| t.to_string())
+        };
+        assert_eq!(of(0, 11, -1).as_deref(), Some("float64"));
+        assert_eq!(of(0, 15, -1).as_deref(), Some("bytes"));
+        assert_eq!(of(0, 4, 1).as_deref(), Some("array<int16>"));
+        assert_eq!(of(0, 4, 0).as_deref(), Some("array<int16>"));
+        // A matrix, any rank, a structure, a type of the server's own.
+        for (ns, n, rank) in [(0, 4, 2), (0, 4, -2), (0, 862, -1), (2, 11, -1)] {
+            assert_eq!(of(ns, n, rank), None, "{ns} {n} {rank}");
+        }
+        assert_eq!(
+            data_type(&DataValue::default(), &DataValue::default()),
+            None
+        );
     }
 
     #[test]

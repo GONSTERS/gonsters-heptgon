@@ -141,7 +141,8 @@ publishes nothing.
 - **Read values** connects, reads the first 50 points once and disconnects. It shows value, quality and reason. A change of the form
   drops the result.
 - **Browse** (OPC UA without `template` only) lists the variables of the server. Tick some and add them to the points table; the path is
-  made from the name. The server says no data type, so choose one and check it. A node whose address is already in the table cannot be
+  made from the name, and the data type is the one that the server declares for the node. For a node without a usable one (a structure, a
+  matrix, a type of the server's own), choose it yourself. A node whose address is already in the table cannot be
   ticked. A new connection needs no point to be browsed. Browse stops at 2,000 nodes or 6 levels, so the list can be incomplete.
 - **A test is a second session to the device.** A device that allows only one master (IEC 104, DNP3, some PLCs) may drop the running
   connection or refuse the test.

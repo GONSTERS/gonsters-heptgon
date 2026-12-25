@@ -143,6 +143,63 @@ async fn browse_lists_the_variables_under_objects() {
         assert!(names.contains(&want), "{want} not in {names:?}");
     }
     assert!(nodes.iter().any(|n| n.address == "ns=2;s=Temp"));
+    let typed = |name: &str| {
+        let node = nodes.iter().find(|n| n.name == name).unwrap();
+        node.data_type.as_ref().map(ToString::to_string)
+    };
+    for (name, ty) in [
+        ("Temp", "float64"),
+        ("Counter", "int32"),
+        ("Flag", "bool"),
+        ("Name", "string"),
+        ("Array", "array<int16>"),
+        ("Fixed", "float32"),
+    ] {
+        assert_eq!(typed(name).as_deref(), Some(ty), "{name}");
+    }
+}
+
+/// As the caller of a test read who goes away: nothing calls `disconnect`.
+#[tokio::test]
+async fn a_dropped_connection_closes_its_session() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let Some(h) = host() else { return };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Keeps what the client sends; the channel has no security, so the requests are readable.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = sent.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((down, _)) = listener.accept().await else {
+                return;
+            };
+            let up = TcpStream::connect((h.as_str(), 14840)).await.unwrap();
+            let (mut from_client, mut to_client) = down.into_split();
+            let (mut from_server, mut to_server) = up.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_server, &mut to_client).await });
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = from_client.read(&mut buf).await {
+                    log.lock().unwrap().extend_from_slice(&buf[..n]);
+                    if to_server.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let mut c = OpcUaConnector::new(plain("127.0.0.1", port), &[]).unwrap();
+    c.connect().await.unwrap();
+    drop(c);
+    // The type id of CloseSessionRequest (i=473), as a four byte node id.
+    let close = [0x01, 0x00, 0xD9, 0x01];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !sent.lock().unwrap().windows(4).any(|w| w == close) {
+        assert!(tokio::time::Instant::now() < deadline, "no CloseSession");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]
