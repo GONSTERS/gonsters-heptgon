@@ -152,6 +152,11 @@ select {
   border-radius: 3px;
 }
 
+/* The button of a file input must not touch the border. */
+input[type='file'] {
+  padding: 8px 10px;
+}
+
 /* tables */
 .scroll {
   position: relative;

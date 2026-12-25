@@ -156,3 +156,6 @@ export type ConfigFile = {
   reason: 'not_managed' | 'missing' | 'not_regular' | 'not_utf8' | 'too_large' | 'io' | null;
   running: { state: 'same' | 'differs' | 'unknown'; check: ConfigCheck | null };
 };
+
+export type TestResult = { point: string; quality: string; reason: string | null; value: unknown };
+export type BrowseNode = { address: string; name: string; data_type: string | null };

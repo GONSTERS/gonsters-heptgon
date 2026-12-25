@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => ({
   // Otherwise the tests get Svelte's server build.
   resolve: mode === 'test' ? { conditions: ['browser'] } : {},
   // Tests compare the error codes with the documentation, the rest with the source of the services.
-  server: mode === 'test' ? { fs: { allow: ['.', '../src', '../../../docs', '../../heptgon-core/src'] } } : {},
+  server: mode === 'test' ? { fs: { allow: ['.', '../src', '../../../docs', '../../../schemas', '../../heptgon-core/src'] } } : {},
   test: {
     // The browser tests in `e2e` need the real services.
     exclude: ['e2e/**', 'node_modules/**'],

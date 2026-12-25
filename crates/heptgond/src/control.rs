@@ -2,6 +2,7 @@
 //! test read and reload (ADR-0012).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,16 @@ use std::time::{Duration, Instant};
 
 use heptgon_api::{
     ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues, DiagnosticReport,
-    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
-    TestReadResult, TestReading, ValuesQuery,
+    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, SecretList,
+    StatusSource, TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
-use heptgon_connector_sdk::{Connector, Reading};
+use heptgon_config::model::{
+    ConnectionConfig, FsyncPolicy, ModbusTransport, NodeConfig, OverflowPolicy,
+};
+use heptgon_config::secret::Secret;
+use heptgon_connector_sdk::{BrowseNode, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
 use heptgon_core::topic::Branch;
 use heptgon_core::value::{ArrayValue, Value};
@@ -22,12 +27,20 @@ use heptgon_sink_json::encode::encode_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::connectors::AnyConnector;
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
 use crate::reload::{Lists, ReloadRequest, prepare_reload};
+use crate::secrets::Store;
 use crate::status::DaemonStatus;
 
 /// Least time between two test reads of one connection.
 const TEST_READ_GAP: Duration = Duration::from_secs(1);
+
+/// Longest wait for one step of a test with a draft connection.
+const DRAFT_TIMEOUT_CAP: Duration = Duration::from_secs(10);
+
+/// Most nodes of a browse answer.
+const MAX_BROWSE_NODES: usize = 10_000;
 
 /// Most characters of a value the values list shows.
 const MAX_VALUE_CHARS: usize = 256;
@@ -39,11 +52,14 @@ pub(crate) struct Backend {
     reloads: mpsc::Sender<ReloadRequest>,
     reload_busy: Arc<AtomicBool>,
     last_test_read: Mutex<HashMap<String, Instant>>,
+    /// Set while a draft is tested: one at a time.
+    draft_busy: Arc<AtomicBool>,
     mapper: Arc<Mutex<Mapper>>,
     state_dir: PathBuf,
+    secrets: Store,
 }
 
-/// Clears the busy flag of a reload when the request ends, however it ends.
+/// Clears the busy flag of a reload or a draft test when the request ends, however it ends.
 struct BusyGuard(Arc<AtomicBool>);
 
 impl Drop for BusyGuard {
@@ -66,7 +82,9 @@ impl Backend {
             reloads,
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
+            draft_busy: Arc::new(AtomicBool::new(false)),
             mapper,
+            secrets: Store::new(&state_dir),
             state_dir,
         }
     }
@@ -305,44 +323,80 @@ fn point_value(
     }
 }
 
-async fn read_once(
-    node: &heptgon_config::model::NodeConfig,
-    conn: &ConnectionConfig,
-    points: &[String],
-) -> Result<TestReadResult, ApiError> {
-    let all = point_specs(conn);
-    let selected: Vec<usize> = if points.is_empty() {
-        (0..all.len().min(MAX_TEST_READ_POINTS)).collect()
-    } else {
-        let mut out = Vec::new();
-        for wanted in points {
-            let Some(i) = conn
-                .points
+/// The indices of the points to test-read: the named ones, else the first ones.
+fn select(conn: &ConnectionConfig, points: &[String]) -> Result<Vec<usize>, ApiError> {
+    if points.is_empty() {
+        return Ok((0..conn.points.len().min(MAX_TEST_READ_POINTS)).collect());
+    }
+    points
+        .iter()
+        .map(|wanted| {
+            conn.points
                 .iter()
                 .position(|p| p.path.to_string() == *wanted)
-            else {
-                return Err(ApiError::new(
-                    400,
-                    "invalid_request",
-                    format!("connection '{}' has no point '{wanted}'", conn.id),
-                ));
-            };
-            out.push(i);
-        }
-        out
-    };
-    let specs: Vec<_> = selected.iter().map(|&i| all[i].clone()).collect();
-    // A fresh instance: the running connector is not touched.
-    let mut connector = build_connector(node, conn, &specs)
-        .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+                .ok_or_else(|| {
+                    ApiError::new(
+                        400,
+                        "invalid_request",
+                        format!("connection '{}' has no point '{wanted}'", conn.id),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// `conn` as a temporary connector runs it beside the running one: a broker drops the session of
+/// a client id that signs in twice, so MQTT ingest gets an id of its own.
+fn apart(node: &NodeConfig, conn: &ConnectionConfig) -> Result<ConnectionConfig, ConnectorError> {
+    let mut conn = conn.clone();
+    let id = conn.id.to_string();
+    if let Some(mqtt) = &mut conn.mqtt {
+        let base = mqtt
+            .client_id
+            .take()
+            .unwrap_or_else(|| format!("heptgon-{}-{id}", node.id));
+        let random = Epoch::generate()
+            .map_err(|e| ConnectorError::Config(format!("connection '{id}': client id: {e}")))?;
+        mqtt.client_id = Some(format!("{base}-test-{:08x}", random.as_u64() & 0xffff_ffff));
+    }
+    Ok(conn)
+}
+
+/// A fresh instance: the running connector is not touched.
+fn temporary(
+    node: &NodeConfig,
+    conn: &ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<AnyConnector, ConnectorError> {
+    build_connector(node, &apart(node, conn)?, specs)
+}
+
+fn source_error(what: &str) -> ApiError {
+    ApiError::new(502, "source_error", format!("{what} failed"))
+}
+
+async fn close(connector: &mut AnyConnector, timeout: Duration) {
+    let _ = tokio::time::timeout(timeout, connector.disconnect()).await;
+}
+
+async fn open(connector: &mut AnyConnector, timeout: Duration) -> Result<(), ApiError> {
+    if let Ok(Ok(())) = tokio::time::timeout(timeout, connector.connect()).await {
+        return Ok(());
+    }
+    close(connector, timeout).await;
+    Err(source_error("connect"))
+}
+
+async fn read_once(
+    conn: &ConnectionConfig,
+    mut connector: AnyConnector,
+    selected: &[usize],
+    specs: &[PointSpec],
+) -> Result<TestReadResult, ApiError> {
     let timeout = conn.schedule.timeout;
-    let source_error = |what: &str| ApiError::new(502, "source_error", format!("{what} failed"));
-    tokio::time::timeout(timeout, connector.connect())
-        .await
-        .map_err(|_| source_error("connect"))?
-        .map_err(|_| source_error("connect"))?;
-    let read = tokio::time::timeout(timeout, connector.read(&specs)).await;
-    connector.disconnect().await;
+    open(&mut connector, timeout).await?;
+    let read = tokio::time::timeout(timeout, connector.read(specs)).await;
+    close(&mut connector, timeout).await;
     let readings = read
         .map_err(|_| source_error("read"))?
         .map_err(|_| source_error("read"))?;
@@ -354,6 +408,101 @@ async fn read_once(
             .map(|(&i, r)| to_test_reading(conn.points[i].path.to_string(), r))
             .collect(),
     })
+}
+
+fn entries(nodes: Vec<BrowseNode>) -> Vec<BrowseEntry> {
+    nodes
+        .into_iter()
+        .take(MAX_BROWSE_NODES)
+        .map(|n| BrowseEntry {
+            address: n.address,
+            name: n.name,
+            data_type: n.data_type.map(|t| t.to_string()),
+        })
+        .collect()
+}
+
+/// Browses the source through a temporary connector: read-only, nothing is published.
+async fn browse_once(
+    conn: &ConnectionConfig,
+    mut connector: AnyConnector,
+) -> Result<BrowseResult, ApiError> {
+    if !connector.capabilities().browse {
+        return Err(ApiError::new(
+            501,
+            "not_supported",
+            format!("the {} connector cannot browse", conn.connector.as_str()),
+        ));
+    }
+    let timeout = conn.schedule.timeout;
+    open(&mut connector, timeout).await?;
+    // A browse walks the tree level by level: allow more than one request's time.
+    let found = tokio::time::timeout(timeout * 6, connector.browse()).await;
+    close(&mut connector, timeout).await;
+    let nodes = found
+        .map_err(|_| source_error("browse"))?
+        .map_err(|_| source_error("browse"))?;
+    Ok(BrowseResult {
+        connection: conn.id.to_string(),
+        nodes: entries(nodes),
+    })
+}
+
+/// A draft that cannot be run, answered as a reload would.
+fn draft_invalid(message: String, mut diagnostics: Vec<DiagnosticReport>) -> ApiError {
+    if diagnostics.is_empty() {
+        diagnostics.push(DiagnosticReport {
+            path: String::new(),
+            line: None,
+            column: None,
+            message: message.clone(),
+        });
+    }
+    ApiError {
+        diagnostics,
+        ..ApiError::new(422, "reload_invalid", message)
+    }
+}
+
+/// The serial device of a Modbus RTU connection, links resolved.
+fn serial_device(conn: &ConnectionConfig) -> Option<PathBuf> {
+    match &conn.modbus.as_ref()?.transport {
+        ModbusTransport::Rtu { device, .. } => {
+            Some(std::fs::canonicalize(device).unwrap_or_else(|_| device.into()))
+        }
+        ModbusTransport::Tcp { .. } => None,
+    }
+}
+
+/// The connection `id` of the draft `yaml`, with its timeout capped.
+fn draft_connection(
+    running: &Config,
+    yaml: &str,
+    id: &str,
+) -> Result<(NodeConfig, ConnectionConfig), ApiError> {
+    let config = Config::parse(yaml).map_err(|e| draft_invalid(e.to_string(), diagnostics(&e)))?;
+    let mut conn = config
+        .connections
+        .into_iter()
+        .find(|c| c.id.as_str() == id)
+        .ok_or_else(|| ApiError::not_found("connection"))?;
+    // Two masters on one serial line garble both.
+    if let Some(device) = serial_device(&conn)
+        && let Some(other) = running
+            .connections
+            .iter()
+            .find(|c| serial_device(c).as_ref() == Some(&device))
+    {
+        return Err(draft_invalid(
+            format!(
+                "the serial port is in use by the running connection '{}'",
+                other.id
+            ),
+            Vec::new(),
+        ));
+    }
+    conn.schedule.timeout = conn.schedule.timeout.min(DRAFT_TIMEOUT_CAP);
+    Ok((config.node, conn))
 }
 
 impl Backend {
@@ -371,51 +520,53 @@ impl Backend {
             return Err(ApiError::new(
                 429,
                 "rate_limited",
-                "at most one test read or browse per second per connection",
+                "at most one test read or browse per second",
             ));
         }
         last.insert(key.to_owned(), now);
         Ok(())
     }
+
+    /// Takes the one place for a draft test, and the running config to compare with.
+    fn start_draft(&self) -> Result<(BusyGuard, Arc<Config>), ApiError> {
+        if self.draft_busy.swap(true, Ordering::SeqCst) {
+            return Err(ApiError::new(
+                429,
+                "rate_limited",
+                "another test of a draft is running",
+            ));
+        }
+        let guard = BusyGuard(Arc::clone(&self.draft_busy));
+        // No connection id has a ':'.
+        self.rate_limit("draft:")?;
+        let running = self
+            .running()
+            .ok_or_else(|| ApiError::new(500, "internal", "no config"))?;
+        Ok((guard, running))
+    }
 }
 
-/// Browses the source through a fresh connector: read-only, nothing is published.
-async fn browse_once(
-    node: &heptgon_config::model::NodeConfig,
-    conn: &ConnectionConfig,
-) -> Result<BrowseResult, ApiError> {
-    let mut connector = build_connector(node, conn, &point_specs(conn))
-        .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
-    if !connector.capabilities().browse {
-        return Err(ApiError::new(
-            501,
-            "not_supported",
-            format!("the {} connector cannot browse", conn.connector.as_str()),
-        ));
-    }
-    let timeout = conn.schedule.timeout;
-    let source_error = |what: &str| ApiError::new(502, "source_error", format!("{what} failed"));
-    tokio::time::timeout(timeout, connector.connect())
-        .await
-        .map_err(|_| source_error("connect"))?
-        .map_err(|_| source_error("connect"))?;
-    // A browse walks the tree level by level: allow more than one request's time.
-    let found = tokio::time::timeout(timeout * 6, connector.browse()).await;
-    connector.disconnect().await;
-    let nodes = found
-        .map_err(|_| source_error("browse"))?
-        .map_err(|_| source_error("browse"))?;
-    Ok(BrowseResult {
-        connection: conn.id.to_string(),
-        nodes: nodes
-            .into_iter()
-            .map(|n| BrowseEntry {
-                address: n.address,
-                name: n.name,
-                data_type: n.data_type.map(|t| t.to_string()),
-            })
-            .collect(),
+/// Runs `test` to its end even if the caller goes away, so that the source session is closed and
+/// the place stays taken until then.
+async fn detached<T: Send + 'static>(
+    guard: BusyGuard,
+    test: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(async move {
+        let _guard = guard;
+        test.await
     })
+    .await
+    .unwrap_or_else(|_| Err(ApiError::new(500, "internal", "the test did not finish")))
+}
+
+/// Parsing and the files a connection names are read off the async workers.
+async fn prepare<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(ApiError::new(500, "internal", "the test did not finish")))
 }
 
 impl StatusSource for Backend {
@@ -557,7 +708,9 @@ impl StatusSource for Backend {
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(&format!("browse:{connection}"))?;
-        browse_once(&config.node, conn).await
+        let connector = temporary(&config.node, conn, &point_specs(conn))
+            .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+        browse_once(conn, connector).await
     }
 
     async fn test_read(
@@ -574,7 +727,62 @@ impl StatusSource for Backend {
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(connection)?;
-        read_once(&config.node, conn, &points).await
+        let selected = select(conn, &points)?;
+        let all = point_specs(conn);
+        let specs: Vec<_> = selected.iter().map(|&i| all[i].clone()).collect();
+        let connector = temporary(&config.node, conn, &specs)
+            .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+        read_once(conn, connector, &selected, &specs).await
+    }
+
+    async fn test_read_draft(
+        &self,
+        yaml: String,
+        connection: String,
+        points: Vec<String>,
+    ) -> Result<TestReadResult, ApiError> {
+        let (guard, running) = self.start_draft()?;
+        detached(guard, async move {
+            let (conn, selected, specs, connector) = prepare(move || {
+                let (node, conn) = draft_connection(&running, &yaml, &connection)?;
+                let selected = select(&conn, &points)?;
+                let all = point_specs(&conn);
+                let specs: Vec<_> = selected.iter().map(|&i| all[i].clone()).collect();
+                let connector = temporary(&node, &conn, &specs)
+                    .map_err(|e| draft_invalid(e.to_string(), Vec::new()))?;
+                Ok((conn, selected, specs, connector))
+            })
+            .await?;
+            read_once(&conn, connector, &selected, &specs).await
+        })
+        .await
+    }
+
+    async fn browse_draft(
+        &self,
+        yaml: String,
+        connection: String,
+    ) -> Result<BrowseResult, ApiError> {
+        let (guard, running) = self.start_draft()?;
+        detached(guard, async move {
+            let (conn, connector) = prepare(move || {
+                let (node, conn) = draft_connection(&running, &yaml, &connection)?;
+                let connector = temporary(&node, &conn, &point_specs(&conn))
+                    .map_err(|e| draft_invalid(e.to_string(), Vec::new()))?;
+                Ok((conn, connector))
+            })
+            .await?;
+            browse_once(&conn, connector).await
+        })
+        .await
+    }
+
+    fn secrets(&self) -> Result<SecretList, ApiError> {
+        self.secrets.list()
+    }
+
+    fn put_secret(&self, name: &str, value: &Secret) -> Result<(), ApiError> {
+        self.secrets.put(name, value)
     }
 
     async fn reload(&self, actor: &str) -> Result<ReloadResult, ApiError> {
@@ -955,6 +1163,188 @@ connections:
             3,
             "empty request reads every point (up to 50)"
         );
+    }
+
+    const DRAFT: &str = "\
+node: { id: edge-01, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://b', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c1
+    connector: sim
+    asset: a1
+    points: [{ path: fresh, address: counter, type: int32 }]
+";
+
+    /// Past the rate limit of drafts.
+    async fn gap() {
+        tokio::time::sleep(TEST_READ_GAP + Duration::from_millis(50)).await;
+    }
+
+    async fn draft_read(b: &Backend, yaml: &str, id: &str) -> Result<TestReadResult, ApiError> {
+        b.test_read_draft(yaml.to_owned(), id.to_owned(), vec![])
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_read_and_nothing_running_is_touched() {
+        let b = backend();
+        let r = draft_read(&b, DRAFT, "c1").await.unwrap();
+        assert_eq!(r.connection, "c1");
+        assert_eq!(
+            (r.results[0].point.as_str(), r.results[0].quality.as_str()),
+            ("fresh", "good")
+        );
+        assert!(r.results[0].value.is_some());
+        // The running connection of the same id has read nothing and keeps its points.
+        let running = b.values("c1", &ValuesQuery::default()).unwrap();
+        assert_eq!(running.total, 3);
+        assert!(running.values.iter().all(|v| v.quality.is_none()));
+        assert!(b.status.report().connections.is_empty());
+        // The running connection may still be tested at once.
+        assert!(b.test_read("c1", vec![]).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn drafts_run_one_at_a_time_and_once_a_second() {
+        let b = backend();
+        draft_read(&b, DRAFT, "c1").await.unwrap();
+        let e = draft_read(&b, DRAFT, "c1").await.unwrap_err();
+        assert_eq!((e.status, e.code), (429, "rate_limited"));
+        let e = b.browse_draft(DRAFT.into(), "c1".into()).await.unwrap_err();
+        assert_eq!(e.status, 429);
+        gap().await;
+        b.draft_busy.store(true, Ordering::SeqCst);
+        let e = draft_read(&b, DRAFT, "c1").await.unwrap_err();
+        assert_eq!(e.status, 429);
+        assert!(e.message.contains("running"), "{}", e.message);
+        b.draft_busy.store(false, Ordering::SeqCst);
+        draft_read(&b, DRAFT, "c1").await.unwrap();
+        assert!(!b.draft_busy.load(Ordering::SeqCst), "released");
+    }
+
+    #[tokio::test]
+    async fn a_bad_draft_is_answered_like_the_other_calls() {
+        let b = backend();
+        let e = draft_read(&b, "node: [", "c1").await.unwrap_err();
+        assert_eq!((e.status, e.code), (422, "reload_invalid"));
+        assert!(!e.diagnostics.is_empty());
+        gap().await;
+        let e = draft_read(&b, DRAFT, "zz").await.unwrap_err();
+        assert_eq!((e.status, e.code), (404, "not_found"));
+        gap().await;
+        let e = b
+            .test_read_draft(DRAFT.into(), "c1".into(), vec!["speed".into()])
+            .await
+            .unwrap_err();
+        assert_eq!((e.status, e.code), (400, "invalid_request"));
+        gap().await;
+        let odd = DRAFT.replace("address: counter", "address: nonsense");
+        let e = draft_read(&b, &odd, "c1").await.unwrap_err();
+        assert_eq!((e.status, e.code), (422, "reload_invalid"));
+        assert_eq!(e.diagnostics.len(), 1);
+        gap().await;
+        let e = b.browse_draft(DRAFT.into(), "c1".into()).await.unwrap_err();
+        assert_eq!((e.status, e.code), (501, "not_supported"));
+    }
+
+    fn mqtt_draft(port: u16, extra: &str, timeout_ms: u64) -> String {
+        format!(
+            "\
+node: {{ id: edge-01, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://b', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c1
+    connector: mqtt
+    asset: a1
+    timeout_ms: {timeout_ms}
+    mqtt: {{ url: 'mqtt://127.0.0.1:{port}'{extra} }}
+    points: [{{ path: t, address: 'plant/t', type: float64 }}]
+"
+        )
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_silent_connect_is_bounded_and_names_no_secret() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let secret = std::env::temp_dir().join(format!("heptgon-draft-{}", std::process::id()));
+        std::fs::write(&secret, "hunter2-value").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let login = format!(", username: u, password: '${{file:{}}}'", secret.display());
+        let b = backend();
+        // Nothing listens on port 1; the other port accepts and then says nothing.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        for port in [1, silent_port] {
+            let began = Instant::now();
+            let e = draft_read(&b, &mqtt_draft(port, &login, 200), "c1")
+                .await
+                .unwrap_err();
+            assert_eq!((e.status, e.code), (502, "source_error"));
+            assert_eq!(e.message, "connect failed");
+            assert!(e.diagnostics.is_empty());
+            assert!(began.elapsed() < Duration::from_secs(3));
+            gap().await;
+        }
+        std::fs::remove_file(secret).unwrap();
+    }
+
+    #[test]
+    fn a_draft_connection_has_its_timeout_capped() {
+        let running = Config::parse(YAML).unwrap();
+        for (asked, got) in [
+            (60_000, DRAFT_TIMEOUT_CAP),
+            (200, Duration::from_millis(200)),
+        ] {
+            let (_, conn) = draft_connection(&running, &mqtt_draft(1, "", asked), "c1").unwrap();
+            assert_eq!(conn.schedule.timeout, got);
+        }
+    }
+
+    #[test]
+    fn a_test_never_takes_the_mqtt_client_id_of_the_running_connection() {
+        for (extra, start) in [
+            ("", "heptgon-edge-01-c1-test-"),
+            (", client_id: line-7", "line-7-test-"),
+        ] {
+            let config = Config::parse(&mqtt_draft(1, extra, 1000)).unwrap();
+            let id = || {
+                let conn = apart(&config.node, &config.connections[0]).unwrap();
+                conn.mqtt.unwrap().client_id.unwrap()
+            };
+            let first = id();
+            assert!(first.starts_with(start), "{first}");
+            assert_ne!(first, id());
+        }
+    }
+
+    #[test]
+    fn a_draft_may_not_open_a_serial_port_that_is_running() {
+        let rtu = |id: &str| {
+            format!(
+                "{DRAFT}  - id: {id}
+    connector: modbus
+    asset: a2
+    modbus: {{ transport: rtu, device: /dev/ttyUSB7, baud: 9600, parity: none, stop_bits: 1, unit_id: 1, byte_order: big, word_order: big, address_base: 1 }}
+    points: [{{ path: r, address: 'hr:1', type: int16 }}]
+"
+            )
+        };
+        let idle = Config::parse(DRAFT).unwrap();
+        assert!(draft_connection(&idle, &rtu("m2"), "m2").is_ok());
+        let busy = Config::parse(&rtu("m1")).unwrap();
+        let e = draft_connection(&busy, &rtu("m2"), "m2").unwrap_err();
+        assert_eq!((e.status, e.code), (422, "reload_invalid"));
+        assert!(e.message.contains("'m1'"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_browse_answer_has_at_most_10000_nodes() {
+        let node = heptgon_connector_sdk::BrowseNode {
+            address: "ns=2;i=1".into(),
+            name: "n".into(),
+            data_type: None,
+        };
+        assert_eq!(entries(vec![node; MAX_BROWSE_NODES + 1]).len(), 10_000);
     }
 
     #[test]
