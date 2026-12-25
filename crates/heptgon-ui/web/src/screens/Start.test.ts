@@ -205,3 +205,97 @@ test('waiting, then late, then the connection once the gateway answers', async (
   await wait(10_000);
   expect(location.hash).toBe('#connection/sim01');
 });
+
+const labels = () =>
+  [...$('#start-connection')!.parentElement!.querySelectorAll('label, legend')].map((l) => l.textContent!.trim());
+const paths = () =>
+  [...document.querySelectorAll<HTMLInputElement>('tbody input.wide[data-cell$=",0"]')].map((i) => i.value);
+
+test('another connector sends its block and none of the simulator points', async () => {
+  await open('#start');
+  await fill();
+  expect(main()).toContain('A simulator');
+  await type('First connection', 'connector', 'modbus');
+  expect(main()).not.toContain('A simulator');
+  expect(main()).toContain('not tried before the gateway runs');
+  expect(paths()).toEqual([]);
+  await type('First connection', 'host', '10.0.0.5');
+  await start();
+  const { connection } = sent()[0]!.body;
+  expect(connection).toMatchObject({ id: 'sim01', asset: 'line1/demo', connector: 'modbus', modbus: { host: '10.0.0.5' } });
+  expect(connection.points).toBeUndefined();
+  expect(connection.sim).toBeUndefined();
+});
+
+test('what was entered for a connector is there again on return', async () => {
+  await open('#start');
+  await type('First connection', 'connector', 'modbus');
+  await type('First connection', 'host', '10.0.0.5');
+  button('Add a point').click();
+  await wait();
+  await type('First connection', 'connector', 'sim');
+  expect(paths()).toEqual(['spindle/speed', 'counter/parts', 'door/open']);
+  await type('First connection', 'connector', 'modbus');
+  expect(control('First connection', 'host').value).toBe('10.0.0.5');
+  expect(paths()).toEqual(['']);
+});
+
+test('leaving asks for what was entered for a connector that was left', async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  await open('#start');
+  await type('First connection', 'connector', 'modbus');
+  await type('First connection', 'host', '10.0.0.5');
+  await type('First connection', 'connector', 'sim');
+  location.hash = '#outputs';
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await wait();
+  expect(confirm).toHaveBeenCalled();
+});
+
+test('no connector offers a secret field, and SNMP is not offered', async () => {
+  await open('#start');
+  const offered = [...(control('First connection', 'connector') as unknown as HTMLSelectElement).options]
+    .map((o) => o.value)
+    .filter(Boolean);
+  expect(offered).toContain('opcua');
+  expect(offered).not.toContain('snmp');
+  for (const connector of offered) {
+    await type('First connection', 'connector', connector);
+    for (const secret of ['password', 'community', 'auth_password', 'priv_password']) {
+      expect(labels(), connector).not.toContain(secret);
+    }
+  }
+  await type('First connection', 'connector', 'opcua');
+  expect(labels()).toContain('username');
+});
+
+test('after a 409 leaving does not ask, and the message has the focus', async () => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  answers['POST /api/first-run'] = () => [409, { code: 'not_empty', message: 'x' }];
+  await open('#start');
+  await fill();
+  await start();
+  expect(document.activeElement).toBe($('[role=alert]'));
+  location.hash = '#outputs';
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await wait();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+test('without TLS Overview asks once and says that the setup needs TLS', async () => {
+  answers['GET /api/config/file'] = () => [403, { code: 'tls_required' }];
+  await open('');
+  await wait(60_000);
+  expect(requests.filter((r) => r.path === '/api/config/file')).toHaveLength(1);
+  expect(main()).toContain(
+    'If this gateway is new, it can be set up here, but only over TLS. Turn on tls for heptgon-ui, then open this page with https.',
+  );
+  expect($('a[href="#start"]')).toBeNull();
+  setLang('id');
+  await wait();
+  expect(main()).toContain(
+    'Jika gateway ini baru, gateway bisa disiapkan di sini, tetapi hanya lewat TLS. Aktifkan tls untuk heptgon-ui, lalu buka halaman ini dengan https.',
+  );
+});

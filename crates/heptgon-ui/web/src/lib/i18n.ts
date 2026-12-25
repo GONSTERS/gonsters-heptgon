@@ -543,6 +543,10 @@ const en = {
   start_broker: 'Broker',
   start_connection: 'First connection',
   start_sim: 'A simulator, so that values flow before a machine is connected.',
+  start_device:
+    'The address is not tried before the gateway runs. A password is added afterwards, on Connections.',
+  start_tls:
+    'If this gateway is new, it can be set up here, but only over TLS. Turn on tls for heptgon-ui, then open this page with https.',
   start_button: 'Start the gateway',
   start_loading: 'Reading the config.',
   start_saving: 'Writing the config.',
@@ -1199,6 +1203,10 @@ const id: Record<Key, string> = {
   start_broker: 'Broker',
   start_connection: 'Koneksi pertama',
   start_sim: 'Simulator, agar nilai mengalir sebelum mesin tersambung.',
+  start_device:
+    'Alamat tidak dicoba sebelum gateway berjalan. Kata sandi ditambahkan sesudahnya, di Koneksi.',
+  start_tls:
+    'Jika gateway ini baru, gateway bisa disiapkan di sini, tetapi hanya lewat TLS. Aktifkan tls untuk heptgon-ui, lalu buka halaman ini dengan https.',
   start_button: 'Jalankan gateway',
   start_loading: 'Sedang membaca config.',
   start_saving: 'Sedang menulis config.',

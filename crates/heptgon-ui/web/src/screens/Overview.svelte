@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import Mark from '../components/Mark.svelte';
   import Path from '../components/Path.svelte';
-  import { get } from '../lib/api';
+  import { get, type ApiError } from '../lib/api';
   import { eventText } from '../lib/events';
   import { clock, formatNumber, moment, plain } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
@@ -36,6 +36,8 @@
   // A daemon that never answered can be one that has no config yet. Only an Engineer may look.
   const silent = $derived(!gateway.status && gateway.down?.code === 'daemon_unreachable');
   let empty = $state(false);
+  /** Without TLS the file is never given. */
+  let plainHttp = $state(false);
   $effect(() => {
     if (!silent || session.user?.role !== 'engineer') return;
     let over = false;
@@ -44,8 +46,9 @@
       get<ConfigFile>('/api/config/file').then(
         (file) => (empty = file.reason === 'empty'),
         // Refused after a reload of the page without input, so it is asked again.
-        () => {
-          if (!over) timer = setTimeout(ask, 30_000);
+        (e: ApiError) => {
+          if (e.code === 'tls_required') plainHttp = true;
+          else if (!over) timer = setTimeout(ask, 30_000);
         },
       );
     untrack(ask);
@@ -86,6 +89,8 @@
   </div>
   {#if silent && session.user?.role === 'viewer'}
     <p>{t('start_ask')}</p>
+  {:else if silent && plainHttp}
+    <p>{t('start_tls')}</p>
   {:else if silent && empty}
     <div class="acts"><a class="b p" href="#start">{t('start_title')}</a></div>
   {/if}

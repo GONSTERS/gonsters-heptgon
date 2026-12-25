@@ -43,6 +43,7 @@ How to set it up: [ui.md](ui.md). The package `heptgon-ui` needs `heptgon` in th
 |---|---|
 | `/usr/bin/heptgon-ui` | the service and its commands; the pages are inside |
 | `/usr/lib/systemd/system/heptgon-ui.service` | the unit, with the sandbox of `heptgond.service` |
+| `/usr/lib/systemd/system/heptgon-first-run.path`, `heptgon-first-run.service` | start `heptgond` when the [first config](ui.md#first-connection) is written; no package enables them |
 | `/usr/lib/systemd/system/heptgond.service.d/ui-token.conf` | makes `heptgond` write a copy of its API token to `/run/heptgon/ui-token`, from its next start |
 | `/usr/lib/sysusers.d/heptgon-ui.conf` | the user `heptgon-ui` |
 | `/etc/heptgon-ui/heptgon-ui.yaml.example` | an example; the package never creates or overwrites `heptgon-ui.yaml` |

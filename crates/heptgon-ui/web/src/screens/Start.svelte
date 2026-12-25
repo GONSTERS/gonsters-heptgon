@@ -10,13 +10,18 @@
   import { t } from '../lib/i18n';
   import { keep } from '../lib/keep';
   import { connectionHash } from '../lib/route';
-  import { fields, type Field, type Schema } from '../lib/schema';
+  import { connectionFields, fields, type Field, type Schema } from '../lib/schema';
   import { ending, session } from '../lib/session.svelte';
   import type { ConfigFile, Diagnostic } from '../lib/types';
 
   type Values = Record<string, unknown>;
   type Part = 'node' | 'sink' | 'connection';
   type Form = Record<Part, Values>;
+  /** What was entered for a connector that is not chosen now. */
+  type Other = { block?: unknown; points?: unknown; pasted: string };
+
+  /** It needs a secret, and none can be saved before the gateway runs. */
+  const NO_SECRET = 'snmp';
 
   /** How long the start may take before the page says how to look. */
   const LATE = 30_000;
@@ -24,7 +29,7 @@
   const PLACES: [Part, RegExp][] = [
     ['node', /^node\.(id|enterprise|site|hierarchy)(?:\[\d+\])?$/],
     ['sink', /^sinks\[0\]\.(url|mqtt_version)$/],
-    ['connection', /^connections\[0\]\.(id|asset)$/],
+    ['connection', /^connections\[0\]\.(id|asset|connector)$/],
   ];
   /** As in examples/sim-demo.yaml. */
   const START: Form = {
@@ -71,10 +76,12 @@
 
   let schema = $state.raw<Schema>();
   let value = $state.raw<Form>(START);
+  let others: Record<string, Other> = {};
   /** Why there is no form. */
   let stop = $state.raw<{ message: () => string; retry?: boolean; done?: boolean }>();
   let said = $state.raw<{ text: () => string; diagnostics: Diagnostic[] }>();
   let alert = $state<HTMLElement>();
+  let message = $state<HTMLElement>();
   let status = $state<HTMLElement>();
   let saving = $state(false);
   /** The id of the connection that was written. */
@@ -86,15 +93,21 @@
   let left = false;
   let timer: ReturnType<typeof setTimeout>;
 
+  // The simulator's entry is compared with `value` once it is chosen again.
+  const elsewhere = () =>
+    Object.entries(others).some(([k, o]) => k !== 'sim' && (o.block || o.points || o.pasted.trim()));
   const changed = () =>
-    written === undefined && !!schema && (typing || !!pasted.trim() || keep(START, value) !== START);
+    written === undefined &&
+    !stop &&
+    !!schema &&
+    (typing || !!pasted.trim() || keep(START, value) !== START || elsewhere());
   openForm.changed = changed;
   const me = session.user?.user ?? '';
   // The server ended the session: the input waits for the same user, in memory only.
   function hold() {
     if (!changed()) return;
     if (typing) document.activeElement?.dispatchEvent(new Event('change', { bubbles: true }));
-    ending.held = { user: me, form: 'start', start: START, value, pasted };
+    ending.held = { user: me, form: 'start', start: START, value, pasted, others };
   }
   if (ending.held?.user !== me) delete ending.held;
   ending.run = hold;
@@ -125,6 +138,7 @@
       if (kept?.form === 'start') {
         value = kept.value as Form;
         pasted = kept.pasted;
+        others = (kept.others ?? {}) as Record<string, Other>;
       }
     } catch (e) {
       stop = { message: () => loadMessage(e as ApiError), retry: true };
@@ -144,13 +158,25 @@
     const all = fields(schema!, def);
     return keys.map((key) => all.find((f) => f.key === key)!);
   };
+  const connector = $derived(String(value.connection.connector ?? ''));
+
+  /** The choice of the connector and its block, without what only a running gateway can keep. */
+  const link = $derived(
+    schema &&
+      connectionFields(schema, connector)
+        .filter((f) => ['id', 'connector', 'asset', connector].includes(f.key))
+        .map((f): Field => {
+          if (f.key === 'connector') return { ...f, choices: f.choices!.filter((c) => c !== NO_SECRET) };
+          return f.fields ? { ...f, fields: f.fields.filter((sub) => !sub.secret) } : f;
+        }),
+  );
+
   const parts = $derived(
     schema && {
       node: of('RawNode', ['id', 'enterprise', 'site', 'hierarchy']),
       sink: of('RawSink', ['url', 'mqtt_version']).map((f): Field =>
         f.key === 'mqtt_version' ? { ...f, kind: 'choice', choices: ['3.1.1', '5'] } : f,
       ),
-      connection: of('RawConnection', ['id', 'asset']),
     },
   );
 
@@ -171,7 +197,20 @@
   function edit(part: Part, next: Values) {
     said = undefined;
     typing = false;
-    value = { ...value, [part]: next };
+    value = { ...value, [part]: part === 'connection' ? swap(next) : next };
+  }
+
+  /** The block and the points are of one connector: its addresses are not valid for another. */
+  function swap(next: Values): Values {
+    const now = String(next.connector ?? '');
+    if (now === connector) return next;
+    const { [connector]: block, points, ...rest } = next;
+    others[connector] = { block, points, pasted };
+    const back = others[now];
+    pasted = back?.pasted ?? '';
+    if (back?.block !== undefined) rest[now] = back.block;
+    if (back?.points !== undefined) rest.points = back.points;
+    return rest;
   }
 
   function setPoints(points: unknown[] | undefined) {
@@ -197,7 +236,7 @@
     const body = {
       node: { id: '', enterprise: '', site: '', hierarchy: [], ...node },
       sink: { url: '', ...sink },
-      connection: { id: '', asset: '', ...connection },
+      connection: { id: '', connector: '', asset: '', ...connection },
     };
     try {
       await post('/api/first-run', body);
@@ -211,6 +250,8 @@
       const { code, body } = e as ApiError;
       if (code === 'not_empty') {
         stop = { message: () => t('start_done'), done: true };
+        await tick();
+        message?.focus();
         return;
       }
       const diagnostics = (body as { diagnostics?: Diagnostic[] } | undefined)?.diagnostics;
@@ -236,7 +277,7 @@
 {#if !engineer}
   <p>{t('start_viewer')}</p>
 {:else if stop}
-  <p role="alert">{#if !stop.done}<Mark state="fault" />{/if}{stop.message()}</p>
+  <p role="alert" tabindex="-1" bind:this={message}>{#if !stop.done}<Mark state="fault" />{/if}{stop.message()}</p>
   <div class="acts">
     {#if stop.retry}<button class="b" type="button" onclick={load}>{t('edit_retry')}</button>{/if}
     <a class="b" href="#overview">{t('start_overview')}</a>
@@ -265,20 +306,22 @@ journalctl -u heptgond</pre>
     </section>
     <section aria-labelledby="start-connection">
       <h2 id="start-connection">{t('start_connection')}</h2>
-      <p class="soft">{t('start_sim')}</p>
+      <p class="soft">{t(connector === 'sim' ? 'start_sim' : 'start_device')}</p>
       <SchemaFields
-        fields={parts.connection}
+        fields={link!}
         value={value.connection}
         errors={placed.errors.connection}
         onchange={(v) => edit('connection', v)}
       />
       <h3 id="points">{t('edit_points')}</h3>
-      <Points
-        fields={fields(schema!, 'RawPoint')}
-        points={value.connection.points}
-        onchange={setPoints}
-        bind:text={pasted}
-      />
+      {#key connector}
+        <Points
+          fields={fields(schema!, 'RawPoint')}
+          points={value.connection.points}
+          onchange={setPoints}
+          bind:text={pasted}
+        />
+      {/key}
     </section>
 
     {#if said}

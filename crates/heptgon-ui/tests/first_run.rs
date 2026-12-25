@@ -405,3 +405,47 @@ async fn only_an_engineer_over_tls_who_is_active_gets_in() {
         .is(403, "tls_required");
     assert_eq!(ui.names(), 0);
 }
+
+#[tokio::test]
+async fn every_connector_that_the_page_offers_can_be_the_first_one() {
+    // What the page can fill: the block without its secret fields, then one point.
+    let blocks = [
+        ("sim", json!(null)),
+        (
+            "modbus",
+            json!({"host": "plc", "transport": "tcp", "byte_order": "big", "word_order": "big", "address_base": 0}),
+        ),
+        ("mqtt", json!({"url": "mqtt://other:1883"})),
+        ("opcua", json!({"endpoint": "opc.tcp://plc:4840"})),
+        ("s7", json!({"host": "plc"})),
+        ("slmp", json!({"host": "plc", "port": 5007})),
+        ("fins", json!({"host": "plc"})),
+        ("eip", json!({"host": "plc"})),
+        (
+            "ads",
+            json!({"host": "plc", "target_net_id": "5.12.34.56.1.1"}),
+        ),
+        ("iec104", json!({"host": "plc", "common_address": 1})),
+        ("bacnet", json!({"host": "plc"})),
+        (
+            "dnp3",
+            json!({"host": "plc", "outstation_address": 1, "master_address": 2}),
+        ),
+        ("mtconnect", json!({"host": "plc"})),
+        ("mbus", json!({"host": "plc", "port": 10001})),
+    ];
+    for (connector, block) in blocks {
+        let ui = Ui::new().await;
+        let mut run = run();
+        run["connection"] = json!({
+            "id": "c1", "connector": connector, "asset": "line1/demo",
+            "interval_ms": 1000, "timeout_ms": 5000, "max_inflight": 1, "max_batch": 100,
+            "points": [{"path": "p", "address": "a/b", "type": "int32"}],
+        });
+        if !block.is_null() {
+            run["connection"][connector] = block;
+        }
+        let page = ui.first_run(&run).await;
+        assert_eq!(page.status, 200, "{connector}: {}", page.body);
+    }
+}

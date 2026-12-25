@@ -84,8 +84,9 @@ Then open <https://localhost:8443>, sign in and choose **Set up this gateway** o
 
 - **This gateway:** `id`, `enterprise`, `site`, `hierarchy`.
 - **Broker:** `url` and `mqtt_version`. No password or `${...}` reference can be given yet; add it on **Outputs** after the gateway runs.
-- **First connection:** a simulator with three points, so that values flow before a machine is connected. Add real devices afterwards on
-  **Connections**.
+- **First connection:** a simulator with three points, so that values flow before a machine is connected. Any other connector except SNMP,
+  which needs a secret, can be chosen instead: the page then shows its settings and an empty points table. The address is not tried before
+  the gateway runs, and no password can be given yet; add it afterwards on **Connections**. More machines are added there too.
 
 **Start the gateway** writes `/etc/heptgon/managed/heptgon.yaml` once; an existing file is never replaced. `heptgon-first-run.path` sees
 the file, runs `systemctl enable --now heptgond` and turns itself off. The page then opens the connection.
