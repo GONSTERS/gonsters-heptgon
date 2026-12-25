@@ -73,7 +73,7 @@ proptest = "1"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 serde_path_to_error = "0.1"
 schemars = "1"
-base64 = "0.22"
+base64 = "0.23"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 jsonschema = { version = "0.30", default-features = false }

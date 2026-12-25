@@ -1436,7 +1436,7 @@ version = "1.1.1"
 name = "heptgon-sink-json"
 version = "1.1.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "heptgon-buffer",
  "heptgon-connector-sdk",
  "heptgon-core",
