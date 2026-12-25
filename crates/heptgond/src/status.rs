@@ -335,6 +335,7 @@ impl DaemonStatus {
         let Some(sink) = sinks.iter_mut().find(|s| s.id == id && s.seq == seq) else {
             return false;
         };
+        let error = sink.rx.common().last_error;
         let state = if connected {
             // The first connect after start-up ends no logged outage, so it is not an event.
             sink.down_since = None;
@@ -347,6 +348,13 @@ impl DaemonStatus {
         if let Some(state) = state
             && sink.logged.replace(state) != Some(state)
         {
+            // Once per outage, like the event. The reason never holds credentials (`LinkEvent`).
+            match error {
+                Some(reason) if !connected => {
+                    tracing::warn!(sink = %id, %reason, "sink disconnected from the broker");
+                }
+                _ => tracing::info!(sink = %id, "sink connected again"),
+            }
             self.event("sink", id, Some(state), None);
         }
         true
@@ -1128,6 +1136,53 @@ mod tests {
         register_sparkplug_sink,
         SparkplugStatus
     );
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_sink_is_logged_once_per_outage_and_once_on_recovery() {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let s = status();
+        let (tx, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("out", rx, (0, 0));
+        s.watch_sink("out");
+        for error in ["not authorized", "not authorized again"] {
+            tx.send_modify(|v| v.last_error = Some(error.into()));
+            settle().await;
+        }
+        // A reload that fixes the password replaces the sink: still the same outage.
+        let (tx, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("out", rx, (0, 0));
+        s.watch_sink("out");
+        tx.send_modify(|v| v.connected = true);
+        settle().await;
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        for (line, parts) in lines.iter().zip([
+            ["WARN", "out", "not authorized"],
+            ["INFO", "out", "connected again"],
+        ]) {
+            assert!(parts.iter().all(|p| line.contains(p)), "{text}");
+        }
+    }
 
     #[tokio::test]
     async fn a_replaced_sink_makes_no_event() {

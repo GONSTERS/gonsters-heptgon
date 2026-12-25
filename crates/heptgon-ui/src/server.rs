@@ -16,11 +16,11 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
-use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery};
-use heptgon_config::MAX_CONFIG_BYTES;
+use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name};
+use heptgon_config::{ConfigError, EditError, Item, MAX_CONFIG_BYTES};
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
 use heptgon_core::time::UtcTime;
@@ -28,6 +28,7 @@ use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, watch};
@@ -37,7 +38,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::apply::{self, Refused};
 use crate::assets;
-use crate::daemon::{DaemonClient, DaemonError};
+use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -52,6 +53,8 @@ const MAX_CONFIG_BODY: usize = 6 * MAX_CONFIG_BYTES as usize + MAX_BODY;
 const MAX_NOTE: usize = 500;
 /// Longer than any name that `user add` takes.
 const MAX_USER: usize = 64;
+/// A secret of 4096 bytes as a JSON string, and the rest of the body; the daemon's limit.
+const MAX_SECRET_BODY: usize = 32 * 1024;
 const MAX_HEAD: usize = 32 * 1024;
 /// So that it takes many addresses to shut everybody else out.
 const MAX_CONNECTIONS: usize = 1024;
@@ -63,6 +66,9 @@ const FINISH_LIMIT: Duration = Duration::from_secs(5);
 /// Each password check takes about 19 MiB and a CPU for a moment.
 const MAX_PASSWORD_CHECKS: usize = 2;
 const PASSWORD_QUEUE_LIMIT: Duration = Duration::from_secs(5);
+/// Drafts and CSV texts worked on at once: one may take tens of MiB.
+const MAX_TEXT_JOBS: usize = 2;
+const TEXT_QUEUE_LIMIT: Duration = Duration::from_secs(5);
 /// Audit entries kept in memory.
 const MAX_AUDIT: usize = 500;
 /// Longest search text for the values, in bytes.
@@ -174,6 +180,54 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/config/schema",
+        session: true,
+        handler: || get(config_schema),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/items",
+        session: true,
+        handler: || post(config_items).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/change",
+        session: true,
+        handler: || post(config_change).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/csv",
+        session: true,
+        handler: || post(config_csv).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/test-read",
+        session: true,
+        handler: || post(config_test_read).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/browse",
+        session: true,
+        handler: || post(config_browse).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "GET",
+        path: "/api/secrets",
+        session: true,
+        handler: || get(secrets),
+    },
+    Route {
+        method: "PUT",
+        path: "/api/secrets/{name}",
+        session: true,
+        handler: || put(secret_set).layer(DefaultBodyLimit::max(MAX_SECRET_BODY)),
+    },
+    Route {
+        method: "GET",
         path: "/api/config/versions",
         session: true,
         handler: || get(config_versions),
@@ -197,10 +251,13 @@ struct Shared {
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
+    text_jobs: Arc<Semaphore>,
     daemon: DaemonClient,
     store: Arc<Store>,
     /// Held while an apply runs.
     applying: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a test read or browse of a draft runs, so that it takes one call to the daemon.
+    drafting: Arc<tokio::sync::Mutex<()>>,
     /// New at each start, like the ids of the audit entries.
     epoch: Epoch,
     audit: Mutex<VecDeque<EventRecord>>,
@@ -228,6 +285,8 @@ enum Failure {
     TlsRequired,
     NotActive,
     ApplyBusy,
+    /// As the daemon's answer to a second draft test.
+    DraftBusy,
 }
 
 impl IntoResponse for Failure {
@@ -247,6 +306,7 @@ impl IntoResponse for Failure {
             Self::TlsRequired => (StatusCode::FORBIDDEN, "tls_required"),
             Self::NotActive => (StatusCode::FORBIDDEN, "not_active"),
             Self::ApplyBusy => (StatusCode::CONFLICT, "apply_busy"),
+            Self::DraftBusy => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
                 StatusCode::BAD_GATEWAY,
@@ -309,12 +369,14 @@ impl AppState {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
             daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
             store: Arc::new(Store::new(
                 settings.config_file.clone(),
                 &settings.state_dir,
             )),
             applying: Arc::default(),
+            drafting: Arc::default(),
             epoch: Epoch::generate()?,
             audit: Mutex::default(),
         })))
@@ -723,6 +785,14 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/file" => "config-file",
             "/api/config/check" => "config-check",
             "/api/config/apply" => "config-apply",
+            "/api/config/schema" => "config-schema",
+            "/api/config/items" => "config-items",
+            "/api/config/change" => "config-change",
+            "/api/config/csv" => "config-csv",
+            "/api/config/test-read" => "config-test-read",
+            "/api/config/browse" => "config-browse",
+            "/api/secrets" => "secret-list",
+            "/api/secrets/{name}" => "secret-set",
             _ => "config-versions",
         };
         let active = HeaderName::from_static(ACTIVE_HEADER);
@@ -825,6 +895,168 @@ async fn config_apply(
     applying.await.map_err(internal)
 }
 
+async fn config_schema(_: Writer) -> impl IntoResponse {
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    (json, heptgon_config::json_schema())
+}
+
+/// Why a draft or a CSV text could not be used. The message may quote it, so it is not logged.
+#[derive(Serialize)]
+struct Unusable {
+    #[serde(skip)]
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+}
+
+impl Unusable {
+    fn new(code: &'static str, message: impl ToString) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code,
+            message: message.to_string(),
+            line: None,
+        }
+    }
+
+    fn unparsable(error: &ConfigError) -> Self {
+        Self {
+            line: error.diagnostics.first().and_then(|d| d.line),
+            ..Self::new("unparsable", error)
+        }
+    }
+
+    fn edit(error: EditError) -> Self {
+        let code = match &error {
+            EditError::TooLarge => "too_large",
+            EditError::Unparsable(cause) => return Self::unparsable(cause),
+            EditError::NotFound => "no_item",
+            EditError::Duplicate => "duplicate_id",
+            EditError::FlowStyle => "flow_style",
+            EditError::WouldChangeMore => "would_change_more",
+        };
+        let mut unusable = Self::new(code, &error);
+        match error {
+            EditError::NotFound => unusable.status = StatusCode::NOT_FOUND,
+            EditError::TooLarge => unusable.status = StatusCode::PAYLOAD_TOO_LARGE,
+            _ => {}
+        }
+        unusable
+    }
+
+    fn csv(message: String) -> Self {
+        // `csv::points` starts its message with `line N: ` where it can.
+        let line = message.strip_prefix("line ");
+        let line = line.and_then(|rest| rest.split_once(':')?.0.parse().ok());
+        Self {
+            line,
+            ..Self::new("csv", message)
+        }
+    }
+}
+
+/// Answers from a text that the browser sent, off the async threads: no file, no daemon.
+async fn from_text<T: Serialize>(
+    state: &AppState,
+    text: String,
+    work: impl FnOnce(&str) -> Result<T, Unusable> + Send + 'static,
+) -> Result<Response, Failure> {
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    in_turn(state, move || Ok(work(&text))).await
+}
+
+/// [`from_text`] for work that can also refuse the request as a whole.
+async fn in_turn<T: Serialize>(
+    state: &AppState,
+    work: impl FnOnce() -> Result<Result<T, Unusable>, Failure> + Send + 'static,
+) -> Result<Response, Failure> {
+    let turn = Arc::clone(&state.0.text_jobs).acquire_owned();
+    let Ok(Ok(turn)) = timeout(TEXT_QUEUE_LIMIT, turn).await else {
+        return Err(Failure::Busy);
+    };
+    // Goes on when the client is gone, so the turn belongs in here, and so does the writing of
+    // the answer.
+    let done = task::spawn_blocking(move || {
+        let _turn = turn;
+        work().map(|answer| match answer {
+            Ok(answer) => (StatusCode::OK, serde_json::to_vec(&answer)),
+            Err(unusable) => (unusable.status, serde_json::to_vec(&unusable)),
+        })
+    });
+    let (status, body) = done.await.map_err(internal)??;
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    Ok((status, json, body.map_err(internal)?).into_response())
+}
+
+#[derive(Serialize)]
+struct Items {
+    connections: Vec<Item>,
+    sinks: Vec<Item>,
+    templates: Vec<String>,
+}
+
+async fn config_items(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Draft { text }): Body<Draft>,
+) -> Result<Response, Failure> {
+    from_text(&state, text, |text| {
+        let (connections, sinks, templates) =
+            heptgon_config::items(text).map_err(|e| Unusable::unparsable(&e))?;
+        Ok(Items {
+            connections,
+            sinks,
+            templates,
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Edit {
+    text: String,
+    change: heptgon_config::Change,
+}
+
+async fn config_change(
+    State(state): State<AppState>,
+    _: Writer,
+    // Checked to be JSON, not yet taken apart: as values it is many times as large.
+    Body(raw): Body<Box<RawValue>>,
+) -> Result<Response, Failure> {
+    in_turn(&state, move || {
+        let Edit { text, change } = serde_json::from_str(raw.get())
+            .map_err(|_| Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(Failure::TooLarge);
+        }
+        let changed = heptgon_config::change(&text, &change).map_err(Unusable::edit);
+        Ok(changed.map(|text| serde_json::json!({ "text": text })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Csv {
+    csv: String,
+}
+
+async fn config_csv(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Csv { csv }): Body<Csv>,
+) -> Result<Response, Failure> {
+    from_text(&state, csv, |csv| {
+        let points = heptgon_config::csv::points(csv).map_err(Unusable::csv)?;
+        Ok(serde_json::json!({ "points": points }))
+    })
+    .await
+}
+
 /// A version, and whether the file has its text now.
 #[derive(Serialize)]
 struct Listed {
@@ -863,6 +1095,142 @@ async fn config_version(
         Err(refused) => Err(refused),
     };
     Ok(audited(&state, &writer, "config-versions", text))
+}
+
+/// The daemon's answer as the answer here, and as the result in the audit trail.
+fn passed_on(state: &AppState, writer: &Writer, action: &str, answer: Answer) -> Response {
+    let ok = answer.status.is_success();
+    let result = if ok { "ok" } else { "failed" };
+    state.audit(&writer.user, action, result, writer.peer);
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    (answer.status, json, answer.body).into_response()
+}
+
+#[derive(Deserialize)]
+struct TestRead {
+    text: String,
+    connection: String,
+    #[serde(default)]
+    points: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Browse {
+    text: String,
+    connection: String,
+}
+
+async fn config_test_read(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(request): Body<TestRead>,
+) -> Result<Response, Failure> {
+    let TestRead {
+        text,
+        connection,
+        points,
+    } = request;
+    let points = Some(points);
+    let path = "/v1/config/test-read";
+    draft(
+        state,
+        writer,
+        "config-test-read",
+        path,
+        text,
+        connection,
+        points,
+    )
+    .await
+}
+
+async fn config_browse(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(Browse { text, connection }): Body<Browse>,
+) -> Result<Response, Failure> {
+    let path = "/v1/config/browse";
+    draft(state, writer, "config-browse", path, text, connection, None).await
+}
+
+async fn draft(
+    state: AppState,
+    writer: Writer,
+    action: &'static str,
+    path: &'static str,
+    text: String,
+    connection: String,
+    points: Option<Vec<String>>,
+) -> Result<Response, Failure> {
+    // Only a valid id goes into the audit trail: anything else is text of the request.
+    let action = match Segment::new(&connection) {
+        Ok(id) => format!("{action}:{id}"),
+        Err(_) => action.to_owned(),
+    };
+    let Ok(one) = Arc::clone(&state.0.drafting).try_lock_owned() else {
+        state.audit(&writer.user, &action, "rate_limited", writer.peer);
+        return Err(Failure::DraftBusy);
+    };
+    // A task, so that the turn is held as long as the daemon works, also when the client leaves.
+    let testing = tokio::spawn(async move {
+        let _one = one;
+        let (store, daemon) = (&state.0.store, &state.0.daemon);
+        let points = points.as_deref();
+        match apply::draft(store, daemon, path, &text, &connection, points).await {
+            Ok(answer) => passed_on(&state, &writer, &action, answer),
+            Err(refused) => {
+                state.audit(&writer.user, &action, refused.code(), writer.peer);
+                refused.into_response()
+            }
+        }
+    });
+    testing.await.map_err(internal)
+}
+
+async fn secrets(State(state): State<AppState>, writer: Writer) -> Result<Response, Failure> {
+    match state.0.daemon.fresh("/v1/secrets").await {
+        Ok(answer) => Ok(passed_on(&state, &writer, "secret-list", answer)),
+        Err(error) => {
+            state.audit(&writer.user, "secret-list", "failed", writer.peer);
+            Err(Failure::Daemon(error))
+        }
+    }
+}
+
+/// A secret value. No `Debug`, so that it cannot be logged.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretValue {
+    value: String,
+}
+
+async fn secret_set(
+    State(state): State<AppState>,
+    writer: Writer,
+    name: Result<Path<String>, PathRejection>,
+    // Taken apart here: the extractor's own log line would quote a value of the wrong type.
+    Body(raw): Body<Box<RawValue>>,
+) -> Result<Response, Failure> {
+    let bad = || Failure::BadRequest(StatusCode::BAD_REQUEST);
+    let name = name.ok().map(|Path(name)| name);
+    let name = name
+        .filter(|name| valid_secret_name(name))
+        .ok_or_else(bad)?;
+    let value: SecretValue = serde_json::from_str(raw.get()).map_err(|_| bad())?;
+    let body = serde_json::to_vec(&value).map_err(internal)?;
+    let path = format!("/v1/secrets/{name}");
+    let action = format!("secret-set:{name}");
+    // A task, so that a write is audited also when the client leaves.
+    let setting = tokio::spawn(async move {
+        match state.0.daemon.put(&path, body.into()).await {
+            Ok(answer) => Ok(passed_on(&state, &writer, &action, answer)),
+            Err(error) => {
+                state.audit(&writer.user, &action, "failed", writer.peer);
+                Err(Failure::Daemon(error))
+            }
+        }
+    });
+    setting.await.map_err(internal)?
 }
 
 async fn not_found() -> Failure {
@@ -1008,9 +1376,11 @@ mod tests {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
+            drafting: Arc::default(),
             epoch: Epoch::from_u64(1),
             audit: Mutex::default(),
         }));
@@ -1089,6 +1459,51 @@ mod tests {
         }
         let answer = sign_in(&state, PASSWORD).await;
         assert!(matches!(answer, Err(Failure::TooManyAttempts(_))));
+    }
+
+    /// In real time: a paused clock stands still while a blocking task runs.
+    #[tokio::test]
+    async fn a_text_job_waits_for_its_turn_and_keeps_it_when_the_client_leaves() {
+        let (_dir, state) = state();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let held = from_text(&state, String::new(), move |_| Ok(wait.recv().is_ok()));
+        tokio::select! {
+            biased;
+            _ = held => unreachable!("it has to wait"),
+            () = std::future::ready(()) => {}
+        }
+        // Dropped, and the work still runs.
+        assert_eq!(state.0.text_jobs.available_permits(), MAX_TEXT_JOBS - 1);
+        let rest = state.0.text_jobs.acquire_many(1).await.unwrap();
+        let start = Instant::now();
+        let answer = from_text(&state, String::new(), |_| Ok(())).await;
+        assert!(matches!(answer, Err(Failure::Busy)));
+        assert_eq!(start.elapsed().as_secs(), 5);
+        release.send(()).unwrap();
+        drop(rest);
+        drop(state.0.text_jobs.acquire_many(2).await.unwrap());
+    }
+
+    /// A change expands to many times its size, so that waits for the turn too.
+    #[tokio::test]
+    async fn the_body_of_a_change_is_taken_apart_only_in_its_turn() {
+        let (_dir, state) = state();
+        let turns = state.0.text_jobs.acquire_many(2).await.unwrap();
+        let writer = Writer {
+            user: "eng".into(),
+            peer: ([10, 0, 0, 7], 5000).into(),
+        };
+        let raw = serde_json::from_str("[]").unwrap();
+        let answer = config_change(State(state.clone()), writer, Body(raw));
+        tokio::pin!(answer);
+        // Not an `Edit`, and no answer about that before the turn.
+        tokio::select! {
+            biased;
+            _ = &mut answer => unreachable!("it has to wait"),
+            () = std::future::ready(()) => {}
+        }
+        drop(turns);
+        assert!(matches!(answer.await, Err(Failure::BadRequest(_))));
     }
 
     #[tokio::test]

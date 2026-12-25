@@ -11,6 +11,8 @@
   import { count, t } from '../lib/i18n';
   import { poll } from '../lib/poll';
   import { prefs } from '../lib/prefs.svelte';
+  import { editHash } from '../lib/route';
+  import { session } from '../lib/session.svelte';
   import type { ConnectionValues } from '../lib/types';
 
   /** `search`: what the search field has at the start. */
@@ -120,6 +122,9 @@
 
 <p class="back"><a class="l" href="#connections">{t('all_connections')}</a></p>
 <h1><bdi>{plain(id)}</bdi></h1>
+{#if session.user?.role === 'engineer' && !removed}
+  <p class="add"><a class="b" href={editHash('connection', id)}>{t('edit_link', { id: plain(id) })}</a></p>
+{/if}
 {#if gateway.down}<Notice finding={gateway.down} />{/if}
 {#if removed}
   <p>{t('removed')}</p>
@@ -198,6 +203,9 @@
     display: inline-flex;
     align-items: center;
     min-height: 44px;
+  }
+  .add {
+    margin-bottom: 18px;
   }
   h1 {
     margin-bottom: 18px;

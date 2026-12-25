@@ -837,7 +837,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "qos": {
           "description": "0 or 1 (default 1).",
@@ -978,7 +979,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "private_key": {
           "type": [
@@ -1445,7 +1447,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "primary_host_id": {
           "description": "`mqtt-sparkplug` only: wait for this primary host before the births.",
@@ -1589,7 +1592,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "auth_protocol": {
           "description": "`sha256` (default) or `sha1`.",
@@ -1605,7 +1609,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "host": {
           "type": [
@@ -1630,7 +1635,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "username": {
           "description": "`v3` user name.",

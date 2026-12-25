@@ -7,12 +7,16 @@
   import { t, tables, type Key } from '../lib/i18n';
   import { parts, type Output } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
+  import { editHash } from '../lib/route';
+  import { session } from '../lib/session.svelte';
   import { losses } from '../lib/rates';
   import type { SinkReport, Status } from '../lib/types';
 
   const drawn = $derived(
     gateway.status ? parts(gateway.status, gateway.found, gateway.rates, gateway.old).outputs : [],
   );
+  // Fixed for this screen: another user gets a new one.
+  const engineer = session.user?.role === 'engineer';
   const number = (n: number) => formatNumber(n, prefs.lang);
 
   function state({ sink, finding }: Output, now: string): string {
@@ -117,6 +121,9 @@
 {/snippet}
 
 <h1>{t('nav_outputs')}</h1>
+{#if engineer}
+  <p class="add"><a class="b" href={editHash('sink')}>{t('edit_add_sink')}</a></p>
+{/if}
 {#if gateway.down}<Notice finding={gateway.down} />{/if}
 {#if !gateway.status}
   {#if !gateway.down}<p>{t('loading')}</p>{/if}
@@ -131,6 +138,13 @@
         <div>
           <h2>{plain(output.sink.id)}</h2>
           <p class="soft">{output.sink.kind === 'mqtt-sparkplug' ? 'Sparkplug B' : 'JSON'}</p>
+          {#if engineer}
+            <p>
+              <a class="l" href={editHash('sink', output.sink.id)}
+                >{t('edit_link', { id: plain(output.sink.id) })}</a
+              >
+            </p>
+          {/if}
         </div>
         <div class="all">
           {#if !gateway.down}
@@ -154,6 +168,9 @@
 {/if}
 
 <style>
+  .add {
+    margin-bottom: 18px;
+  }
   h1 {
     margin-bottom: 18px;
   }

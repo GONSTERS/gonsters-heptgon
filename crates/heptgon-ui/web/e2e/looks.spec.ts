@@ -38,13 +38,24 @@ const POINTS = [
   ['connection/labels-03', 'recipe'],
 ] as const;
 
+/** The forms: new entries, points with and without a connector block, and an output. */
+const FORMS = [
+  'edit/connection',
+  'edit/connection/press-01',
+  'edit/connection/oven-02',
+  'edit/sink',
+  'edit/sink/sparkplug',
+];
+
 /**
  * No text and no control is out of reach at the right edge, and no table has to be pushed aside. Only
- * the one with the long texts may, and not on a phone, where each row is a block.
+ * the one with the long texts may, and not on a phone, where each row is a block. And the points
+ * table of a form, which has too many columns for any width.
  */
 async function fits(page: Page) {
   const outside = await page.evaluate(() => {
     const mayPush = innerWidth > 760 && location.hash === '#connection/labels-03';
+    const inForm = location.hash.startsWith('#edit/connection');
     const found: string[] = [];
     for (const e of document.querySelectorAll('body *')) {
       let part: Element | null = e;
@@ -52,7 +63,7 @@ async function fits(page: Page) {
       if (e.parentElement?.closest('.diff')) continue;
       // Clipped away: only for screen readers.
       while (part && getComputedStyle(part).clipPath === 'none') part = part.parentElement;
-      if (part || !e.checkVisibility() || (mayPush && e.closest('.scroll'))) continue;
+      if (part || !e.checkVisibility() || ((mayPush || inForm) && e.closest('.scroll'))) continue;
       const style = getComputedStyle(e);
       const pushed = !e.matches('textarea, .diff') && /auto|scroll/.test(style.overflowX) && e.scrollWidth > e.clientWidth;
       if (pushed || e.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5) {
@@ -87,15 +98,23 @@ async function check(page: Page, what: string, ready?: (width: number) => Promis
 
 async function open(page: Page, gateway: Gateway, screen: string) {
   await page.goto(`${gateway.url}#${screen}`);
-  const [name, id] = screen.split('/');
-  await expect(page.locator('nav [aria-current]')).toHaveAttribute('href', id ? '#connections' : `#${name}`);
-  if (id) await expect(page.locator('h1')).toHaveText(id);
-  await expect(page.locator('main')).not.toContainText(/Loading|Memuat/);
+  const [name, id, entry] = screen.split('/');
+  const section = name === 'edit' ? (id === 'sink' ? 'outputs' : 'connections') : id ? 'connections' : name;
+  await expect(page.locator('nav [aria-current]')).toHaveAttribute('href', `#${section}`);
+  if (name === 'edit') {
+    await expect(page.locator('main form .fields').first()).toBeVisible();
+    if (entry) await expect(page.locator('h1')).toContainText(entry);
+  } else if (id) await expect(page.locator('h1')).toHaveText(id);
+  await expect(page.locator('main')).not.toContainText(/Loading|Memuat|Reading the draft|membaca draf/);
 }
 
 /** Every screen, with the details of a point and with the menu open. */
 async function checkAll(page: Page, gateway: Gateway) {
   for (const screen of SCREENS) {
+    await open(page, gateway, screen);
+    await check(page, screen);
+  }
+  for (const screen of FORMS) {
     await open(page, gateway, screen);
     await check(page, screen);
   }
@@ -150,10 +169,83 @@ async function checkConfig(page: Page, gateway: Gateway) {
   await check(page, 'versions compared');
 }
 
+/** The states of a form that only input brings up. Saves nothing. */
+async function checkForm(page: Page, gateway: Gateway) {
+  await open(page, gateway, 'edit/connection');
+  const paste = page.locator('#points-paste');
+  const append = page.locator('.import .acts button').first();
+
+  await paste.fill('path,address\na,b');
+  await append.click();
+  await expect(page.locator('.import [role=alert]')).toBeVisible();
+  await check(page, 'form with points that cannot be read');
+
+  // More than one page of the table, and a path twice.
+  const rows = Array.from({ length: 250 }, (_, i) => `a/${i % 249},constant:value=1,int32`);
+  await paste.fill(['path,address,type', ...rows].join('\n'));
+  await append.click();
+  await expect(page.locator('#points-page')).toBeVisible();
+  await expect(page.locator('.import p.w')).toBeVisible();
+  await check(page, 'form with many points');
+
+  // Sent without an id.
+  await page.locator('button[type=submit]').click();
+  await expect(page.locator('form > [role=alert]')).toBeVisible();
+  await check(page, 'form that cannot be saved');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.goto(`${gateway.url}#overview`);
+  await expect(page.locator('main form')).toHaveCount(0);
+}
+
+/**
+ * Test read, browse and a new password (FR-U04, FR-U06). Saves nothing. No server here can be
+ * browsed, so that answer and the stored names are made up, as long as they can be.
+ */
+async function checkProbes(page: Page, gateway: Gateway) {
+  const read = page.getByRole('button', { name: /^(Read values|Baca nilai)$/ });
+  await open(page, gateway, 'edit/connection/press-01');
+  await read.click();
+  await expect(page.locator('main td.m').filter({ hasText: /^c11$/ })).toBeVisible();
+  await check(page, 'form with values read');
+  // The port is closed.
+  await open(page, gateway, 'edit/connection/oven-02');
+  await read.click();
+  await expect(page.locator('main form p.f[role=alert]')).toBeVisible();
+  await check(page, 'form with a test that did not work');
+
+  const nodes = Array.from({ length: 300 }, (_, i) => ({
+    name: `AVariableWithAVeryLongNameAndNoPlaceToBreakIt_${i}`,
+    address: `ns=2;s=Plant.Line1.Press01.Hydraulics.PressureBehindTheSecondFilter.${i}`,
+    data_type: null,
+  }));
+  await page.route('**/api/config/browse', (route) => route.fulfill({ json: { connection: 'ua', nodes } }));
+  await open(page, gateway, 'edit/connection');
+  await page.getByLabel('id', { exact: true }).fill('ua');
+  await page.getByLabel('connector', { exact: true }).selectOption('opcua');
+  await page.getByRole('button', { name: /^(Browse|Jelajahi)$/ }).click();
+  await page.locator('.nodes input[type=checkbox]').first().check();
+  await check(page, 'form with nodes');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.goto(`${gateway.url}#overview`);
+  await expect(page.locator('main form')).toHaveCount(0);
+
+  const names = ['a'.repeat(64), 'broker'];
+  await page.route('**/api/secrets', (route) => route.fulfill({ json: { dir: '/var/lib/heptgon/secrets', names } }));
+  await open(page, gateway, 'edit/sink/json-uns');
+  await page.locator('main form .acts button.l').click();
+  await expect(page.getByText(names[0]!)).toBeVisible();
+  await page.locator('[data-secret-name]').fill('broker');
+  // Saved without a password.
+  await page.locator('[data-secret-name]').press('Enter');
+  await expect(page.locator('.panel [role=alert]')).toBeVisible();
+  await check(page, 'form with the password panel');
+  await page.unrouteAll();
+}
+
 for (const lang of ['en', 'id']) {
   for (const theme of ['light', 'dark'] as const) {
     test(`every screen fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway }) => {
-      test.setTimeout(300_000);
+      test.setTimeout(480_000);
       // The language as chosen before, the theme as the system says.
       await page.emulateMedia({ colorScheme: theme });
       await page.addInitScript((l) => localStorage.setItem('heptgon.lang', l), lang);
@@ -170,6 +262,8 @@ for (const lang of ['en', 'id']) {
       await expect(page.getByRole('navigation')).toBeVisible();
       await expect(page.locator('h1')).toContainText('oven-02');
       await checkAll(page, gateway);
+      await checkForm(page, gateway);
+      await checkProbes(page, gateway);
       await checkConfig(page, gateway);
 
       gateway.proxy.cut();

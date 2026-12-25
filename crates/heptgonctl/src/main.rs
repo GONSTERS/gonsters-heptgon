@@ -3,8 +3,6 @@
 //! `validate`, `schema` and `import` work offline (FR-M01). The other commands call the daemon's local
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
-mod import;
-
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -550,7 +548,7 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         }
         Command::Import { csv } => match std::fs::read_to_string(csv)
             .map_err(|e| e.kind().to_string())
-            .and_then(|text| import::points(&text))
+            .and_then(|text| heptgon_config::csv::points_yaml(&text))
         {
             Ok(block) => {
                 let _ = out.write_all(block.as_bytes());

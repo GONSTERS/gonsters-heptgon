@@ -5,6 +5,7 @@ info:
   description: |
     Local management API of heptgond (ADR-0012). Loopback only in Phase 2. There is no
     write or control endpoint for the source (FR-M07). Paths under /v1 change only additively.
+    The only PUT keeps a secret of the daemon itself (FR-U06).
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -213,6 +214,76 @@ paths:
               schema: { $ref: "#/components/schemas/ConfigCheck" }
         "401": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/config/test-read:
+    post:
+      summary: Read points once with a connection that is not saved
+      description: >-
+        Runs one connection of the sent config beside the running ones: connect, one read, disconnect. Nothing is published, queued or saved. One draft test at a time and at most one a second (429). The connection's timeout is capped at 10 s. An MQTT source is joined with a client id of its own. A Modbus RTU serial port that a running connection uses is refused.
+      requestBody:
+        required: true
+        description: At most 2 MiB plus 16 KiB.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [yaml, connection]
+              properties:
+                yaml: { type: string, description: "The whole config, at most 1 MiB. It is not saved." }
+                connection: { type: string, description: Connection id in that config. }
+                points: { type: array, maxItems: 50, items: { type: string }, description: "Point paths. Empty or missing: the first 50." }
+      responses:
+        "200":
+          description: The answer of the device, through a temporary connector.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TestReadResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422":
+          description: The draft is invalid or its connection cannot be built. Nothing was contacted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReloadInvalid" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/config/browse:
+    post:
+      summary: List the variables of a source with a connection that is not saved
+      description: >-
+        Runs one connection of the sent config beside the running ones: connect, browse, disconnect. Nothing is published, queued or saved. One draft test at a time and at most one a second (429). The connection's timeout is capped at 10 s. An MQTT source is joined with a client id of its own. A Modbus RTU serial port that a running connection uses is refused. At most 10000 nodes. The browse itself may take six timeouts.
+      requestBody:
+        required: true
+        description: At most 2 MiB plus 16 KiB.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [yaml, connection]
+              properties:
+                yaml: { type: string, description: "The whole config, at most 1 MiB. It is not saved." }
+                connection: { type: string, description: Connection id in that config. }
+      responses:
+        "200":
+          description: The answer of the device, through a temporary connector.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BrowseResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422":
+          description: The draft is invalid or its connection cannot be built. Nothing was contacted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReloadInvalid" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /v1/reload:
     post:
       summary: Reload the configuration file (same as SIGHUP)
@@ -241,6 +312,52 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /v1/secrets:
+    get:
+      summary: Names of the stored secrets, never their values
+      responses:
+        "200":
+          description: The store.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecretList" }
+        "401": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+  /v1/secrets/{name}:
+    put:
+      summary: Create or replace a stored secret
+      description: >-
+        The config refers to it as `${file:<dir>/<name>}`, with `dir` of `GET /v1/secrets`. A
+        replaced value is used at the next reload that restarts its user. It cannot be read back.
+        The store keeps at most 256 secrets: a new name past that is refused, a replace is not.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9_-]{1,64}$" }
+      requestBody:
+        required: true
+        description: At most 32 KiB.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              additionalProperties: false
+              properties:
+                value:
+                  type: string
+                  writeOnly: true
+                  minLength: 1
+                  description: 1 to 4096 bytes without line breaks.
+      responses:
+        "204":
+          description: Stored.
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer:
@@ -465,6 +582,14 @@ components:
         unchanged: { type: array, items: { type: string } }
         config_sha256_before: { type: string }
         config_sha256_after: { type: string }
+    SecretList:
+      type: object
+      required: [dir, names]
+      properties:
+        dir: { type: string, description: Absolute directory of the store. }
+        names:
+          type: array
+          items: { type: string }
     ConfigCheck:
       type: object
       required: [diagnostics, refused, added, removed, restarted, unchanged]

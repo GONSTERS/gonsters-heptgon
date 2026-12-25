@@ -214,9 +214,14 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on.
   the config is reloaded. The message names the connection and the problem, never a secret.
 - **Check before you trust.** `heptgonctl test-read <connection>` reads once through a temporary
   connection and publishes nothing; `heptgonctl browse <connection>` lists OPC UA variables. Both
-  are rate limited to one call per second per connection.
+  are rate limited to one call per second per connection. The API also does both for a connection of a config that
+  is not saved (`POST /v1/config/test-read`, `/v1/config/browse`), one at a time. A test is a second session: a device
+  that allows one master may drop the running one or refuse the test.
 - **Secrets.** Passwords are `${env:NAME}` or `${file:/path}` references. Private keys and
-  certificates are files read at start. None of them is logged or shown by the API.
+  certificates are files read at start. None of them is logged or shown by the API. `PUT /v1/secrets/{name}` with
+  `{"value":"..."}` keeps a password in the daemon's state directory; `GET /v1/secrets` gives that directory and the names, never
+  a value ([schemas/api/openapi.yaml](../schemas/api/openapi.yaml)). A replaced value is used after `heptgond` or the entry that
+  names it restarts.
 - **Read-only.** There is no write path. If you need to be sure on the wire, point the connector at
   a test server that logs requests (`testenv/check-no-writes.sh`).
 
