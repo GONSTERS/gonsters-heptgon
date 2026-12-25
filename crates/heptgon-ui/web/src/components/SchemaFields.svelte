@@ -30,7 +30,7 @@
 
   function read(f: Field, typed: string): unknown {
     if (typed === '') return undefined;
-    if (f.kind === 'bool') return typed === 'true';
+    if (f.kind === 'bool') return typed === 'true' ? true : typed === 'false' ? false : typed;
     if (f.kind === 'list') {
       const lines = typed.split(/\r?\n/).filter(Boolean);
       return lines.length ? lines : undefined;
@@ -39,7 +39,8 @@
     // What cannot be a number without loss is passed on as typed, so that the check refuses it.
     const trimmed = typed.trim();
     const n = Number(trimmed);
-    const exact = Number.isFinite(n) && (!Number.isInteger(n) || Number.isSafeInteger(n));
+    const exact =
+      Number.isFinite(n) && (!f.integer || !Number.isInteger(n) || Number.isSafeInteger(n));
     return /^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) && exact ? n : typed;
   }
 
@@ -58,6 +59,11 @@
       ? t('field_min', { min: String(min) })
       : t('field_range', { min: String(min), max: String(max) });
   }
+
+  const label = (f: Field, choice: string) =>
+    f.kind === 'bool' && (choice === 'true' || choice === 'false')
+      ? t(choice === 'true' ? 'field_yes' : 'field_no')
+      : choice;
 
   const choices = (f: Field, v: unknown) => {
     const list = f.kind === 'bool' ? ['true', 'false'] : f.choices!;
@@ -78,6 +84,8 @@
     const map = { ...block(value[key]) };
     delete map[name];
     setBlock(key, map);
+    // The button is gone with its entry.
+    document.getElementById(`${uid}-${key}-new`)?.focus();
   }
 </script>
 
@@ -152,7 +160,7 @@
             <option value="">–</option>
             {#each choices(f, v) as choice (choice)}
               <option value={choice}>
-                {f.kind === 'bool' ? t(choice === 'true' ? 'field_yes' : 'field_no') : choice}
+                {label(f, choice)}
               </option>
             {/each}
           </select>

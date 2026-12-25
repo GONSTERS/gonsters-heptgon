@@ -148,3 +148,38 @@ test('a nested block is a named group, and points are not shown here', () => {
   ]);
   expect(document.body.textContent).not.toContain('points');
 });
+
+test('a yes or no value that is neither is shown and kept as written', () => {
+  const value = show({ id: 'a', retain: 'yes' });
+  const select = control('retain') as unknown as HTMLSelectElement;
+  expect([...select.options].map((o) => o.textContent!.trim())).toEqual(['–', 'Yes', 'No', 'yes']);
+  expect(select.value).toBe('yes');
+  type('retain', 'true');
+  expect(value().retain).toBe(true);
+  type('retain', '');
+  unmount(app!);
+  const other = show({ id: 'a', retain: 'True' });
+  type('retain', 'True');
+  expect(other().retain).toBe('True');
+});
+
+test('a large number is fine in a field that is not for whole numbers', () => {
+  let got: unknown;
+  app = mount(SchemaFields, {
+    target: document.body,
+    props: {
+      fields: [{ key: 'abs', kind: 'number', required: false, help: '', integer: false }],
+      value: {},
+      onchange: (v: Record<string, unknown>) => (got = v),
+    },
+  });
+  flushSync();
+  type('abs', '1e20');
+  expect(got).toEqual({ abs: 1e20 });
+});
+
+test('the focus moves to the new name of the map after an entry is removed', () => {
+  show({ id: 'a', params: { n: '1' } });
+  click('Remove n');
+  expect(document.activeElement).toBe(control('New name'));
+});
