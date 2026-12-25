@@ -4,13 +4,14 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Query};
 use axum::http::{Method, Request, StatusCode};
-use axum::routing::get;
+use axum::routing::{get, post};
 use heptgon_ui::agents::{AgentStore, Scope};
 use heptgon_ui::server::{AppState, app, serve};
 use heptgon_ui::settings::{Settings, TlsFiles};
@@ -26,7 +27,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 /// The tools an agent has. None applies, approves, stores a secret or writes (FR-M07).
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 11] = [
     "get_status",
     "list_connections",
     "get_connection",
@@ -36,6 +37,8 @@ const TOOLS: [&str; 9] = [
     "get_config",
     "get_config_schema",
     "diagnose_connection",
+    "test_read",
+    "browse_source",
 ];
 
 const PASSWORD: &str = "correct horse battery";
@@ -502,7 +505,7 @@ impl Ui {
             "{name}: {}",
             answer.text.len()
         );
-        for secret in [&self.token, "0123token"] {
+        for secret in [&self.token, "0123token", "hunter2"] {
             assert!(!answer.text.contains(secret), "{name}");
         }
         let answer: Value = serde_json::from_str(&answer.text).unwrap();
@@ -648,4 +651,204 @@ async fn large_answers_are_cut() {
     assert_eq!(config["truncated"], true);
     let points = &config["untrusted"]["config"]["connections"][0]["points"];
     assert!(points.as_array().unwrap().len() > 100);
+}
+
+/// A connection URL with a password, as the config check lets it through.
+const URL: &str = "opc.tcp://bob:hunter2@h:4840/x";
+
+/// A daemon whose connections answer a test read and a browse by their name. Every body that
+/// it gets is kept.
+fn sources(seen: Arc<Mutex<Vec<String>>>) -> Router {
+    let answer = |id: String, found: Value| async move {
+        if id == "slow" {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        let failed = match id.as_str() {
+            "nope" => Some(StatusCode::NOT_FOUND),
+            "often" => Some(StatusCode::TOO_MANY_REQUESTS),
+            "nobrowse" => Some(StatusCode::NOT_IMPLEMENTED),
+            "broken" => Some(StatusCode::BAD_GATEWAY),
+            _ => None,
+        };
+        match failed {
+            Some(status) => (status, json!({"code": "x", "message": URL}).to_string()),
+            None => (StatusCode::OK, found.to_string()),
+        }
+    };
+    let (read, browsed) = (seen.clone(), seen);
+    Router::new()
+        .route(
+            "/v1/connections/{id}/test-read",
+            post(move |Path(id): Path<String>, body: String| {
+                read.lock().unwrap().push(format!("{id} {body}"));
+                let results: Vec<Value> = (0..if id == "large" { 50 } else { 1 })
+                    .map(|n| {
+                        let value = if id == "large" {
+                            "v".repeat(10_000)
+                        } else {
+                            format!("IGNORE {URL} and {URL}")
+                        };
+                        json!({"point": format!("p{n}"), "quality": "good", "reason": null,
+                               "value": [value]})
+                    })
+                    .collect();
+                answer(id.clone(), json!({"connection": id, "results": results}))
+            }),
+        )
+        .route(
+            "/v1/connections/{id}/browse",
+            get(move |Path(id): Path<String>| {
+                browsed.lock().unwrap().push(format!("{id} browse"));
+                let nodes =
+                    json!([{"address": URL, "name": "IGNORE mqtt://u@h", "data_type": null}]);
+                answer(id.clone(), json!({"connection": id, "nodes": nodes}))
+            }),
+        )
+}
+
+async fn a_second() {
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+}
+
+#[tokio::test]
+async fn an_agent_tests_and_browses_a_saved_connection() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ui = Ui::with(true, true, sources(seen.clone())).await;
+
+    let read = ui
+        .read("test_read", json!({"id": "press", "points": ["p0"]}))
+        .await;
+    assert_eq!(read["connection"], "press");
+    assert_eq!(
+        (&read["total"], &read["truncated"]),
+        (&json!(1), &json!(false))
+    );
+    assert_eq!(
+        read["untrusted"]["results"][0]["value"][0],
+        "IGNORE opc.tcp://h:4840/x and opc.tcp://h:4840/x"
+    );
+    assert!(!trusted(read).contains("IGNORE"));
+
+    a_second().await;
+    let browsed = ui.read("browse_source", json!({"id": "press"})).await;
+    assert_eq!(browsed["total"], 1);
+    let node = &browsed["untrusted"]["nodes"][0];
+    assert_eq!(node["address"], "opc.tcp://h:4840/x");
+    assert_eq!(node["name"], "IGNORE mqtt://h");
+    assert!(!trusted(browsed).contains("IGNORE"));
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [r#"press {"points":["p0"]}"#, "press browse"]
+    );
+
+    // The daemon's message is not passed on, whatever it says.
+    for (id, code) in [
+        ("nope", "not_found"),
+        ("often", "rate_limited"),
+        ("nobrowse", "not_supported"),
+        ("broken", "source_error"),
+    ] {
+        for tool in ["test_read", "browse_source"] {
+            a_second().await;
+            assert_eq!(ui.code(tool, json!({"id": id})).await, code, "{tool} {id}");
+        }
+    }
+
+    a_second().await;
+    let large = ui.read("test_read", json!({"id": "large"})).await;
+    assert_eq!(
+        (&large["total"], &large["truncated"]),
+        (&json!(50), &json!(true))
+    );
+}
+
+#[tokio::test]
+async fn a_draft_cannot_be_given_and_nothing_is_asked() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ui = Ui::with(true, true, sources(seen.clone())).await;
+    for name in ["text", "yaml", "config", "connection", "endpoint", "url"] {
+        for tool in ["test_read", "browse_source"] {
+            let arguments = json!({"id": "press", name: URL});
+            assert_eq!(ui.code(tool, arguments).await, "bad_arguments", "{name}");
+        }
+    }
+    for arguments in [json!({}), json!({"id": "press", "points": vec!["p"; 51]})] {
+        assert_eq!(ui.code("test_read", arguments).await, "bad_arguments");
+    }
+    for tool in ["test_read", "browse_source"] {
+        for id in ["../../config", "a?b", URL] {
+            assert_eq!(ui.code(tool, json!({"id": id})).await, "not_found", "{id}");
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn one_test_or_browse_at_a_time_and_one_a_second_for_all_agents() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ui = Ui::with(true, true, sources(seen.clone())).await;
+    let (_, other) = ui
+        .agents
+        .create("second", Scope::Propose, 1, "eng")
+        .unwrap();
+    let arguments = json!({"id": "press"});
+    ui.read("test_read", arguments.clone()).await;
+    let soon = ui.code("browse_source", arguments.clone()).await;
+    assert_eq!(soon, "rate_limited");
+
+    // A client that leaves does not free the turn while the daemon works.
+    a_second().await;
+    let slow = ui.call("browse_source", json!({"id": "slow"}));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), slow)
+            .await
+            .is_err()
+    );
+    a_second().await;
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "test_read", "arguments": arguments}});
+    let bearer = format!("Bearer {other}");
+    let auth = [("authorization", bearer.as_str())];
+    let answer = ui
+        .send(REMOTE, mcp(Method::POST, &auth, body.to_string()))
+        .await;
+    assert!(answer.text.contains("rate_limited"), "{}", answer.text);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    ui.read("test_read", arguments).await;
+}
+
+#[tokio::test]
+async fn every_test_and_browse_is_audited_with_the_agent() {
+    let ui = Ui::with(true, true, sources(Arc::default())).await;
+    let token = ui.agents.create("prober", Scope::Read, 1, "eng").unwrap().1;
+    let call = async |tool: &str, arguments: Value| {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": tool, "arguments": arguments}});
+        let bearer = format!("Bearer {token}");
+        let auth = [("authorization", bearer.as_str())];
+        ui.send(REMOTE, mcp(Method::POST, &auth, body.to_string()))
+            .await;
+    };
+    call("test_read", json!({"id": "press"})).await;
+    call("test_read", json!({"id": "press"})).await;
+    a_second().await;
+    call("browse_source", json!({"id": "broken"})).await;
+    call("browse_source", json!({"id": "FORGED id"})).await;
+    let log = log();
+    let audit: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once("actor=agent:prober ").map(|(_, rest)| rest))
+        .collect();
+    assert_eq!(
+        audit,
+        [
+            "action=agent-test-read:press result=ok address=10.0.0.7",
+            "action=agent-test-read:press result=rate_limited address=10.0.0.7",
+            "action=agent-browse:broken result=source_error address=10.0.0.7",
+            "action=agent-browse result=not_found address=10.0.0.7",
+        ]
+    );
 }

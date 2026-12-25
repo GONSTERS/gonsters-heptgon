@@ -1,19 +1,26 @@
 //! The read tools (FR-A01). They ask what the routes of the pages ask, and no answer is larger
-//! than [`MAX_ANSWER`].
+//! than [`MAX_ANSWER`]. `test_read` and `browse_source` ask the daemon to read the source of a
+//! saved connection: southbound stays read-only (FR-M07).
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
 use heptgon_api::{
-    ConnectionReport, ConnectionValues, EventPage, EventRecord, MAX_VALUES_LIMIT, Report,
-    ValuesQuery,
+    BrowseResult, ConnectionReport, ConnectionValues, EventPage, EventRecord, MAX_TEST_READ_POINTS,
+    MAX_VALUES_LIMIT, Report, TestReadRequest, TestReadResult, ValuesQuery,
 };
 use heptgon_core::names::Segment;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
+use tokio::sync::OwnedMutexGuard;
+use tokio::time::Instant;
 
-use crate::daemon::DaemonError;
+use super::guard::Caller;
+use crate::daemon::{Answer, DaemonError};
 use crate::server::{AppState, values_path};
 
 /// Of a whole answer on the wire.
@@ -22,6 +29,8 @@ const MAX_ANSWER: usize = 256 * 1024;
 const ENVELOPE: usize = 4 * 1024;
 /// Events of one connection in a diagnosis, the newest.
 const DIAGNOSED_EVENTS: usize = 20;
+/// Between two test reads or browses, of all agents together.
+const SOURCE_GAP: Duration = Duration::from_secs(1);
 const OPERATIONS: &str = include_str!("../../../../docs/operations.md");
 const RUNBOOK: &str = "## Connectors in operation";
 
@@ -57,17 +66,54 @@ impl Budget {
             if !self.take(&text) {
                 return Ok((taken, true));
             }
-            taken.push(serde_json::from_str(&text).map_err(|_| "daemon_invalid")?);
+            let mut item = serde_json::from_str(&text).map_err(|_| "daemon_invalid")?;
+            scrub(&mut item);
+            taken.push(item);
         }
         Ok((taken, false))
     }
 }
 
+/// Takes `user:password@` out of every URL in a text: a connection URL may carry one, and a
+/// device may say it back. Never longer than before, so a budget still holds.
+// shortcut: a password with an unencoded `/`, `?`, `#` or space is not found; refuse userinfo
+// in the config check when that changes.
+fn without_userinfo(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(part.len());
+        let host = part[..end].rfind('@').map_or(0, |at| at + 1);
+        out.push_str("://");
+        out.push_str(&part[host..]);
+    }
+    out
+}
+
+fn scrub(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains("://") => *text = without_userinfo(text),
+        Value::Array(items) => items.iter_mut().for_each(scrub),
+        Value::Object(fields) => fields.values_mut().for_each(scrub),
+        _ => {}
+    }
+}
+
 async fn fetch(state: &AppState, path: &str) -> Result<Bytes, Code> {
-    match state.daemon().get(path).await {
+    body_of(state.daemon().get(path).await)
+}
+
+/// The body of a 200. Of anything else only a code: the daemon's message is not passed on.
+fn body_of(answer: Result<Answer, DaemonError>) -> Result<Bytes, Code> {
+    match answer {
         Ok(answer) if answer.status == StatusCode::OK => Ok(answer.body),
         Ok(answer) if answer.status == StatusCode::NOT_FOUND => Err("not_found"),
         Ok(answer) if answer.status == StatusCode::BAD_REQUEST => Err("bad_arguments"),
+        Ok(answer) if answer.status == StatusCode::TOO_MANY_REQUESTS => Err("rate_limited"),
+        Ok(answer) if answer.status == StatusCode::NOT_IMPLEMENTED => Err("not_supported"),
+        Ok(answer) if answer.status == StatusCode::BAD_GATEWAY => Err("source_error"),
         Ok(_) | Err(DaemonError::Refused) => Err("daemon_refused"),
         Err(DaemonError::Unreachable) => Err("daemon_unreachable"),
         Err(DaemonError::Invalid) => Err("daemon_invalid"),
@@ -330,4 +376,120 @@ pub(super) async fn diagnose_connection(
         "events": events,
         "runbook": { "source": "docs/operations.md", "text": runbook() },
     }))
+}
+
+/// The turn of a test read or browse: one at a time for all agents, and one a second.
+#[derive(Clone, Default)]
+pub(super) struct Turn(Arc<tokio::sync::Mutex<Option<Instant>>>);
+
+impl Turn {
+    fn take(&self) -> Result<OwnedMutexGuard<Option<Instant>>, Code> {
+        let taken = Arc::clone(&self.0).try_lock_owned();
+        let mut last = taken.map_err(|_| "rate_limited")?;
+        if last.is_some_and(|at| at.elapsed() < SOURCE_GAP) {
+            return Err("rate_limited");
+        }
+        *last = Some(Instant::now());
+        Ok(last)
+    }
+}
+
+/// The arguments of `test_read`. A saved connection only: no field can name an address or hold
+/// a config.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Points {
+    id: String,
+    #[serde(default)]
+    points: Vec<String>,
+}
+
+/// What to ask of a source.
+enum Asked {
+    TestRead(Vec<String>),
+    Browse,
+}
+
+async fn ask(state: &AppState, id: &str, asked: Asked) -> Result<Value, Code> {
+    let daemon = state.daemon();
+    let path = format!("/v1/connections/{id}");
+    let (field, (items, truncated), total) = match asked {
+        Asked::TestRead(points) => {
+            let body = serde_json::to_vec(&TestReadRequest { points }).map_err(|_| "internal")?;
+            let path = format!("{path}/test-read");
+            let body = body_of(daemon.post_draft(&path, body.into()).await)?;
+            let read: TestReadResult =
+                serde_json::from_slice(&body).map_err(|_| "daemon_invalid")?;
+            let total = read.results.len();
+            ("results", Budget::new().fill(read.results)?, total)
+        }
+        Asked::Browse => {
+            let body = body_of(daemon.browse(&format!("{path}/browse")).await)?;
+            let found: BrowseResult =
+                serde_json::from_slice(&body).map_err(|_| "daemon_invalid")?;
+            let total = found.nodes.len();
+            ("nodes", Budget::new().fill(found.nodes)?, total)
+        }
+    };
+    Ok(json!({
+        "connection": id,
+        "total": total,
+        "truncated": truncated,
+        "untrusted": { field: items },
+    }))
+}
+
+/// `test_read`, or `browse_source` if `browse`. Every call is audited with the agent (FR-A04).
+pub(super) async fn source(
+    state: &AppState,
+    turn: &Turn,
+    caller: &Caller,
+    browse: bool,
+    arguments: Map<String, Value>,
+) -> Result<Value, Code> {
+    let mut action = if browse {
+        "agent-browse"
+    } else {
+        "agent-test-read"
+    }
+    .to_owned();
+    // Only a valid id goes into the audit trail: anything else is text of the request.
+    let named = arguments.get("id").and_then(Value::as_str);
+    if let Some(id) = named.filter(|id| id_of(id).is_ok()) {
+        action = format!("{action}:{id}");
+    }
+    // No user name has a `:`.
+    let actor = format!("agent:{}", caller.agent);
+    let peer = caller.peer;
+    let checked = if browse {
+        parsed(arguments).map(|OneConnection { id }| (id, Asked::Browse))
+    } else {
+        parsed(arguments).and_then(|Points { id, points }| {
+            if points.len() > MAX_TEST_READ_POINTS {
+                return Err("bad_arguments");
+            }
+            Ok((id, Asked::TestRead(points)))
+        })
+    };
+    let ready = checked.and_then(|(id, asked)| {
+        id_of(&id)?;
+        Ok((id, asked, turn.take()?))
+    });
+    let (id, asked, one) = match ready {
+        Ok(ready) => ready,
+        Err(code) => {
+            state.audit(&actor, &action, code, peer);
+            return Err(code);
+        }
+    };
+    // A task, so that the turn is held as long as the daemon works, also when the client leaves.
+    let state = state.clone();
+    let asking = tokio::spawn(async move {
+        let _one = one;
+        let answer = ask(&state, &id, asked).await;
+        let result = answer.as_ref().err().copied().unwrap_or("ok");
+        state.audit(&actor, &action, result, peer);
+        answer
+    });
+    asking.await.map_err(|_| "internal")?
 }

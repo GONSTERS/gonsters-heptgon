@@ -37,6 +37,7 @@ const MAX_ID: usize = 128;
 pub(crate) struct Caller {
     pub(crate) agent: String,
     pub(crate) scope: Scope,
+    pub(crate) peer: SocketAddr,
 }
 
 /// What the guard keeps between requests.
@@ -165,6 +166,7 @@ pub(super) async fn admit(
     parts.extensions.insert(Caller {
         agent: agent.name.clone(),
         scope: agent.scope,
+        peer,
     });
     // The extensions carry the route's body limit.
     let limited = Request::from_parts(parts.clone(), Body::new(body));

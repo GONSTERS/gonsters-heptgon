@@ -164,12 +164,8 @@ impl DaemonClient {
         self.0.call(path, Some(sent)).await
     }
 
-    /// A `POST` of a test read or browse of a draft, which may take longer.
-    pub(crate) async fn post_draft(
-        &self,
-        path: &'static str,
-        body: Bytes,
-    ) -> Result<Answer, DaemonError> {
+    /// A `POST` of a test read or browse, which may take longer.
+    pub(crate) async fn post_draft(&self, path: &str, body: Bytes) -> Result<Answer, DaemonError> {
         let sent = Sent {
             method: Method::POST,
             content_type: "application/json",
@@ -186,6 +182,18 @@ impl DaemonClient {
             content_type: "application/json",
             body,
             limit: POST_LIMIT,
+        };
+        self.0.call(path, Some(sent)).await
+    }
+
+    /// A `GET` that browses a source: it may take as long as a `post_draft`, is never shared,
+    /// and a 5xx says why it was not done.
+    pub(crate) async fn browse(&self, path: &str) -> Result<Answer, DaemonError> {
+        let sent = Sent {
+            method: Method::GET,
+            content_type: "application/json",
+            body: Bytes::new(),
+            limit: DRAFT_LIMIT,
         };
         self.0.call(path, Some(sent)).await
     }
