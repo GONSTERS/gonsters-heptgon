@@ -21,21 +21,23 @@ pub fn secret_references(text: &str) -> Result<BTreeSet<String>, ConfigError> {
         return Err(ConfigError::single("", "file is larger than the limit"));
     }
     let mut found = BTreeSet::new();
-    serde_saphyr::with_deserializer_from_str(text, |de| Walk(&mut found).deserialize(de)).map_err(
-        |e| {
-            let location = e.location();
-            ConfigError {
-                file: None,
-                diagnostics: vec![Diagnostic {
-                    path: String::new(),
-                    line: location.map(|l| l.line()),
-                    column: location.map(|l| l.column()),
-                    message: e.without_snippet().to_string(),
-                }],
-            }
-        },
-    )?;
+    serde_saphyr::with_deserializer_from_str(text, |de| Walk(&mut found).deserialize(de))
+        .map_err(|e| syntax_error(&e))?;
     Ok(found)
+}
+
+/// The parser's error as ours. The message may quote the text.
+pub(crate) fn syntax_error(e: &serde_saphyr::Error) -> ConfigError {
+    let location = e.location();
+    ConfigError {
+        file: None,
+        diagnostics: vec![Diagnostic {
+            path: String::new(),
+            line: location.map(|l| l.line()),
+            column: location.map(|l| l.column()),
+            message: e.without_snippet().to_string(),
+        }],
+    }
 }
 
 /// Visits every value. Anything it does not know is an error, so nothing is skipped.
