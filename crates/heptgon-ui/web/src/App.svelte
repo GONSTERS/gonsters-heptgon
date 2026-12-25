@@ -3,7 +3,7 @@
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
   import { ApiError, checkUser, resume } from './lib/api';
-  import { drafts, unsaved } from './lib/draft.svelte';
+  import { drafts, mayLeave, openForm, unsaved } from './lib/draft.svelte';
   import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
@@ -13,6 +13,7 @@
   import Changes from './screens/Changes.svelte';
   import Connection from './screens/Connection.svelte';
   import Connections from './screens/Connections.svelte';
+  import Edit from './screens/Edit.svelte';
   import Login from './screens/Login.svelte';
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
@@ -21,7 +22,12 @@
   let starting = $state(true);
   let startError = $state.raw<ApiError>();
   let route = $state.raw(current());
+  /** Of the screen that is shown. */
+  let hash = location.hash;
   let main = $state<HTMLElement>();
+  /** Which entry of the history is shown, to go back to it when leaving it is refused. */
+  let at: number = history.state?.at ?? 0;
+  history.replaceState({ at }, '');
   let lastUser = $state('');
   let shown = false;
 
@@ -34,7 +40,23 @@
 
   function title(): string {
     if (!session.user) return t('sign_in');
+    if (route.name === 'edit') {
+      if (route.id === undefined) return t(`edit_add_${route.kind}`);
+      return t(`edit_${route.kind}`, { id: route.id });
+    }
     return route.name === 'connection' ? route.id : t(`nav_${route.name}`);
+  }
+
+  function move() {
+    // Also what going back below sets off: the screen is that one already.
+    if (location.hash === hash) return;
+    // An entry without a number is new: a link.
+    const next: number = history.state?.at ?? at + 1;
+    if (!mayLeave()) return history.go(at - next);
+    route = current();
+    hash = location.hash;
+    at = next;
+    history.replaceState({ at }, '');
   }
 
   resume()
@@ -103,10 +125,14 @@
 
 <svelte:head><title>{title()} - Heptgon</title></svelte:head>
 <svelte:window
-  onhashchange={() => (route = current())}
+  onhashchange={move}
+  onpopstate={() => {
+    // Between two equal addresses no `hashchange` follows.
+    if (location.hash === hash) at = history.state?.at ?? at;
+  }}
   onfocus={seen}
   onbeforeunload={(event) => {
-    if (Object.values(drafts).some(unsaved)) event.preventDefault();
+    if (openForm.changed() || Object.values(drafts).some(unsaved)) event.preventDefault();
   }}
 />
 <svelte:document onvisibilitychange={seen} />
@@ -129,7 +155,8 @@
             href="#{screen}"
             aria-current={route.name === screen
               ? 'page'
-              : route.name === 'connection' && screen === 'connections'
+              : (route.name === 'connection' && screen === 'connections') ||
+                  (route.name === 'edit' && screen === (route.kind === 'sink' ? 'outputs' : 'connections'))
                 ? 'true'
                 : undefined}>{t(`nav_${screen}`)}</a
           >
@@ -157,6 +184,8 @@
         <Connections />
       {:else if route.name === 'connection'}
         {#key route}<Connection id={route.id} search={route.search} />{/key}
+      {:else if route.name === 'edit'}
+        {#key route}<Edit kind={route.kind} id={route.id} />{/key}
       {:else if route.name === 'assets'}
         <Assets />
       {:else if route.name === 'yaml'}

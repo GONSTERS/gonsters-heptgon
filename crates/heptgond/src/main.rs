@@ -9,6 +9,7 @@ mod events;
 mod pipeline;
 mod reload;
 mod runtime;
+mod secrets;
 mod settings;
 mod sparkplug_feed;
 mod status;

@@ -17,6 +17,9 @@ A secret field (`password`, and any future one) must be a reference, never a lit
 A literal value is a validation error. Secrets are never logged or echoed in errors.
 `--check-secrets` also resolves the references.
 
+`heptgond` can keep such files itself, in `<state_dir>/secrets`: `PUT /v1/secrets/{name}` or the web UI ([ui.md](ui.md#passwords)).
+A new value behind the same reference is used when the entry that names it restarts, not at a reload of an unchanged entry.
+
 Every file that the config names and `heptgond` reads (secret files, `ca_file`, certificates, keys, trust store) must be a regular
 file, or a link to one, of at most 1 MiB. A trust store directory holds at most 1024 certificates and 1 MiB in all.
 

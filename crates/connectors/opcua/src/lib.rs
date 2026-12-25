@@ -27,9 +27,10 @@ use heptgon_core::value::DataType;
 use opcua::client::{ClientBuilder, DataChangeCallback, IdentityToken, Session};
 use opcua::crypto::{PrivateKey, SecurityPolicy, X509};
 use opcua::types::{
-    BrowseDescription, BrowseDirection, MessageSecurityMode, MonitoredItemCreateRequest,
-    MonitoringMode, MonitoringParameters, NodeClass, NodeClassMask, NodeId, ObjectId, ReadValueId,
-    ReferenceTypeId, TimestampsToReturn, UserTokenPolicy, UserTokenType,
+    AttributeId, BrowseDescription, BrowseDirection, MessageSecurityMode,
+    MonitoredItemCreateRequest, MonitoringMode, MonitoringParameters, NodeClass, NodeClassMask,
+    NodeId, ObjectId, ReadValueId, ReferenceTypeId, TimestampsToReturn, UserTokenPolicy,
+    UserTokenType,
 };
 use tokio::task::JoinHandle;
 
@@ -114,6 +115,43 @@ struct Live {
     inner: tokio::task::AbortHandle,
     /// Turns `true` when the event loop has ended (session lost, refused, or disconnected).
     ended: tokio::sync::watch::Receiver<bool>,
+    /// `disconnect` was asked for already.
+    closed: bool,
+}
+
+/// Longest wait for the server to close a session.
+const CLOSE_LIMIT: Duration = Duration::from_secs(2);
+
+/// A connector that is dropped while connected, as when the caller of a test goes away, must not
+/// leave its session running. It is closed in the background if a runtime is there to do it, else
+/// only the tasks are stopped.
+impl Drop for Live {
+    fn drop(&mut self) {
+        let tasks = [self.inner.clone(), self.event_loop.abort_handle()];
+        let stop = move || tasks.iter().for_each(tokio::task::AbortHandle::abort);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if !self.closed && !self.event_loop.is_finished() => {
+                let session = self.session.clone();
+                runtime.spawn(async move {
+                    let _ = tokio::time::timeout(CLOSE_LIMIT, session.disconnect()).await;
+                    stop();
+                });
+            }
+            _ => stop(),
+        }
+    }
+}
+
+/// Stops the library's event loop unless it is kept: a `connect` that fails or is given up half
+/// way must not leave a session to the server behind.
+struct StopUnlessKept(Option<tokio::task::AbortHandle>);
+
+impl Drop for StopUnlessKept {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
+    }
 }
 
 /// The OPC UA connector.
@@ -202,6 +240,41 @@ impl OpcUaConnector {
         match &self.live {
             Some(l) if !l.event_loop.is_finished() => Ok(&l.session),
             _ => Err(ConnectorError::Connect("not connected".into())),
+        }
+    }
+}
+
+/// Levels of a browse, one request each.
+const MAX_DEPTH: u32 = 6;
+
+/// What a browse has left for the types: `heptgond` gives all of it `MAX_DEPTH` timeouts.
+fn types_budget(timeout: Duration, spent: Duration) -> Duration {
+    // A tenth of one timeout stays free, so that the answer arrives before that limit.
+    (timeout * MAX_DEPTH - timeout / 10)
+        .saturating_sub(spent)
+        .min(timeout)
+}
+
+/// Fills in the data types of the browsed variables, until a request fails.
+async fn read_types(session: &Session, ids: &[NodeId], found: &mut [BrowseNode]) {
+    /// Nodes in one Read request, two attributes each.
+    const PER_READ: usize = 100;
+    for (ids, nodes) in ids.chunks(PER_READ).zip(found.chunks_mut(PER_READ)) {
+        let items: Vec<ReadValueId> = ids
+            .iter()
+            .flat_map(|id| {
+                [AttributeId::DataType, AttributeId::ValueRank].map(|attribute| ReadValueId {
+                    node_id: id.clone(),
+                    attribute_id: attribute as u32,
+                    ..ReadValueId::default()
+                })
+            })
+            .collect();
+        let Ok(values) = session.read(&items, TimestampsToReturn::Neither, 0.0).await else {
+            return;
+        };
+        for (node, pair) in nodes.iter_mut().zip(values.as_chunks::<2>().0) {
+            node.data_type = convert::data_type(&pair[0], &pair[1]);
         }
     }
 }
@@ -315,6 +388,7 @@ impl Connector for OpcUaConnector {
         .map_err(|e| convert::error(e.status(), "connect"))?;
         let inner = event_loop.spawn();
         let inner_abort = inner.abort_handle();
+        let mut unfinished = StopUnlessKept(Some(inner_abort.clone()));
         let (ended_tx, ended) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(async move {
             let code = inner
@@ -335,20 +409,22 @@ impl Connector for OpcUaConnector {
                 None => ConnectorError::Timeout("the server did not accept the session".into()),
             });
         }
+        unfinished.0 = None;
         self.live = Some(Live {
             session,
             event_loop: handle,
             inner: inner_abort,
             ended,
+            closed: false,
         });
         Ok(())
     }
 
     async fn disconnect(&mut self) {
-        if let Some(live) = self.live.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), live.session.disconnect()).await;
-            live.inner.abort();
-            live.event_loop.abort();
+        if let Some(mut live) = self.live.take() {
+            // Set first: a caller who gives up here must not start a second close.
+            live.closed = true;
+            let _ = tokio::time::timeout(CLOSE_LIMIT, live.session.disconnect()).await;
         }
     }
 
@@ -474,10 +550,11 @@ impl Connector for OpcUaConnector {
     }
 
     async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
-        const MAX_DEPTH: usize = 6;
         const MAX_NODES: usize = 2000;
+        let started = tokio::time::Instant::now();
         let session = self.session()?.clone();
         let mut found = Vec::new();
+        let mut ids = Vec::new();
         let mut level = vec![NodeId::from(ObjectId::ObjectsFolder)];
         for _ in 0..MAX_DEPTH {
             if level.is_empty() || found.len() >= MAX_NODES {
@@ -504,11 +581,14 @@ impl Connector for OpcUaConnector {
                 for reference in r.references.into_iter().flatten() {
                     let id = reference.node_id.node_id;
                     match reference.node_class {
-                        NodeClass::Variable => found.push(BrowseNode {
-                            address: id.to_string(),
-                            name: reference.browse_name.name.to_string(),
-                            data_type: None,
-                        }),
+                        NodeClass::Variable => {
+                            found.push(BrowseNode {
+                                address: id.to_string(),
+                                name: reference.browse_name.name.to_string(),
+                                data_type: None,
+                            });
+                            ids.push(id);
+                        }
                         NodeClass::Object => next.push(id),
                         _ => {}
                     }
@@ -517,12 +597,20 @@ impl Connector for OpcUaConnector {
             level = next;
         }
         found.truncate(MAX_NODES);
+        // The types are a help only: what cannot be read in time stays empty.
+        let budget = types_budget(self.options.timeout, started.elapsed());
+        let _ = tokio::time::timeout(budget, read_types(&session, &ids, &mut found)).await;
         Ok(found)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use opcua::types::EndpointDescription;
+    use tokio::io::AsyncReadExt as _;
+
     use super::*;
 
     #[test]
@@ -536,5 +624,50 @@ mod tests {
         assert!(node_id("ns=2;i=1234").is_ok());
         assert!(node_id("i=2258").is_ok());
         assert!(node_id("Temp").unwrap_err().contains("not a node id"));
+    }
+
+    #[test]
+    fn the_type_read_gets_only_what_the_browse_has_left() {
+        let s = Duration::from_secs;
+        assert_eq!(types_budget(s(10), s(1)), s(10));
+        assert_eq!(types_budget(s(10), s(55)), s(4));
+        assert_eq!(types_budget(s(10), s(60)), s(0));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_closes_its_socket() {
+        // A server that takes the connection and says nothing.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("opc.tcp://{}/", server.local_addr().unwrap());
+        let mut client = ClientBuilder::new()
+            .application_name("t")
+            .application_uri("urn:t")
+            .client()
+            .unwrap();
+        let (session, event_loop) = client
+            .connect_to_endpoint_directly(
+                EndpointDescription::from(url.as_str()),
+                IdentityToken::Anonymous,
+            )
+            .unwrap();
+        let inner = event_loop.spawn();
+        let inner_abort = inner.abort_handle();
+        let (_ended_tx, ended) = tokio::sync::watch::channel(false);
+        let live = Live {
+            session,
+            inner: inner_abort,
+            event_loop: tokio::spawn(async move { inner.await.unwrap() }),
+            ended,
+            closed: false,
+        };
+        let (mut socket, _) = server.accept().await.unwrap();
+
+        drop(live);
+        let mut sent = Vec::new();
+        let closed = socket.read_to_end(&mut sent);
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

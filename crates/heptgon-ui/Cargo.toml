@@ -25,7 +25,7 @@ hyper-util.workspace = true
 rcgen.workspace = true
 rpassword.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde-saphyr.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
@@ -48,7 +48,7 @@ maintainer = "GONSTERS Lab UG and Heptgon contributors <barlian.gumay@gonsters.c
 section = "net"
 priority = "optional"
 extended-description = "Optional web UI of the Heptgon edge connectivity gateway. Read-only, with its own service, user and accounts."
-depends = "$auto, heptgon (= 1.1.0-1), adduser"
+depends = "$auto, heptgon (= 1.1.1-1), adduser"
 assets = [
     ["target/release/heptgon-ui", "usr/bin/", "755"],
     ["../../deploy/systemd/heptgon-ui.service", "usr/lib/systemd/system/", "644"],
@@ -77,4 +77,4 @@ assets = [
     { source = "../../NOTICE", dest = "/usr/share/doc/heptgon-ui/NOTICE", mode = "644", doc = true },
 ]
 [package.metadata.generate-rpm.requires]
-heptgon = "= 1.1.0"
+heptgon = "= 1.1.1"
