@@ -33,6 +33,8 @@ pub struct Settings {
     pub state_dir_from_env: bool,
     /// Config file of the daemon, the one `setup` hands to this service.
     pub config_file: PathBuf,
+    /// `mcp.enabled`: AI agents may use `/mcp`. Off unless the file says so.
+    pub mcp_enabled: bool,
 }
 
 /// Paths of the certificate and its key, both PEM.
@@ -63,6 +65,14 @@ struct Raw {
     token_file: Option<PathBuf>,
     state_dir: Option<PathBuf>,
     config_file: Option<PathBuf>,
+    mcp: Option<Mcp>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mcp {
+    #[serde(default)]
+    enabled: bool,
 }
 
 impl Settings {
@@ -192,6 +202,7 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         state_dir,
         state_dir_from_env,
         config_file: absolute("config_file", config_file)?,
+        mcp_enabled: raw.mcp.is_some_and(|mcp| mcp.enabled),
     })
 }
 
@@ -211,6 +222,19 @@ mod tests {
         assert!(!s.state_dir_from_env);
         assert_eq!(s.tls, None);
         assert_eq!(s.config_file, Path::new("/etc/heptgon/heptgon.yaml"));
+    }
+
+    #[test]
+    fn mcp_is_off_unless_it_is_turned_on() {
+        let enabled = |more: &str| {
+            let text = format!("state_dir: /s\n{more}");
+            parse(&text, None).map(|s| s.mcp_enabled)
+        };
+        for off in ["", "mcp: {}\n", "mcp: { enabled: false }\n"] {
+            assert_eq!(enabled(off), Ok(false), "{off}");
+        }
+        assert_eq!(enabled("mcp: { enabled: true }\n"), Ok(true));
+        assert!(enabled("mcp: { enable: true }\n").is_err());
     }
 
     #[test]

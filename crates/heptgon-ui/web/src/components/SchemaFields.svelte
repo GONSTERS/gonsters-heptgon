@@ -10,7 +10,14 @@
     fields,
     value,
     onchange,
-  }: { fields: Field[]; value: Values; onchange: (value: Values) => void } = $props();
+    errors = {},
+  }: {
+    fields: Field[];
+    value: Values;
+    onchange: (value: Values) => void;
+    /** What the gateway said about a field, by key. */
+    errors?: Record<string, string>;
+  } = $props();
 
   const uid = $props.id();
   /** Per map: the name typed for a new entry, and whether it was refused. */
@@ -149,7 +156,7 @@
     {:else if !f.fields}
       <!-- A list of blocks (the points) has its own table. -->
       {const v = $derived(value[f.key])}
-      {const error = $derived(problem(f, v))}
+      {const error = $derived(problem(f, v) || (errors[f.key] ?? ''))}
       {const described = $derived([f.help && `${id}-help`, error && `${id}-error`].filter(Boolean).join(' '))}
       <div class="field">
         <label class="m" for={id}>{f.key}</label>

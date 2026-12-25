@@ -132,4 +132,31 @@ same_daemon
 systemctl restart heptgond
 wait_for daemon_answers || fail "heptgond does not answer without heptgon-ui"
 [ ! -e /run/heptgon/ui-token ] || fail "heptgond still writes the token copy"
+echo "-- an empty install: heptgond starts when the first config appears (FR-U07)"
+install_deb "$root"/dist/heptgon-ui_*.deb
+! systemctl is-enabled -q heptgon-first-run.path && ! systemctl is-active -q heptgon-first-run.path || fail "a package enabled the path unit"
+# As the web service writes it: complete when it gets its name, and never over another file.
+first_config() { runuser -u heptgon-ui -G heptgon -- sh -c 'cd /etc/heptgon/managed && cat >.t && chmod 640 .t && ln .t heptgon.yaml && rm .t'; }
+new_gateway() {
+  systemctl disable --now heptgond heptgon-first-run.path 2>/dev/null || true
+  systemctl reset-failed
+  rm -rf /etc/heptgon/managed "$config" "$config.setup"
+  heptgon-ui setup
+  systemctl enable --now heptgon-first-run.path
+}
+path_is_off() { ! systemctl is-active -q heptgon-first-run.path && ! systemctl is-enabled -q heptgon-first-run.path; }
+new_gateway
+systemctl restart heptgon-ui
+! systemctl is-active -q heptgond || fail "heptgond runs without a config"
+first_config </etc/heptgon/heptgon.yaml.example
+wait_for daemon_answers || fail "heptgond was not started"
+wait_for path_is_off || fail "the path unit is still on"
+systemctl is-active -q heptgond && systemctl is-enabled -q heptgond || fail "heptgond is not active and enabled"
+echo "-- a first config that heptgond cannot use: one start"
+new_gateway
+echo 'nonsense: [' | first_config
+wait_for systemctl is-failed -q heptgond || fail "heptgond did not fail"
+wait_for path_is_off || fail "the path unit is still on"
+sleep 3 # longer than RestartSec
+[ "$(show heptgond ExecMainStatus) $(show heptgond NRestarts)" = "2 0" ] || fail "exit code or restarts"
 echo "SYSTEMD OK"

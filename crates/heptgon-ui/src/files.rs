@@ -29,6 +29,18 @@ pub(crate) fn write_temp(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<Pat
     Ok(temp)
 }
 
+/// Waits for the lock of the `0600` file at `path`, which is held until the file is dropped.
+pub(crate) fn lock(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Atomically replaces `path` with a file of mode `0600`.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = write_temp(path, 0o600, bytes)?;

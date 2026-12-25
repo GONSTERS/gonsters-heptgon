@@ -1,6 +1,7 @@
 #!/bin/sh
 # Creates the service user and the state directory. Does not start the service: the
-# operator writes /etc/heptgon/heptgon.yaml first (see /usr/share/doc/heptgon/).
+# operator writes /etc/heptgon/heptgon.yaml first (see /usr/share/doc/heptgon/), or
+# `heptgon-ui setup` and the browser do (FR-U07).
 set -e
 if command -v systemd-sysusers >/dev/null 2>&1; then
     systemd-sysusers heptgon.conf || true

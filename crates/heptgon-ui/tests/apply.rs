@@ -202,6 +202,7 @@ impl Ui {
             state_dir: path.to_owned(),
             state_dir_from_env: false,
             config_file: path.join("heptgon.yaml"),
+            mcp_enabled: false,
         };
         let state = AppState::new(&settings, users).unwrap();
         let mut ui = Self {
@@ -742,7 +743,10 @@ async fn a_file_that_cannot_be_used_is_named() {
     std::fs::write(ui.file(), "#".repeat((1 << 20) + 1)).unwrap();
     assert_eq!(reason(&ui).await, "too_large");
     std::fs::remove_file(ui.file()).unwrap();
+    assert_eq!(reason(&ui).await, "empty");
+    symlink("nowhere", ui.file()).unwrap();
     assert_eq!(reason(&ui).await, "missing");
+    std::fs::remove_file(ui.file()).unwrap();
     // A FIFO has no writer: opening it would wait for ever.
     let made = std::process::Command::new("mkfifo").arg(ui.file()).status();
     assert!(made.unwrap().success());
@@ -873,6 +877,17 @@ fn snmp(host: &str) -> String {
     format!("snmp: {{ host: {host}, version: v2c, community: '${{env:KEPT_SECRET}}' }}, ")
 }
 
+fn http(host: &str) -> String {
+    format!("http: {{ url: 'https://{host}/x', username: u, password: '${{env:KEPT_SECRET}}' }}, ")
+}
+
+fn sparkplug(host: &str) -> String {
+    format!(
+        "sparkplug: {{ url: 'mqtt://{host}', username: u, password: '${{env:KEPT_SECRET}}', \
+         group_id: g, edge_node_id: x }}, "
+    )
+}
+
 const DRAFT_PATHS: [&str; 2] = ["/api/config/test-read", "/api/config/browse"];
 
 #[tokio::test]
@@ -883,9 +898,13 @@ async fn a_kept_reference_stays_with_its_server_in_a_test() {
         ("mqtt", mqtt("plc", kept), mqtt("elsewhere", kept)),
         ("opcua", opcua("plc"), opcua("elsewhere")),
         ("snmp", snmp("plc"), snmp("elsewhere")),
+        ("http", http("plc"), http("elsewhere")),
+        ("sparkplug", sparkplug("plc"), sparkplug("elsewhere")),
     ] {
         let address = if connector == "snmp" {
             "1.3.6.1"
+        } else if connector == "http" {
+            "/x"
         } else {
             address
         };
