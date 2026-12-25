@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import Diff from '../components/Diff.svelte';
+  import Diff, { MOST_ROWS } from '../components/Diff.svelte';
   import Mark from '../components/Mark.svelte';
   import { ApiError, get, post } from '../lib/api';
   import { diff, hunks } from '../lib/diff';
@@ -108,6 +108,10 @@
   function said(f: First): string {
     const about = { kind: t(`prop_${f.kind}`), id: plain(f.id) };
     if (f.what === 'removed') return t('prop_removed', about);
+    if (f.what === 'point_addresses') {
+      const changes = f.points.map((p) => `${plain(p.path)}: ${plain(p.from)} → ${plain(p.to)}`);
+      return t('prop_point_addresses', { ...about, changes: changes.join(', ') });
+    }
     if (f.what === 'points_removed') return t('prop_points_removed', { ...about, paths: f.paths.map(plain).join(', ') });
     const key = f.from === undefined ? 'prop_address_new' : f.to === undefined ? 'prop_address_gone' : 'prop_address';
     return t(key, { ...about, key: plain(f.key), from: plain(f.from ?? ''), to: plain(f.to ?? '') });
@@ -118,6 +122,14 @@
   const rows = $derived.by(() => {
     const d = chosen?.detail;
     return d && d.before !== null && d.after !== null ? hunks(diff(d.before, d.after)) : [];
+  });
+
+  /** Lines that are not drawn must not be applied; what only removes entries, the summary says in full. */
+  const undrawn = $derived.by(() => {
+    if (rows.length <= MOST_ROWS) return false;
+    const entries = chosen?.summary?.entries ?? [];
+    const removal = entries.length > 0 && entries.every((e) => e.op === 'removed');
+    return !removal || rows.some((r) => 'op' in r && r.op === '+');
   });
 </script>
 
@@ -233,11 +245,12 @@
           <p>{t('prop_sides')}</p>
           <Diff {rows} wrap labelledby="proposed" added={t('prop_in_after')} removed={t('prop_in_before')} />
         {/if}
+        {#if undrawn}<p class="w"><Mark state="warn" />{t('prop_too_long')}</p>{/if}
         <div class="acts">
           <button
             class="b p"
             type="button"
-            disabled={!!busy || d.outdated || !!d.problem || !chosen.summary}
+            disabled={!!busy || d.outdated || !!d.problem || !chosen.summary || undrawn}
             onclick={() => apply(d)}>{t('prop_apply')}</button
           >
           <button class="b" type="button" disabled={!!busy} onclick={() => reject(d.id)}>{t('prop_reject')}</button>

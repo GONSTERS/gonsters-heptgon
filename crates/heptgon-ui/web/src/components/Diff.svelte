@@ -1,11 +1,13 @@
+<script module lang="ts">
+  /** Lines that are drawn. */
+  export const MOST_ROWS = 2000;
+</script>
+
 <script lang="ts">
   import type { Row, Skipped } from '../lib/diff';
   import { plain } from '../lib/format';
   import { count, t } from '../lib/i18n';
   import { prefs } from '../lib/prefs.svelte';
-
-  /** Lines that are drawn. */
-  const MOST_ROWS = 2000;
 
   /** `added` and `removed` are what a screen reader hears before such a line. */
   let { rows, labelledby, added, removed, wrap = false }: {

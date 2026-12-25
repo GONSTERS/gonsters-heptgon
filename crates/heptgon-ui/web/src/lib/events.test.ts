@@ -168,6 +168,10 @@ test('an unknown action or result is shown itself', () => {
 test('what agents do and what is done with them is said in words', () => {
   expect(audit('agent-create:bot', 'ok', 'ana', null)[0]).toBe('ana made a token for the agent bot');
   expect(audit('agent-propose', 'ok', 'agent:bot', null)[1]).toBe('agent:bot mengusulkan perubahan');
+  expect(audit('agent-check', 'ok', 'agent:bot', null)).toEqual([
+    'agent:bot checked a change',
+    'agent:bot memeriksa perubahan',
+  ]);
   expect(audit('agent-test-read:plc-1', 'ok', 'agent:bot', null)[0]).toBe(
     'agent:bot tested reading values of the connection plc-1',
   );

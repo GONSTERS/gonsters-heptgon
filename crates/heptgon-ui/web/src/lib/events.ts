@@ -54,6 +54,7 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['agent-list', ['audit_agent_list', 'audit_agent_list_not']],
   ['agent-create', ['audit_agent_create', 'audit_agent_create_not']],
   ['agent-revoke', ['audit_agent_revoke', 'audit_agent_revoke_not']],
+  ['agent-check', ['audit_agent_check', 'audit_agent_check_not']],
   ['agent-propose', ['audit_propose', 'audit_propose_not']],
   ['agent-test-read', ['audit_test_read', 'audit_test_read_not']],
   ['agent-browse', ['audit_browse', 'audit_browse_not']],

@@ -191,3 +191,31 @@ test('a viewer gets no action; Indonesian is there', async () => {
   expect($('main button')).toBeNull();
   expect(requests.some((r) => r.path.startsWith('/api/proposals'))).toBe(false);
 });
+
+const many = Array.from({ length: 2500 }, (_, i) => `  - p${i}\n`).join('');
+
+test('more changed lines than are drawn cannot be applied, and it is said why', async () => {
+  answers['GET /api/proposals/2'] = () => [200, detail({ after: BEFORE + many })];
+  await open();
+  await click('Review proposal 2');
+  expect($('.diff')!.textContent).not.toContain('p2499');
+  expect(button('Apply')!.disabled).toBe(true);
+  expect(button('Reject')!.disabled).toBe(false);
+  expect(main()).toContain('too long to show');
+  setLang('id');
+  flushSync();
+  expect(main()).toContain('terlalu panjang');
+});
+
+test('a pure removal longer than what is drawn can be applied: the summary states it', async () => {
+  const before = `${BEFORE}${many}`;
+  answers['GET /api/proposals/2'] = () => [200, detail({ before, after: 'connections:\n- id: press\n  host: a\n' })];
+  answers['POST /api/config/items'] = ({ text }) => [
+    200,
+    { connections: text === before ? [item('press'), item('gone')] : [item('press')], sinks: [], templates: [] },
+  ];
+  await open();
+  await click('Review proposal 2');
+  expect(button('Apply')!.disabled).toBe(false);
+  expect(main()).not.toContain('too long to show');
+});
