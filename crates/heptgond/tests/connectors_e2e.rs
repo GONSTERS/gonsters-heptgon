@@ -644,6 +644,60 @@ fn mtconnect_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn hostlink_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_HOSTLINK", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "kv01",
+        block: "    connector: hostlink\n    hostlink: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "DM0".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "DM2".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "MR102".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
+fn mewtocol_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_MEWTOCOL", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "fp01",
+        block: "    connector: mewtocol\n    mewtocol: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            (
+                "DT0".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "DT2".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "R102".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mbus_reaches_both_sinks_and_survives_a_server_outage() {
     let Some(upstream) = server("HEPTGON_TEST_MBUS", None) else {
         return;

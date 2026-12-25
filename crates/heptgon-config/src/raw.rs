@@ -202,6 +202,12 @@ pub(crate) struct RawConnection {
     /// `mtconnect` connections only.
     #[serde(default)]
     pub(crate) mtconnect: Option<RawMtconnect>,
+    /// `hostlink` connections only.
+    #[serde(default)]
+    pub(crate) hostlink: Option<RawHostlink>,
+    /// `mewtocol` connections only.
+    #[serde(default)]
+    pub(crate) mewtocol: Option<RawMewtocol>,
     /// `mbus` connections only.
     #[serde(default)]
     pub(crate) mbus: Option<RawMbus>,
@@ -489,6 +495,27 @@ pub(crate) struct RawMtconnect {
     pub(crate) port: Option<u16>,
     #[serde(default)]
     pub(crate) device: Option<String>,
+}
+
+/// Keyence KV Host Link.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawHostlink {
+    pub(crate) host: Option<String>,
+    /// Default 8501.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+}
+
+/// Panasonic MEWTOCOL-COM over TCP (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMewtocol {
+    pub(crate) host: Option<String>,
+    pub(crate) port: Option<u16>,
+    /// Default 1.
+    #[serde(default)]
+    pub(crate) station: Option<u8>,
 }
 
 /// M-Bus meters behind a TCP gateway (read only).

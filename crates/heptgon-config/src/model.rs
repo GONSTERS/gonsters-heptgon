@@ -250,6 +250,10 @@ pub enum ConnectorKind {
     Mtconnect,
     /// M-Bus.
     Mbus,
+    /// Keyence KV Host Link.
+    Hostlink,
+    /// Panasonic MEWTOCOL-COM.
+    Mewtocol,
 }
 
 impl ConnectorKind {
@@ -272,6 +276,8 @@ impl ConnectorKind {
             Self::Dnp3 => "dnp3",
             Self::Mtconnect => "mtconnect",
             Self::Mbus => "mbus",
+            Self::Hostlink => "hostlink",
+            Self::Mewtocol => "mewtocol",
         }
     }
 }
@@ -583,7 +589,27 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
-/// Settings of an M-Bus gateway connection.
+/// Settings of a Host Link connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostlinkSettings {
+    /// Host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+}
+
+/// Settings of a MEWTOCOL connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MewtocolSettings {
+    /// Host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+    /// Station (unit) number, 1 to 99.
+    pub station: u8,
+}
+
+/// Settings of an M-Bus connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbusSettings {
     /// Host name or address of the gateway.
@@ -633,6 +659,10 @@ pub struct ConnectionConfig {
     pub dnp3: Option<Dnp3Settings>,
     /// Settings of `connector: mtconnect`.
     pub mtconnect: Option<MtconnectSettings>,
+    /// Settings of `connector: hostlink`.
+    pub hostlink: Option<HostlinkSettings>,
+    /// Settings of `connector: mewtocol`.
+    pub mewtocol: Option<MewtocolSettings>,
     /// Settings of `connector: mbus`.
     pub mbus: Option<MbusSettings>,
     /// The points, in file order.

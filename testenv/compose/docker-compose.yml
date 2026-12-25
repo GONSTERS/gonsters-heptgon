@@ -110,6 +110,20 @@ services:
     ports:
       - "127.0.0.1:15000:5000"
 
+  hostlink-sim:
+    profiles: ["sims"]
+    build: ../simulators/hostlink
+    image: heptgon-hostlink-sim:local
+    ports:
+      - "127.0.0.1:18501:8501"
+
+  mewtocol-sim:
+    profiles: ["sims"]
+    build: ../simulators/mewtocol
+    image: heptgon-mewtocol-sim:local
+    ports:
+      - "127.0.0.1:19094:9094"
+
   mbus-sim:
     profiles: ["sims"]
     build: ../simulators/mbus

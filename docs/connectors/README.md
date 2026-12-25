@@ -18,6 +18,8 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `snmp` | [snmp.md](snmp.md) | read (GET) | own code, RustCrypto primitives ([ADR-0025](../adr/0025-snmp-client.md)) | net-snmp |
 | `dnp3` | [dnp3.md](dnp3.md) | read (class 0) | own code ([ADR-0026](../adr/0026-dnp3-client.md)) | own test servers; opendnp3 once by hand |
 | `mtconnect` | [mtconnect.md](mtconnect.md) | read (`current`) | `hyper`, `roxmltree` ([ADR-0027](../adr/0027-mtconnect-client.md)) | own test agents; cppagent once by hand |
+| `hostlink` (Keyence) | [hostlink.md](hostlink.md) | read (`RDS`) | own code ([ADR-0035](../adr/0035-hostlink-client.md)) | own Python test server and an in-process one; no independent check |
+| `mewtocol` (Panasonic) | [mewtocol.md](mewtocol.md) | read (`RD`, `RCC`) | own code ([ADR-0036](../adr/0036-mewtocol-client.md)) | own Python test server and an in-process one; no independent check |
 | `mbus` | [mbus.md](mbus.md) | read (`REQ_UD2`) | own code ([ADR-0028](../adr/0028-mbus-client.md)) | own test meters; frames checked once with pyMeterBus |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 

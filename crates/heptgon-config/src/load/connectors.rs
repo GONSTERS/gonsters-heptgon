@@ -8,13 +8,13 @@ use std::path::PathBuf;
 
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
-    Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
-    MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
-    SlmpSettings, SnmpSecurity, SnmpSettings,
+    HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
+    ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
+    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
 };
 use crate::raw::{
-    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
-    RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
+    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawMbus,
+    RawMewtocol, RawModbus, RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
 };
 use crate::secret::SecretRef;
 
@@ -37,6 +37,8 @@ pub(super) struct Blocks {
     pub(super) dnp3: Option<Dnp3Settings>,
     pub(super) mtconnect: Option<MtconnectSettings>,
     pub(super) mbus: Option<MbusSettings>,
+    pub(super) hostlink: Option<HostlinkSettings>,
+    pub(super) mewtocol: Option<MewtocolSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -67,6 +69,8 @@ pub(super) fn validate(
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
         (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
         (ConnectorKind::Mbus, raw.mbus.is_some()),
+        (ConnectorKind::Hostlink, raw.hostlink.is_some()),
+        (ConnectorKind::Mewtocol, raw.mewtocol.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -101,6 +105,8 @@ pub(super) fn validate(
             out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
         }
         ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
+        ConnectorKind::Hostlink => out.hostlink = hostlink(base, raw.hostlink.as_ref(), problems),
+        ConnectorKind::Mewtocol => out.mewtocol = mewtocol(base, raw.mewtocol.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -118,6 +124,8 @@ pub(super) fn validate(
         ConnectorKind::Dnp3 => out.dnp3.is_some(),
         ConnectorKind::Mtconnect => out.mtconnect.is_some(),
         ConnectorKind::Mbus => out.mbus.is_some(),
+        ConnectorKind::Hostlink => out.hostlink.is_some(),
+        ConnectorKind::Mewtocol => out.mewtocol.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -1095,6 +1103,74 @@ fn mtconnect(
         host: host?.to_owned(),
         port: raw.port.unwrap_or(5_000),
         device: raw.device.clone(),
+    };
+    ok.then_some(settings)
+}
+
+fn hostlink(
+    base: &str,
+    raw: Option<&RawHostlink>,
+    problems: &mut Problems,
+) -> Option<HostlinkSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "hostlink", problems);
+        return None;
+    };
+    let b = format!("{base}.hostlink");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = HostlinkSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(8501),
+    };
+    ok.then_some(settings)
+}
+
+fn mewtocol(
+    base: &str,
+    raw: Option<&RawMewtocol>,
+    problems: &mut Problems,
+) -> Option<MewtocolSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "mewtocol", problems);
+        return None;
+    };
+    let b = format!("{base}.mewtocol");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port.is_none_or(|p| p == 0) {
+        add(
+            problems,
+            format!("{b}.port"),
+            "a port that is not 0 is required",
+        );
+        ok = false;
+    }
+    let station = raw.station.unwrap_or(1);
+    if !(1..=99).contains(&station) {
+        add(problems, format!("{b}.station"), "station must be 1 to 99");
+        ok = false;
+    }
+    let settings = MewtocolSettings {
+        host: host?.to_owned(),
+        port: raw.port?,
+        station,
     };
     ok.then_some(settings)
 }
