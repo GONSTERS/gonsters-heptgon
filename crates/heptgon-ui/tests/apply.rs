@@ -202,6 +202,7 @@ impl Ui {
             state_dir: path.to_owned(),
             state_dir_from_env: false,
             config_file: path.join("heptgon.yaml"),
+            mcp_enabled: false,
         };
         let state = AppState::new(&settings, users).unwrap();
         let mut ui = Self {
@@ -742,7 +743,10 @@ async fn a_file_that_cannot_be_used_is_named() {
     std::fs::write(ui.file(), "#".repeat((1 << 20) + 1)).unwrap();
     assert_eq!(reason(&ui).await, "too_large");
     std::fs::remove_file(ui.file()).unwrap();
+    assert_eq!(reason(&ui).await, "empty");
+    symlink("nowhere", ui.file()).unwrap();
     assert_eq!(reason(&ui).await, "missing");
+    std::fs::remove_file(ui.file()).unwrap();
     // A FIFO has no writer: opening it would wait for ever.
     let made = std::process::Command::new("mkfifo").arg(ui.file()).status();
     assert!(made.unwrap().success());

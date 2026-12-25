@@ -93,6 +93,42 @@ impl Store {
             .is_some_and(|(_, target)| fs::read_link(&self.config).is_ok_and(|to| to == target))
     }
 
+    /// Whether the link is there and nothing is at its target: an install with no config yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.is_managed()
+            && self.managed_file().is_some_and(|(file, _)| {
+                // A second link counts as something: it is not followed.
+                fs::symlink_metadata(file).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            })
+    }
+
+    /// Writes the first config, never over anything that is there. The file gets its name only
+    /// when it is complete: a path unit starts the daemon as soon as the name exists.
+    ///
+    /// # Errors
+    /// See [`StoreError`]; `Io` of kind `AlreadyExists` if something is there.
+    pub fn create(&self, text: &str) -> Result<(), StoreError> {
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(StoreError::TooLarge);
+        }
+        let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.is_managed() {
+            return Err(StoreError::NotManaged);
+        }
+        let (file, _) = self.managed_file().ok_or(StoreError::NotManaged)?;
+        let temp = files::write_temp(&file, 0o640, text.as_bytes())?;
+        // Not a rename: a link fails where something is.
+        let linked = fs::hard_link(&temp, &file);
+        let _ = fs::remove_file(&temp);
+        linked?;
+        // The file is in place, so this cannot turn it into a failure.
+        if let Err(e) = files::sync_parent(&file) {
+            tracing::warn!("{}: not synced: {e}", file.display());
+        }
+        Ok(())
+    }
+
     /// The file behind the link, and what the link says.
     fn managed_file(&self) -> Option<(PathBuf, PathBuf)> {
         let target = Path::new("managed").join(self.config.file_name()?);
@@ -269,7 +305,7 @@ impl Store {
     }
 }
 
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -387,6 +423,37 @@ mod tests {
         e.write("two").unwrap();
         assert_eq!(e.ids(), [4, 3, 2, 1]);
         assert_eq!(e.text(3).unwrap(), "by hand");
+    }
+
+    #[test]
+    fn the_first_file_never_replaces() {
+        let e = env();
+        assert!(!e.store.is_empty());
+        let refused = |e: &Env| match e.store.create("new") {
+            Err(StoreError::Io(cause)) => cause.kind() == io::ErrorKind::AlreadyExists,
+            _ => false,
+        };
+        assert!(refused(&e));
+        assert_eq!(fs::read(&e.file).unwrap(), OLD.as_bytes());
+
+        fs::remove_file(&e.file).unwrap();
+        symlink("nowhere", &e.file).unwrap();
+        assert!(!e.store.is_empty());
+        assert!(refused(&e));
+        assert_eq!(fs::read_link(&e.file).unwrap(), Path::new("nowhere"));
+        assert_eq!(e.names("managed"), 1);
+
+        fs::remove_file(&e.file).unwrap();
+        assert!(e.store.is_empty());
+        e.store.create("new").unwrap();
+        assert_eq!(fs::read(&e.config).unwrap(), b"new");
+        assert_eq!((mode(&e.file), e.names("managed")), (0o640, 1));
+
+        fs::remove_file(&e.config).unwrap();
+        fs::remove_file(&e.file).unwrap();
+        assert!(!e.store.is_empty());
+        let result = e.store.create("new");
+        assert!(matches!(result, Err(StoreError::NotManaged)), "{result:?}");
     }
 
     #[test]

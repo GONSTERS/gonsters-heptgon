@@ -3,6 +3,9 @@
 //!
 //! This runs as root and the service can write `managed/`. So `managed/` is taken back to root
 //! before anything is done in it, and no link is followed to write, `chown` or `chmod`.
+//!
+//! With no config yet, setup makes only `managed/` and a link to nothing; the service writes the
+//! first file (FR-U07).
 
 use std::fs::{self, File, Metadata, Permissions};
 use std::io;
@@ -70,6 +73,8 @@ struct Original {
     uid: u32,
     gid: u32,
     mode: u32,
+    /// There was no file; the three above are what an undo gives the first one.
+    new: bool,
 }
 
 struct Layout<'a> {
@@ -161,9 +166,84 @@ impl<'a> Layout<'a> {
         let text = fs::read_to_string(&self.record).map_err(cannot(&self.record))?;
         let mut numbers = text.split_whitespace().map(str::parse::<u32>);
         match (numbers.next(), numbers.next(), numbers.next()) {
-            (Some(Ok(uid)), Some(Ok(gid)), Some(Ok(mode))) => Ok(Some(Original { uid, gid, mode })),
+            (Some(Ok(uid)), Some(Ok(gid)), Some(Ok(mode))) => Ok(Some(Original {
+                uid,
+                gid,
+                mode,
+                new: text.split_whitespace().nth(3) == Some("new"),
+            })),
             _ => Err(format!("{}: not readable", self.record.display())),
         }
+    }
+
+    fn write_record(&self, uid: u32, gid: u32, mode: u32, end: &str) -> Result<(), String> {
+        let original = format!("{uid} {gid} {mode}{end}\n");
+        files::replace(&self.record, original.as_bytes()).map_err(cannot(&self.record))
+    }
+
+    /// Makes `managed/` if need be, as root's.
+    fn take_managed(&self) -> Result<(), String> {
+        if look(&self.managed)?.is_none() {
+            let mut builder = fs::DirBuilder::new();
+            builder
+                .mode(0o750)
+                .create(&self.managed)
+                .map_err(cannot(&self.managed))?;
+        }
+        self.reclaim()
+    }
+
+    fn unfinished_undo(&self) -> Result<(), String> {
+        if look(&self.held)?.is_none() {
+            return Ok(());
+        }
+        Err(format!(
+            "{}: left by an unfinished undo; compare it with {} and remove one, or run \
+             `heptgon-ui setup --undo`",
+            self.held.display(),
+            self.config.display()
+        ))
+    }
+
+    /// The link and `managed/` for a config that the service has yet to write. Can be run again.
+    fn setup_empty(&self, linked: bool) -> Result<String, String> {
+        let config = self.config.display();
+        if !linked {
+            self.unfinished_undo()?;
+            match self.read_record()? {
+                Some(record) if !record.new => return Err(format!("{config}: does not exist")),
+                Some(_) => {}
+                None if look(&self.file)?.is_some() => {
+                    return Err(format!(
+                        "{config}: does not exist, but {} does; move one of them there",
+                        self.file.display()
+                    ));
+                }
+                None => {
+                    self.write_record(self.ids.root, self.ids.group, 0o640, " new")?;
+                }
+            }
+        }
+        self.take_managed()?;
+        self.hand_over()?;
+        if linked {
+            return Ok(format!("{config}: already set up\n"));
+        }
+        // Fails, and replaces nothing, if a file has appeared meanwhile.
+        symlink(&self.target, self.config)
+            .and_then(|()| files::sync_parent(self.config))
+            .map_err(cannot(self.config))?;
+        if look(&self.file)?.is_some() {
+            return Ok(format!(
+                "{config}: the link to {} was made again\n",
+                self.file.display()
+            ));
+        }
+        Ok(format!(
+            "{config}: there is no config yet; heptgon-ui will write the first one. Next: \
+             sudo systemctl enable --now heptgon-first-run.path heptgon-ui && \
+             sudo systemctl restart heptgon-ui\n"
+        ))
     }
 
     /// A name for an earlier version in `managed/` that nothing has yet.
@@ -193,17 +273,20 @@ impl<'a> Layout<'a> {
     }
 
     fn setup(&self) -> Result<String, String> {
-        let found = self.config()?;
         let done = |what: &str| format!("{}: {what}\n", self.config.display());
-        let Some(meta) = found else {
-            return Err(format!("{}: does not exist", self.config.display()));
+        let Some(meta) = self.config()? else {
+            return self.setup_empty(false);
         };
         if meta.is_symlink() {
             let held = look(&self.held)?.is_some();
-            if !held && look(&self.file)?.is_none() {
-                return Err(self.lost());
+            let file = look(&self.file)?;
+            if !held && file.is_none() {
+                return match self.read_record()? {
+                    Some(record) if record.new => self.setup_empty(true),
+                    _ => Err(self.lost()),
+                };
             }
-            if !look(&self.file)?.is_some_and(|m| m.is_file()) {
+            if !file.is_some_and(|m| m.is_file()) {
                 return Err(format!(
                     "{}: not a regular file; run `heptgon-ui setup --undo`",
                     self.file.display()
@@ -211,28 +294,16 @@ impl<'a> Layout<'a> {
             }
             return Ok(done("already set up"));
         }
-        if look(&self.held)?.is_some() {
-            return Err(format!(
-                "{}: left by an unfinished undo; compare it with {} and remove one, or run \
-                 `heptgon-ui setup --undo`",
-                self.held.display(),
-                self.config.display()
-            ));
-        }
+        self.unfinished_undo()?;
         let text = fs::read(self.config).map_err(cannot(self.config))?;
-        // Only once: a later run sees what a hand edit left, not what the operator had.
-        if look(&self.record)?.is_none() {
-            let original = format!("{} {} {}\n", meta.uid(), meta.gid(), meta.mode() & 0o7777);
-            files::replace(&self.record, original.as_bytes()).map_err(cannot(&self.record))?;
+        // Only once: a later run sees what a hand edit left, not what the operator had. After an
+        // empty install there was nothing, and from now on a missing file is a lost one.
+        match self.read_record()? {
+            None => self.write_record(meta.uid(), meta.gid(), meta.mode() & 0o7777, "")?,
+            Some(r) if r.new => self.write_record(r.uid, r.gid, r.mode, "")?,
+            Some(_) => {}
         }
-        if look(&self.managed)?.is_none() {
-            let mut builder = fs::DirBuilder::new();
-            builder
-                .mode(0o750)
-                .create(&self.managed)
-                .map_err(cannot(&self.managed))?;
-        }
-        self.reclaim()?;
+        self.take_managed()?;
         // Someone edited the file by hand over the link: what was in `managed/` is kept.
         if let Some(old) = look(&self.file)?
             && (!old.is_file() || fs::read(&self.file).map_err(cannot(&self.file))? != text)
@@ -258,8 +329,7 @@ impl<'a> Layout<'a> {
         ))
     }
 
-    /// Gives a file its original owner and mode, if it is a regular file with one name.
-    fn restore(path: &Path, original: Original) -> Result<(), String> {
+    fn one_name(path: &Path) -> Result<(), String> {
         let meta = fs::symlink_metadata(path).map_err(cannot(path))?;
         if !meta.is_file() || meta.nlink() != 1 {
             return Err(format!(
@@ -267,11 +337,46 @@ impl<'a> Layout<'a> {
                 path.display()
             ));
         }
+        Ok(())
+    }
+
+    /// Gives a file its original owner and mode, if it is a regular file with one name.
+    fn restore(path: &Path, original: Original) -> Result<(), String> {
+        Self::one_name(path)?;
         let file = File::open(path).map_err(cannot(path))?;
         fchown(&file, Some(original.uid), Some(original.gid))
             .and_then(|()| file.set_permissions(Permissions::from_mode(original.mode)))
             .and_then(|()| file.sync_all())
             .map_err(cannot(path))
+    }
+
+    /// Puts the held file at `config` as a new file: a descriptor the service still has open
+    /// then writes to nothing anyone reads.
+    fn copy_back(&self, original: Original) -> Result<(), String> {
+        Self::one_name(&self.held)?;
+        let bytes = fs::read(&self.held).map_err(cannot(&self.held))?;
+        let temp = files::write_temp(self.config, 0o600, &bytes).map_err(cannot(self.config))?;
+        Self::restore(&temp, original)?;
+        fs::rename(&temp, self.config)
+            .and_then(|()| files::sync_parent(self.config))
+            .map_err(cannot(self.config))
+    }
+
+    /// Undoes [`Self::setup_empty`] while no file has been written.
+    fn remove_empty(&self, linked: bool) -> Result<String, String> {
+        if linked {
+            fs::remove_file(self.config)
+                .and_then(|()| files::sync_parent(self.config))
+                .map_err(cannot(self.config))?;
+        }
+        fs::remove_file(&self.record).map_err(cannot(&self.record))?;
+        // Stays if something else is in it.
+        let _ = fs::remove_dir(&self.managed);
+        Ok(format!(
+            "{}: removed, there was no config before setup. If you enabled it, run: \
+             sudo systemctl disable --now heptgon-first-run.path\n",
+            self.config.display()
+        ))
     }
 
     fn undo(&self) -> Result<String, String> {
@@ -289,13 +394,19 @@ impl<'a> Layout<'a> {
             };
         };
         let mut note = String::new();
-        if found.is_some_and(|m| m.is_file()) {
+        if found.as_ref().is_some_and(Metadata::is_file) {
             // Setup or undo stopped early, or a hand edit replaced the link: this file counts.
             if held {
-                return Err(format!(
-                    "{}: left by an unfinished undo; compare it with {config} and remove one",
-                    self.held.display()
-                ));
+                // Stopped after the copy: the held file is then the same as this one.
+                let same = fs::read(&self.held).map_err(cannot(&self.held))?
+                    == fs::read(self.config).map_err(cannot(self.config))?;
+                if !same {
+                    return Err(format!(
+                        "{}: left by an unfinished undo; compare it with {config} and remove one",
+                        self.held.display()
+                    ));
+                }
+                fs::remove_file(&self.held).map_err(cannot(&self.held))?;
             }
             Self::restore(self.config, original)?;
             if look(&self.managed)?.is_some() {
@@ -315,20 +426,26 @@ impl<'a> Layout<'a> {
             }
         } else {
             if !held {
-                if look(&self.file)?.is_none() {
+                if !original.new && look(&self.file)?.is_none() {
                     return Err(self.lost());
                 }
-                self.reclaim()?;
+                // From here the service can create nothing, so what is absent stays absent.
+                if look(&self.managed)?.is_some() {
+                    self.reclaim()?;
+                }
+                if original.new && look(&self.file)?.is_none() {
+                    return self.remove_empty(found.is_some());
+                }
                 fs::rename(&self.file, &self.held).map_err(cannot(&self.file))?;
             }
-            if let Err(e) = Self::restore(&self.held, original) {
+            if let Err(e) = self.copy_back(original) {
                 fs::rename(&self.held, &self.file).map_err(cannot(&self.held))?;
                 self.hand_over()?;
                 return Err(e);
             }
-            fs::rename(&self.held, self.config)
+            fs::remove_file(&self.held)
                 .and_then(|()| files::sync_parent(self.config))
-                .map_err(cannot(self.config))?;
+                .map_err(cannot(&self.held))?;
         }
         fs::remove_file(&self.record).map_err(cannot(&self.record))?;
         // Stays if something else is in it.
@@ -337,7 +454,8 @@ impl<'a> Layout<'a> {
     }
 }
 
-/// Moves `config` into `managed/`, which the web service owns, and leaves a link. Can be run again.
+/// Moves `config` into `managed/`, which the web service owns, and leaves a link. With no config
+/// yet, only `managed/` and the link are made. Can be run again.
 ///
 /// # Errors
 /// The layout is not one that can be changed safely, or a file operation failed.
@@ -357,6 +475,7 @@ pub fn undo(config: &Path, ids: Ids) -> Result<String, String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::fs::{self, Permissions};
+    use std::io::Write as _;
     use std::os::unix::fs::{chown, symlink};
     use std::path::PathBuf;
 
@@ -474,7 +593,6 @@ mod tests {
     fn refuses() {
         let e = env();
         fs::remove_file(&e.config).unwrap();
-        assert!(e.setup().unwrap_err().contains("does not exist"));
         assert!(e.undo().unwrap_err().contains("does not exist"));
 
         let e = env();
@@ -629,6 +747,178 @@ mod tests {
         e.undo().unwrap();
         assert_eq!(fs::read(&e.config).unwrap(), TEXT);
         assert_eq!(stat(&e.config), original);
+    }
+
+    /// No config yet, as after installing the packages.
+    fn empty() -> Env {
+        let e = env();
+        fs::remove_file(&e.config).unwrap();
+        e
+    }
+
+    #[track_caller]
+    fn linked_to_nothing(e: &Env) {
+        assert_eq!(fs::read_link(&e.config).unwrap(), Path::new(TARGET));
+        let managed = (e.ids.service, e.ids.group, 0o2750);
+        assert_eq!(stat(&e.path("managed")), managed);
+        assert!(names(&e.path("managed")).is_empty());
+    }
+
+    #[test]
+    fn empty_install_gets_a_link_and_no_file() {
+        let e = empty();
+        assert!(e.setup().unwrap().contains("heptgon-first-run.path"));
+        linked_to_nothing(&e);
+        let record = fs::read_to_string(e.path("heptgon.yaml.setup")).unwrap();
+        assert_eq!(record, format!("{} {} 416 new\n", e.ids.root, e.ids.group));
+    }
+
+    #[test]
+    fn setup_twice_on_an_empty_install_is_already_set_up() {
+        let e = empty();
+        e.setup().unwrap();
+        assert!(e.setup().unwrap().contains("already"));
+        linked_to_nothing(&e);
+        // As if an undo had stopped after taking `managed/` back.
+        fs::set_permissions(e.path("managed"), Permissions::from_mode(0o750)).unwrap();
+        e.setup().unwrap();
+        linked_to_nothing(&e);
+        // The link removed by hand: made again.
+        fs::remove_file(&e.config).unwrap();
+        e.setup().unwrap();
+        linked_to_nothing(&e);
+    }
+
+    #[test]
+    fn a_link_made_again_to_a_written_file_asks_for_nothing_more() {
+        let e = empty();
+        e.setup().unwrap();
+        fs::write(&e.file, TEXT).unwrap();
+        fs::remove_file(&e.config).unwrap();
+        let message = e.setup().unwrap();
+        // Following the steps of an empty install would start a daemon that someone stopped.
+        assert!(
+            message.contains("made again") && !message.contains("systemctl"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&e.config).unwrap(), TEXT);
+    }
+
+    #[test]
+    fn undo_leaves_the_service_no_open_file() {
+        let e = env();
+        let original = stat(&e.config);
+        e.setup().unwrap();
+        // As a descriptor that heptgon-ui still holds.
+        let mut held = fs::OpenOptions::new().write(true).open(&e.file).unwrap();
+        e.undo().unwrap();
+        held.write_all(b"later").unwrap();
+        restored(&e, original);
+    }
+
+    #[test]
+    fn an_undo_stopped_after_the_copy_runs_again() {
+        let e = env();
+        let original = stat(&e.config);
+        e.setup().unwrap();
+        e.undo().unwrap();
+        // As if it had stopped before removing the file it copied, with the record still there.
+        e.setup().unwrap();
+        fs::remove_file(&e.config).unwrap();
+        fs::write(&e.config, TEXT).unwrap();
+        fs::rename(&e.file, e.path(".heptgon.yaml.undo")).unwrap();
+        e.undo().unwrap();
+        assert_eq!(fs::read(&e.config).unwrap(), TEXT);
+        assert_eq!(stat(&e.config).2, original.2);
+        assert_eq!(names(e.dir.path()), ["heptgon.yaml"]);
+
+        // A copy that differs is not removed.
+        let e = env();
+        e.setup().unwrap();
+        fs::remove_file(&e.config).unwrap();
+        fs::write(&e.config, b"by hand").unwrap();
+        fs::rename(&e.file, e.path(".heptgon.yaml.undo")).unwrap();
+        assert!(e.undo().unwrap_err().contains("unfinished undo"));
+        assert_eq!(fs::read(e.path(".heptgon.yaml.undo")).unwrap(), TEXT);
+    }
+
+    #[test]
+    fn a_file_that_was_there_and_is_gone_still_says_lost() {
+        let e = env();
+        e.setup().unwrap();
+        fs::remove_file(&e.file).unwrap();
+        assert!(e.setup().unwrap_err().contains("is gone"));
+        fs::remove_file(&e.config).unwrap();
+        assert!(e.setup().unwrap_err().contains("does not exist"));
+
+        // Also after an empty install that then got a file by hand.
+        let e = empty();
+        e.setup().unwrap();
+        fs::remove_file(&e.config).unwrap();
+        fs::write(&e.config, TEXT).unwrap();
+        e.setup().unwrap();
+        fs::remove_file(&e.file).unwrap();
+        assert!(e.setup().unwrap_err().contains("is gone"));
+    }
+
+    #[test]
+    fn a_file_in_managed_without_a_record_is_not_taken() {
+        let e = empty();
+        fs::create_dir(e.path("managed")).unwrap();
+        fs::write(&e.file, TEXT).unwrap();
+        assert!(e.setup().unwrap_err().contains("does not exist"));
+        assert_eq!(names(e.dir.path()), ["managed"]);
+    }
+
+    #[test]
+    fn undo_of_an_empty_install_leaves_nothing() {
+        let e = empty();
+        e.setup().unwrap();
+        let message = e.undo().unwrap();
+        assert!(message.contains("sudo systemctl disable --now heptgon-first-run.path"));
+        assert!(names(e.dir.path()).is_empty());
+
+        // Stopped before the link, or the link removed by hand.
+        e.setup().unwrap();
+        fs::remove_file(&e.config).unwrap();
+        e.undo().unwrap();
+        assert!(names(e.dir.path()).is_empty());
+    }
+
+    #[test]
+    fn undo_after_the_first_file_restores_root_heptgon_0640() {
+        let e = empty();
+        e.setup().unwrap();
+        // As the service writes it.
+        fs::write(&e.file, TEXT).unwrap();
+        fs::set_permissions(&e.file, Permissions::from_mode(0o600)).unwrap();
+        chown(&e.file, Some(e.ids.service), Some(e.ids.group)).unwrap();
+        assert!(e.setup().unwrap().contains("already"));
+        e.undo().unwrap();
+        restored(&e, (e.ids.root, e.ids.group, 0o640));
+    }
+
+    #[test]
+    fn setup_on_an_empty_install_follows_no_link() {
+        let e = empty();
+        let elsewhere = tempfile::tempdir().unwrap();
+        symlink(elsewhere.path(), e.path("managed")).unwrap();
+        let before = stat(elsewhere.path());
+        for _ in 0..2 {
+            assert!(e.setup().unwrap_err().contains("directory"));
+        }
+        assert!(e.undo().unwrap_err().contains("directory"));
+        assert_eq!(stat(elsewhere.path()), before);
+        assert!(names(elsewhere.path()).is_empty());
+        assert!(!names(e.dir.path()).contains(&"heptgon.yaml".to_owned()));
+
+        // A link at the file, planted by the service: neither followed nor removed.
+        let e = empty();
+        e.setup().unwrap();
+        symlink(e.path("victim"), &e.file).unwrap();
+        assert!(e.setup().unwrap_err().contains("regular file"));
+        assert!(e.undo().unwrap_err().contains("regular file"));
+        assert!(!e.path("victim").exists());
     }
 
     #[test]

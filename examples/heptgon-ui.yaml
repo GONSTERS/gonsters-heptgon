@@ -21,3 +21,8 @@ listen: 127.0.0.1:8443
 #tls:
 #  cert: /var/lib/heptgon-ui/tls/cert.pem
 #  key: /var/lib/heptgon-ui/tls/key.pem
+
+# AI agents (MCP at /mcp, docs/mcp.md). Off unless enabled. Needs `tls`, also on loopback, to create tokens.
+# Read access shows the config and values to the agent's model provider.
+#mcp:
+#  enabled: true

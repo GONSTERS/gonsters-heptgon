@@ -36,6 +36,7 @@ const AUDIT = new Map<string, Key>([
 
 /** Actions on the config: the text when it worked, and when it did not. */
 const CONFIG = new Map<string, [Key, Key]>([
+  ['first-run', ['audit_first', 'audit_first_not']],
   ['config-file', ['audit_file', 'audit_file_not']],
   ['config-check', ['audit_check', 'audit_check_not']],
   ['config-apply', ['audit_apply', 'audit_apply_not']],
@@ -49,12 +50,28 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['config-browse', ['audit_browse', 'audit_browse_not']],
   ['secret-list', ['audit_secrets', 'audit_secrets_not']],
   ['secret-set', ['audit_secret_set', 'audit_secret_set_not']],
+  ['agent-auth', ['audit_agent_auth', 'audit_agent_auth']],
+  ['agent-list', ['audit_agent_list', 'audit_agent_list_not']],
+  ['agent-create', ['audit_agent_create', 'audit_agent_create_not']],
+  ['agent-revoke', ['audit_agent_revoke', 'audit_agent_revoke_not']],
+  ['agent-check', ['audit_agent_check', 'audit_agent_check_not']],
+  ['agent-propose', ['audit_propose', 'audit_propose_not']],
+  ['agent-test-read', ['audit_test_read', 'audit_test_read_not']],
+  ['agent-browse', ['audit_browse', 'audit_browse_not']],
+  ['proposal-list', ['audit_proposals', 'audit_proposals_not']],
+  ['proposal-show', ['audit_proposals', 'audit_proposals_not']],
+  ['proposal-apply', ['audit_proposal_apply', 'audit_proposal_apply_not']],
+  ['proposal-reject', ['audit_proposal_reject', 'audit_proposal_reject_not']],
 ]);
 
 /** In place of `CONFIG` when the action names a connection. */
 const ON_CONNECTION = new Map<string, [Key, Key]>([
   ['config-test-read', ['audit_test_read_of', 'audit_test_read_not_of']],
   ['config-browse', ['audit_browse_of', 'audit_browse_not_of']],
+  ['agent-test-read', ['audit_test_read_of', 'audit_test_read_not_of']],
+  ['agent-browse', ['audit_browse_of', 'audit_browse_not_of']],
+  ['agent-create', ['audit_agent_create_of', 'audit_agent_create_not_of']],
+  ['agent-revoke', ['audit_agent_revoke_of', 'audit_agent_revoke_not_of']],
 ]);
 
 /** In place of `CONFIG` when the action lacks its name: a refusal before the name was read. */
@@ -110,7 +127,7 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
     const set = (named ? ON_CONNECTION.get(action) : UNNAMED.get(action)) ?? config;
     key = set[entry.state === 'ok' ? 0 : 1];
   }
-  const params = { result: plain(entry.state ?? ''), secret: plain(named), connection: plain(named) };
+  const params = { result: plain(entry.state ?? ''), secret: plain(named), connection: plain(named), agent: plain(named) };
   const what = key
     ? around(text(lang, key, params), entry.target)
     : unknown(entry);
