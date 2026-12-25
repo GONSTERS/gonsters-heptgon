@@ -37,16 +37,17 @@ uid 10001, `debian:bookworm-slim` with the system CA bundle, health check `heptg
 
 ## Web UI (optional)
 
-How to set it up: [ui.md](ui.md). The package `heptgon-ui` needs `heptgon` in the same version.
+How to set it up: [ui.md](ui.md); MCP access for AI agents, off by default, is in the same program: [mcp.md](mcp.md). The package `heptgon-ui` needs `heptgon` in the same version.
 
 | Path | What |
 |---|---|
 | `/usr/bin/heptgon-ui` | the service and its commands; the pages are inside |
 | `/usr/lib/systemd/system/heptgon-ui.service` | the unit, with the sandbox of `heptgond.service` |
+| `/usr/lib/systemd/system/heptgon-first-run.path`, `heptgon-first-run.service` | start `heptgond` when the [first config](ui.md#first-connection) is written; no package enables them |
 | `/usr/lib/systemd/system/heptgond.service.d/ui-token.conf` | makes `heptgond` write a copy of its API token to `/run/heptgon/ui-token`, from its next start |
 | `/usr/lib/sysusers.d/heptgon-ui.conf` | the user `heptgon-ui` |
 | `/etc/heptgon-ui/heptgon-ui.yaml.example` | an example; the package never creates or overwrites `heptgon-ui.yaml` |
-| `/var/lib/heptgon-ui` | users and generated certificate (mode `0700`) |
+| `/var/lib/heptgon-ui` | users, generated certificate, agent tokens (hashes) and proposals (mode `0700`) |
 
 No script of this package starts, stops or restarts `heptgond`. Installing starts nothing; an upgrade restarts the UI if it runs; removing
 stops it and deletes the token copy. Settings, users, certificate and the service user stay, also with `apt purge`.

@@ -132,13 +132,14 @@ test('a test or browse names its connection, and a refused secret without a name
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  // Nine more calls get the action or the result from a variable, or end in `writer.peer`.
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 9);
+  // 14 more calls get the action or the result from a variable, or end in `writer.peer`.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 14);
   const actions = new Set([...code.matchAll(/"(config-[a-z-]+)"/g)].map(([, action]) => action!));
   expect(actions.size).toBe(11);
   expect(code).toContain('"secret-list"');
   expect(code).toContain('"secret-set:{name}"');
-  for (const action of [...actions, 'secret-list', 'secret-set:plc']) {
+  expect(code).toContain('"first-run"');
+  for (const action of [...actions, 'first-run', 'secret-list', 'secret-set:plc']) {
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action, result);
       expect(en, action).not.toBe(id);
@@ -162,4 +163,17 @@ test('an unknown action or result is shown itself', () => {
   expect(audit('export', 'ok')[0]).toBe('export ana ok. Address: 10.0.0.7');
   expect(audit('login', 'locked', 'a\nb', null)[0]).toBe('login a\u240ab locked');
   expect(audit('constructor', null, 'ana', null)[1]).toBe('constructor ana');
+});
+
+test('what agents do and what is done with them is said in words', () => {
+  expect(audit('agent-create:bot', 'ok', 'ana', null)[0]).toBe('ana made a token for the agent bot');
+  expect(audit('agent-propose', 'ok', 'agent:bot', null)[1]).toBe('agent:bot mengusulkan perubahan');
+  expect(audit('agent-check', 'ok', 'agent:bot', null)).toEqual([
+    'agent:bot checked a change',
+    'agent:bot memeriksa perubahan',
+  ]);
+  expect(audit('agent-test-read:plc-1', 'ok', 'agent:bot', null)[0]).toBe(
+    'agent:bot tested reading values of the connection plc-1',
+  );
+  expect(audit('proposal-apply', 'changed', 'ana', null)[0]).toBe('ana could not apply a proposal (changed)');
 });

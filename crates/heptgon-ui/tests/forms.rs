@@ -95,6 +95,7 @@ impl Ui {
             state_dir: path.to_owned(),
             state_dir_from_env: false,
             config_file: path.join("heptgon.yaml"),
+            mcp_enabled: false,
         };
         let state = AppState::new(&settings, users).unwrap();
         let mut ui = Self {

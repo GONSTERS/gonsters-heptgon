@@ -6,6 +6,7 @@ simulator, see [Real connectors](#real-connectors) at the end.
 
 **Just want to run it?** Install a package or the container image instead of building:
 [packaging.md](packaging.md). The rest of this page builds from source in the dev container.
+With the packages you can also write the first config in a browser: [ui.md](ui.md#first-run-on-an-empty-install).
 
 ## Prerequisites
 

@@ -1,0 +1,10 @@
+# Runs as root: fixed commands only, nothing from a file or the environment (NFR-06).
+[Unit]
+Description=Start heptgond for the first time
+Documentation=https://github.com/GONSTERS/gonsters-heptgon/blob/main/docs/ui.md
+
+[Service]
+Type=oneshot
+# `-`: the path unit is turned off also after a failure, or it would start this again and again.
+ExecStart=-/usr/bin/systemctl enable --now heptgond.service
+ExecStart=/usr/bin/systemctl disable --now heptgon-first-run.path

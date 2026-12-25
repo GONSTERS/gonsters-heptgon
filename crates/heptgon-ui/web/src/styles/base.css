@@ -104,7 +104,8 @@ main:focus {
 }
 /* An id can have 64 characters without a place to break. */
 .b,
-.l {
+.l,
+.field {
   overflow-wrap: anywhere;
 }
 a.b {

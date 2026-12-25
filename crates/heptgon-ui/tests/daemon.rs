@@ -171,6 +171,7 @@ impl Ui {
             state_dir: dir.path().to_owned(),
             state_dir_from_env: false,
             config_file: "/etc/heptgon/heptgon.yaml".into(),
+            mcp_enabled: false,
         };
         let mut ui = Self {
             app: app(AppState::new(&settings, users).unwrap()),
@@ -494,10 +495,11 @@ async fn an_invalid_answer_is_told_apart() {
         let fake = Fake::start(move |_| reply.lock().unwrap().take().unwrap()).await;
         assert_eq!(status(fake.client().get("/v1/a").await), expected, "{n}");
     }
+    // The fake first, so that it cannot get the port that is freed.
+    let fake = Fake::start(|_| http(200, "{}")).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let closed = listener.local_addr().unwrap();
     drop(listener);
-    let fake = Fake::start(|_| http(200, "{}")).await;
     let client = DaemonClient::new(closed, fake.token_file());
     let result = client.get("/v1/a").await;
     assert_eq!(status(result), Err(DaemonError::Unreachable));

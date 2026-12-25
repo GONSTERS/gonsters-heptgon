@@ -86,6 +86,7 @@ impl Ui {
             state_dir: dir.path().to_owned(),
             state_dir_from_env: false,
             config_file: "/etc/heptgon/heptgon.yaml".into(),
+            mcp_enabled: false,
         };
         if with_tls {
             let created = tls::create(&settings, &["gw.example".into()]).unwrap();
