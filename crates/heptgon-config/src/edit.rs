@@ -249,7 +249,16 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
 
     match (at, place) {
         (Some(i), Place::Block(spans, indent)) => {
-            let (start, end) = spans[i];
+            let (start, mut end) = spans[i];
+            // Comments indented under the entry go with it. A blank line or a lower indent
+            // ends them: that may be about what follows.
+            while new.is_none()
+                && lines
+                    .get(end)
+                    .is_some_and(|l| quiet(l) && !l.trim().is_empty() && indent_of(l) > indent + 1)
+            {
+                end += 1;
+            }
             if new.is_none() && values.len() == 1 {
                 // An empty block list reads as null: say `[]` on the key line.
                 lines.drain(start..end);
@@ -725,6 +734,8 @@ fn matched<'a, 's>(new: &[Value], old: Option<&'a Node<'s>>) -> Vec<(Option<&'a 
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
+    // Entries with the same name are told apart by the address.
+    let place = |v: &Value| Some(format!("{}\n{}", name(v)?, v.get("address")?));
     // A renamed entry that also moved.
     let rest = |v: &Value| {
         let mut m = v.as_object()?.clone();
@@ -738,7 +749,8 @@ fn matched<'a, 's>(new: &[Value], old: Option<&'a Node<'s>>) -> Vec<(Option<&'a 
     let mut used = vec![false; old.len()];
     for key in [
         &|v: &Value| Some(v.to_string()) as Option<String>,
-        &name as &dyn Fn(&Value) -> Option<String>,
+        &place as &dyn Fn(&Value) -> Option<String>,
+        &name,
         &rest,
     ] {
         // Entries that did not move are theirs, whatever else looks the same.

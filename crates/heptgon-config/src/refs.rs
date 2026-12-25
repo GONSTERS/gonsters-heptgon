@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_saphyr::NonFiniteFloatPolicy;
 
 use crate::MAX_CONFIG_BYTES;
 use crate::error::{ConfigError, Diagnostic};
@@ -21,7 +22,12 @@ pub fn secret_references(text: &str) -> Result<BTreeSet<String>, ConfigError> {
         return Err(ConfigError::single("", "file is larger than the limit"));
     }
     let mut found = BTreeSet::new();
-    serde_saphyr::with_deserializer_from_str(text, |de| Walk(&mut found).deserialize(de))
+    // `.inf` is fine in a field: take it as text, as the forms do.
+    let options = serde_saphyr::options! {
+        non_finite_float_policy: NonFiniteFloatPolicy::AsString,
+    };
+    let walk = |de: serde_saphyr::Deserializer<'_, '_>| Walk(&mut found).deserialize(de);
+    serde_saphyr::with_deserializer_from_str_with_options(text, options, walk)
         .map_err(|e| syntax_error(&e))?;
     Ok(found)
 }
@@ -142,6 +148,12 @@ mod tests {
             refs("a: [1, -2, 3.5, true, ~, '${env:B}', '${env:A}', '${env:A}']"),
             ["${env:A}", "${env:B}"]
         );
+    }
+
+    #[test]
+    fn a_number_that_is_not_finite_is_no_error() {
+        let text = "a: .inf\nb: -.inf\nc: .nan\nd: 1e400\ne: ${env:X}";
+        assert_eq!(refs(text), ["${env:X}"]);
     }
 
     #[test]

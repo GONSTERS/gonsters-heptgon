@@ -95,7 +95,7 @@ the page, or if the entry has changed by then. A typed and unsaved password or m
   the settings block of the connector that you leave is taken out of the entry.
 - A text with line breaks has a text box of several lines. A name typed under a map but not added stops **Save to the draft**.
 - Saving a form without a change leaves the text as it is. A changed entry is written anew, and **comments inside it are lost**. Text
-  outside it, comments above it too, stays byte for byte. An anchor, alias or merge key inside a changed entry is written out as its
+  outside it, comments above it too, stays byte for byte. **Remove** also takes the comments indented under the entry, up to a blank line. An anchor, alias or merge key inside a changed entry is written out as its
   values, so the entry no longer follows the shared block. The changed lines on **Config** show this before you apply.
 - A form cannot edit a list that is written as `[...]`, or an entry without an id of its own. It refuses a change that would alter more
   than the entry, for example because another entry uses a YAML anchor of it. Edit these as text on **Config**.

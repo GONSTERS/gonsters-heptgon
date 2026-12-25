@@ -493,9 +493,11 @@ fn numbers_a_browser_cannot_keep_are_text() {
 #[test]
 fn a_comment_that_ends_like_a_block_scalar() {
     let text = "connections:\n  - id: a # x |\n    n: 1 # y >\n      # keep\n  - id: b\n";
+    // Not a part of the item: a new text of it leaves the line where it is.
+    let value = json!({"id": "a", "m": 2});
     assert_eq!(
-        change(text, &remove(C, "a")).unwrap(),
-        "connections:\n      # keep\n  - id: b\n"
+        change(text, &replace(C, "a", value)).unwrap(),
+        "connections:\n  - id: a\n    m: 2\n      # keep\n  - id: b\n"
     );
 }
 
@@ -594,4 +596,36 @@ fn a_value_or_result_over_the_limits_is_too_large() {
     // Under the limit as JSON, over it with the text around it.
     let big = json!({"id": "k", "v": "a".repeat((1 << 20) - 20)});
     assert_eq!(add(big), Err(EditError::TooLarge));
+}
+
+#[test]
+fn a_removed_entry_takes_its_own_indented_comment_and_no_other() {
+    let text = "connections:\n  - id: a\n    asset: l/a\n    # about a\n      # more about a\n  # about b\n  - id: b\n    asset: l/b\n    # about b too\n\n    # set apart\n  # third\n  - id: c\n    asset: l/c\n    # about c\n# next section\nsinks: []\n";
+    let gone = |id: &str| change(text, &remove(C, id)).unwrap();
+    assert_eq!(
+        gone("a"),
+        text.replace(
+            "  - id: a\n    asset: l/a\n    # about a\n      # more about a\n",
+            ""
+        )
+    );
+    assert_eq!(
+        gone("b"),
+        text.replace("  - id: b\n    asset: l/b\n    # about b too\n", "")
+    );
+    assert_eq!(
+        gone("c"),
+        text.replace("  - id: c\n    asset: l/c\n    # about c\n", "")
+    );
+}
+
+#[test]
+fn points_with_the_same_path_keep_their_own_style() {
+    let text = "connections:\n  - id: a\n    points:\n      - { path: p, address: one, type: int32 }\n      - path: p\n        address: two\n        type: int32\n";
+    let value = json!({"id": "a", "points": [{"path": "p", "address": "two", "type": "bool"}]});
+    let out = change(text, &replace(C, "a", value)).unwrap();
+    assert!(
+        out.contains("      - path: p\n        address: two\n        type: bool\n"),
+        "{out}"
+    );
 }

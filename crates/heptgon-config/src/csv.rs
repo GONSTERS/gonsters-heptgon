@@ -255,6 +255,8 @@ mod tests {
         assert!(err("path;address;type\n").contains("comma separated"));
         assert!(err("path,address,type\n").contains("no points"));
         assert!(err("path,address,type\na,b\n").contains("line 2: 2 fields"));
+        // Two stray quotes over two rows, as the UI's paste gives them: cells to spare.
+        assert!(err("path,address,type\na,1,\"b\nc\",2,int16\n").contains("line 2: 5 fields"));
         assert!(err("path,address,type\na,,int16\n").contains("'address' is empty"));
         assert!(err("path,address,type\na,\"b,int16\n").contains("not closed"));
         // A cell cannot smuggle YAML through a numeric column.

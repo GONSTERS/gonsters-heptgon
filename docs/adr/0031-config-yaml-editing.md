@@ -22,7 +22,8 @@ model would delete comments and layout. ADR-0008 chose a parser that only reads.
 
 1. An edit replaces, inserts or removes one item of `connections` or `sinks`. The items are located by lines: the
    key at column 0, then each dash at the indentation of the first one. An item ends before the next line that is not
-   blank or a comment and is indented no deeper than its dash. Comments directly above an item stay. `serde-saphyr`
+   blank or a comment and is indented no deeper than its dash. Comments directly above an item stay. A removed item
+   also takes the comment lines that follow it without a blank line and are indented at least as far as its keys. `serde-saphyr`
    gives the source text of each scalar, so unchanged values keep their spelling.
 2. After each edit the new text is parsed again. Every other item must be equal to before and the edited one equal to the
    request; otherwise nothing is saved and the user is sent to the YAML editor.
