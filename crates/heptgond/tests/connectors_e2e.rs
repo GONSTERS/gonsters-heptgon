@@ -644,6 +644,33 @@ fn mtconnect_reaches_both_sinks_and_survives_a_server_outage() {
 }
 
 #[test]
+fn http_reaches_both_sinks_and_survives_a_server_outage() {
+    let Some(upstream) = server("HEPTGON_TEST_HTTP", None) else {
+        return;
+    };
+    let proxy = Proxy::start(upstream);
+    run_connector(&Run {
+        name: "web01",
+        block: "    connector: http\n    http: { url: 'http://127.0.0.1:PORT/data.json' }\n".into(),
+        points: vec![
+            (
+                "/press/temp".into(),
+                expect("real", "float32", datatype::FLOAT, 12.5.into()),
+            ),
+            (
+                "/press/count".into(),
+                expect("int", "int16", datatype::INT16, (-1234).into()),
+            ),
+            (
+                "/press/running".into(),
+                expect("in1", "bool", datatype::BOOLEAN, true.into()),
+            ),
+        ],
+        proxy,
+    });
+}
+
+#[test]
 fn mbus_reaches_both_sinks_and_survives_a_server_outage() {
     let Some(upstream) = server("HEPTGON_TEST_MBUS", None) else {
         return;

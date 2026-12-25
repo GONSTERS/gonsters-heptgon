@@ -15,6 +15,7 @@ use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
 use heptgon_connector_eip::{EipConnector, EipOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
+use heptgon_connector_http::{HttpAuth, HttpConnector, HttpOptions};
 use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
 use heptgon_connector_mbus::{MbusConnector, MbusOptions};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
@@ -115,6 +116,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
         ConnectorKind::Mtconnect => build_mtconnect(conn, specs).map(AnyConnector::Mtconnect),
         ConnectorKind::Mbus => build_mbus(conn, specs).map(AnyConnector::Mbus),
+        ConnectorKind::Http => build_http(conn, specs).map(AnyConnector::Http),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -384,6 +386,41 @@ fn build_mtconnect(
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }
+        other => other,
+    })
+}
+
+fn build_http(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<HttpConnector, ConnectorError> {
+    use heptgon_config::model::HttpCredentials;
+    let named = |msg: String| ConnectorError::Config(format!("connection '{}': {msg}", conn.id));
+    let s = conn
+        .http
+        .as_ref()
+        .ok_or_else(|| named("missing http settings".into()))?;
+    let resolve = |r: &heptgon_config::secret::SecretRef| {
+        r.resolve()
+            .map(|secret| secret.expose().to_owned())
+            .map_err(|e| named(e.to_string()))
+    };
+    let auth = match &s.auth {
+        None => None,
+        Some(HttpCredentials::Bearer(token)) => Some(HttpAuth::Bearer(resolve(token)?)),
+        Some(HttpCredentials::Basic { username, password }) => Some(HttpAuth::Basic {
+            username: username.clone(),
+            password: resolve(password)?,
+        }),
+    };
+    let options = HttpOptions {
+        url: s.url.clone(),
+        ca_file: s.ca_file.clone(),
+        auth,
+        timeout: conn.schedule.timeout,
+    };
+    HttpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => named(msg),
         other => other,
     })
 }

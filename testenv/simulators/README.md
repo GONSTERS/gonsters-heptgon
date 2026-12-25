@@ -26,6 +26,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `snmp-sim` | 11161 (UDP) | net-snmp `snmpd` | `snmp/snmpd.conf`: fixed values under `1.3.6.1.4.1.99999`; read-only community and users |
 | `dnp3-sim` | 12000 | own Python (stdlib) | `dnp3/server.py`: fixed values, class 0 read; logs every request |
 | `mtconnect-sim` | 15000 | own Python (stdlib) | `mtconnect/server.py`: a fixed `current` document; logs every request |
+| `http-sim` | 18080 | own Python (stdlib) | `http/server.py`: one fixed JSON document; logs every request |
 | `mbus-sim` | 11001 | own Python (stdlib) | `mbus/server.py`: meters 1 and 2; logs every request |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 

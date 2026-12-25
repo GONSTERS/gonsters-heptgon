@@ -250,6 +250,8 @@ pub enum ConnectorKind {
     Mtconnect,
     /// M-Bus.
     Mbus,
+    /// HTTP polling of a JSON document.
+    Http,
 }
 
 impl ConnectorKind {
@@ -272,6 +274,7 @@ impl ConnectorKind {
             Self::Dnp3 => "dnp3",
             Self::Mtconnect => "mtconnect",
             Self::Mbus => "mbus",
+            Self::Http => "http",
         }
     }
 }
@@ -583,6 +586,31 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
+/// Settings of an HTTP polling connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpSettings {
+    /// URL of the document.
+    pub url: String,
+    /// CA certificate that signed the server's.
+    pub ca_file: Option<PathBuf>,
+    /// Credentials, only with `https`.
+    pub auth: Option<HttpCredentials>,
+}
+
+/// Credentials of an HTTP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpCredentials {
+    /// Bearer token.
+    Bearer(SecretRef),
+    /// Basic authentication.
+    Basic {
+        /// User name.
+        username: String,
+        /// Password.
+        password: SecretRef,
+    },
+}
+
 /// Settings of an M-Bus gateway connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbusSettings {
@@ -635,6 +663,8 @@ pub struct ConnectionConfig {
     pub mtconnect: Option<MtconnectSettings>,
     /// Settings of `connector: mbus`.
     pub mbus: Option<MbusSettings>,
+    /// Settings of `connector: http`.
+    pub http: Option<HttpSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

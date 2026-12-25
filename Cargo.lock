@@ -1277,6 +1277,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-http"
+version = "1.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "heptgon-connector-iec104"
 version = "1.1.1"
 dependencies = [
@@ -1515,6 +1532,7 @@ dependencies = [
  "heptgon-connector-dnp3",
  "heptgon-connector-eip",
  "heptgon-connector-fins",
+ "heptgon-connector-http",
  "heptgon-connector-iec104",
  "heptgon-connector-mbus",
  "heptgon-connector-modbus",
