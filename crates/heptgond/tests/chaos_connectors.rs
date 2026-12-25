@@ -611,6 +611,20 @@ fn mtconnect_case() -> Option<Case> {
     })
 }
 
+fn hostlink_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_HOSTLINK", None)?;
+    Some(Case {
+        name: "kv01",
+        block: "    connector: hostlink\n    hostlink: { host: 127.0.0.1, port: PORT }\n".into(),
+        points: vec![
+            ("DM0".into(), "real", "float32"),
+            ("DM2".into(), "int", "int16"),
+            ("MR102".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 fn mbus_case() -> Option<Case> {
     let upstream = server("HEPTGON_TEST_MBUS", None)?;
     Some(Case {
@@ -741,6 +755,11 @@ fn mtconnect_broker_outage_is_replayed() {
 }
 
 #[test]
+fn hostlink_broker_outage_is_replayed() {
+    hostlink_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mbus_broker_outage_is_replayed() {
     mbus_case().iter().for_each(broker_outage);
 }
@@ -811,6 +830,11 @@ fn mtconnect_survives_20_server_outages() {
 }
 
 #[test]
+fn hostlink_survives_20_server_outages() {
+    hostlink_case().iter().for_each(server_outages);
+}
+
+#[test]
 fn mbus_survives_20_server_outages() {
     mbus_case().iter().for_each(server_outages);
 }
@@ -863,7 +887,7 @@ fn hostile_server(case: &Case) {
 
 #[test]
 fn hostile_answers_do_not_panic_any_connector() {
-    let cases: [fn() -> Option<Case>; 13] = [
+    let cases: [fn() -> Option<Case>; 14] = [
         modbus_case,
         opcua_case,
         s7_case,
@@ -877,6 +901,7 @@ fn hostile_answers_do_not_panic_any_connector() {
         dnp3_case,
         mtconnect_case,
         mbus_case,
+        hostlink_case,
     ];
     // At once: each run is mostly waiting.
     std::thread::scope(|scope| {
