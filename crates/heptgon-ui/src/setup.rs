@@ -233,6 +233,12 @@ impl<'a> Layout<'a> {
         symlink(&self.target, self.config)
             .and_then(|()| files::sync_parent(self.config))
             .map_err(cannot(self.config))?;
+        if look(&self.file)?.is_some() {
+            return Ok(format!(
+                "{config}: the link to {} was made again\n",
+                self.file.display()
+            ));
+        }
         Ok(format!(
             "{config}: there is no config yet; heptgon-ui will write the first one. Next: \
              sudo systemctl enable --now heptgon-first-run.path heptgon-ui && \
@@ -323,8 +329,7 @@ impl<'a> Layout<'a> {
         ))
     }
 
-    /// Gives a file its original owner and mode, if it is a regular file with one name.
-    fn restore(path: &Path, original: Original) -> Result<(), String> {
+    fn one_name(path: &Path) -> Result<(), String> {
         let meta = fs::symlink_metadata(path).map_err(cannot(path))?;
         if !meta.is_file() || meta.nlink() != 1 {
             return Err(format!(
@@ -332,11 +337,29 @@ impl<'a> Layout<'a> {
                 path.display()
             ));
         }
+        Ok(())
+    }
+
+    /// Gives a file its original owner and mode, if it is a regular file with one name.
+    fn restore(path: &Path, original: Original) -> Result<(), String> {
+        Self::one_name(path)?;
         let file = File::open(path).map_err(cannot(path))?;
         fchown(&file, Some(original.uid), Some(original.gid))
             .and_then(|()| file.set_permissions(Permissions::from_mode(original.mode)))
             .and_then(|()| file.sync_all())
             .map_err(cannot(path))
+    }
+
+    /// Puts the held file at `config` as a new file: a descriptor the service still has open
+    /// then writes to nothing anyone reads.
+    fn copy_back(&self, original: Original) -> Result<(), String> {
+        Self::one_name(&self.held)?;
+        let bytes = fs::read(&self.held).map_err(cannot(&self.held))?;
+        let temp = files::write_temp(self.config, 0o600, &bytes).map_err(cannot(self.config))?;
+        Self::restore(&temp, original)?;
+        fs::rename(&temp, self.config)
+            .and_then(|()| files::sync_parent(self.config))
+            .map_err(cannot(self.config))
     }
 
     /// Undoes [`Self::setup_empty`] while no file has been written.
@@ -350,7 +373,8 @@ impl<'a> Layout<'a> {
         // Stays if something else is in it.
         let _ = fs::remove_dir(&self.managed);
         Ok(format!(
-            "{}: removed, there was no config before setup\n",
+            "{}: removed, there was no config before setup. If you enabled it, run: \
+             sudo systemctl disable --now heptgon-first-run.path\n",
             self.config.display()
         ))
     }
@@ -373,10 +397,16 @@ impl<'a> Layout<'a> {
         if found.as_ref().is_some_and(Metadata::is_file) {
             // Setup or undo stopped early, or a hand edit replaced the link: this file counts.
             if held {
-                return Err(format!(
-                    "{}: left by an unfinished undo; compare it with {config} and remove one",
-                    self.held.display()
-                ));
+                // Stopped after the copy: the held file is then the same as this one.
+                let same = fs::read(&self.held).map_err(cannot(&self.held))?
+                    == fs::read(self.config).map_err(cannot(self.config))?;
+                if !same {
+                    return Err(format!(
+                        "{}: left by an unfinished undo; compare it with {config} and remove one",
+                        self.held.display()
+                    ));
+                }
+                fs::remove_file(&self.held).map_err(cannot(&self.held))?;
             }
             Self::restore(self.config, original)?;
             if look(&self.managed)?.is_some() {
@@ -408,14 +438,14 @@ impl<'a> Layout<'a> {
                 }
                 fs::rename(&self.file, &self.held).map_err(cannot(&self.file))?;
             }
-            if let Err(e) = Self::restore(&self.held, original) {
+            if let Err(e) = self.copy_back(original) {
                 fs::rename(&self.held, &self.file).map_err(cannot(&self.held))?;
                 self.hand_over()?;
                 return Err(e);
             }
-            fs::rename(&self.held, self.config)
+            fs::remove_file(&self.held)
                 .and_then(|()| files::sync_parent(self.config))
-                .map_err(cannot(self.config))?;
+                .map_err(cannot(&self.held))?;
         }
         fs::remove_file(&self.record).map_err(cannot(&self.record))?;
         // Stays if something else is in it.
@@ -445,6 +475,7 @@ pub fn undo(config: &Path, ids: Ids) -> Result<String, String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::fs::{self, Permissions};
+    use std::io::Write as _;
     use std::os::unix::fs::{chown, symlink};
     use std::path::PathBuf;
 
@@ -759,6 +790,59 @@ mod tests {
     }
 
     #[test]
+    fn a_link_made_again_to_a_written_file_asks_for_nothing_more() {
+        let e = empty();
+        e.setup().unwrap();
+        fs::write(&e.file, TEXT).unwrap();
+        fs::remove_file(&e.config).unwrap();
+        let message = e.setup().unwrap();
+        // Following the steps of an empty install would start a daemon that someone stopped.
+        assert!(
+            message.contains("made again") && !message.contains("systemctl"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&e.config).unwrap(), TEXT);
+    }
+
+    #[test]
+    fn undo_leaves_the_service_no_open_file() {
+        let e = env();
+        let original = stat(&e.config);
+        e.setup().unwrap();
+        // As a descriptor that heptgon-ui still holds.
+        let mut held = fs::OpenOptions::new().write(true).open(&e.file).unwrap();
+        e.undo().unwrap();
+        held.write_all(b"later").unwrap();
+        restored(&e, original);
+    }
+
+    #[test]
+    fn an_undo_stopped_after_the_copy_runs_again() {
+        let e = env();
+        let original = stat(&e.config);
+        e.setup().unwrap();
+        e.undo().unwrap();
+        // As if it had stopped before removing the file it copied, with the record still there.
+        e.setup().unwrap();
+        fs::remove_file(&e.config).unwrap();
+        fs::write(&e.config, TEXT).unwrap();
+        fs::rename(&e.file, e.path(".heptgon.yaml.undo")).unwrap();
+        e.undo().unwrap();
+        assert_eq!(fs::read(&e.config).unwrap(), TEXT);
+        assert_eq!(stat(&e.config).2, original.2);
+        assert_eq!(names(e.dir.path()), ["heptgon.yaml"]);
+
+        // A copy that differs is not removed.
+        let e = env();
+        e.setup().unwrap();
+        fs::remove_file(&e.config).unwrap();
+        fs::write(&e.config, b"by hand").unwrap();
+        fs::rename(&e.file, e.path(".heptgon.yaml.undo")).unwrap();
+        assert!(e.undo().unwrap_err().contains("unfinished undo"));
+        assert_eq!(fs::read(e.path(".heptgon.yaml.undo")).unwrap(), TEXT);
+    }
+
+    #[test]
     fn a_file_that_was_there_and_is_gone_still_says_lost() {
         let e = env();
         e.setup().unwrap();
@@ -790,7 +874,8 @@ mod tests {
     fn undo_of_an_empty_install_leaves_nothing() {
         let e = empty();
         e.setup().unwrap();
-        e.undo().unwrap();
+        let message = e.undo().unwrap();
+        assert!(message.contains("sudo systemctl disable --now heptgon-first-run.path"));
         assert!(names(e.dir.path()).is_empty());
 
         // Stopped before the link, or the link removed by hand.
