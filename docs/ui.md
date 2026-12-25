@@ -257,7 +257,7 @@ The name `unknown` is reserved: the list of sign-ins uses it for names that nobo
 Changes count at once, without a restart. Removing a user also ends their sessions. It also stops the
 [agents](mcp.md#make-a-token) whose tokens they created.
 
-**Forgotten password:** remove the user and add them again. Nobody can read a password back; only a hash (Argon2id) is stored.
+**Forgotten password:** remove the user and add them again. This ends the [agent tokens](mcp.md) the user made. Nobody can read a password back; only a hash (Argon2id) is stored.
 
 A session ends after 30 minutes without use, after 12 hours, and when `heptgon-ui` restarts. After 5 wrong passwords for an account from
 one address, or 20 from one address for any accounts, sign-in from there is blocked for 1 minute, then longer after each further failure,

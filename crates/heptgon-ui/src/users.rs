@@ -102,6 +102,18 @@ pub struct User {
     pub(crate) hash: String,
 }
 
+impl User {
+    /// Tells this account apart from a later one of the same name: a digest of the random salt,
+    /// so nothing of the password is in it. There is no change of a password but to remove the
+    /// user and add them again, which gives another one.
+    #[must_use]
+    pub fn instance(&self) -> String {
+        // `load` has seen that the salt is there: the field before the hash.
+        let salt = self.hash.rsplit('$').nth(1).unwrap_or_default();
+        crate::agents::hex_sha256(salt)
+    }
+}
+
 /// The users file. Every call reads it again, so changes by another process are seen.
 #[derive(Debug, Clone)]
 pub struct UserStore {
@@ -261,6 +273,13 @@ impl UserStore {
     pub fn list(&self) -> Result<Vec<(String, Role)>, UserError> {
         let users = self.load()?.users;
         Ok(users.into_iter().map(|(n, u)| (n, u.role)).collect())
+    }
+
+    /// The Engineers, each with [`User::instance`].
+    pub(crate) fn engineers(&self) -> Result<Vec<(String, String)>, UserError> {
+        let users = self.load()?.users.into_iter();
+        let engineers = users.filter(|(_, u)| u.role == Role::Engineer);
+        Ok(engineers.map(|(n, u)| (n, u.instance())).collect())
     }
 
     /// The user if the password is right. Costs one hash run whether or not the user

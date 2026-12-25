@@ -102,6 +102,8 @@ struct Ui {
     state: AppState,
     daemon: Arc<Daemon>,
     agents: AgentStore,
+    /// Which account `eng` is, for tokens made in the test.
+    eng: String,
     token: String,
     viewer: String,
     engineer: String,
@@ -178,8 +180,12 @@ impl Ui {
         let users = UserStore::open(path).unwrap();
         users.add("vic", Role::Viewer, PASSWORD).unwrap();
         users.add("eng", Role::Engineer, PASSWORD).unwrap();
+        let eng = users.get("eng").unwrap().unwrap().instance();
         let agents = AgentStore::new(path);
-        let token = agents.create("bot", Scope::Propose, 1, "eng").unwrap().1;
+        let token = agents
+            .create("bot", Scope::Propose, 1, "eng", &eng)
+            .unwrap()
+            .1;
         let settings = Settings {
             listen: "127.0.0.1:0".parse().unwrap(),
             hosts: vec!["gw".into()],
@@ -201,6 +207,7 @@ impl Ui {
             dir,
             daemon,
             agents,
+            eng,
             token,
             viewer: String::new(),
             engineer: String::new(),
@@ -335,7 +342,11 @@ fn web(path: &str, cookie: &str, body: Option<String>) -> Request<Body> {
 #[tokio::test]
 async fn an_agent_with_the_read_scope_can_neither_check_nor_propose() {
     let ui = Ui::new().await;
-    let token = ui.agents.create("reader", Scope::Read, 1, "eng").unwrap().1;
+    let token = ui
+        .agents
+        .create("reader", Scope::Read, 1, "eng", &ui.eng)
+        .unwrap()
+        .1;
     for (name, arguments) in [
         ("check_change", json!({"change": harmless()})),
         (
@@ -714,7 +725,12 @@ async fn open_proposals_are_limited_per_agent_and_in_all() {
     let ui = Ui::new().await;
     let mut tokens = vec![ui.token.clone()];
     for name in ["b", "c", "d", "e", "f"] {
-        tokens.push(ui.agents.create(name, Scope::Propose, 1, "eng").unwrap().1);
+        tokens.push(
+            ui.agents
+                .create(name, Scope::Propose, 1, "eng", &ui.eng)
+                .unwrap()
+                .1,
+        );
     }
     for _ in 0..20 {
         ui.propose(harmless()).await;
@@ -755,7 +771,9 @@ async fn a_proposal_of_a_token_that_works_no_more_says_so() {
     assert_eq!(gone().await, "revoked");
     // Another token under the same name is not the one that proposed.
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    ui.agents.create("bot", Scope::Propose, 1, "eng").unwrap();
+    ui.agents
+        .create("bot", Scope::Propose, 1, "eng", &ui.eng)
+        .unwrap();
     assert_eq!(gone().await, "revoked");
     std::fs::write(&agents, "not json").unwrap();
     assert_eq!(gone().await, "unknown");
@@ -779,6 +797,10 @@ async fn a_proposal_says_so_when_who_made_the_token_is_no_engineer() {
     users.remove("eng").unwrap();
     assert_eq!(gone().await, "creator");
     users.add("eng", Role::Viewer, PASSWORD).unwrap();
+    assert_eq!(gone().await, "creator");
+    // Another account of the same name, even an Engineer, is not who made the token.
+    users.remove("eng").unwrap();
+    users.add("eng", Role::Engineer, PASSWORD).unwrap();
     assert_eq!(gone().await, "creator");
 }
 

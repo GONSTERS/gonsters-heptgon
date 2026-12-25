@@ -75,7 +75,7 @@ Off unless `mcp.enabled` is set ([mcp.md](mcp.md)). `/mcp` has no session cookie
 
 | What | Protection |
 |---|---|
-| Who | a bearer token of one agent: 32 random bytes, stored as a SHA-256 hash (`agents.json`), 1 to 365 days, at most 50; refused once revoked, expired, or its creator is removed or no Engineer |
+| Who | a bearer token of one agent: 32 random bytes, stored as a SHA-256 hash (`agents.json`), 1 to 365 days, at most 50; refused once revoked, expired, or the account of its creator is removed or no Engineer (another account of the same name does not count) |
 | Transport | TLS, or a loopback client; `Host` checked, an `Origin` only of this server. A reverse proxy must do TLS itself |
 | What | a fixed tool list: reads, test read and browse of saved connections, check and propose. No tool applies, reloads, rolls back, touches a secret or writes to a device |
 | Changes | only an Engineer applies; an agent may add no secret reference and change no setting of an entry that holds one |

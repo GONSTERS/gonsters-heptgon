@@ -46,8 +46,12 @@ pub struct Agent {
     pub expires: String,
     /// Whether that time has come.
     pub expired: bool,
-    /// The Engineer who made the token. It is refused once that user is gone or no Engineer.
+    /// The Engineer who made the token. It is refused once that user is gone or no Engineer,
+    /// also if another account of the name is added.
     pub created_by: String,
+    /// Which account of that name: `User::instance` at the time.
+    #[serde(skip)]
+    pub(crate) creator_instance: String,
 }
 
 /// Why an operation failed. Never contains a token or a hash.
@@ -100,6 +104,7 @@ struct Stored {
     created: i64,
     expires: i64,
     created_by: String,
+    creator_instance: String,
     /// SHA-256 of the token, hex. A token has 256 random bits, so no salt or slow hash is needed.
     hash: String,
 }
@@ -113,8 +118,8 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
-fn hash(token: &str) -> String {
-    let digest = Sha256::digest(token.as_bytes());
+pub(crate) fn hex_sha256(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -149,6 +154,7 @@ fn shown(name: String, stored: &Stored) -> Option<Agent> {
         expires: rfc3339(stored.expires)?,
         expired: now() >= stored.expires,
         created_by: stored.created_by.clone(),
+        creator_instance: stored.creator_instance.clone(),
     })
 }
 
@@ -214,7 +220,8 @@ impl AgentStore {
         Ok(done)
     }
 
-    /// Makes an agent and its token. This is the only time the token can be seen.
+    /// Makes an agent and its token. `instance` says which account `created_by` is; a token is
+    /// refused when no user matches both. This is the only time the token can be seen.
     ///
     /// # Errors
     /// The name or the number of days is not allowed, the agent exists, there are too many, or
@@ -225,6 +232,7 @@ impl AgentStore {
         scope: Scope,
         days: u32,
         created_by: &str,
+        instance: &str,
     ) -> Result<(Agent, String), AgentError> {
         if !valid_name(name) {
             return Err(AgentError::Name);
@@ -239,7 +247,8 @@ impl AgentStore {
             created,
             expires: created + i64::from(days) * 86_400,
             created_by: created_by.to_owned(),
-            hash: hash(&token),
+            creator_instance: instance.to_owned(),
+            hash: hex_sha256(&token),
         };
         let agent = shown(name.to_owned(), &stored).ok_or(AgentError::Days)?;
         self.change(|all| {
@@ -290,7 +299,7 @@ impl AgentStore {
                 }
             })
             .ok()?;
-        let wanted = hash(token);
+        let wanted = hex_sha256(token);
         let mut found = None;
         // All of them, so that the time does not tell which one it was.
         for (name, stored) in agents.agents {

@@ -75,6 +75,8 @@ struct Ui {
     dir: TempDir,
     app: Router,
     agents: AgentStore,
+    /// Which account `eng` is, for tokens made in the test.
+    eng: String,
     token: String,
 }
 
@@ -124,12 +126,14 @@ impl Ui {
         };
         let users = UserStore::open(dir.path()).unwrap();
         users.add("eng", Role::Engineer, PASSWORD).unwrap();
+        let eng = users.get("eng").unwrap().unwrap().instance();
         let agents = AgentStore::new(dir.path());
-        let token = agents.create("bot", Scope::Read, 1, "eng").unwrap().1;
+        let token = agents.create("bot", Scope::Read, 1, "eng", &eng).unwrap().1;
         Self {
             app: app(AppState::new(&settings, users).unwrap()),
             dir,
             agents,
+            eng,
             token,
         }
     }
@@ -196,12 +200,18 @@ async fn only_a_valid_token_gets_in_and_nothing_is_read_before() {
     assert!(good.text.contains("get_status"), "{}", good.text);
     assert_eq!(good.headers["cache-control"], "no-store");
 
-    let (_, expired) = ui.agents.create("old", Scope::Read, 1, "eng").unwrap();
+    let (_, expired) = ui
+        .agents
+        .create("old", Scope::Read, 1, "eng", &ui.eng)
+        .unwrap();
     let path = ui.dir.path().join("agents.json");
     let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     file["agents"]["old"]["expires"] = json!(1);
     std::fs::write(&path, file.to_string()).unwrap();
-    let (_, revoked) = ui.agents.create("gone", Scope::Read, 1, "eng").unwrap();
+    let (_, revoked) = ui
+        .agents
+        .create("gone", Scope::Read, 1, "eng", &ui.eng)
+        .unwrap();
     assert_eq!(ui.with_token(&revoked).await.status, 200);
     ui.agents.revoke("gone").unwrap();
 
@@ -286,7 +296,10 @@ async fn the_61st_call_of_a_minute_is_refused_for_that_agent_only() {
     assert_eq!(answer.status, 429, "{}", answer.text);
     assert!(answer.text.contains("rate_limited"));
     assert!(answer.headers.contains_key("retry-after"));
-    let (_, other) = ui.agents.create("other", Scope::Read, 1, "eng").unwrap();
+    let (_, other) = ui
+        .agents
+        .create("other", Scope::Read, 1, "eng", &ui.eng)
+        .unwrap();
     assert_eq!(ui.with_token(&other).await.status, 200);
 }
 
@@ -408,6 +421,23 @@ async fn a_token_ends_with_the_engineer_who_made_it() {
     users.remove("eng").unwrap();
     assert_eq!(ui.with_token(&ui.token).await.status, 401);
     users.add("eng", Role::Viewer, PASSWORD).unwrap();
+    assert_eq!(ui.with_token(&ui.token).await.status, 401);
+}
+
+#[tokio::test]
+async fn a_user_added_again_under_the_name_does_not_revive_the_token() {
+    let ui = Ui::new(true, true).await;
+    let users = UserStore::open(ui.dir.path()).unwrap();
+    // Nothing of the password hash is in the agents file.
+    let file = |name: &str| std::fs::read_to_string(ui.dir.path().join(name)).unwrap();
+    let stored: Value = serde_json::from_str(&file("users.json")).unwrap();
+    let hash = stored["users"]["eng"]["hash"].as_str().unwrap();
+    let agents = file("agents.json");
+    for part in hash.split('$').skip(4) {
+        assert!(!agents.contains(part), "{agents}");
+    }
+    users.remove("eng").unwrap();
+    users.add("eng", Role::Engineer, PASSWORD).unwrap();
     assert_eq!(ui.with_token(&ui.token).await.status, 401);
 }
 
@@ -798,7 +828,7 @@ async fn one_test_or_browse_at_a_time_and_one_a_second_for_all_agents() {
     let ui = Ui::with(true, true, sources(seen.clone())).await;
     let (_, other) = ui
         .agents
-        .create("second", Scope::Propose, 1, "eng")
+        .create("second", Scope::Propose, 1, "eng", &ui.eng)
         .unwrap();
     let arguments = json!({"id": "press"});
     ui.read("test_read", arguments.clone()).await;
@@ -831,7 +861,11 @@ async fn one_test_or_browse_at_a_time_and_one_a_second_for_all_agents() {
 #[tokio::test]
 async fn every_test_and_browse_is_audited_with_the_agent() {
     let ui = Ui::with(true, true, sources(Arc::default())).await;
-    let token = ui.agents.create("prober", Scope::Read, 1, "eng").unwrap().1;
+    let token = ui
+        .agents
+        .create("prober", Scope::Read, 1, "eng", &ui.eng)
+        .unwrap()
+        .1;
     let call = async |tool: &str, arguments: Value| {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": {"name": tool, "arguments": arguments}});

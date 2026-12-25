@@ -528,16 +528,6 @@ impl AppState {
         Arc::clone(&self.0.agent_tasks).read_owned().await
     }
 
-    /// `(actor, action, result)` of the audit trail.
-    #[cfg(test)]
-    pub(crate) fn audit_trail(&self) -> Vec<(String, String, String)> {
-        let entry = |e: &EventRecord| {
-            let result = e.state.clone().unwrap_or_default();
-            (e.target.clone(), e.kind.clone(), result)
-        };
-        lock(&self.0.audit).iter().map(entry).collect()
-    }
-
     /// Records one event for the audit trail: in the log in the form of the daemon's, and in
     /// memory for `GET /api/audit`. There the action is the `kind`, the actor the `target`, the
     /// result the `state`, and the client's address the `code`.
@@ -1482,8 +1472,13 @@ async fn agent_create(
     let action = agent_action("agent-create", &name);
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
     let creator = writer.user.clone();
+    let users = state.users().clone();
     let (agent, token) = on_agents(state, writer, action, move |store| {
-        store.create(&name, scope, days, &creator)
+        // A user who is gone by now gets a token that no account matches.
+        let user = users.get(&creator).inspect_err(|e| tracing::error!("{e}"));
+        let user = user.ok().flatten();
+        let instance = user.map(|u| u.instance()).unwrap_or_default();
+        store.create(&name, scope, days, &creator, &instance)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(Created { agent, token })).into_response())
@@ -1512,7 +1507,7 @@ struct ShownProposal {
     /// Open, and the file is no longer the one it was made for.
     outdated: bool,
     /// Why the token that proposed it works no more: `revoked`, `expired`, `creator` (who made
-    /// it is no longer an Engineer), or `unknown` when that cannot be read. An Engineer can
+    /// it is no longer an Engineer, or another account has the name), or `unknown` when that cannot be read. An Engineer can
     /// still apply it.
     agent_gone: Option<&'static str>,
 }
@@ -1523,31 +1518,32 @@ fn agent_gone(p: &Proposal, agents: Option<&Agents>) -> Option<&'static str> {
     let Some(agents) = agents else {
         return Some("unknown");
     };
-    let (tokens, users) = agents;
+    let (tokens, engineers) = agents;
     match tokens.iter().find(|a| a.name == p.agent) {
         // Both times are RFC 3339 in UTC with milliseconds, so they compare as text.
         Some(a) if a.created <= p.created => {
-            let engineer =
-                |(name, role): &(String, Role)| *name == a.created_by && *role == Role::Engineer;
+            let maker = |(name, instance): &(String, String)| {
+                *name == a.created_by && *instance == a.creator_instance
+            };
             if a.expired {
                 Some("expired")
             } else {
-                (!users.iter().any(engineer)).then_some("creator")
+                (!engineers.iter().any(maker)).then_some("creator")
             }
         }
         _ => Some("revoked"),
     }
 }
 
-/// The tokens, and the users who may have made one.
-type Agents = (Vec<Agent>, Vec<(String, Role)>);
+/// The tokens, and the Engineers, who may have made one, with their `User::instance`.
+type Agents = (Vec<Agent>, Vec<(String, String)>);
 
 async fn all_agents(state: &AppState) -> Option<Agents> {
     let state = state.clone();
     let listed = task::spawn_blocking(move || {
         let tokens = state.0.agents.list();
         let tokens = tokens.inspect_err(|e| tracing::error!("the agents cannot be read: {e}"));
-        let users = state.0.users.list();
+        let users = state.0.users.engineers();
         let users = users.inspect_err(|e| tracing::error!("the users cannot be read: {e}"));
         Some((tokens.ok()?, users.ok()?))
     });
@@ -1877,6 +1873,18 @@ async fn http(
     };
     if let Err(e) = result {
         tracing::debug!(%peer, error = %e, "connection ended");
+    }
+}
+
+#[cfg(test)]
+impl AppState {
+    /// `(actor, action, result)` of the audit trail.
+    pub(crate) fn audit_trail(&self) -> Vec<(String, String, String)> {
+        let entry = |e: &EventRecord| {
+            let result = e.state.clone().unwrap_or_default();
+            (e.target.clone(), e.kind.clone(), result)
+        };
+        lock(&self.0.audit).iter().map(entry).collect()
     }
 }
 

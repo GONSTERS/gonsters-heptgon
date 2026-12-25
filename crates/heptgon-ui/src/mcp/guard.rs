@@ -91,7 +91,8 @@ fn plain_id(body: &[u8]) -> bool {
         })
 }
 
-/// The agent of the token, while the Engineer who made it is still one. Reads two files.
+/// The agent of the token, while the Engineer who made it is still one, with the same account.
+/// Reads two files.
 fn agent_of(state: &AppState, token: &str, unreadable: &Throttle) -> Option<Agent> {
     let agent = state.agents().find(token)?;
     let creator = state.users().get(&agent.created_by).inspect_err(|e| {
@@ -99,9 +100,9 @@ fn agent_of(state: &AppState, token: &str, unreadable: &Throttle) -> Option<Agen
             tracing::error!("no agent is let in: {e}");
         }
     });
-    let engineer = creator
-        .ok()?
-        .is_some_and(|user| user.role == Role::Engineer);
+    let engineer = creator.ok()?.is_some_and(|user| {
+        user.role == Role::Engineer && user.instance() == agent.creator_instance
+    });
     engineer.then_some(agent)
 }
 

@@ -37,9 +37,9 @@ fn a_token_finds_its_agent_and_is_stored_only_as_a_hash() {
     assert!(store.list().unwrap().is_empty());
     assert!(store.find(&"0".repeat(64)).is_none());
     let (agent, token) = store
-        .create("line-1_bot", Scope::Propose, 90, "eng")
+        .create("line-1_bot", Scope::Propose, 90, "eng", "i")
         .unwrap();
-    let (other, second) = store.create("reader", Scope::Read, 1, "eng").unwrap();
+    let (other, second) = store.create("reader", Scope::Read, 1, "eng", "i").unwrap();
     assert_eq!((token.len(), second.len()), (64, 64));
     assert_ne!(token, second);
     assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -71,13 +71,13 @@ fn a_revoked_or_expired_token_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     // Another store, as the service holds one and every call reads the file again.
     let (service, admin) = (AgentStore::new(dir.path()), AgentStore::new(dir.path()));
-    let (_, token) = admin.create("a", Scope::Read, 365, "eng").unwrap();
+    let (_, token) = admin.create("a", Scope::Read, 365, "eng", "i").unwrap();
     assert!(service.find(&token).is_some());
     admin.revoke("a").unwrap();
     assert!(service.find(&token).is_none());
     assert!(matches!(admin.revoke("a"), Err(AgentError::Unknown)));
 
-    let (_, token) = admin.create("a", Scope::Read, 1, "eng").unwrap();
+    let (_, token) = admin.create("a", Scope::Read, 1, "eng", "i").unwrap();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     set_expiry(dir.path(), "a", now + 60);
     assert!(service.find(&token).is_some());
@@ -92,36 +92,38 @@ fn names_lifetimes_and_their_number_are_bounded() {
     let store = AgentStore::new(dir.path());
     let long = "a".repeat(65);
     for name in ["", "A", "a b", "a.b", "a/b", "é", long.as_str()] {
-        let refused = store.create(name, Scope::Read, 90, "eng");
+        let refused = store.create(name, Scope::Read, 90, "eng", "i");
         assert!(matches!(refused, Err(AgentError::Name)), "{name}");
     }
     for days in [0, 366, u32::MAX] {
-        let refused = store.create("a", Scope::Read, days, "eng");
+        let refused = store.create("a", Scope::Read, days, "eng", "i");
         assert!(matches!(refused, Err(AgentError::Days)), "{days}");
     }
     store
-        .create(&"a".repeat(64), Scope::Read, 90, "eng")
+        .create(&"a".repeat(64), Scope::Read, 90, "eng", "i")
         .unwrap();
-    store.create("a", Scope::Read, 90, "eng").unwrap();
-    let twice = store.create("a", Scope::Propose, 90, "eng");
+    store.create("a", Scope::Read, 90, "eng", "i").unwrap();
+    let twice = store.create("a", Scope::Propose, 90, "eng", "i");
     assert!(matches!(twice, Err(AgentError::Exists)));
     for n in 2..50 {
         store
-            .create(&format!("n{n}"), Scope::Read, 90, "eng")
+            .create(&format!("n{n}"), Scope::Read, 90, "eng", "i")
             .unwrap();
     }
-    let full = store.create("one-more", Scope::Read, 90, "eng");
+    let full = store.create("one-more", Scope::Read, 90, "eng", "i");
     assert!(matches!(full, Err(AgentError::Full)));
     assert_eq!(store.list().unwrap().len(), 50);
     store.revoke("a").unwrap();
-    store.create("one-more", Scope::Read, 90, "eng").unwrap();
+    store
+        .create("one-more", Scope::Read, 90, "eng", "i")
+        .unwrap();
 }
 
 #[test]
 fn a_damaged_file_lets_nobody_in_and_is_left_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let store = AgentStore::new(dir.path());
-    let (_, token) = store.create("a", Scope::Read, 90, "eng").unwrap();
+    let (_, token) = store.create("a", Scope::Read, 90, "eng", "i").unwrap();
     let path = dir.path().join("agents.json");
     let good = std::fs::read_to_string(&path).unwrap();
     for damaged in [
@@ -132,7 +134,7 @@ fn a_damaged_file_lets_nobody_in_and_is_left_as_it_is() {
         std::fs::write(&path, &damaged).unwrap();
         assert!(store.find(&token).is_none());
         assert!(matches!(store.list(), Err(AgentError::Damaged { .. })));
-        assert!(store.create("b", Scope::Read, 90, "eng").is_err());
+        assert!(store.create("b", Scope::Read, 90, "eng", "i").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
     }
 }
@@ -369,7 +371,7 @@ async fn the_fifty_first_is_refused() {
     let store = AgentStore::new(ui.dir.path());
     for n in 0..50 {
         store
-            .create(&format!("n{n}"), Scope::Read, 1, "eng")
+            .create(&format!("n{n}"), Scope::Read, 1, "eng", "i")
             .unwrap();
     }
     ui.create(json!({"name": "c", "scope": "read"}))
@@ -389,7 +391,7 @@ async fn a_viewer_no_tls_an_idle_page_and_a_foreign_origin_are_refused() {
     let plain = Ui::new(false).await;
     for ui in [&secure, &plain] {
         AgentStore::new(ui.dir.path())
-            .create("a", Scope::Read, 90, "eng")
+            .create("a", Scope::Read, 90, "eng", "i")
             .unwrap();
     }
     for (method, path, body) in routes {

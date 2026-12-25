@@ -49,8 +49,9 @@ Give the client the address and the header `Authorization: Bearer <token>`. It h
 that header. There are no sessions and no server-sent stream: every request carries the token, and each answer is JSON.
 
 A token is refused from the next request on when it is revoked or expired, or when the Engineer who made it is removed or is no
-longer an Engineer. **Removing a user therefore stops their agents.** A user added again under the same name as Engineer brings those
-tokens back: revoke them on **Agents** to end them for good.
+longer an Engineer. **Removing a user therefore stops their agents**, for good: a token belongs to that one account, and a user added
+again under the same name does not bring it back. There is no change of a password except to remove the user and add them again, so
+that also ends their tokens. **Agents** still lists them; revoke them and make new ones.
 
 ## Tools
 
