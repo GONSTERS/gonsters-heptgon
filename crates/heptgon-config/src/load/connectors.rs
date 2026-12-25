@@ -482,8 +482,10 @@ fn mqtt_block(
         ok = false;
     }
     let mut topics: Vec<String> = Vec::new();
-    for (i, p) in raw.points.iter().enumerate() {
-        let (topic, pointer) = split_mqtt_address(&p.address.value);
+    // A derived point has no address; a missing one elsewhere is reported with the point.
+    let addressed = raw.points.iter().enumerate();
+    for (i, address) in addressed.filter_map(|(i, p)| Some((i, p.address.as_ref()?))) {
+        let (topic, pointer) = split_mqtt_address(&address.value);
         if !topic_filter_ok(topic) {
             add(
                 problems,

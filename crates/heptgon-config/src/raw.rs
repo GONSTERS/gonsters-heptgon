@@ -572,8 +572,10 @@ pub(crate) struct RawSim {
 pub(crate) struct RawPoint {
     #[schemars(with = "String")]
     pub(crate) path: Spanned<String>,
-    #[schemars(with = "String")]
-    pub(crate) address: Spanned<String>,
+    /// Required, except for a derived point.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) address: Option<Spanned<String>>,
     #[serde(rename = "type")]
     #[schemars(with = "String")]
     pub(crate) data_type: Spanned<String>,
@@ -599,6 +601,25 @@ pub(crate) struct RawPoint {
     #[serde(default)]
     #[schemars(with = "Option<u8>")]
     pub(crate) bit: Option<Spanned<u8>>,
+    /// Computes the point from other points of the connection (FR-D07).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) expression: Option<Spanned<String>>,
+    /// Computes the point over time windows of another point of the connection (FR-D07).
+    #[serde(default)]
+    pub(crate) aggregate: Option<RawAggregate>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawAggregate {
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// `min`, `max`, `mean` or `count`.
+    #[schemars(with = "String")]
+    pub(crate) function: Spanned<String>,
+    #[schemars(with = "u32")]
+    pub(crate) window_s: Spanned<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

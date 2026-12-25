@@ -129,6 +129,36 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Derived points (FR-D07)
+
+A point can be computed from other points of the same connection instead of being read
+([ADR-0037](adr/0037-derived-points.md)). It has `expression` or `aggregate` instead of `address`,
+and its type is a number or `bool`.
+
+```yaml
+points:
+  - { path: temp_c, address: 'DT100', type: int16 }
+  - { path: temp_f, type: float64, expression: 'temp_c * 9 / 5 + 32' }
+  - { path: temp_avg_1m, type: float64, aggregate: { of: temp_c, function: mean, window_s: 60 } }
+```
+
+**`expression`:** numbers, `true`, `false`, point paths (`temp_c`; write `[spindle/speed]` for a
+path with `/`, `-` or a digit first), `+ - * / %`, `== != < <= > >=`, `&& || !`, parentheses, `abs`,
+`min`, `max`, `round`. At most 256 characters, 16 levels and 16 points. It is evaluated once every
+interval of the derived point, from the last values of its inputs. An integer type needs a whole
+result (use `round`), a `bool` needs 0 or 1; otherwise the sample is bad.
+
+**`aggregate`:** `function` is `min`, `max`, `mean` or `count` (of good values), `window_s` is 1 to
+86400. One sample at the end of each window.
+
+**Quality:** a bad input gives a bad result without a value. An uncertain input gives an uncertain
+result. Division by zero and other results that are not finite are bad. A window without a good
+value is bad; a window with some values that were not good is uncertain over the good ones. An open
+window is lost when the daemon stops or reloads the connection.
+
+`deadband` and `heartbeat_s` work on a derived point; `scale`, `bit` and `stale_after_s` do not.
+An input must be a point that is read, not another derived point.
+
 ### Asset templates
 
 A template is a named point list. Connections that name it get its points, with their own parameters

@@ -12,7 +12,9 @@ use heptgon_core::value::DataType;
 use serde_saphyr::Spanned;
 
 use crate::error::{ConfigError, Diagnostic};
+use crate::expression;
 use crate::model::FaultWindow;
+use crate::model::{AggregateFunction, Derived};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -22,7 +24,9 @@ use crate::model::{
     QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
     SparkplugSettings, TransformSettings,
 };
-use crate::raw::{RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink};
+use crate::raw::{
+    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink,
+};
 use crate::secret::SecretRef;
 
 mod connectors;
@@ -32,6 +36,9 @@ use connectors::split_mqtt_address;
 
 /// Largest accepted config file (ADR-0008).
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Longest window of an aggregate: one day.
+const MAX_WINDOW_S: u32 = 86_400;
 
 const DEFAULT_API_BIND: &str = "127.0.0.1:8080";
 
@@ -221,13 +228,13 @@ fn check_ingest_namespaces(
             continue;
         }
         for (j, p) in raw.points.iter().enumerate() {
-            let (topic, _) = split_mqtt_address(&p.address.value);
+            let (topic, _) = split_mqtt_address(p.address.as_ref().map_or("", |a| &a.value));
             let first = topic.split('/').next().unwrap_or("");
             // A wildcard first level matches our own topics too.
             if matches!(first, "#" | "+") || first == enterprise || first == "spBv1.0" {
                 problems.add(
                     format!("connections[{i}].points[{j}].address"),
-                    Some(&p.address),
+                    p.address.as_ref(),
                     format!(
                         "topic '{topic}' can match Heptgon's own namespace ('{enterprise}/...' or 'spBv1.0/...'); this could loop. Use a more specific topic, or set mqtt.allow_own_namespace: true"
                     ),
@@ -1232,9 +1239,12 @@ fn validate_connection(
         }
     }
 
+    ok &= check_inputs(&base, &points, problems);
     if !ok {
         return None;
     }
+    // Derived points come last: the points a connector reads keep their indices.
+    points.sort_by_key(|p| p.derived.is_some());
     Some(ConnectionConfig {
         id: id?,
         connector: connector?,
@@ -1282,14 +1292,6 @@ fn validate_point(
             None
         }
     };
-    let address_ok = !raw.address.value.trim().is_empty();
-    if !address_ok {
-        problems.add(
-            format!("{base}.address"),
-            Some(&raw.address),
-            "address must not be empty",
-        );
-    }
     let interval = interval(
         raw.interval_ms.as_ref(),
         default_interval.unwrap_or(Duration::from_millis(u64::from(DEFAULT_INTERVAL_MS))),
@@ -1325,19 +1327,184 @@ fn validate_point(
         _ => true,
     };
     let transform = validate_transform(base, raw, data_type.as_ref(), problems);
-    if !address_ok || !range_ok {
+    let source = validate_source(base, raw, problems);
+    if !range_ok {
         return None;
     }
+    let (address, derived) = source?;
     Some(PointConfig {
         path: path?,
-        address: raw.address.value.clone(),
+        address,
         data_type: data_type?,
         unit: raw.unit.clone(),
         interval: interval?,
         description: raw.description.clone(),
         range,
         transform: transform?,
+        derived,
     })
+}
+
+/// Where a point gets its value from: an address, an expression or an aggregate.
+fn validate_source(
+    base: &str,
+    raw: &RawPoint,
+    problems: &mut Problems,
+) -> Option<(String, Option<Derived>)> {
+    let derived = raw.expression.is_some() || raw.aggregate.is_some();
+    if !derived {
+        return match &raw.address {
+            Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
+            other => {
+                problems.add(
+                    format!("{base}.address"),
+                    other.as_ref(),
+                    "address must not be empty",
+                );
+                None
+            }
+        };
+    }
+    let mut ok = true;
+    let sources = usize::from(raw.address.is_some())
+        + usize::from(raw.expression.is_some())
+        + usize::from(raw.aggregate.is_some());
+    if sources > 1 {
+        problems.add::<()>(
+            base.to_owned(),
+            None,
+            "a point has one of address, expression and aggregate",
+        );
+        ok = false;
+    }
+    if raw.scale.is_some() || raw.bit.is_some() || raw.stale_after_s.is_some() {
+        problems.add::<()>(
+            base.to_owned(),
+            None,
+            "scale, bit and stale_after_s belong to points that are read",
+        );
+        ok = false;
+    }
+    let source = match (&raw.expression, &raw.aggregate) {
+        (Some(e), _) => validate_expression(base, e, problems),
+        (None, Some(a)) => validate_aggregate(base, a, problems),
+        (None, None) => None,
+    };
+    source
+        .filter(|_| ok)
+        .map(|(text, derived)| (text, Some(derived)))
+}
+
+fn input_path(
+    here: &str,
+    name: &str,
+    at: &Spanned<String>,
+    problems: &mut Problems,
+) -> Option<PointPath> {
+    match PointPath::parse(name) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            problems.add(here.to_owned(), Some(at), format!("'{name}': {e}"));
+            None
+        }
+    }
+}
+
+fn validate_expression(
+    base: &str,
+    raw: &Spanned<String>,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let here = format!("{base}.expression");
+    let (expr, names) = match expression::parse(&raw.value) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            problems.add(here, Some(raw), message);
+            return None;
+        }
+    };
+    let inputs = names
+        .iter()
+        .map(|n| input_path(&here, n, raw, problems))
+        .collect::<Vec<_>>();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
+    Some((raw.value.clone(), Derived::Expression { expr, inputs }))
+}
+
+fn validate_aggregate(
+    base: &str,
+    raw: &RawAggregate,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.aggregate");
+    let of = input_path(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let function = match raw.function.value.as_str() {
+        "min" => Some(AggregateFunction::Min),
+        "max" => Some(AggregateFunction::Max),
+        "mean" => Some(AggregateFunction::Mean),
+        "count" => Some(AggregateFunction::Count),
+        other => {
+            problems.add(
+                format!("{base}.function"),
+                Some(&raw.function),
+                format!("unknown function '{other}'; expected min, max, mean or count"),
+            );
+            None
+        }
+    };
+    let seconds = raw.window_s.value;
+    if !(1..=MAX_WINDOW_S).contains(&seconds) {
+        problems.add(
+            format!("{base}.window_s"),
+            Some(&raw.window_s),
+            format!("window_s must be 1 to {MAX_WINDOW_S}"),
+        );
+        return None;
+    }
+    let text = format!("{}({}, {seconds}s)", raw.function.value, raw.of.value);
+    Some((
+        text,
+        Derived::Aggregate {
+            of: of?,
+            function: function?,
+            window: Duration::from_secs(u64::from(seconds)),
+        },
+    ))
+}
+
+/// Every input of a derived point must be a point of the connection that is read and has a number
+/// or a bool.
+fn check_inputs(base: &str, points: &[PointConfig], problems: &mut Problems) -> bool {
+    let mut ok = true;
+    for p in points {
+        let inputs = match &p.derived {
+            None => continue,
+            Some(Derived::Expression { inputs, .. }) => inputs.as_slice(),
+            Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
+        };
+        let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
+        let mut wrong = |message: String| {
+            problems.add::<()>(format!("{base}.points"), None, message);
+            ok = false;
+        };
+        if !fits(&p.data_type) {
+            wrong(format!(
+                "derived point '{}' must be a number or a bool",
+                p.path
+            ));
+        }
+        for input in inputs {
+            let found = points.iter().find(|q| q.path == *input);
+            if !found.is_some_and(|q| q.derived.is_none() && fits(&q.data_type)) {
+                wrong(format!(
+                    "derived point '{}': '{input}' is not a number or bool point that this \
+                     connection reads",
+                    p.path
+                ));
+            }
+        }
+    }
+    ok
 }
 
 fn window(

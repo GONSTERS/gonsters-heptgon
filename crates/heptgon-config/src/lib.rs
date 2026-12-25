@@ -6,6 +6,7 @@
 pub mod csv;
 mod edit;
 mod error;
+pub mod expression;
 mod load;
 pub mod model;
 mod raw;
