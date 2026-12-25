@@ -385,4 +385,57 @@ mod tests {
         assert!(!log.contains("hunter2"), "{log}");
         std::fs::remove_dir_all(state).unwrap();
     }
+
+    #[tokio::test]
+    async fn a_draft_test_through_the_api_is_audited_and_shows_no_secret() {
+        let log = Log::default();
+        let writer = log.clone();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let state = scratch("draft");
+        let store = Store::new(&state);
+        put(&store, "pw", "hunter2-value").unwrap();
+        let yaml = format!(
+            "node: {{ id: n, enterprise: e, site: s }}\n\
+             sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://b', queue: {{ overflow: drop_oldest }} }}]\n\
+             connections: [{{ id: plc9, connector: mqtt, asset: a, mqtt: {{ url: 'mqtt://127.0.0.1:1', username: u, \
+             password: '${{file:{}/pw}}' }}, points: [{{ path: p, address: t, type: int32 }}] }}]\n",
+            store.list().unwrap().dir
+        );
+        let config = Config::parse(&yaml).unwrap();
+        let plan = crate::pipeline::build_plan(&config).unwrap();
+        let backend = Arc::new(crate::control::Backend::new(
+            Arc::new(crate::status::DaemonStatus::new("n".into(), "ab".into())),
+            Arc::new(config),
+            tokio::sync::mpsc::channel(1).0,
+            Arc::new(Mutex::new(crate::pipeline::Mapper::new(&plan).unwrap())),
+            state.clone(),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(heptgon_api::serve(
+            listener,
+            "tok".into(),
+            backend,
+            std::future::pending(),
+        ));
+        let body = serde_json::json!({ "yaml": yaml, "connection": "plc9" }).to_string();
+        let auth = "Authorization: Bearer tok\r\n";
+        let answer = call(addr, "POST /v1/config/test-read", auth, &body).await;
+        assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let audited = log.lines().find(|l| l.contains("draft-test-read"));
+        let audited = audited.unwrap_or_else(|| panic!("{log}"));
+        assert!(
+            audited.contains("plc9") && audited.contains("failed"),
+            "{audited}"
+        );
+        assert!(!answer.contains("hunter2"), "{answer}");
+        assert!(!log.contains("hunter2"), "{log}");
+        std::fs::remove_dir_all(state).unwrap();
+    }
 }

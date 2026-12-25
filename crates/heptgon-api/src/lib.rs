@@ -533,6 +533,20 @@ pub trait StatusSource: Send + Sync + 'static {
         connection: &str,
         points: Vec<String>,
     ) -> impl Future<Output = Result<TestReadResult, ApiError>> + Send;
+    /// [`Self::test_read`] with one connection of `yaml`, a config that is not saved: `422` for
+    /// an invalid one, `429` while another draft is tested.
+    fn test_read_draft(
+        &self,
+        yaml: String,
+        connection: String,
+        points: Vec<String>,
+    ) -> impl Future<Output = Result<TestReadResult, ApiError>> + Send;
+    /// [`Self::browse`] with one connection of `yaml`, as [`Self::test_read_draft`].
+    fn browse_draft(
+        &self,
+        yaml: String,
+        connection: String,
+    ) -> impl Future<Output = Result<BrowseResult, ApiError>> + Send;
     /// The names in the secret store.
     fn secrets(&self) -> Result<SecretList, ApiError>;
     /// Creates or replaces a secret of the store. `400` for a bad name or value.
@@ -557,6 +571,8 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/events"),
     ("get", "/v1/config"),
     ("post", "/v1/config/check"),
+    ("post", "/v1/config/test-read"),
+    ("post", "/v1/config/browse"),
     ("post", "/v1/reload"),
     ("get", "/v1/secrets"),
     ("put", "/v1/secrets/{name}"),
@@ -963,6 +979,114 @@ async fn test_read<S: StatusSource>(
     })
 }
 
+/// Largest body of the draft calls: a config of [`MAX_CONFIG_BYTES`] with its line breaks and
+/// quotes escaped, and the rest.
+const MAX_DRAFT_BODY_BYTES: usize = 2 * 1024 * 1024 + 16 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftTestRead {
+    yaml: String,
+    connection: String,
+    #[serde(default)]
+    points: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftBrowse {
+    yaml: String,
+    connection: String,
+}
+
+/// The body of a draft call. Fixed texts only: a parser's message can quote the body.
+fn draft_body<T: serde::de::DeserializeOwned>(
+    body: Result<axum::body::Bytes, BytesRejection>,
+    shape: &str,
+) -> Result<T, ApiError> {
+    let body = body.map_err(|rejection| {
+        ApiError::new(
+            rejection.status().as_u16(),
+            "invalid_request",
+            "cannot read the body",
+        )
+    })?;
+    serde_json::from_slice(&body)
+        .map_err(|_| ApiError::new(400, "invalid_request", format!("body must be {shape}")))
+}
+
+/// A connection id from a request body as an audit target: empty unless it looks like one.
+fn audit_target(id: &str) -> &str {
+    let named = id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if named { id } else { "" }
+}
+
+fn answer<T: Serialize>(
+    app_token: &str,
+    action: &str,
+    id: &str,
+    r: Result<T, ApiError>,
+) -> Response {
+    audit(
+        &token_id(app_token),
+        action,
+        audit_target(id),
+        if r.is_ok() { "ok" } else { "failed" },
+    );
+    match r {
+        Ok(r) => axum::Json(r).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn draft_test_read<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    body: Result<axum::body::Bytes, BytesRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        let shape = "{\"yaml\": \"...\", \"connection\": \"...\", \"points\": [...]}";
+        let mut id = String::new();
+        let result = match draft_body::<DraftTestRead>(body, shape) {
+            Ok(r) if r.points.len() > MAX_TEST_READ_POINTS => Err(ApiError::new(
+                400,
+                "invalid_request",
+                format!("at most {MAX_TEST_READ_POINTS} points per test read"),
+            )),
+            Ok(r) => {
+                id.clone_from(&r.connection);
+                app.source
+                    .test_read_draft(r.yaml, r.connection, r.points)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        answer(&app.token, "draft-test-read", &id, result)
+    })
+}
+
+async fn draft_browse<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    body: Result<axum::body::Bytes, BytesRejection>,
+) -> Response {
+    guarded!(app, headers, {
+        let shape = "{\"yaml\": \"...\", \"connection\": \"...\"}";
+        let mut id = String::new();
+        let result = match draft_body::<DraftBrowse>(body, shape) {
+            Ok(r) => {
+                id.clone_from(&r.connection);
+                app.source.browse_draft(r.yaml, r.connection).await
+            }
+            Err(e) => Err(e),
+        };
+        answer(&app.token, "draft-browse", &id, result)
+    })
+}
+
 async fn reload<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
     guarded!(app, headers, {
         let actor = token_id(&app.token);
@@ -994,6 +1118,14 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
             post(config_check::<S>).layer(DefaultBodyLimit::max(
                 usize::try_from(MAX_CONFIG_BYTES).unwrap_or(usize::MAX),
             )),
+        )
+        .route(
+            "/v1/config/test-read",
+            post(draft_test_read::<S>).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY_BYTES)),
+        )
+        .route(
+            "/v1/config/browse",
+            post(draft_browse::<S>).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY_BYTES)),
         )
         .route("/v1/reload", post(reload::<S>))
         .route("/v1/secrets", get(secrets::<S>))
@@ -1118,6 +1250,33 @@ mod tests {
                     })
                     .collect(),
             })
+        }
+        async fn test_read_draft(
+            &self,
+            yaml: String,
+            connection: String,
+            points: Vec<String>,
+        ) -> Result<TestReadResult, ApiError> {
+            let mut r = self.test_read("c1", points).await?;
+            r.connection = format!("{connection}:{}", yaml.len());
+            Ok(r)
+        }
+        async fn browse_draft(
+            &self,
+            yaml: String,
+            connection: String,
+        ) -> Result<BrowseResult, ApiError> {
+            if yaml == "bad" {
+                let mut e = ApiError::new(422, "reload_invalid", "invalid");
+                e.diagnostics.push(DiagnosticReport {
+                    path: "node".into(),
+                    line: Some(1),
+                    column: None,
+                    message: "missing".into(),
+                });
+                return Err(e);
+            }
+            self.browse(&connection).await
         }
         async fn reload(&self, _actor: &str) -> Result<ReloadResult, ApiError> {
             Err(ApiError::new(
@@ -1259,9 +1418,12 @@ mod tests {
         }));
         assert!(
             declared.iter().filter(|(m, _)| m == "post").all(|(_, p)| {
-                p == "/v1/reload" || p == "/v1/config/check" || p.ends_with("/test-read")
+                p == "/v1/reload"
+                    || p == "/v1/config/check"
+                    || p == "/v1/config/browse"
+                    || p.ends_with("/test-read")
             }),
-            "the only POST routes are reload, config check and test-read"
+            "the only POST routes are reload, config check, test-read and browse of a draft"
         );
     }
 
@@ -1349,6 +1511,55 @@ mod tests {
         // A path that is not UTF-8 is refused only after the token check.
         assert_eq!(put("/v1/secrets/%FF", None, String::new()).await.0, 401);
         assert_eq!(put("/v1/secrets/%FF", a, String::new()).await.0, 400);
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_read_and_browsed_from_a_bounded_json_body() {
+        let (addr, _stop) = start("t").await;
+        let a = Some("Bearer t");
+        let body = r#"{"yaml":"a: 1","connection":"c1","points":["p"]}"#;
+        let (code, _, answer) = post_raw(addr, "/v1/config/test-read", a, body).await;
+        assert_eq!(code, 200, "{answer}");
+        let r: TestReadResult = serde_json::from_str(&answer).unwrap();
+        assert_eq!((r.connection.as_str(), r.results.len()), ("c1:4", 1));
+        let body = r#"{"yaml":"a: 1","connection":"c1"}"#;
+        let (code, _, answer) = post_raw(addr, "/v1/config/browse", a, body).await;
+        assert_eq!(code, 200, "{answer}");
+        let body = r#"{"yaml":"bad","connection":"c1"}"#;
+        let (code, _, answer) = post_raw(addr, "/v1/config/browse", a, body).await;
+        assert_eq!(code, 422);
+        assert!(answer.contains("\"diagnostics\""), "{answer}");
+
+        let many = format!(
+            r#"{{"yaml":"a","connection":"c1","points":{:?}}}"#,
+            vec!["p"; MAX_TEST_READ_POINTS + 1]
+        );
+        for path in ["/v1/config/test-read", "/v1/config/browse"] {
+            for bad in [
+                "",
+                "hunter2",
+                r#"{"yaml":"hunter2"}"#,
+                r#"{"yaml":1,"connection":"c1"}"#,
+                r#"{"yaml":"a","connection":"c1","hunter2":1}"#,
+                many.as_str(),
+            ] {
+                let (code, _, answer) = post_raw(addr, path, a, bad).await;
+                assert_eq!(code, 400, "{path} {bad}: {answer}");
+                assert!(answer.contains("invalid_request"), "{answer}");
+                assert!(!answer.contains("hunter2"), "{answer}");
+            }
+            let huge = "x".repeat(MAX_DRAFT_BODY_BYTES + 1);
+            assert_eq!(post_raw(addr, path, a, &huge).await.0, 413, "{path}");
+            assert_eq!(post_raw(addr, path, None, "{}").await.0, 401, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_name_like_text_is_an_audit_target() {
+        assert_eq!(audit_target("line1.plc_a-2"), "line1.plc_a-2");
+        for odd in ["", "a b", "a\nb", "${env:X}", &"a".repeat(65)] {
+            assert_eq!(audit_target(odd), "", "{odd:?}");
+        }
     }
 
     #[tokio::test]

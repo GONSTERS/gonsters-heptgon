@@ -116,6 +116,18 @@ struct Live {
     ended: tokio::sync::watch::Receiver<bool>,
 }
 
+/// Stops the library's event loop unless it is kept: a `connect` that fails or is given up half
+/// way must not leave a session to the server behind.
+struct StopUnlessKept(Option<tokio::task::AbortHandle>);
+
+impl Drop for StopUnlessKept {
+    fn drop(&mut self) {
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
+    }
+}
+
 /// The OPC UA connector.
 pub struct OpcUaConnector {
     options: OpcUaOptions,
@@ -315,6 +327,7 @@ impl Connector for OpcUaConnector {
         .map_err(|e| convert::error(e.status(), "connect"))?;
         let inner = event_loop.spawn();
         let inner_abort = inner.abort_handle();
+        let mut unfinished = StopUnlessKept(Some(inner_abort.clone()));
         let (ended_tx, ended) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(async move {
             let code = inner
@@ -335,6 +348,7 @@ impl Connector for OpcUaConnector {
                 None => ConnectorError::Timeout("the server did not accept the session".into()),
             });
         }
+        unfinished.0 = None;
         self.live = Some(Live {
             session,
             event_loop: handle,

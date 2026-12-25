@@ -42,6 +42,8 @@ depend on it and runs on when it stops.
 **The token copy.** The UI needs the API token of `heptgond`. The package makes `heptgond` write a second copy to
 `/run/heptgon/ui-token`, mode `0640`, group `heptgon`, in a directory that only `heptgond` and root can write (`0750`). Who can read this
 copy can read everything the API gives, reload the configuration, and start `test-read` and `browse`, which send reads to devices.
+The same calls for a draft (`POST /v1/config/test-read` and `/v1/config/browse`) take a config in the request: whoever holds the
+token can have `heptgond` connect to any address and send there any secret that the draft names and `heptgond` may read.
 
 - Only `heptgond`, root and the running UI service have the group `heptgon`. The unit gives it to the service
   (`SupplementaryGroups=`); the account `heptgon-ui` is not a member. **Do not add people or other services to the group `heptgon`.**
@@ -114,6 +116,7 @@ Every management action writes one structured log line with the target `audit`:
 | `reload` | SIGHUP or `POST /v1/reload` (`actor` is `signal` for SIGHUP) | `config_sha256_before`, `config_sha256_after` |
 | `test-read` | `POST /v1/connections/{id}/test-read` | `target` = connection id |
 | `browse` | `GET /v1/connections/{id}/browse` | `target` = connection id |
+| `draft-test-read`, `draft-browse` | `POST /v1/config/test-read` and `/v1/config/browse` | `target` = connection id of the draft (empty if it does not look like one) |
 | `config-view` | `GET /v1/config` | |
 | `config-check` | `POST /v1/config/check` (`result` is `failed` for an invalid, refused or oversized file) | |
 | `auth` | a request with a missing or wrong token (`result` = `denied`, level `warn`, no `actor`) | |
