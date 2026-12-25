@@ -857,12 +857,24 @@ fn scalar(value: &Value, old: Option<&Node>, in_flow: bool) -> String {
         return raw.clone();
     }
     match value {
-        Value::String(s) if plain(s) => s.clone(),
+        Value::String(s) if plain(s) || number_text(s) => s.clone(),
         Value::String(s) => quoted(s),
         Value::Array(_) => "[]".to_owned(),
         Value::Object(_) => "{}".to_owned(),
         other => other.to_string(),
     }
+}
+
+/// Whether a string is a number that `items` gives as text (`5.0`, `1_000`, a big integer):
+/// written plain, a number field reads it and a text field gets the same text.
+fn number_text(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    read_yaml(s).is_ok_and(|p| {
+        // The parser gives integers beyond 64 bits as text already.
+        let number = matches!(p.value, Parsed::Scalar(Value::Number(_)))
+            || (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        number && matches!(Node::new(p, s).value(), Value::String(read) if read == s)
+    })
 }
 
 /// Whether a string reads back as itself without quotes. Deliberately narrow.

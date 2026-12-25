@@ -518,3 +518,52 @@ fn large_inputs_take_linear_time() {
     println!("large inputs: {took:?}");
     assert!(took.as_secs() < 30, "{took:?}");
 }
+
+#[test]
+fn copied_and_renamed_entries_keep_number_texts_readable() {
+    let text = POINTS.replace("unit: 1.0 }", "unit: \"5.0\", scale: { factor: 5.0 } }");
+    let value = connection(&text, "a");
+    let check = |out: &str| {
+        let points = read(out);
+        assert!(out.contains("factor: 5.0"), "{out}");
+        points
+    };
+
+    let mut duplicated = value.clone();
+    let mut copy = duplicated["points"][0].clone();
+    copy["path"] = json!("copy");
+    duplicated["points"].as_array_mut().unwrap().push(copy);
+    check(&change(&text, &replace(C, "a", duplicated)).unwrap());
+
+    let mut added = value.clone();
+    added["id"] = json!("b");
+    added["asset"] = json!("l/b");
+    let out = change(
+        &text,
+        &Change::Add {
+            kind: C,
+            value: added,
+        },
+    )
+    .unwrap();
+    check(&out);
+
+    let mut swapped = value.clone();
+    swapped["points"][0]["path"] = json!("q");
+    swapped["points"][1]["path"] = json!("p");
+    let points = check(&change(&text, &replace(C, "a", swapped)).unwrap());
+    assert!(points["q"].contains("\"5.0\""), "{}", points["q"]);
+
+    // A new entry with no old one at all.
+    let fresh = "connections:\n  - id: a\n";
+    let value = json!({"id": "a", "list": ["5.0", "1_000", "1e3", "9007199254740993",
+        "123456789012345678901234567890", "5", "yes", "true", "~", " 5.0", "5.0 # x"]});
+    let out = change(fresh, &replace(C, "a", value.clone())).unwrap();
+    assert_eq!(connection(&out, "a"), value);
+    assert_eq!(
+        out,
+        "connections:\n  - id: a\n    list:\n      - 5.0\n      - 1_000\n      - 1e3\n      \
+         - 9007199254740993\n      - 123456789012345678901234567890\n      - \"5\"\n      \
+         - \"yes\"\n      - \"true\"\n      - \"~\"\n      - \" 5.0\"\n      - \"5.0 # x\"\n"
+    );
+}
