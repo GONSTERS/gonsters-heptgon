@@ -653,7 +653,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "ca_file": {
           "type": [
@@ -668,7 +669,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-secret": true
         },
         "url": {
           "type": [
