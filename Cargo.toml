@@ -76,7 +76,7 @@ schemars = "1"
 base64 = "0.22"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
-jsonschema = { version = "0.30", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 # UI service (ADR-0032). `ring` is the crypto provider rustls already uses here; no aws-lc.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
