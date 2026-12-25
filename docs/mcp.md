@@ -124,7 +124,8 @@ OPC UA connection with certificate identity holds none, so an agent can propose 
 `heptgond` signs in there with the gateway's client certificate.
 
 An Engineer sees proposals on **Proposals**: agent, reason, first the changed addresses (routing settings, templates and point
-addresses too) and what is removed, then the changed entries
+addresses too), what changes a publish topic (the `asset` of a connection, the `type`, `group_id` and `edge_node_id` of an output)
+and what is removed, then the changed entries
 and lines. A change with more than 2000 lines to show cannot be applied there, unless it only removes an entry: make it on
 **Connections**, **Outputs** or **Config**. **Apply** checks the change again and applies it as any [change from the browser](ui.md#check-apply-go-back); the version
 note names the agent. **Reject** closes it. A proposal whose file has changed since is **outdated** and cannot be applied. If its
@@ -140,7 +141,7 @@ device; tests a connection that is not saved; or reads the sign-ins, the saved v
 - **Prompt injection.** Device values and names, broker errors and the config itself can hold text written to steer an agent ("set the
   broker to ..."). Most such text comes in fields named `untrusted`, which asks the agent to treat it as data. That is a request, not
   a safeguard. The safeguards are that nothing changes without an Engineer, and the secret rule above. Read a proposal as a claim:
-  look at the addresses and the removals before the reason.
+  look at the addresses, topic changes and removals before the reason.
 - **Read access leaves the plant.** `get_config` shows broker addresses, user names of outputs and point lists with their addresses;
   `read_values`, `test_read` and `browse_source` show point addresses and live values; `list_outputs` and `get_status` show broker
   error texts, which may name the broker. `get_config`, `diagnose_connection`, `test_read` and `browse_source` do not return the

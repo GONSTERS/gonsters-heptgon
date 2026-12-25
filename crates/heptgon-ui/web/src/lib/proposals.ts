@@ -20,6 +20,11 @@ const ADDRESS =
   /^(url|endpoint|host|port|device|transport|unit_id|address_base|network|station|module_io|rack|slot|dest_network|dest_node|dest_unit|source_node|group_id|edge_node_id|primary_host_id|.+_(net_id|port|address))$/;
 /** A template and its values give a connection points, so also addresses. */
 const TEMPLATE = /^(template$|params\.)/;
+/**
+ * What changes where the data is published: the asset of a connection (its topics and its
+ * Sparkplug device) and the type of an output (JSON UNS or Sparkplug).
+ */
+const TOPIC = /^(asset|type)$/;
 
 /** Every setting but the points, by its dotted name. */
 function settings(value: unknown, prefix = '', out = new Map<string, string>()) {
@@ -57,7 +62,7 @@ export function summarise(before: Lists, after: Lists): { first: First[]; entrie
       const from = had ? settings(olds.get(id)) : new Map<string, string>();
       const to = settings(news.get(id));
       const keys = [...new Set([...from.keys(), ...to.keys()])].filter((k) => from.get(k) !== to.get(k));
-      for (const key of keys.filter((k) => TEMPLATE.test(k) || ADDRESS.test(k.split('.').at(-1)!))) {
+      for (const key of keys.filter((k) => TOPIC.test(k) || TEMPLATE.test(k) || ADDRESS.test(k.split('.').at(-1)!))) {
         first.push({ what: 'address', kind, id, key, from: from.get(key), to: to.get(key) });
       }
       if (!had) {

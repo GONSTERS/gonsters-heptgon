@@ -29,12 +29,19 @@ test('a changed address, a new one and removals stand first', () => {
   ]);
 });
 
+test('what changes a publish topic stands first: the asset of a connection, the type of an output', () => {
+  expect(summarise(lists([press], [{ ...sink, type: 'mqtt-json' }]), lists([{ ...press, asset: 'z' }], [{ ...sink, type: 'mqtt-sparkplug' }])).first).toEqual([
+    { what: 'address', kind: 'connection', id: 'press', key: 'asset', from: 'a', to: 'z' },
+    { what: 'address', kind: 'sink', id: 's', key: 'type', from: 'mqtt-json', to: 'mqtt-sparkplug' },
+  ]);
+});
+
 test('other settings are not addresses, and the order of keys does not matter', () => {
   const before = lists([press]);
-  const after = lists([{ points: press.points, opcua: press.opcua, asset: 'z', id: 'press' }]);
+  const after = lists([{ points: press.points, opcua: press.opcua, asset: 'a', interval_ms: 5, id: 'press' }]);
   expect(summarise(before, after)).toEqual({
     first: [],
-    entries: [{ op: 'changed', kind: 'connection', id: 'press', keys: ['asset'] }],
+    entries: [{ op: 'changed', kind: 'connection', id: 'press', keys: ['interval_ms'] }],
   });
 });
 
