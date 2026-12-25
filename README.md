@@ -8,14 +8,15 @@ Omron FINS, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP and MQTT
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
-> **Status: v1.1.1.** Modbus TCP/RTU, MQTT ingest, OPC UA, Siemens S7, Mitsubishi SLMP, Omron FINS,
-> EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP, DNP3 (experimental), MTConnect and M-Bus read
+> **Status: v1.2.0.** Modbus TCP/RTU, MQTT ingest, OPC UA, Siemens S7, Mitsubishi SLMP, Omron FINS,
+> Keyence Host Link, Panasonic MEWTOCOL, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP, DNP3 (experimental), MTConnect and M-Bus read
 > into both sinks (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot
 > reload, a local REST API and `heptgonctl` (with CSV point import). Config files support asset templates.
 > All connectors are read-only and have been tested against **simulators only**, never against real PLCs
 > ([`docs/connectors/`](docs/connectors/) lists what each test server cannot show). The 30-day soak (NFR-05)
-> is still running and is not claimed; NFR-01 to NFR-04 were measured on 1.0, not again on 1.1.
-> The optional web UI ([`docs/ui.md`](docs/ui.md)) is on `main` and not part of 1.1.1.
+> is still running and is not claimed; NFR-01 to NFR-04 were measured on 1.0, not again since.
+> Points can be derived from others ([`docs/config.md`](docs/config.md)). The optional web UI ([`docs/ui.md`](docs/ui.md))
+> and its MCP access for AI agents ([`docs/mcp.md`](docs/mcp.md)) are new in 1.2.0.
 > See [`docs/quickstart.md`](docs/quickstart.md) to run it, [`docs/operations.md`](docs/operations.md) to operate it,
 > [`docs/json-uns.md`](docs/json-uns.md) and [`docs/sparkplug.md`](docs/sparkplug.md) to consume it.
 
@@ -26,7 +27,7 @@ Heptgon is a connectivity and UNS publishing product. It is **not**:
 - a historian, dashboard, MES, digital twin, analytics or cloud platform
 - a SCADA or control system: all connectors are **read-only**, and there is no PLC write-back in v1.0
 - a plant dashboard (it is managed with a CLI, `heptgonctl`, and a localhost REST API; the optional web UI
-  [`heptgon-ui`](docs/ui.md) shows the state of the gateway itself and is read-only so far, see PRD sections 5.7 and 5.8)
+  [`heptgon-ui`](docs/ui.md) shows the state of the gateway itself and edits its config, see PRD sections 5.7 and 5.8)
 - available for Windows
 
 UNS consumers are separate software.
