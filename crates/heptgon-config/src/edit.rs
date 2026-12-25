@@ -5,12 +5,15 @@
 //!
 //! Values are "as written": a plain scalar that is not in the usual form of its type (`007`,
 //! `yes`, `1.50`) is a string with that text, which is what the daemon reads for a text field.
+//! So are numbers a browser would change on the way: `5.0` and integers beyond ±2^53.
+//! Equal values are therefore equal in spelling too.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value};
-use serde_saphyr::Spanned;
+use serde_json::{Map, Number, Value};
+use serde_saphyr::{NonFiniteFloatPolicy, Spanned};
 
 use crate::MAX_CONFIG_BYTES;
 use crate::error::ConfigError;
@@ -112,13 +115,17 @@ pub fn items(text: &str) -> Result<(Vec<Item>, Vec<Item>, Vec<String>), ConfigEr
         );
         let values: Vec<Value> = nodes.iter().map(Node::value).collect();
         let ids: Vec<String> = values.iter().map(id_of).collect();
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        for id in &ids {
+            *uses.entry(id).or_default() += 1;
+        }
         Ok(values
             .into_iter()
             .zip(&ids)
             .map(|(value, id)| Item {
                 id: id.clone(),
                 value,
-                editable: block && !id.is_empty() && ids.iter().filter(|o| *o == id).count() == 1,
+                editable: block && !id.is_empty() && uses[id.as_str()] == 1,
             })
             .collect())
     };
@@ -167,7 +174,7 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
         if !wanted.is_empty() && values.iter().enumerate().any(taken) {
             return Err(EditError::Duplicate);
         }
-        if at.is_some_and(|i| same(&values[i], new)) {
+        if at.is_some_and(|i| values[i] == as_read(new)) {
             return Ok(text.to_owned());
         }
     }
@@ -188,7 +195,7 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
     };
     let item = |indent: usize, old: Option<&Node>| -> Vec<String> {
         new.map_or_else(Vec::new, |new| {
-            emit(new, old)
+            emit(new, old, true)
                 .into_iter()
                 .enumerate()
                 .map(|(i, line)| {
@@ -252,11 +259,11 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
 
     // The proof: parsed again, the file is the old one with just this change.
     match (at, new) {
-        (Some(i), Some(new)) => values[i] = new.clone(),
+        (Some(i), Some(new)) => values[i] = as_read(new),
         (Some(i), None) => {
             values.remove(i);
         }
-        (None, Some(new)) => values.push(new.clone()),
+        (None, Some(new)) => values.push(as_read(new)),
         (None, None) => {}
     }
     let mut expected = root.value();
@@ -272,7 +279,7 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
         return Err(ConfigError::single("", "the result is larger than the limit").into());
     }
     let got = parse(&out[bom.len()..]).map_err(|_| EditError::WouldChangeMore)?;
-    if same(&got.value(), &expected) {
+    if got.value() == expected {
         Ok(out)
     } else {
         Err(EditError::WouldChangeMore)
@@ -418,8 +425,9 @@ fn locate(lines: &[&str], key: &str, count: usize) -> Result<Place, EditError> {
         .zip(ends)
         .map(|(&start, mut end)| {
             // In a block scalar a deeper `#` line is text, not a comment.
-            let block_scalar = lines[start..end].iter().any(|l| {
-                l.split_whitespace()
+            let block_scalar = lines[start..end].iter().filter(|l| !quiet(l)).any(|l| {
+                l[..comment_at(l)]
+                    .split_whitespace()
                     .last()
                     .is_some_and(|w| w.len() <= 3 && w.starts_with(['|', '>']))
             });
@@ -485,18 +493,17 @@ impl Node {
             .unwrap_or_default();
         let kind = match parsed.value {
             Parsed::Scalar(value) => {
-                // `yes`, `007` or `1.50` in plain style: keep the text.
-                let usual = match &value {
-                    Value::Bool(_) | Value::Number(_) => {
-                        let printed = value.to_string();
-                        raw.is_empty() || raw.starts_with(['"', '\'']) || raw == printed
+                // `yes`, `007` or `1.50` in plain style: keep the text. A tag or quotes
+                // made it what it is.
+                let quoted = raw.is_empty() || raw.starts_with(['"', '\'']);
+                Kind::Scalar(match value {
+                    Value::Bool(b) if !quoted && raw != b.to_string() => raw.into(),
+                    Value::Number(n) if !quoted => number(&n, raw),
+                    // The parser spells `1e400` as `.inf`.
+                    Value::String(s) if !quoted && matches!(&*s, ".inf" | "-.inf" | ".nan") => {
+                        raw.into()
                     }
-                    _ => true,
-                };
-                Kind::Scalar(if usual {
-                    value
-                } else {
-                    Value::String(raw.to_owned())
+                    other => other,
                 })
             }
             Parsed::Seq(s) => Kind::Seq(s.into_iter().map(|n| Self::new(n, source)).collect()),
@@ -508,6 +515,45 @@ impl Node {
         };
         let raw = raw.to_owned();
         Self { kind, raw }
+    }
+}
+
+/// The largest integer a browser keeps exactly.
+const EXACT: u64 = 1 << 53;
+
+/// A number as a value when it is written the usual way and a browser keeps it, else its text.
+fn number(n: &Number, raw: &str) -> Value {
+    let kept = match n.as_f64() {
+        Some(f) if n.is_f64() => {
+            // `!!float 5`: the source without the tag is an integer.
+            if let Ok(i) = raw.parse::<i64>()
+                && i.to_string() == raw
+                && i.unsigned_abs() <= EXACT
+                && Number::from_f64(f) == raw.parse().ok().and_then(Number::from_f64)
+            {
+                return i.into();
+            }
+            f.fract() != 0.0
+        }
+        _ => {
+            n.as_i64().is_some_and(|i| i.unsigned_abs() <= EXACT)
+                || n.as_u64().is_some_and(|u| u <= EXACT)
+        }
+    };
+    if kept && raw == n.to_string() {
+        Value::Number(n.clone())
+    } else {
+        raw.into()
+    }
+}
+
+/// How a requested value reads once written.
+fn as_read(value: &Value) -> Value {
+    match value {
+        Value::Number(n) => number(n, &n.to_string()),
+        Value::Array(a) => Value::Array(a.iter().map(as_read).collect()),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), as_read(v))).collect()),
+        other => other.clone(),
     }
 }
 
@@ -535,6 +581,12 @@ impl<'de> Deserialize<'de> for Parsed {
             }
             fn visit_u64<E>(self, v: u64) -> Result<Parsed, E> {
                 Ok(Parsed::Scalar(v.into()))
+            }
+            fn visit_i128<E>(self, v: i128) -> Result<Parsed, E> {
+                Ok(Parsed::Scalar(v.to_string().into()))
+            }
+            fn visit_u128<E>(self, v: u128) -> Result<Parsed, E> {
+                Ok(Parsed::Scalar(v.to_string().into()))
             }
             fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Parsed, E> {
                 serde_json::Number::from_f64(v)
@@ -569,12 +621,20 @@ impl<'de> Deserialize<'de> for Parsed {
     }
 }
 
+/// `.inf` and `1e400` are fine in a text field: read them as text, not as an error.
+fn read_yaml(text: &str) -> Result<Spanned<Parsed>, serde_saphyr::Error> {
+    let options = serde_saphyr::options! {
+        non_finite_float_policy: NonFiniteFloatPolicy::AsString,
+    };
+    serde_saphyr::from_str_with_options(text, options)
+}
+
 /// The document. Its top is a mapping, or nothing.
 fn parse(text: &str) -> Result<Node, ConfigError> {
     if text.len() as u64 > MAX_CONFIG_BYTES {
         return Err(ConfigError::single("", "file is larger than the limit"));
     }
-    let parsed: Spanned<Parsed> = serde_saphyr::from_str(text).map_err(|e| syntax_error(&e))?;
+    let parsed = read_yaml(text).map_err(|e| syntax_error(&e))?;
     let mut root = Node::new(parsed, text);
     match root.kind {
         Kind::Map(_) => Ok(root),
@@ -602,38 +662,98 @@ fn id_of(value: &Value) -> String {
     }
 }
 
-/// Equality where `1` and `1.0` are the same number: a browser does not keep the difference.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(a), Value::Number(b)) => {
-            if let (Some(a), Some(b)) = (a.as_i64(), b.as_i64()) {
-                a == b
-            } else if let (Some(a), Some(b)) = (a.as_u64(), b.as_u64()) {
-                a == b
-            } else {
-                a.as_f64() == b.as_f64()
+/// The old entry of a sequence that a new one stands for, and whether there is one: the same
+/// value, else the same `path` or `id`, else the same but for those, else the same place. Without one the last entry still
+/// gives the style and key order.
+fn matched<'a>(new: &[Value], old: Option<&'a Node>) -> Vec<(Option<&'a Node>, bool)> {
+    let Some(Node {
+        kind: Kind::Seq(old),
+        ..
+    }) = old
+    else {
+        return vec![(None, false); new.len()];
+    };
+    let name = |v: &Value| {
+        v.get("path")
+            .or_else(|| v.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    // A renamed entry that also moved.
+    let rest = |v: &Value| {
+        let mut m = v.as_object()?.clone();
+        m.remove("path");
+        m.remove("id");
+        Some(Value::Object(m).to_string())
+    };
+    let new: Vec<Value> = new.iter().map(as_read).collect();
+    let before: Vec<Value> = old.iter().map(Node::value).collect();
+    let mut found: Vec<Option<usize>> = vec![None; new.len()];
+    let mut used = vec![false; old.len()];
+    for key in [
+        &|v: &Value| Some(v.to_string()) as Option<String>,
+        &name as &dyn Fn(&Value) -> Option<String>,
+        &rest,
+    ] {
+        // Entries that did not move are theirs, whatever else looks the same.
+        for (i, v) in new.iter().enumerate() {
+            if found[i].is_none() && !used.get(i).copied().unwrap_or(true) {
+                let k = key(v);
+                if k.is_some() && k == key(&before[i]) {
+                    found[i] = Some(i);
+                    used[i] = true;
+                }
             }
         }
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        let mut free: HashMap<String, VecDeque<usize>> = HashMap::new();
+        for (j, v) in before.iter().enumerate() {
+            if let Some(k) = key(v).filter(|_| !used[j]) {
+                free.entry(k).or_default().push_back(j);
+            }
         }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b)))
+        for (i, v) in new.iter().enumerate() {
+            if found[i].is_none()
+                && let Some(j) = key(v).and_then(|k| free.get_mut(&k)?.pop_front())
+            {
+                found[i] = Some(j);
+                used[j] = true;
+            }
         }
-        _ => a == b,
+    }
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, j)| {
+            let j = j.or_else(|| (!used.get(i).copied().unwrap_or(true)).then_some(i));
+            match j {
+                Some(j) => (old.get(j), true),
+                None => (old.last(), false),
+            }
+        })
+        .collect()
+}
+
+/// The entries of a mapping node by key.
+fn entries(old: Option<&Node>) -> HashMap<&str, &Node> {
+    match old {
+        Some(Node {
+            kind: Kind::Map(m), ..
+        }) => m.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+        _ => HashMap::new(),
     }
 }
 
-/// Block style lines for a value, not indented. `old` gives the key order and the spelling of
-/// values that did not change.
-fn emit(value: &Value, old: Option<&Node>) -> Vec<String> {
+/// Block style lines for a value, not indented. `old` gives the key order and the style, and
+/// with `reuse` also the spelling of values that did not change.
+fn emit(value: &Value, old: Option<&Node>, reuse: bool) -> Vec<String> {
     match value {
         Value::Object(map) if !map.is_empty() => {
+            let by_key = entries(old);
             let mut lines = Vec::new();
             for key in ordered(map, old) {
                 let value = &map[key];
-                let before = old.and_then(|o| o.get(key));
-                let child = emit_below(value, before);
+                let before = by_key.get(key.as_str()).copied();
+                let child = emit_below(value, before, reuse);
                 let name = if plain(key) { key.clone() } else { quoted(key) };
                 if nested(value) && !before.is_some_and(Node::flow) {
                     lines.push(format!("{name}:"));
@@ -646,63 +766,53 @@ fn emit(value: &Value, old: Option<&Node>) -> Vec<String> {
         }
         Value::Array(all) if !all.is_empty() => {
             let mut lines = Vec::new();
-            for (i, value) in all.iter().enumerate() {
-                // A new entry takes the style and key order of the last one.
-                let old = match old {
-                    Some(Node {
-                        kind: Kind::Seq(s), ..
-                    }) => s.get(i).or_else(|| s.last()),
-                    _ => None,
-                };
-                for (j, line) in emit_below(value, old).into_iter().enumerate() {
+            for (value, (old, found)) in all.iter().zip(matched(all, old)) {
+                for (j, line) in emit_below(value, old, reuse && found)
+                    .into_iter()
+                    .enumerate()
+                {
                     lines.push(format!("{}{line}", if j == 0 { "- " } else { "  " }));
                 }
             }
             lines
         }
-        _ => vec![scalar(value, old, false)],
+        _ => vec![scalar(value, old.filter(|_| reuse), false)],
     }
 }
 
 /// A value inside an item stays in flow style when it was written so: block style for
 /// thousands of one line points would pass the size limit of the file.
-fn emit_below(value: &Value, old: Option<&Node>) -> Vec<String> {
+fn emit_below(value: &Value, old: Option<&Node>, reuse: bool) -> Vec<String> {
     if old.is_some_and(Node::flow) {
-        vec![flow(value, old)]
+        vec![flow(value, old, reuse)]
     } else {
-        emit(value, old)
+        emit(value, old, reuse)
     }
 }
 
-fn flow(value: &Value, old: Option<&Node>) -> String {
+fn flow(value: &Value, old: Option<&Node>, reuse: bool) -> String {
     match value {
         Value::Object(map) if !map.is_empty() => {
-            let entries: Vec<String> = ordered(map, old)
+            let by_key = entries(old);
+            let all: Vec<String> = ordered(map, old)
                 .into_iter()
                 .map(|key| {
                     let name = if plain(key) { key.clone() } else { quoted(key) };
-                    format!("{name}: {}", flow(&map[key], old.and_then(|o| o.get(key))))
+                    let before = by_key.get(key.as_str()).copied();
+                    format!("{name}: {}", flow(&map[key], before, reuse))
                 })
                 .collect();
-            format!("{{ {} }}", entries.join(", "))
+            format!("{{ {} }}", all.join(", "))
         }
         Value::Array(all) if !all.is_empty() => {
-            let entries: Vec<String> = all
+            let all: Vec<String> = all
                 .iter()
-                .enumerate()
-                .map(|(i, value)| {
-                    let old = match old {
-                        Some(Node {
-                            kind: Kind::Seq(s), ..
-                        }) => s.get(i),
-                        _ => None,
-                    };
-                    flow(value, old)
-                })
+                .zip(matched(all, old))
+                .map(|(value, (old, found))| flow(value, old, reuse && found))
                 .collect();
-            format!("[{}]", entries.join(", "))
+            format!("[{}]", all.join(", "))
         }
-        _ => scalar(value, old, true),
+        _ => scalar(value, old.filter(|_| reuse), true),
     }
 }
 
@@ -718,7 +828,8 @@ fn ordered<'a>(map: &'a Map<String, Value>, old: Option<&Node>) -> Vec<&'a Strin
                 .filter_map(|(k, _)| map.get_key_value(k).map(|e| e.0)),
         );
     }
-    let mut fresh: Vec<&String> = map.keys().filter(|k| !keys.contains(k)).collect();
+    let had: HashSet<&String> = keys.iter().copied().collect();
+    let mut fresh: Vec<&String> = map.keys().filter(|k| !had.contains(k)).collect();
     fresh.sort_by_key(|k| {
         ["id", "connector", "type", "asset", "path", "address"]
             .iter()
@@ -737,12 +848,11 @@ fn nested(value: &Value) -> bool {
 fn scalar(value: &Value, old: Option<&Node>, in_flow: bool) -> String {
     if let Some(Node { kind: Kind::Scalar(before), raw }) = old
         && !(in_flow && !raw.starts_with(['"', '\'']) && raw.contains([',', '[', ']', '{', '}']))
-        && same(before, value)
+        && *before == as_read(value)
         && !raw.is_empty()
         && !raw.contains(['\n', '\r'])
         // The source of a tagged value does not include the tag: read it alone.
-        && serde_saphyr::from_str::<Spanned<Parsed>>(raw)
-            .is_ok_and(|p| same(&Node::new(p, raw).value(), value))
+        && read_yaml(raw).is_ok_and(|p| Node::new(p, raw).value() == *before)
     {
         return raw.clone();
     }

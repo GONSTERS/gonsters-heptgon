@@ -273,7 +273,10 @@ fn awkward_strings_round_trip() {
         });
         let out = change(BASE, &replace(C, "a", value.clone()))
             .unwrap_or_else(|e| panic!("{word:?}: {e}"));
-        assert_eq!(connection(&out, "a"), value, "{word:?}: {out}");
+        // Integers a browser cannot keep are read as text.
+        let mut read = value.clone();
+        read["big"] = json!("18446744073709551615");
+        assert_eq!(connection(&out, "a"), read, "{word:?}: {out}");
         assert_eq!(change(&out, &replace(C, "a", value)).unwrap(), out);
     }
 }
@@ -408,4 +411,110 @@ fn one_line_entries_stay_one_line() {
         change(&out, &replace(C, "a", value)),
         Err(EditError::Unparsable(_))
     ));
+}
+
+const POINTS: &str = "node: { id: e, enterprise: x, site: y, hierarchy: [line, asset] }\n\
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]\n\
+connections:\n\
+\x20 - id: a\n\
+\x20   connector: sim\n\
+\x20   asset: l/a\n\
+\x20   points:\n\
+\x20     - { path: p, address: 'counter:step=1', type: float64, unit: 1.0 }\n\
+\x20     - { path: q, address: 'counter:step=1', type: float64, unit: 1, interval_ms: 1_000, scale: { factor: 1.50, offset: 1e3 } }\n\
+\x20     - path: r\n\
+\x20       address: 'counter:step=1'\n\
+\x20       type: float64\n\
+\x20       unit: 9007199254740993\n\
+\x20       interval_ms: 0x1F4\n\
+\x20       scale: { factor: .5, offset: !!float 5 }\n";
+
+/// What the daemon reads for each point, by path.
+fn read(text: &str) -> std::collections::BTreeMap<String, String> {
+    Config::parse(text)
+        .unwrap_or_else(|e| panic!("{e}\n{text}"))
+        .connections[0]
+        .points
+        .iter()
+        .map(|p| (p.path.to_string(), format!("{p:?}")))
+        .collect()
+}
+
+#[test]
+fn moved_points_read_the_same() {
+    // Through JSON text, as the browser sends it back.
+    let start: Value = serde_json::from_str(&connection(POINTS, "a").to_string()).unwrap();
+    let before = read(POINTS);
+    let new = json!({"path": "n", "address": "counter:step=1", "type": "float64"});
+    for op in ["delete first", "insert first", "swap", "rename and delete"] {
+        let mut value = start.clone();
+        let points = value["points"].as_array_mut().unwrap();
+        match op {
+            "delete first" => drop(points.remove(0)),
+            "insert first" => points.insert(0, new.clone()),
+            "swap" => points.swap(0, 2),
+            _ => {
+                points.remove(0);
+                points[1]["path"] = json!("s");
+            }
+        }
+        let out = change(POINTS, &replace(C, "a", value)).unwrap();
+        let after = read(&out);
+        for (path, point) in &after {
+            if let Some(old) = before.get(path) {
+                assert_eq!(point, old, "{op}: {path}\n{out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn numbers_a_browser_cannot_keep_are_text() {
+    let text = "connections:\n  - id: a\n    p: 9007199254740993\n    m: -9007199254740993\n    \
+                big: 123456789012345678901234567890\n    q: .inf\n    huge: 1e400\n    f: 5.0\n    \
+                ok: 9007199254740992\n    g: 2.5\n";
+    assert_eq!(
+        connection(text, "a"),
+        json!({"id": "a", "p": "9007199254740993", "m": "-9007199254740993",
+               "big": "123456789012345678901234567890", "q": ".inf", "huge": "1e400",
+               "f": "5.0", "ok": 9_007_199_254_740_992_u64, "g": 2.5})
+    );
+    // The browser sends 5 for a corrected 5.0: it is written.
+    let mut value = connection(text, "a");
+    value["f"] = json!(5);
+    let out = change(text, &replace(C, "a", value)).unwrap();
+    assert_eq!(out, text.replace("f: 5.0", "f: 5"));
+    // A float from another client is written as it is, and an equal one changes nothing.
+    let mut value = connection(text, "a");
+    value["f"] = json!(5.0);
+    assert_eq!(change(text, &replace(C, "a", value)).unwrap(), text);
+}
+
+#[test]
+fn a_comment_that_ends_like_a_block_scalar() {
+    let text = "connections:\n  - id: a # x |\n    n: 1 # y >\n      # keep\n  - id: b\n";
+    assert_eq!(
+        change(text, &remove(C, "a")).unwrap(),
+        "connections:\n      # keep\n  - id: b\n"
+    );
+}
+
+#[test]
+fn large_inputs_take_linear_time() {
+    let mut many = String::from("connections:\n");
+    for i in 0..80_000 {
+        many += &format!("- id: {i}\n");
+    }
+    let mut wide = String::from("connections:\n- id: a\n  params:\n");
+    for i in 0..70_000 {
+        wide += &format!("    k{i}: v\n");
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(items(&many).unwrap().0.len(), 80_000);
+    let mut value = connection(&wide, "a");
+    value["params"]["k0"] = json!("w");
+    change(&wide, &replace(C, "a", value)).unwrap();
+    let took = start.elapsed();
+    println!("large inputs: {took:?}");
+    assert!(took.as_secs() < 30, "{took:?}");
 }
