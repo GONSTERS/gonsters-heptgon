@@ -1492,11 +1492,37 @@ struct ShownProposal {
     base_sha256: String,
     /// Open, and the file is no longer the one it was made for.
     outdated: bool,
+    /// Why the token that proposed it works no more: `revoked`, `expired`, or `unknown` when
+    /// that cannot be read. An Engineer can still apply it.
+    agent_gone: Option<&'static str>,
+}
+
+/// shortcut: a token made under the same name in the same second as the proposal counts as the
+/// one that proposed; keep an id of the token in the proposal if that matters.
+fn agent_gone(p: &Proposal, agents: Option<&[Agent]>) -> Option<&'static str> {
+    let Some(agents) = agents else {
+        return Some("unknown");
+    };
+    match agents.iter().find(|a| a.name == p.agent) {
+        // Both times are RFC 3339 in UTC with milliseconds, so they compare as text.
+        Some(a) if a.created <= p.created => a.expired.then_some("expired"),
+        _ => Some("revoked"),
+    }
+}
+
+async fn all_agents(state: &AppState) -> Option<Vec<Agent>> {
+    let state = state.clone();
+    let listed = task::spawn_blocking(move || state.0.agents.list()).await;
+    listed
+        .ok()?
+        .inspect_err(|e| tracing::error!("the agents cannot be read: {e}"))
+        .ok()
 }
 
 impl ShownProposal {
-    fn new(p: Proposal, sha256: Option<&str>) -> Self {
+    fn new(p: Proposal, sha256: Option<&str>, agents: Option<&[Agent]>) -> Self {
         Self {
+            agent_gone: agent_gone(&p, agents),
             outdated: p.state == ProposalState::Open && sha256 != Some(&p.base_sha256),
             id: p.id,
             agent: p.agent,
@@ -1528,10 +1554,11 @@ async fn proposal_list(State(state): State<AppState>, _: Writer) -> Result<Respo
     let listed = listed.ok_or(Failure::Internal)?.map_err(internal)?;
     let current = apply::current(&state.0.store).await.ok();
     let sha256 = current.as_ref().map(|(_, sha)| sha.as_str());
+    let agents = all_agents(&state).await;
     let proposals: Vec<ShownProposal> = listed
         .into_iter()
         .rev()
-        .map(|p| ShownProposal::new(p, sha256))
+        .map(|p| ShownProposal::new(p, sha256, agents.as_deref()))
         .collect();
     Ok(Json(serde_json::json!({ "proposals": proposals })).into_response())
 }
@@ -1563,8 +1590,9 @@ async fn proposal_detail(
         Ok((text, sha)) => (Some(text), Some(sha), None),
         Err(e) => (None, None, Some(e.code())),
     };
+    let agents = all_agents(&state).await;
     let mut detail = Detail {
-        listed: ShownProposal::new(proposal, sha256.as_deref()),
+        listed: ShownProposal::new(proposal, sha256.as_deref(), agents.as_deref()),
         change,
         sha256,
         before: None,

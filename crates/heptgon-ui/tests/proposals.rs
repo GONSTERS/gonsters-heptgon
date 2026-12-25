@@ -722,3 +722,30 @@ async fn open_proposals_are_limited_per_agent_and_in_all() {
     let answer = ui.propose_as(&tokens[5], harmless(), "why").await;
     assert_eq!(answer, json!({"code": "too_many_proposals"}));
 }
+
+#[tokio::test]
+async fn a_proposal_of_a_token_that_works_no_more_says_so() {
+    let ui = Ui::new().await;
+    let id = ui.propose(harmless()).await;
+    let gone = async || {
+        let listed = ui.get("/api/proposals").await["proposals"][0]["agent_gone"].clone();
+        let detail = ui.get(&format!("/api/proposals/{id}")).await["agent_gone"].clone();
+        assert_eq!(listed, detail);
+        listed
+    };
+    assert_eq!(gone().await, Value::Null);
+    // Times are kept in seconds.
+    let agents = ui.dir.path().join("agents.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&agents).unwrap()).unwrap();
+    stored["agents"]["bot"]["expires"] = json!(1);
+    std::fs::write(&agents, stored.to_string()).unwrap();
+    assert_eq!(gone().await, "expired");
+    ui.agents.revoke("bot").unwrap();
+    assert_eq!(gone().await, "revoked");
+    // Another token under the same name is not the one that proposed.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    ui.agents.create("bot", Scope::Propose, 1, "eng").unwrap();
+    assert_eq!(gone().await, "revoked");
+    std::fs::write(&agents, "not json").unwrap();
+    assert_eq!(gone().await, "unknown");
+}

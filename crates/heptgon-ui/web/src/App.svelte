@@ -6,9 +6,10 @@
   import { drafts, mayLeave, openForm, unsaved } from './lib/draft.svelte';
   import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
-  import { parse, SCREENS, type Route } from './lib/route';
+  import { FOR_ENGINEERS, parse, SCREENS, type Route } from './lib/route';
   import { session } from './lib/session.svelte';
   import Activity from './screens/Activity.svelte';
+  import Agents from './screens/Agents.svelte';
   import Assets from './screens/Assets.svelte';
   import Changes from './screens/Changes.svelte';
   import Connection from './screens/Connection.svelte';
@@ -17,6 +18,7 @@
   import Login from './screens/Login.svelte';
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
+  import Proposals from './screens/Proposals.svelte';
   import Start from './screens/Start.svelte';
   import Yaml from './screens/Yaml.svelte';
 
@@ -151,8 +153,7 @@
       {#if session.node}<span class="m">{session.node}</span>{/if}
       {#if narrow.current}{@render menu()}{/if}
       <nav aria-label={t('nav')}>
-        <!-- The config file is for Engineers only. -->
-        {#each SCREENS.filter((s) => (s !== 'yaml' && s !== 'changes') || session.user?.role === 'engineer') as screen (screen)}
+        {#each SCREENS.filter((s) => !FOR_ENGINEERS.includes(s) || session.user?.role === 'engineer') as screen (screen)}
           <a
             href="#{screen}"
             aria-current={route.name === screen
@@ -196,6 +197,10 @@
         <Yaml />
       {:else if route.name === 'changes'}
         <Changes />
+      {:else if route.name === 'agents'}
+        <Agents />
+      {:else if route.name === 'proposals'}
+        <Proposals />
       {:else}
         <Activity />
       {/if}

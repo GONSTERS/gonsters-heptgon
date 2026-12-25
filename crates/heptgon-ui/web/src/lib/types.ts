@@ -159,3 +159,24 @@ export type ConfigFile = {
 
 export type TestResult = { point: string; quality: string; reason: string | null; value: unknown };
 export type BrowseNode = { address: string; name: string; data_type: string | null };
+
+export type Scope = 'read' | 'propose';
+export type Agent = { name: string; scope: Scope; created: string; expires: string; expired: boolean; created_by: string };
+/** One of `GET /api/proposals`. `agent` and `reason` are text of an agent. */
+export type Proposal = {
+  id: number;
+  agent: string;
+  reason: string;
+  created: string;
+  state: 'open' | 'applied' | 'rejected';
+  base_sha256: string;
+  outdated: boolean;
+  agent_gone: 'revoked' | 'expired' | 'unknown' | null;
+};
+export type ProposalDetail = Proposal & {
+  /** Of the file as it is, to be sent back with an apply. */
+  sha256: string | null;
+  before: string | null;
+  after: string | null;
+  problem: string | null;
+};
