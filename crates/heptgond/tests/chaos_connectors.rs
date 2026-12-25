@@ -118,12 +118,15 @@ connections:
     }
 
     fn start(&mut self, seconds: u32) {
-        // `mosquitto_sub` exits at once when its connection fails, and then nothing is
-        // recorded: start it again until it stays up.
+        // Start the daemon only once the broker has acknowledged the subscription, or the first
+        // messages are missed. `-d` prints the SUBACK; `stdbuf` makes it appear at once.
         for attempt in 1..=5 {
             let out = std::fs::File::create(self.dir.join("capture.txt")).unwrap();
-            let mut rec = Command::new("mosquitto_sub")
+            let rec = Command::new("stdbuf")
                 .args([
+                    "-oL",
+                    "mosquitto_sub",
+                    "-d",
                     "-h",
                     &host(),
                     "-p",
@@ -140,13 +143,27 @@ connections:
                 .stdout(out)
                 .spawn()
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(800));
-            let up = rec.try_wait().unwrap().is_none();
             self.recorder = Some(rec);
-            if up {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let capture = self.dir.join("capture.txt");
+            let subscribed = loop {
+                let text = std::fs::read_to_string(&capture).unwrap_or_default();
+                if text.contains("SUBACK") {
+                    break true;
+                }
+                if Instant::now() > deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            if subscribed {
                 break;
             }
-            assert!(attempt < 5, "mosquitto_sub keeps failing to start");
+            if let Some(mut failed) = self.recorder.take() {
+                let _ = failed.kill();
+                let _ = failed.wait();
+            }
+            assert!(attempt < 5, "mosquitto_sub does not subscribe");
         }
         self.daemon = Some(
             Command::new(env!("CARGO_BIN_EXE_heptgond"))
