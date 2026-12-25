@@ -261,6 +261,17 @@
             }
           ]
         },
+        "mewtocol": {
+          "description": "`mewtocol` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMewtocol"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "modbus": {
           "description": "`modbus` connections only (ADR-0016).",
           "anyOf": [
@@ -651,6 +662,39 @@
           ],
           "format": "uint16",
           "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMewtocol": {
+      "description": "Panasonic MEWTOCOL-COM over TCP (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "station": {
+          "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
