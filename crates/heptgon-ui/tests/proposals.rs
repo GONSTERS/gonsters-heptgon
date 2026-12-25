@@ -749,3 +749,24 @@ async fn a_proposal_of_a_token_that_works_no_more_says_so() {
     std::fs::write(&agents, "not json").unwrap();
     assert_eq!(gone().await, "unknown");
 }
+
+#[tokio::test]
+async fn a_proposal_says_so_when_who_made_the_token_is_no_engineer() {
+    let mut ui = Ui::new().await;
+    // The token of `bot` was made by `eng`; another Engineer looks.
+    let id = ui.propose(harmless()).await;
+    let users = UserStore::open(ui.dir.path()).unwrap();
+    users.add("eng2", Role::Engineer, PASSWORD).unwrap();
+    ui.engineer = ui.sign_in("eng2").await;
+    let gone = async || {
+        let listed = ui.get("/api/proposals").await["proposals"][0]["agent_gone"].clone();
+        let detail = ui.get(&format!("/api/proposals/{id}")).await["agent_gone"].clone();
+        assert_eq!(listed, detail);
+        listed
+    };
+    assert_eq!(gone().await, Value::Null);
+    users.remove("eng").unwrap();
+    assert_eq!(gone().await, "creator");
+    users.add("eng", Role::Viewer, PASSWORD).unwrap();
+    assert_eq!(gone().await, "creator");
+}

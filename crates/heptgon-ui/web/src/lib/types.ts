@@ -171,7 +171,7 @@ export type Proposal = {
   state: 'open' | 'applied' | 'rejected';
   base_sha256: string;
   outdated: boolean;
-  agent_gone: 'revoked' | 'expired' | 'unknown' | null;
+  agent_gone: 'revoked' | 'expired' | 'creator' | 'unknown' | null;
 };
 export type ProposalDetail = Proposal & {
   /** Of the file as it is, to be sent back with an apply. */

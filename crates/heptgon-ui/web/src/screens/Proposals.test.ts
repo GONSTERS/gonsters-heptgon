@@ -157,6 +157,16 @@ test('a token that works no more is said, and apply asks', async () => {
   expect(applied()).toEqual([]);
 });
 
+test('a creator who is no Engineer any more is said, in both languages', async () => {
+  answers['GET /api/proposals/2'] = () => [200, detail({ agent_gone: 'creator' })];
+  await open();
+  await click('Review proposal 2');
+  expect(main()).toContain('no longer an Engineer');
+  setLang('id');
+  flushSync();
+  expect(main()).toContain('bukan Engineer lagi');
+});
+
 test('without the summary nothing can be applied', async () => {
   answers['POST /api/config/items'] = () => [503, { code: 'busy' }];
   await open();
