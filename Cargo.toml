@@ -19,6 +19,7 @@ members = [
     "crates/connectors/mbus",
     "crates/connectors/hostlink",
     "crates/connectors/mewtocol",
+    "crates/connectors/http",
     "crates/connectors/mtconnect",
     "crates/connectors/dnp3",
     "crates/connectors/snmp",

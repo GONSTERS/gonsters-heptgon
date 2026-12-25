@@ -24,6 +24,7 @@ const PROTOCOLS = new Map([
   ['mbus', 'M-Bus'],
   ['hostlink', 'Host Link'],
   ['mewtocol', 'MEWTOCOL'],
+  ['http', 'HTTP'],
 ]);
 
 /** Name of a connector. An unknown one is shown itself. */

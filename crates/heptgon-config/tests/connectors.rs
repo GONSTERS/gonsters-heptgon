@@ -98,6 +98,7 @@ fn connector_without_its_block_is_rejected() {
         "mbus",
         "hostlink",
         "mewtocol",
+        "http",
         "mtconnect",
         "dnp3",
         "snmp",

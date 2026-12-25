@@ -223,6 +223,17 @@
             }
           ]
         },
+        "http": {
+          "description": "`http` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawHttp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -628,6 +639,51 @@
           "default": null,
           "maximum": 65535,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawHttp": {
+      "description": "HTTP polling of a JSON document (`GET` only).",
+      "type": "object",
+      "properties": {
+        "bearer_token": {
+          "description": "Secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "x-secret": true
+        },
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "Secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "x-secret": true
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false

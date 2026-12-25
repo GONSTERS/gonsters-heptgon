@@ -28,6 +28,7 @@ docker compose -f testenv/compose/docker-compose.yml --profile sims up -d --buil
 | `mtconnect-sim` | 15000 | own Python (stdlib) | `mtconnect/server.py`: a fixed `current` document; logs every request |
 | `hostlink-sim` | 18501 | own Python (stdlib) | `hostlink/server.py`: DM, W and MR values; logs every command |
 | `mewtocol-sim` | 19094 | own Python (stdlib) | `mewtocol/server.py`: DT, LD and R values; logs every command |
+| `http-sim` | 18080 | own Python (stdlib) | `http/server.py`: one fixed JSON document; logs every request |
 | `mbus-sim` | 11001 | own Python (stdlib) | `mbus/server.py`: meters 1 and 2; logs every request |
 | `mqtt-publisher` | (publishes to `mosquitto`) | `paho-mqtt` | `plant/line1/{counter,temp,flag,text,bad}` every second, retained |
 

@@ -20,6 +20,7 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `mtconnect` | [mtconnect.md](mtconnect.md) | read (`current`) | `hyper`, `roxmltree` ([ADR-0027](../adr/0027-mtconnect-client.md)) | own test agents; cppagent once by hand |
 | `hostlink` (Keyence) | [hostlink.md](hostlink.md) | read (`RDS`) | own code ([ADR-0035](../adr/0035-hostlink-client.md)) | own Python test server and an in-process one; no independent check |
 | `mewtocol` (Panasonic) | [mewtocol.md](mewtocol.md) | read (`RD`, `RCC`) | own code ([ADR-0036](../adr/0036-mewtocol-client.md)) | own Python test server and an in-process one; no independent check |
+| `http` | [http.md](http.md) | read (`GET`) | `hyper`, `rustls` ([ADR-0038](../adr/0038-http-polling.md)) | own test server and in-process ones |
 | `mbus` | [mbus.md](mbus.md) | read (`REQ_UD2`) | own code ([ADR-0028](../adr/0028-mbus-client.md)) | own test meters; frames checked once with pyMeterBus |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 
