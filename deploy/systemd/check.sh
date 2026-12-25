@@ -27,8 +27,8 @@ docker run --rm -v "$here:/d:ro" debian:bookworm-slim bash -c '
   systemd-sysusers /d/heptgon-ui.sysusers
   id heptgon-ui
   install -D -m 644 /d/heptgond-ui-token.conf /etc/systemd/system/heptgond.service.d/ui-token.conf
-  cp /d/heptgond.service /d/heptgon-ui.service /etc/systemd/system/
-  out="$(systemd-analyze verify heptgond.service heptgon-ui.service 2>&1)" || { echo "$out"; exit 1; }
+  cp /d/heptgond.service /d/heptgon-ui.service /d/heptgon-first-run.path /d/heptgon-first-run.service /etc/systemd/system/
+  out="$(systemd-analyze verify heptgond.service heptgon-ui.service heptgon-first-run.path heptgon-first-run.service 2>&1)" || { echo "$out"; exit 1; }
   [ -z "$out" ] || { echo "FAIL: $out"; exit 1; }
   echo "verify with heptgon-ui: ok"
   score() { systemd-analyze security --offline=true --no-pager "$1" | tail -1; }

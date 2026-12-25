@@ -58,6 +58,8 @@ test('the schema marks every field that takes a secret reference', () => {
     fields(schema, def).filter((f) => f.secret).map((f) => `${def}.${f.key}`),
   );
   expect(marked.sort()).toEqual([
+    'RawHttp.bearer_token',
+    'RawHttp.password',
     'RawMqttIngest.password',
     'RawOpcUa.password',
     'RawSink.password',

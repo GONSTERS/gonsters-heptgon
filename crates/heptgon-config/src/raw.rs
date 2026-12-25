@@ -582,11 +582,13 @@ pub(crate) struct RawHttp {
     pub(crate) ca_file: Option<String>,
     /// Secret reference.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) bearer_token: Option<String>,
     #[serde(default)]
     pub(crate) username: Option<String>,
     /// Secret reference.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) password: Option<String>,
 }
 

@@ -16,10 +16,12 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post, put};
+use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
-use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name};
+use heptgon_api::{
+    DiagnosticReport, EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name,
+};
 use heptgon_config::{ConfigError, EditError, Item, MAX_CONFIG_BYTES};
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
@@ -31,15 +33,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock, Semaphore, watch};
 use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use crate::agents::{self, Agent, AgentError, AgentStore, Scope};
 use crate::apply::{self, Refused};
 use crate::assets;
 use crate::daemon::{Answer, DaemonClient, DaemonError};
+use crate::first_run::{self, FirstRun};
 use crate::limiter::{self, Attempt, Limiter};
+use crate::mcp;
+use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::store::{Store, StoreError, Version};
@@ -179,6 +185,12 @@ pub const ROUTES: &[Route] = &[
         handler: || post(config_apply).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
     },
     Route {
+        method: "POST",
+        path: "/api/first-run",
+        session: true,
+        handler: || post(first_config).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
         method: "GET",
         path: "/api/config/schema",
         session: true,
@@ -238,6 +250,48 @@ pub const ROUTES: &[Route] = &[
         session: true,
         handler: || get(config_version),
     },
+    Route {
+        method: "GET",
+        path: "/api/agents",
+        session: true,
+        handler: || get(agent_list),
+    },
+    Route {
+        method: "POST",
+        path: "/api/agents",
+        session: true,
+        handler: || post(agent_create),
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/agents/{name}",
+        session: true,
+        handler: || delete(agent_revoke),
+    },
+    Route {
+        method: "GET",
+        path: "/api/proposals",
+        session: true,
+        handler: || get(proposal_list),
+    },
+    Route {
+        method: "GET",
+        path: "/api/proposals/{id}",
+        session: true,
+        handler: || get(proposal_detail),
+    },
+    Route {
+        method: "POST",
+        path: "/api/proposals/{id}/apply",
+        session: true,
+        handler: || post(proposal_apply),
+    },
+    Route {
+        method: "POST",
+        path: "/api/proposals/{id}/reject",
+        session: true,
+        handler: || post(proposal_reject),
+    },
 ];
 
 /// What the handlers share.
@@ -248,6 +302,9 @@ struct Shared {
     hosts: Vec<String>,
     tls: bool,
     users: UserStore,
+    agents: AgentStore,
+    proposals: Arc<ProposalStore>,
+    mcp: bool,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
@@ -256,6 +313,8 @@ struct Shared {
     store: Arc<Store>,
     /// Held while an apply runs.
     applying: Arc<tokio::sync::Mutex<()>>,
+    /// Read while a task of an agent runs.
+    agent_tasks: Arc<RwLock<()>>,
     /// Held while a test read or browse of a draft runs, so that it takes one call to the daemon.
     drafting: Arc<tokio::sync::Mutex<()>>,
     /// New at each start, like the ids of the audit entries.
@@ -285,6 +344,8 @@ enum Failure {
     TlsRequired,
     NotActive,
     ApplyBusy,
+    AgentExists,
+    TooManyAgents,
     /// As the daemon's answer to a second draft test.
     DraftBusy,
 }
@@ -306,6 +367,8 @@ impl IntoResponse for Failure {
             Self::TlsRequired => (StatusCode::FORBIDDEN, "tls_required"),
             Self::NotActive => (StatusCode::FORBIDDEN, "not_active"),
             Self::ApplyBusy => (StatusCode::CONFLICT, "apply_busy"),
+            Self::AgentExists => (StatusCode::CONFLICT, "agent_exists"),
+            Self::TooManyAgents => (StatusCode::CONFLICT, "too_many_agents"),
             Self::DraftBusy => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
@@ -335,7 +398,7 @@ fn internal(cause: impl std::fmt::Display) -> Failure {
 }
 
 /// The value of a header that is there exactly once.
-fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+pub(crate) fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
@@ -366,6 +429,9 @@ impl AppState {
             hosts: settings.hosts.clone(),
             tls: settings.tls.is_some(),
             users,
+            agents: AgentStore::new(&settings.state_dir),
+            proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
+            mcp: settings.mcp_enabled,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
@@ -376,10 +442,55 @@ impl AppState {
                 &settings.state_dir,
             )),
             applying: Arc::default(),
+            agent_tasks: Arc::default(),
             drafting: Arc::default(),
             epoch: Epoch::generate()?,
             audit: Mutex::default(),
         })))
+    }
+
+    pub(crate) fn tls(&self) -> bool {
+        self.0.tls
+    }
+
+    pub(crate) fn users(&self) -> &UserStore {
+        &self.0.users
+    }
+
+    pub(crate) fn agents(&self) -> &AgentStore {
+        &self.0.agents
+    }
+
+    pub(crate) fn daemon(&self) -> &DaemonClient {
+        &self.0.daemon
+    }
+
+    pub(crate) fn store(&self) -> &Arc<Store> {
+        &self.0.store
+    }
+
+    /// Runs `work` off the async threads, as one of the few texts that are worked on at a time.
+    /// `None` if there was no turn in time or `work` did not end.
+    pub(crate) async fn in_a_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let turn = Arc::clone(&self.0.text_jobs).acquire_owned();
+        let turn = timeout(TEXT_QUEUE_LIMIT, turn).await.ok()?.ok()?;
+        let done = task::spawn_blocking(move || {
+            let _turn = turn;
+            work()
+        });
+        done.await.ok()
+    }
+
+    /// The proposals block on their file.
+    pub(crate) async fn on_proposals<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ProposalStore) -> T + Send + 'static,
+    ) -> Option<T> {
+        let store = Arc::clone(&self.0.proposals);
+        task::spawn_blocking(move || work(&store)).await.ok()
     }
 
     /// Logs a config file that differs from what the daemon runs, as after a death between
@@ -406,15 +517,21 @@ impl AppState {
         }
     }
 
-    /// Waits for an apply that still runs, for the shutdown.
+    /// Waits for an apply, and for what agents have started, for the shutdown.
     pub async fn settle(&self) {
         let _ = self.0.applying.lock().await;
+        let _ = self.0.agent_tasks.write().await;
+    }
+
+    /// To be held by a task of an agent for as long as it runs: [`AppState::settle`] waits.
+    pub(crate) async fn agent_task(&self) -> OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.0.agent_tasks).read_owned().await
     }
 
     /// Records one event for the audit trail: in the log in the form of the daemon's, and in
     /// memory for `GET /api/audit`. There the action is the `kind`, the actor the `target`, the
     /// result the `state`, and the client's address the `code`.
-    fn audit(&self, actor: &str, action: &str, result: &str, peer: SocketAddr) {
+    pub(crate) fn audit(&self, actor: &str, action: &str, result: &str, peer: SocketAddr) {
         let address = peer.ip().to_canonical();
         tracing::info!(
             target: "audit",
@@ -457,7 +574,11 @@ impl AppState {
         if !known && request.uri().path() != HEALTH_PATH {
             return Err(Failure::UnknownHost);
         }
-        if matches!(*request.method(), Method::GET | Method::HEAD) {
+        // Agents send no `Origin`, and `/mcp` takes a token, never the cookie. A browser does
+        // send one, and then it has to be this server, whatever the method.
+        let agent = request.uri().path() == mcp::PATH;
+        let read = matches!(*request.method(), Method::GET | Method::HEAD);
+        if agent && !request.headers().contains_key(header::ORIGIN) || !agent && read {
             return Ok(());
         }
         let origin = single(request.headers(), header::ORIGIN).and_then(|o| o.split_once("://"));
@@ -572,6 +693,7 @@ fn listed(request: &Request) -> bool {
 async fn protect(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let api = path == "/api" || path.starts_with("/api/");
+    let private = api || path == mcp::PATH;
     let listed = !api || listed(&request);
     let mut response = match state.check_sender(&request) {
         Ok(()) if listed => next.run(request).await,
@@ -581,7 +703,7 @@ async fn protect(State(state): State<AppState>, request: Request, next: Next) ->
     // Except the empty 400 or 431 that hyper itself sends for a request it cannot parse.
     let headers = response.headers_mut();
     headers.extend(SECURITY_HEADERS);
-    if api {
+    if private {
         let value = HeaderValue::from_static("no-store");
         headers.insert(header::CACHE_CONTROL, value);
     }
@@ -730,13 +852,22 @@ async fn values(
     // The rule for ids in the config, which leaves nothing that has a meaning in a path.
     let id = id.ok().and_then(|Path(id)| Segment::new(&id).ok());
     let id = id.ok_or(Failure::NotFound)?;
-    let ValuesQuery { q, offset, limit } = known(query)?;
+    let path = values_path(id.as_str(), &known(query)?);
+    let path = path.ok_or(Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+    state.forward(&path).await
+}
+
+/// The daemon's path for the values of connection `id`, which the caller has checked. `None`
+/// if the search text is too long.
+pub(crate) fn values_path(id: &str, query: &ValuesQuery) -> Option<String> {
+    let ValuesQuery { q, offset, limit } = query;
     if q.len() > MAX_SEARCH {
-        return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
+        return None;
     }
     let q: String = q.bytes().map(|b| format!("%{b:02X}")).collect();
-    let path = format!("/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}");
-    state.forward(&path).await
+    Some(format!(
+        "/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}"
+    ))
 }
 
 async fn events(
@@ -785,6 +916,7 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/file" => "config-file",
             "/api/config/check" => "config-check",
             "/api/config/apply" => "config-apply",
+            "/api/first-run" => "first-run",
             "/api/config/schema" => "config-schema",
             "/api/config/items" => "config-items",
             "/api/config/change" => "config-change",
@@ -793,6 +925,13 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/browse" => "config-browse",
             "/api/secrets" => "secret-list",
             "/api/secrets/{name}" => "secret-set",
+            "/api/agents" if parts.method == Method::POST => "agent-create",
+            "/api/agents" => "agent-list",
+            "/api/agents/{name}" => "agent-revoke",
+            "/api/proposals" => "proposal-list",
+            "/api/proposals/{id}" => "proposal-show",
+            "/api/proposals/{id}/apply" => "proposal-apply",
+            "/api/proposals/{id}/reject" => "proposal-reject",
             _ => "config-versions",
         };
         let active = HeaderName::from_static(ACTIVE_HEADER);
@@ -895,6 +1034,25 @@ async fn config_apply(
     applying.await.map_err(internal)
 }
 
+async fn first_config(
+    State(state): State<AppState>,
+    writer: Writer,
+    // As for a change: taken apart only in its turn.
+    Body(raw): Body<Box<RawValue>>,
+) -> Result<Response, Failure> {
+    // Goes on when the client leaves, so the write is audited in here.
+    let shared = state.clone();
+    in_turn(&state, move || {
+        let run: FirstRun = serde_json::from_str(raw.get())
+            .map_err(|_| Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+        let outcome = first_run::create(&shared.0.store, run);
+        let result = outcome.as_ref().err().map_or("ok", |e| e.code);
+        shared.audit(&writer.user, "first-run", result, writer.peer);
+        Ok(outcome)
+    })
+    .await
+}
+
 async fn config_schema(_: Writer) -> impl IntoResponse {
     let json = [(header::CONTENT_TYPE, "application/json")];
     (json, heptgon_config::json_schema())
@@ -902,22 +1060,28 @@ async fn config_schema(_: Writer) -> impl IntoResponse {
 
 /// Why a draft or a CSV text could not be used. The message may quote it, so it is not logged.
 #[derive(Serialize)]
-struct Unusable {
+pub(crate) struct Unusable {
     #[serde(skip)]
-    status: StatusCode,
-    code: &'static str,
-    message: String,
+    pub(crate) status: StatusCode,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<u64>,
+    pub(crate) line: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) diagnostics: Vec<DiagnosticReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) references: Vec<String>,
 }
 
 impl Unusable {
-    fn new(code: &'static str, message: impl ToString) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl ToString) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code,
             message: message.to_string(),
             line: None,
+            diagnostics: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -928,7 +1092,7 @@ impl Unusable {
         }
     }
 
-    fn edit(error: EditError) -> Self {
+    pub(crate) fn edit(error: EditError) -> Self {
         let code = match &error {
             EditError::TooLarge => "too_large",
             EditError::Unparsable(cause) => return Self::unparsable(cause),
@@ -1233,6 +1397,359 @@ async fn secret_set(
     setting.await.map_err(internal)?
 }
 
+/// Runs file work off the async threads and audits it there, so also when the client leaves.
+async fn on_agents<T: Send + 'static>(
+    state: AppState,
+    writer: Writer,
+    action: String,
+    work: impl FnOnce(&AgentStore) -> Result<T, AgentError> + Send + 'static,
+) -> Result<T, Failure> {
+    let done = task::spawn_blocking(move || {
+        let outcome = work(&state.0.agents);
+        let (result, outcome) = match outcome {
+            Ok(done) => ("ok", Ok(done)),
+            Err(error) => {
+                let bad = Failure::BadRequest(StatusCode::BAD_REQUEST);
+                let (result, failure) = match error {
+                    AgentError::Name => ("bad_name", bad),
+                    AgentError::Days => ("bad_days", bad),
+                    AgentError::Exists => ("agent_exists", Failure::AgentExists),
+                    AgentError::Full => ("too_many_agents", Failure::TooManyAgents),
+                    AgentError::Unknown => ("not_found", Failure::NotFound),
+                    error => ("failed", internal(error)),
+                };
+                (result, Err(failure))
+            }
+        };
+        state.audit(&writer.user, &action, result, writer.peer);
+        outcome
+    });
+    done.await.map_err(internal)?
+}
+
+/// Only a valid name goes into the audit trail: anything else is text of the request.
+fn agent_action(action: &str, name: &str) -> String {
+    if agents::valid_name(name) {
+        format!("{action}:{name}")
+    } else {
+        action.to_owned()
+    }
+}
+
+#[derive(Serialize)]
+struct AgentList {
+    agents: Vec<Agent>,
+}
+
+async fn agent_list(
+    State(state): State<AppState>,
+    writer: Writer,
+) -> Result<Json<AgentList>, Failure> {
+    let agents = on_agents(state, writer, "agent-list".into(), AgentStore::list).await?;
+    Ok(Json(AgentList { agents }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewAgent {
+    name: String,
+    scope: Scope,
+    days: Option<u32>,
+}
+
+/// The only answer that holds a token. No `Debug`, so that it cannot be logged.
+#[derive(Serialize)]
+struct Created {
+    agent: Agent,
+    token: String,
+}
+
+async fn agent_create(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(NewAgent { name, scope, days }): Body<NewAgent>,
+) -> Result<Response, Failure> {
+    let action = agent_action("agent-create", &name);
+    let days = days.unwrap_or(agents::DEFAULT_DAYS);
+    let creator = writer.user.clone();
+    let users = state.users().clone();
+    let (agent, token) = on_agents(state, writer, action, move |store| {
+        // A user who is gone by now gets a token that no account matches.
+        let user = users.get(&creator).inspect_err(|e| tracing::error!("{e}"));
+        let user = user.ok().flatten();
+        let instance = user.map(|u| u.instance()).unwrap_or_default();
+        store.create(&name, scope, days, &creator, &instance)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(Created { agent, token })).into_response())
+}
+
+async fn agent_revoke(
+    State(state): State<AppState>,
+    writer: Writer,
+    name: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, Failure> {
+    let name = name.ok().map(|Path(name)| name).unwrap_or_default();
+    let action = agent_action("agent-revoke", &name);
+    on_agents(state, writer, action, move |store| store.revoke(&name)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A proposal as the list shows it. `reason` is text of the agent.
+#[derive(Serialize)]
+struct ShownProposal {
+    id: u64,
+    agent: String,
+    reason: String,
+    created: String,
+    state: ProposalState,
+    base_sha256: String,
+    /// Open, and the file is no longer the one it was made for.
+    outdated: bool,
+    /// Why the token that proposed it works no more: `revoked`, `expired`, `creator` (who made
+    /// it is no longer an Engineer, or another account has the name), or `unknown` when that cannot be read. An Engineer can
+    /// still apply it.
+    agent_gone: Option<&'static str>,
+}
+
+/// shortcut: a token made under the same name in the same second as the proposal counts as the
+/// one that proposed; keep an id of the token in the proposal if that matters.
+fn agent_gone(p: &Proposal, agents: Option<&Agents>) -> Option<&'static str> {
+    let Some(agents) = agents else {
+        return Some("unknown");
+    };
+    let (tokens, engineers) = agents;
+    match tokens.iter().find(|a| a.name == p.agent) {
+        // Both times are RFC 3339 in UTC with milliseconds, so they compare as text.
+        Some(a) if a.created <= p.created => {
+            let maker = |(name, instance): &(String, String)| {
+                *name == a.created_by && *instance == a.creator_instance
+            };
+            if a.expired {
+                Some("expired")
+            } else {
+                (!engineers.iter().any(maker)).then_some("creator")
+            }
+        }
+        _ => Some("revoked"),
+    }
+}
+
+/// The tokens, and the Engineers, who may have made one, with their `User::instance`.
+type Agents = (Vec<Agent>, Vec<(String, String)>);
+
+async fn all_agents(state: &AppState) -> Option<Agents> {
+    let state = state.clone();
+    let listed = task::spawn_blocking(move || {
+        let tokens = state.0.agents.list();
+        let tokens = tokens.inspect_err(|e| tracing::error!("the agents cannot be read: {e}"));
+        let users = state.0.users.engineers();
+        let users = users.inspect_err(|e| tracing::error!("the users cannot be read: {e}"));
+        Some((tokens.ok()?, users.ok()?))
+    });
+    listed.await.ok()?
+}
+
+impl ShownProposal {
+    fn new(p: Proposal, sha256: Option<&str>, agents: Option<&Agents>) -> Self {
+        Self {
+            agent_gone: agent_gone(&p, agents),
+            outdated: p.state == ProposalState::Open && sha256 != Some(&p.base_sha256),
+            id: p.id,
+            agent: p.agent,
+            reason: p.reason,
+            created: p.created,
+            state: p.state,
+            base_sha256: p.base_sha256,
+        }
+    }
+}
+
+async fn stored_proposal(state: &AppState, id: u64) -> Result<Proposal, Refused> {
+    let found = state.on_proposals(move |store| store.get(id)).await;
+    found
+        .ok_or(Refused::Internal("the task did not end".into()))?
+        .map_err(|e| Refused::Internal(e.to_string()))?
+        .ok_or(Refused::Proposal("no_proposal"))
+}
+
+async fn open_proposal(state: &AppState, id: u64) -> Result<Proposal, Refused> {
+    let proposal = stored_proposal(state, id).await?;
+    let open = proposal.state == ProposalState::Open;
+    open.then_some(proposal).ok_or(Refused::Proposal("closed"))
+}
+
+/// Newest first.
+async fn proposal_list(State(state): State<AppState>, _: Writer) -> Result<Response, Failure> {
+    let listed = state.on_proposals(ProposalStore::list).await;
+    let listed = listed.ok_or(Failure::Internal)?.map_err(internal)?;
+    let current = apply::current(&state.0.store).await.ok();
+    let sha256 = current.as_ref().map(|(_, sha)| sha.as_str());
+    let agents = all_agents(&state).await;
+    let proposals: Vec<ShownProposal> = listed
+        .into_iter()
+        .rev()
+        .map(|p| ShownProposal::new(p, sha256, agents.as_ref()))
+        .collect();
+    Ok(Json(serde_json::json!({ "proposals": proposals })).into_response())
+}
+
+#[derive(Serialize)]
+struct Detail {
+    #[serde(flatten)]
+    listed: ShownProposal,
+    change: serde_json::Value,
+    /// Of the file as it is, to be sent back with an apply.
+    sha256: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+    /// Why there is no `after`, or why it cannot be applied.
+    problem: Option<&'static str>,
+}
+
+async fn proposal_detail(
+    State(state): State<AppState>,
+    _: Writer,
+    Path(id): Path<u64>,
+) -> Result<Response, Response> {
+    let proposal = stored_proposal(&state, id).await;
+    let proposal = proposal.map_err(IntoResponse::into_response)?;
+    let change = proposal.change.clone();
+    let open = proposal.state == ProposalState::Open;
+    let current = apply::current(&state.0.store).await;
+    let (before, sha256, problem) = match current {
+        Ok((text, sha)) => (Some(text), Some(sha), None),
+        Err(e) => (None, None, Some(e.code())),
+    };
+    let agents = all_agents(&state).await;
+    let mut detail = Detail {
+        listed: ShownProposal::new(proposal, sha256.as_deref(), agents.as_ref()),
+        change,
+        sha256,
+        before: None,
+        after: None,
+        problem,
+    };
+    // A closed one has no before and after: the versions hold the texts.
+    if let (true, Some(old)) = (open, before) {
+        let change = detail.change.clone();
+        let done = state.in_a_turn(move || {
+            let change = proposals::change(&change).ok_or("bad_arguments");
+            let edited = change.and_then(|c| proposals::edited(&old, &c));
+            (old, edited)
+        });
+        let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
+        detail.before = Some(old);
+        match edited {
+            Ok(edited) => {
+                detail.problem = (!edited.allowed).then_some("secret_rule");
+                detail.after = Some(edited.text);
+            }
+            Err(code) => detail.problem = Some(code),
+        }
+    }
+    Ok(Json(detail).into_response())
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    /// Of the file that the Engineer saw the change on.
+    base_sha256: String,
+}
+
+/// Checks the proposal again against the file as it is, and applies it as any change.
+async fn apply_proposal(
+    state: &AppState,
+    id: u64,
+    seen: String,
+    user: String,
+) -> Result<apply::Applied, Refused> {
+    let proposal = open_proposal(state, id).await?;
+    let (old, sha256) = apply::current(&state.0.store).await?;
+    if seen != proposal.base_sha256 || sha256 != proposal.base_sha256 {
+        return Err(Refused::Changed);
+    }
+    let change = proposals::change(&proposal.change).ok_or(Refused::Proposal("bad_arguments"))?;
+    let edited = state
+        .in_a_turn(move || proposals::edited(&old, &change))
+        .await
+        .ok_or(Refused::Proposal("busy"))?
+        .map_err(Refused::Proposal)?;
+    if !edited.allowed {
+        return Err(Refused::Proposal("secret_rule"));
+    }
+    // Not the reason: a version note is no place for text of an agent.
+    let note = format!("proposal {id} by agent {}", proposal.agent);
+    let (store, daemon) = (&state.0.store, &state.0.daemon);
+    let applied = apply::apply(store, daemon, sha256, edited.text, user, note).await?;
+    let closed = state
+        .on_proposals(move |store| store.close(id, ProposalState::Applied))
+        .await;
+    if !matches!(closed, Some(Ok(()))) {
+        // It stays open, but the file is no longer the one it was made for.
+        tracing::error!(proposal = id, "applied, but not marked so");
+    }
+    Ok(applied)
+}
+
+async fn proposal_apply(
+    State(state): State<AppState>,
+    writer: Writer,
+    Path(id): Path<u64>,
+    Body(Seen { base_sha256 }): Body<Seen>,
+) -> Result<Response, Failure> {
+    if writer.user.len() > MAX_USER {
+        return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
+    }
+    // The lock of every apply, so that a proposal is looked at and closed by one at a time.
+    let Ok(one) = Arc::clone(&state.0.applying).try_lock_owned() else {
+        state.audit(&writer.user, "proposal-apply", "apply_busy", writer.peer);
+        return Err(Failure::ApplyBusy);
+    };
+    // A task, so that it ends also when the client leaves.
+    let applying = tokio::spawn(async move {
+        let _one = one;
+        let outcome = apply_proposal(&state, id, base_sha256, writer.user.clone()).await;
+        if let Err(Refused::Reload { restored, .. } | Refused::NotApplied { restored, .. }) =
+            &outcome
+        {
+            let result = if *restored { "ok" } else { "failed" };
+            state.audit(&writer.user, "config-restore", result, writer.peer);
+        }
+        audited(&state, &writer, "proposal-apply", outcome)
+    });
+    applying.await.map_err(internal)
+}
+
+async fn proposal_reject(
+    State(state): State<AppState>,
+    writer: Writer,
+    Path(id): Path<u64>,
+) -> Result<Response, Failure> {
+    // Not while it is applied.
+    let Ok(one) = Arc::clone(&state.0.applying).try_lock_owned() else {
+        state.audit(&writer.user, "proposal-reject", "apply_busy", writer.peer);
+        return Err(Failure::ApplyBusy);
+    };
+    // A task, as for an apply.
+    let rejecting = tokio::spawn(async move {
+        let _one = one;
+        let outcome = async {
+            open_proposal(&state, id).await?;
+            let closed = state
+                .on_proposals(move |store| store.close(id, ProposalState::Rejected))
+                .await;
+            closed
+                .ok_or(Refused::Internal("the task did not end".into()))?
+                .map_err(|e| Refused::Internal(e.to_string()))?;
+            Ok(serde_json::json!({ "id": id, "state": "rejected" }))
+        }
+        .await;
+        audited(&state, &writer, "proposal-reject", outcome)
+    });
+    rejecting.await.map_err(internal)
+}
+
 async fn not_found() -> Failure {
     Failure::NotFound
 }
@@ -1248,6 +1765,9 @@ pub fn app(state: AppState) -> Router {
             handler = handler.route_layer(check);
         }
         router = router.route(route.path, handler);
+    }
+    if state.0.mcp {
+        router = router.route(mcp::PATH, mcp::route(state.clone()));
     }
     protected(router, state)
 }
@@ -1357,6 +1877,18 @@ async fn http(
 }
 
 #[cfg(test)]
+impl AppState {
+    /// `(actor, action, result)` of the audit trail.
+    pub(crate) fn audit_trail(&self) -> Vec<(String, String, String)> {
+        let entry = |e: &EventRecord| {
+            let result = e.state.clone().unwrap_or_default();
+            (e.target.clone(), e.kind.clone(), result)
+        };
+        lock(&self.0.audit).iter().map(entry).collect()
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use hyper::service::Service as _;
@@ -1373,6 +1905,9 @@ mod tests {
             hosts: vec!["gw".into()],
             tls: true,
             users,
+            agents: AgentStore::new(dir.path()),
+            proposals: Arc::new(ProposalStore::new(dir.path())),
+            mcp: false,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
@@ -1380,6 +1915,7 @@ mod tests {
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
+            agent_tasks: Arc::default(),
             drafting: Arc::default(),
             epoch: Epoch::from_u64(1),
             audit: Mutex::default(),

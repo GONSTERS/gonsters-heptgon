@@ -265,3 +265,10 @@ test('the notes that the service writes itself are in the language of the page',
   expect(main()).not.toContain('restored after');
   expect(main()).not.toContain('found on disk');
 });
+
+test('the note of an applied proposal is in the language of the page', async () => {
+  answers['GET /api/config/versions'] = () => [200, { versions: [version(2, { note: 'proposal 7 by agent bot' })] }];
+  setLang('id');
+  await open();
+  expect(main()).toContain('Usulan 7 dari agen bot');
+});

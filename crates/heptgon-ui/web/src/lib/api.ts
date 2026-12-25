@@ -93,6 +93,10 @@ export function put(path: string, body: unknown): Promise<unknown> {
   return request('PUT', path, body);
 }
 
+export function remove(path: string): Promise<unknown> {
+  return request('DELETE', path);
+}
+
 /**
  * What a log has after its entry `last`, or all of it when its service has started again: then the
  * numbers begin again.

@@ -71,6 +71,7 @@ export const REASONS = {
   not_utf8: 'yaml_not_utf8',
   too_large: 'yaml_big',
   io: 'yaml_io',
+  empty: 'yaml_empty',
 } as const;
 
 /** The form that is open: whether it holds input that no draft has. */
