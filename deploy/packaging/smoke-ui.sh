@@ -135,6 +135,7 @@ pkill -TERM -x heptgon-ui
 remove >/tmp/pkg.log 2>&1 || { cat /tmp/pkg.log; fail "removal"; }
 diff <(echo "$before") <(snapshot) || fail "the removal changed files of the operator"
 asked "daemon-reload
+disable --now heptgon-first-run.path
 disable --now heptgon-ui.service"
 [ ! -e /usr/bin/heptgon-ui ] && [ ! -e "$units/heptgon-ui.service" ] && [ ! -e "$units/$dropin" ] || fail "files left"
 [ ! -e "$token" ] || fail "the token copy is still there"
