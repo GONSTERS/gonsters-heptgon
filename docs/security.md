@@ -69,6 +69,21 @@ a compromised `heptgon-ui` process can change what the gateway reads and where i
 | Versions | the last 50, in `/var/lib/heptgon-ui/versions` (`0700`) |
 | Trail | `config-file` and `config-versions` (reads of the file and of versions), `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page; for the [forms](#what-the-forms-ask) only refusals |
 
+#### The first config
+
+On an install without a config, `POST /api/first-run` writes the first file ([ui.md](ui.md#first-run-on-an-empty-install)). `heptgond`
+does not run then, so it checks nothing: `heptgon-ui` checks the text with the parser of `heptgond`.
+
+| What | Protection |
+|---|---|
+| Who | as for the config file: `engineer`, TLS also on loopback, the `Origin` check, recent input |
+| When | only while the link of `setup` points at nothing; the file is created once and nothing that is there is replaced |
+| What is written | only a config that the parser accepts, mode `0640`; every `${env:...}` and `${file:...}` reference is refused; what is typed cannot add a key |
+| Trail | `first-run` with the user, in the journal and on the Activity page |
+| Start | `heptgon-first-run.path` (enabled by the operator, never by a package) runs fixed commands as root: enable and start `heptgond`, then turn itself off |
+
+`setup --undo` writes the config back as a new file, so a file that `heptgon-ui` still holds open no longer reaches it.
+
 #### What the forms ask
 
 The forms and the points table of the web UI ([ui.md](ui.md#forms)) use four routes of `heptgon-ui`. They read no config file, write

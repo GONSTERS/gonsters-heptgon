@@ -113,9 +113,11 @@ from an old version, so it passes the same checks and diff.
 runs (ADR-0011). The UI shows them read-only and says why. Deleting a connection leaves its last retained
 messages on the broker; the confirmation says so.
 
-**First run:** when no config exists, the UI asks for node, site, hierarchy and one broker, writes the first
-file, and the daemon is started by a systemd path unit shipped with the UI package. An invalid file must not
-cause a restart loop. In containers the user starts the daemon.
+**First run:** when no config exists (after `heptgon-ui setup`), the UI asks for node, site, hierarchy, one
+broker without password and a first connection (a simulator, because a config without a connection is not
+valid), and writes the first file. The daemon is started once by a systemd path unit shipped with the UI
+package. An invalid file must not cause a restart loop. Containers have no first run: the UI container does
+not see the config file.
 
 ## 6. Access and security
 
@@ -222,7 +224,7 @@ This is Phase 6. Each step has its own plan, STOP GATE and release.
 | 6.2a | config check, setup, versions, apply, rollback, YAML editor, diff | safe editing and recovery |
 | 6.2b | connection and sink forms, points table, paste, CSV | changes without writing YAML |
 | 6.2c (built) | test read and browse of an unsaved connection, secret store | try before saving; new passwords from the UI |
-| 6.2d (not built) | first run on an empty install | a new user connects the simulator |
+| 6.2d (built) | first run on an empty install | a new user connects the simulator |
 | 6.3 | MCP, agent tokens, proposals | agents can diagnose and propose |
 
 6.2 needs the open connector and CSV pull requests merged first, because forms and import build on them.
