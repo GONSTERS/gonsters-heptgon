@@ -221,8 +221,8 @@ This is Phase 6. Each step has its own plan, STOP GATE and release.
 | 6.1 | service, setup, login, TLS, Overview, Connection, Assets, Outputs, Activity, packages | a safe read-only UI |
 | 6.2a | config check, setup, versions, apply, rollback, YAML editor, diff | safe editing and recovery |
 | 6.2b | connection and sink forms, points table, paste, CSV | changes without writing YAML |
-| 6.2c | test read and browse of an unsaved connection, secret store | try before saving; new passwords from the UI |
-| 6.2d | first run on an empty install | a new user connects the simulator |
+| 6.2c (built) | test read and browse of an unsaved connection, secret store | try before saving; new passwords from the UI |
+| 6.2d (not built) | first run on an empty install | a new user connects the simulator |
 | 6.3 | MCP, agent tokens, proposals | agents can diagnose and propose |
 
 6.2 needs the open connector and CSV pull requests merged first, because forms and import build on them.
