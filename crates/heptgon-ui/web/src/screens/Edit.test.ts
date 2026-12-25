@@ -191,14 +191,18 @@ test('a connection with a template shows the template points that run, read only
 for (const [code, reason] of [
   ['flow_style', 'written as [...]'],
   ['would_change_more', 'would change more than this entry'],
+  ['unparsable', 'not readable YAML'],
 ] as const) {
-  test(`${code} leads to Config with the reason and leaves the draft`, async () => {
+  test(`${code} stays on the form with the reason and a way to Config`, async () => {
     answers['POST /api/config/change'] = () => [422, { code, message: 'x' }];
     await open('#edit/connection/sim-1');
     await type('asset', 'c');
     await click('Save to the draft');
-    expect(location.hash).toBe('#yaml');
-    expect(main()).toContain(reason);
+    expect(location.hash).toBe('#edit/connection/sim-1');
+    expect($('[role=alert]')!.textContent).toContain(reason);
+    expect(document.activeElement).toBe($('[role=alert]'));
+    expect($('a[href="#yaml"].b')).not.toBeNull();
+    expect(control('asset').value).toBe('c');
     expect(draftOf('eve').text).toBe(TEXT);
   });
 }
@@ -308,4 +312,119 @@ test('an Engineer finds the forms from the lists', async () => {
   window.dispatchEvent(new HashChangeEvent('hashchange'));
   await settle();
   expect($('a[href^="#edit/connection/"]')).not.toBeNull();
+});
+
+async function go(hash: string) {
+  history.pushState(null, '', `/${hash}`);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  await settle();
+}
+const unload = () => {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
+test('leaving a changed form asks first, an unchanged one does not', async () => {
+  const asked: string[] = [];
+  let yes = false;
+  vi.stubGlobal('confirm', (text: string) => (asked.push(text), yes));
+  await open('#edit/connection/sim-1');
+  expect(unload()).toBe(false);
+  await go('#connections');
+  expect(asked).toEqual([]);
+  await go('#edit/connection/sim-1');
+  await settle();
+  await type('asset', 'c');
+  expect(unload()).toBe(true);
+  await go('#overview');
+  await click('Sign out');
+  expect(asked).toEqual([
+    'Leave the form? What you typed in it is not saved.',
+    'Leave the form? What you typed in it is not saved.',
+  ]);
+  expect(location.hash).toBe('#edit/connection/sim-1');
+  expect(control('asset').value).toBe('c');
+  expect(sent('/api/logout')).toEqual([]);
+  yes = true;
+  await go('#overview');
+  expect(location.hash).toBe('#overview');
+  expect(unload()).toBe(false);
+});
+
+test('text that is typed and not yet committed counts as a change', async () => {
+  await open('#edit/connection/sim-1');
+  control('asset').dispatchEvent(new Event('input', { bubbles: true }));
+  expect(unload()).toBe(true);
+});
+
+test('who leaves while a save is on its way keeps the old draft', async () => {
+  vi.stubGlobal('confirm', () => true);
+  let finish!: () => void;
+  answers['POST /api/config/change'] = () => new Promise((done) => (finish = () => done([200, { text: AFTER }])));
+  await open('#edit/connection/sim-1');
+  await type('asset', 'c');
+  await click('Save to the draft');
+  await go('#overview');
+  finish();
+  await settle();
+  expect(draftOf('eve').text).toBe(TEXT);
+  expect(location.hash).toBe('#overview');
+});
+
+test('after a draft that moved, the form can be opened again', async () => {
+  vi.stubGlobal('confirm', () => true);
+  await open('#edit/connection/sim-1');
+  await type('asset', 'c');
+  draftOf('eve').text = 'typed: meanwhile\n';
+  await click('Save to the draft');
+  expect(changes()).toEqual([]);
+  await click('Open the form again');
+  expect(sent('/api/config/items').at(-1)!.body).toEqual({ text: 'typed: meanwhile\n' });
+  expect(control('asset').value).toBe('a/b');
+});
+
+test('a file that cannot be read says why', async () => {
+  answers['GET /api/config/file'] = () => [
+    200,
+    { text: null, sha256: null, managed: true, writable: false, reason: 'io', running: { state: 'unknown', check: null } },
+  ];
+  await open('#edit/connection');
+  expect(main()).toContain('The web service cannot read the config file.');
+});
+
+test('running template points are shown only for the template as loaded', async () => {
+  await open('#edit/connection/press');
+  await type('template', '');
+  await type('template', 'pump');
+  expect(main()).toContain('from/template');
+  answers['POST /api/config/items'] = () => [
+    200,
+    { connections, sinks: [], templates: ['pump', 'other'] },
+  ];
+  await go('#overview');
+  await go('#edit/connection/press');
+  await settle();
+  await type('template', 'other');
+  expect(main()).not.toContain('from/template');
+});
+
+test('a block that was emptied does not come back', async () => {
+  await open('#edit/connection/sim-1');
+  await type('connector', 'modbus');
+  await type('connector', 'sim');
+  await type('seed', '');
+  await type('connector', 'modbus');
+  await type('connector', 'sim');
+  await click('Save to the draft');
+  expect(changes()[0].change.value).not.toHaveProperty('sim');
+});
+
+test('a number retyped in a text field is not written anew', async () => {
+  connections = [{ id: 'sim-1', value: { ...sim, asset: 5 }, editable: true }];
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x');
+  await type('asset', '5');
+  await click('Save to the draft');
+  expect(changes()).toEqual([]);
 });

@@ -3,7 +3,7 @@
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
   import { ApiError, checkUser, resume } from './lib/api';
-  import { drafts, unsaved } from './lib/draft.svelte';
+  import { drafts, mayLeave, openForm, unsaved } from './lib/draft.svelte';
   import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
   import { parse, SCREENS, type Route } from './lib/route';
@@ -22,6 +22,8 @@
   let starting = $state(true);
   let startError = $state.raw<ApiError>();
   let route = $state.raw(current());
+  /** Of the screen that is shown. */
+  let hash = location.hash;
   let main = $state<HTMLElement>();
   let lastUser = $state('');
   let shown = false;
@@ -40,6 +42,14 @@
       return t(`edit_${route.kind}`, { id: route.id });
     }
     return route.name === 'connection' ? route.id : t(`nav_${route.name}`);
+  }
+
+  function move() {
+    // Also what going back below sets off: the screen is that one already.
+    if (location.hash === hash) return;
+    if (!mayLeave()) return history.replaceState(null, '', hash);
+    route = current();
+    hash = location.hash;
   }
 
   resume()
@@ -108,10 +118,10 @@
 
 <svelte:head><title>{title()} - Heptgon</title></svelte:head>
 <svelte:window
-  onhashchange={() => (route = current())}
+  onhashchange={move}
   onfocus={seen}
   onbeforeunload={(event) => {
-    if (Object.values(drafts).some(unsaved)) event.preventDefault();
+    if (openForm.changed() || Object.values(drafts).some(unsaved)) event.preventDefault();
   }}
 />
 <svelte:document onvisibilitychange={seen} />

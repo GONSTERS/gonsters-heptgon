@@ -50,8 +50,6 @@ export type Draft = {
   checked: { text: string; sha256: string; result: ConfigCheck } | null;
   problem: { action: 'check' | 'apply'; error: ApiError } | null;
   done: ReloadResult['result'] | null;
-  /** Why a form sent the user to the text. */
-  refused: { code: string; line?: number } | null;
   /** Grows when the file has to be read again. */
   round: number;
 };
@@ -65,8 +63,26 @@ export function loadMessage(error: ApiError): string {
   return t('yaml_err_other', { code: error.code });
 }
 
+/** Why the file has no text. */
+export const REASONS = {
+  not_managed: 'yaml_not_managed',
+  missing: 'yaml_missing',
+  not_regular: 'yaml_not_regular',
+  not_utf8: 'yaml_not_utf8',
+  too_large: 'yaml_big',
+  io: 'yaml_io',
+} as const;
+
+/** The form that is open: whether it holds input that no draft has. */
+export const openForm = { changed: () => false };
+
+/** Nothing typed in the open form is lost, or the user lets it go. */
+export function mayLeave(): boolean {
+  return !openForm.changed() || confirm(t('edit_leave'));
+}
+
 /** Why the items or a change of the draft were not answered. */
-export function formMessage({ code, line }: NonNullable<Draft['refused']>): string {
+export function formMessage(code: string, line?: number): string {
   const own = [
     'unparsable',
     'flow_style',
@@ -104,7 +120,6 @@ export function draftOf(user: string): Draft {
     checked: null,
     problem: null,
     done: null,
-    refused: null,
     round: 0,
   };
   return drafts[user];
@@ -179,7 +194,7 @@ export function useVersion(user: string, text: string): boolean {
 export function editDraft(draft: Draft, sent: string, text: string): boolean {
   if (draft.busy === 'apply' || draft.text !== sent) return false;
   draft.text = text;
-  draft.problem = draft.done = draft.refused = null;
+  draft.problem = draft.done = null;
   return true;
 }
 

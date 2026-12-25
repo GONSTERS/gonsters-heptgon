@@ -1,9 +1,18 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import Mark from '../components/Mark.svelte';
   import SchemaFields from '../components/SchemaFields.svelte';
   import { ApiError, get, post } from '../lib/api';
-  import { draftOf, editDraft, follow, formMessage, loadMessage, type Draft } from '../lib/draft.svelte';
+  import {
+    draftOf,
+    editDraft,
+    follow,
+    formMessage,
+    loadMessage,
+    openForm,
+    REASONS,
+    type Draft,
+  } from '../lib/draft.svelte';
   import { plain } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
   import { t } from '../lib/i18n';
@@ -32,10 +41,21 @@
   /** Why there is no form. */
   let stop = $state.raw<{ message: string; config?: boolean; retry?: boolean }>();
   /** What the last action has to say. */
-  let said = $state.raw<{ text: () => string; fault: boolean }>();
+  let said = $state.raw<{ text: () => string; fault: boolean; config?: boolean; moved?: boolean }>();
+  let alert = $state<HTMLElement>();
+  /** Typed, and not yet in `value`: that happens when the control is left. */
+  let typing = false;
   let saving = $state(false);
   let left = false;
-  onDestroy(() => (left = true));
+  /** The draft has what the form holds. */
+  let saved = false;
+  const changed = () => !saved && !!ready && (typing || keep(ready.start, value) !== ready.start);
+  openForm.changed = changed;
+  onDestroy(() => {
+    left = true;
+    // The next form can be there before this one is gone.
+    if (openForm.changed === changed) openForm.changed = () => false;
+  });
 
   const heading = $derived(
     wanted === undefined ? t(`edit_add_${which}`) : t(`edit_${which}`, { id: plain(wanted) }),
@@ -60,7 +80,7 @@
     }
     const text = d.text;
     if (text === null) {
-      stop = { message: t('yaml_missing'), config: true };
+      stop = { message: t(REASONS[file.reason ?? 'io']), config: true };
       return;
     }
     try {
@@ -82,7 +102,7 @@
       const error = e as ApiError;
       const line = (error.body as { line?: number } | undefined)?.line;
       const unparsable = error.code === 'unparsable';
-      stop = { message: formMessage({ code: error.code, line }), config: unparsable, retry: !unparsable };
+      stop = { message: formMessage(error.code, line), config: unparsable, retry: !unparsable };
     }
   }
 
@@ -107,13 +127,16 @@
 
   function edit(next: Values) {
     said = undefined;
+    typing = false;
     const old = connector;
     const now = String(next.connector ?? '');
     if (which === 'connection' && now !== old) {
       const blocks = shape.find((f) => f.key === 'connector')!.choices!;
       next = { ...next };
-      if (blocks.includes(old) && old in next) {
-        dropped[old] = next[old];
+      if (blocks.includes(old)) {
+        // An emptied block must not come back as it was before.
+        if (old in next) dropped[old] = next[old];
+        else delete dropped[old];
         delete next[old];
       }
       if (blocks.includes(now) && now in dropped) next[now] = dropped[now];
@@ -129,6 +152,7 @@
    */
   function keep(was: unknown, now: unknown): unknown {
     if (was === now) return was;
+    if (typeof was === 'number' && typeof now === 'string' && String(was) === now) return was;
     if (typeof was === 'string' && typeof now === 'number') {
       const same = was.trim() !== '' && Number(was.replaceAll('_', '')) === now;
       return same && Number.isSafeInteger(Math.trunc(now)) ? was : now;
@@ -146,29 +170,41 @@
     return now;
   }
 
-  const fault = (text: () => string) => (said = { text, fault: true });
+  /** The button that was used is off or gone meanwhile, so the focus goes to what is said. */
+  async function fault(text: () => string, more: { config?: boolean; moved?: boolean } = {}) {
+    said = { text, fault: true, ...more };
+    await tick();
+    alert?.focus();
+  }
+  const moved = () => fault(() => t('edit_moved'), { moved: true });
+
+  function reopen() {
+    ready = said = undefined;
+    typing = false;
+    for (const key of Object.keys(dropped)) delete dropped[key];
+    load();
+  }
 
   async function send(change: object) {
     const text = ready!.text;
     said = undefined;
-    if (d.text !== text) return void fault(() => t('edit_moved'));
+    if (d.text !== text) return void moved();
     saving = true;
     try {
       const answer = await post<{ text: string }>('/api/config/change', { text, change });
       // Who has gone elsewhere meanwhile is not pulled back, and nothing changes unseen.
       if (left) return;
-      if (!editDraft(d, text, answer.text)) return void fault(() => t('edit_moved'));
+      if (!editDraft(d, text, answer.text)) return void moved();
+      saved = true;
       location.hash = '#yaml';
     } catch (e) {
       if (left) return;
       const { code, body } = e as ApiError;
-      const refused = { code, line: (body as { line?: number } | undefined)?.line };
-      if (code === 'flow_style' || code === 'would_change_more' || code === 'unparsable') {
-        d.refused = refused;
-        location.hash = '#yaml';
-      } else {
-        fault(() => formMessage(refused));
-      }
+      const line = (body as { line?: number } | undefined)?.line;
+      const config = ['flow_style', 'would_change_more', 'unparsable'].includes(code);
+      // The button is on again before the focus moves.
+      saving = false;
+      fault(() => formMessage(code, line), { config });
     } finally {
       saving = false;
     }
@@ -196,8 +232,9 @@
   }
 
   const own = $derived(Array.isArray(value.points) ? (value.points as Values[]) : []);
+  // What runs is of the loaded template, not of one that was chosen here.
   const running = $derived(
-    value.template === undefined
+    value.template === undefined || value.template !== ready?.start.template
       ? undefined
       : gateway.config?.connections.find((c) => c.id === wanted)?.points,
   );
@@ -218,7 +255,7 @@
 {:else}
   <p class="soft intro">{t('edit_intro')}</p>
   {#if d.stale}<p class="w"><Mark state="warn" />{t('edit_stale')}</p>{/if}
-  <form onsubmit={save} novalidate>
+  <form onsubmit={save} oninput={() => (typing = true)} onchange={() => (typing = false)} novalidate>
     <SchemaFields fields={shape} {value} onchange={edit} />
 
     {#if which === 'connection'}
@@ -261,7 +298,15 @@
       </section>
     {/if}
 
-    {#if said?.fault}<p class="f" role="alert"><Mark state="fault" />{said.text()}</p>{/if}
+    {#if said?.fault}
+      <p class="f" role="alert" tabindex="-1" bind:this={alert}><Mark state="fault" />{said.text()}</p>
+      {#if said.config || said.moved}
+        <div class="acts">
+          {#if said.config}<a class="b" href="#yaml">{t('edit_open_config')}</a>{/if}
+          {#if said.moved}<button class="b" type="button" onclick={reopen}>{t('edit_reopen')}</button>{/if}
+        </div>
+      {/if}
+    {/if}
     <!-- Always there: a screen reader says only what appears in a region that it already knows. -->
     <p role="status">{saving ? t('edit_saving') : said && !said.fault ? said.text() : ''}</p>
 
