@@ -1,7 +1,14 @@
 // Spreadsheet cells from the clipboard as CSV, for `/api/config/csv` (FR-U04).
 
-// A spreadsheet quotes a cell only for a line break or a tab; other quotes are text of the cell.
-const CELL = /"((?:[^"]|"")*[\t\r\n](?:[^"]|"")*)"(?=\t|\r?\n|$)|([^\t\r\n]*)/y;
+// Unrolled, so that a quote that is never closed does not backtrack.
+const QUOTED = /"([^"]*(?:""[^"]*)*)"(?=\t|\r?\n|$)/y;
+const PLAIN = /[^\t\r\n]*/y;
+
+const match = (pattern: RegExp, text: string, at: number) => {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+};
+const tabs = (text: string) => text.split('\t').length - 1;
 
 const quoted = (cell: string) => (/[",\t\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell);
 
@@ -9,13 +16,19 @@ const quoted = (cell: string) => (/[",\t\r\n]/.test(cell) ? `"${cell.replaceAll(
 export function asCsv(text: string): string {
   // Without a tab in the header there are no cells: it is CSV already.
   if (!/^[^\r\n]*\t/.test(text)) return text;
+  const columns = tabs(/^[^\r\n]*/.exec(text)![0]);
   let out = '';
   let row: string[] = [];
   let at = 0;
   while (at < text.length) {
-    CELL.lastIndex = at;
-    const [all, inside, plain] = CELL.exec(text)!;
-    row.push(quoted(inside?.replaceAll('""', '"') ?? plain!));
+    // A spreadsheet quotes a cell only for a line break or a tab; other quotes are text of the cell.
+    // So are two quotes that have a row's worth of tabs between them: they would swallow rows.
+    // shortcut: a cell with that many tabs of its own is split, and the check of the CSV says so.
+    const found = match(QUOTED, text, at);
+    const inside = found?.[1]!;
+    const cell = found && /[\t\r\n]/.test(inside) && tabs(inside) < columns ? found : undefined;
+    const all = cell ? cell[0] : match(PLAIN, text, at)![0];
+    row.push(quoted(cell ? inside.replaceAll('""', '"') : all));
     at += all.length;
     if (text[at] === '\t') {
       at++;

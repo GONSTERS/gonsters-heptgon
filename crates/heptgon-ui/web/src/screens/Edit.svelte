@@ -51,7 +51,10 @@
   let left = false;
   /** The draft has what the form holds. */
   let saved = false;
-  const changed = () => !saved && !!ready && (typing || keep(ready.start, value) !== ready.start);
+  /** In the paste box of the points, and not added. */
+  let pasted = $state('');
+  const changed = () =>
+    !saved && !!ready && (typing || !!pasted.trim() || keep(ready.start, value) !== ready.start);
   openForm.changed = changed;
   onDestroy(() => {
     left = true;
@@ -157,6 +160,7 @@
   function reopen() {
     ready = said = undefined;
     typing = false;
+    pasted = '';
     for (const key of Object.keys(dropped)) delete dropped[key];
     load();
   }
@@ -248,6 +252,7 @@
             fields={fields(ready.schema, 'RawPoint')}
             points={value.points}
             onchange={setPoints}
+            bind:text={pasted}
           />
         {:else}
           <p class="soft">{t('edit_points_note')}</p>

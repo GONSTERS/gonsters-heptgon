@@ -546,15 +546,62 @@ test('20,000 points keep all after an edit on page 50, and a filter finds by pat
   expect(points[19_999]).toEqual(many(20_000)[19_999]);
 }, 60_000);
 
-test('typing in the filter or the paste box does not mark the form as changed', async () => {
+test('the filter does not mark the form as changed, text that was not added does', async () => {
   await open('#edit/connection/sim-1');
-  await set($<HTMLInputElement>('#points-filter')!, 'x', 'input');
-  await set($<HTMLTextAreaElement>('#points-paste')!, 'path', 'input');
   const asked = vi.fn(() => false);
   vi.stubGlobal('confirm', asked);
+  await set($<HTMLInputElement>('#points-filter')!, 'x', 'input');
   location.hash = '#overview';
   await settle();
   expect(asked).not.toHaveBeenCalled();
+  app && (await unmount(app));
+  document.body.innerHTML = '';
+  await open('#edit/connection/sim-1');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path', 'input');
+  location.hash = '#overview';
+  await settle();
+  expect(asked).toHaveBeenCalledOnce();
+});
+
+test('under a filter, delete goes to the next match and a copy clears the filter', async () => {
+  load(['aa', 'b', 'ab'].map((path) => ({ path, address: '1', type: 'bool' })));
+  await open('#edit/connection/sim-1');
+  const filter = () => $<HTMLInputElement>('#points-filter')!;
+  await set(filter(), 'a', 'input');
+  await click('Delete row 1');
+  expect(document.activeElement!.textContent).toContain('row 2');
+  await click('Duplicate row 2');
+  expect(filter().value).toBe('');
+  expect(document.activeElement).toBe(cell(3, 'path'));
+});
+
+test('buttons that are off keep the focus', async () => {
+  load(many(201));
+  let done!: (a: Answer) => void;
+  answers['POST /api/config/csv'] = () => new Promise<Answer>((r) => (done = r));
+  await open('#edit/connection/sim-1');
+  const off = async (name: string) => {
+    button(name).focus();
+    await click(name);
+    expect(button(name).getAttribute('aria-disabled')).toBe('true');
+    expect(button(name).disabled).toBe(false);
+    expect(document.activeElement).toBe(button(name));
+  };
+  await off('Next page');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path,address,type\n');
+  await off('Add to the points');
+  await click('Add to the points');
+  expect(sent('/api/config/csv')).toHaveLength(1);
+  done([200, { points: [] }]);
+});
+
+test('append warns about paths that are there already', async () => {
+  const point = (path: string) => ({ path, address: 'c', type: 'bool' });
+  answers['POST /api/config/csv'] = () => [200, { points: [point('temp'), point('n'), point('n')] }];
+  await open('#edit/connection/sim-1');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path,address,type\n');
+  await click('Add to the points');
+  expect(main()).toContain('2 of them have a path that another point has');
 });
 
 test('pasted cells go as CSV and are appended or replace the points', async () => {

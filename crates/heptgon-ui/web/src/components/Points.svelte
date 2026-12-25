@@ -15,8 +15,14 @@
     fields,
     points,
     onchange,
-  }: { fields: Field[]; points: unknown; onchange: (points: unknown[] | undefined) => void } =
-    $props();
+    text = $bindable(''),
+  }: {
+    fields: Field[];
+    points: unknown;
+    onchange: (points: unknown[] | undefined) => void;
+    /** Pasted and not yet added: the form asks before it is left. */
+    text?: string;
+  } = $props();
 
   const ROWS = 200;
   /** `MAX_CONFIG_BYTES` of the server. */
@@ -106,6 +112,8 @@
   }
 
   function duplicate(i: number) {
+    // The copy has to be seen.
+    query = '';
     const paths = new Set(own.map(pathOf));
     const base = `${pathOf(own[i])}_copy`;
     let path = base;
@@ -114,9 +122,11 @@
   }
 
   function remove(i: number) {
+    const at = matches.indexOf(i);
     put(own.toSpliced(i, 1));
     revision++;
-    show(Math.min(i, own.length - 1), '.delete');
+    // No match left: `show` finds no row and takes the button that adds one.
+    show(matches[Math.min(at, matches.length - 1)] ?? -1, '.delete');
   }
 
   function move(event: KeyboardEvent) {
@@ -142,9 +152,8 @@
     target.select();
   }
 
-  let text = $state('');
   let busy = $state(false);
-  let said = $state.raw<{ text: () => string; fault: boolean }>();
+  let said = $state.raw<{ text: () => string; fault: boolean; warn?: boolean }>();
   let alert = $state<HTMLElement>();
   let gone = false;
   onDestroy(() => (gone = true));
@@ -181,13 +190,24 @@
       const answer = await post<{ points: unknown[] }>('/api/config/csv', { csv: asCsv(text) });
       if (gone) return;
       const first = replace ? 0 : own.length;
+      const paths = new Set(replace ? [] : own.map(pathOf));
+      let same = 0;
+      for (const point of answer.points) {
+        if (paths.has(pathOf(point))) same++;
+        paths.add(pathOf(point));
+      }
       put(replace ? answer.points : [...own, ...answer.points]);
       revision++;
       query = '';
       page = Math.floor(first / ROWS);
       text = '';
       const n = String(answer.points.length);
-      said = { text: () => t('points_taken', { n }), fault: false };
+      said = {
+        text: () =>
+          t('points_taken', { n }) + (same ? ` ${t('points_same_path', { n: String(same) })}` : ''),
+        fault: false,
+        warn: same > 0,
+      };
     } catch (e) {
       const { code, body } = e as ApiError;
       const message = (body as { message?: string } | undefined)?.message;
@@ -233,7 +253,12 @@
     </p>
     {#if pages > 1}
       <div class="acts">
-        <button class="b" type="button" disabled={current === 0} onclick={() => (page = current - 1)}>
+        <button
+          class="b"
+          type="button"
+          aria-disabled={current === 0}
+          onclick={() => (page = Math.max(0, current - 1))}
+        >
           {t('points_previous')}
         </button>
         <label for="points-page">{t('points_page', { pages: String(pages) })}</label>
@@ -256,8 +281,8 @@
         <button
           class="b"
           type="button"
-          disabled={current === pages - 1}
-          onclick={() => (page = current + 1)}>{t('points_next')}</button
+          aria-disabled={current === pages - 1}
+          onclick={() => (page = Math.min(pages - 1, current + 1))}>{t('points_next')}</button
         >
       </div>
     {/if}
@@ -324,13 +349,13 @@
     <input id="points-file" type="file" accept=".csv,text/csv" onchange={(e) => choose(e.currentTarget)} />
   </div>
   <div class="acts">
-    <button class="b" type="button" disabled={busy} onclick={() => take(false)}>{t('points_append')}</button>
-    <button class="b" type="button" disabled={busy} onclick={() => take(true)}>{t('points_replace')}</button>
+    <button class="b" type="button" aria-disabled={busy} onclick={() => take(false)}>{t('points_append')}</button>
+    <button class="b" type="button" aria-disabled={busy} onclick={() => take(true)}>{t('points_replace')}</button>
   </div>
   {#if said?.fault}
     <p class="f" role="alert" tabindex="-1" bind:this={alert}><Mark state="fault" />{said.text()}</p>
   {/if}
-  <p role="status">{said && !said.fault ? said.text() : ''}</p>
+  <p role="status" class={{ w: said?.warn }}>{said && !said.fault ? said.text() : ''}</p>
 </div>
 
 <style>
