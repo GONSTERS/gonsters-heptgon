@@ -864,7 +864,12 @@ async fn config_check<S: StatusSource>(
 
 async fn secrets<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
     guarded!(app, headers, {
-        match app.source.secrets() {
+        let source = Arc::clone(&app.source);
+        // It reads a directory: not on an async worker.
+        let listed = tokio::task::spawn_blocking(move || source.secrets())
+            .await
+            .unwrap_or_else(|_| Err(ApiError::new(500, "internal", "the list did not finish")));
+        match listed {
             Ok(r) => axum::Json(r).into_response(),
             Err(e) => e.into_response(),
         }

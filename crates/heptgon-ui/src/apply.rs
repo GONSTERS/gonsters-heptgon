@@ -11,7 +11,8 @@ use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use heptgon_api::{ConfigCheck, DiagnosticReport, ReloadResult, valid_secret_name};
-use heptgon_config::{MAX_CONFIG_BYTES, secret_references};
+use heptgon_config::model::{OpcUaAuth, SnmpSecurity};
+use heptgon_config::{Config, ConfigError, MAX_CONFIG_BYTES, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task;
@@ -191,6 +192,96 @@ async fn not_stored(daemon: &DaemonClient, mut new: Vec<String>) -> Result<Vec<S
     Ok(new)
 }
 
+/// What is wrong with a draft that cannot be read.
+fn unreadable(error: ConfigError) -> ConfigCheck {
+    let diagnostics = error.diagnostics.into_iter().map(|d| DiagnosticReport {
+        path: d.path,
+        line: d.line,
+        column: d.column,
+        message: d.message,
+    });
+    ConfigCheck {
+        diagnostics: diagnostics.collect(),
+        ..ConfigCheck::default()
+    }
+}
+
+/// The references that a test of the connection `id` of `draft` would send to a server that no
+/// connection of `disk` has them for: its `mqtt`, `opcua` and `snmp` settings are the only ones of
+/// a connection that hold a secret, and a test uses no sink.
+fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> {
+    let draft = Config::parse(draft)?;
+    let Some(tested) = draft.connections.iter().find(|c| c.id.as_str() == id) else {
+        return Ok(Vec::new());
+    };
+    // A file that is no valid config has no connection to keep a reference for.
+    let disk = Config::parse(disk).map_or_else(|_| Vec::new(), |c| c.connections);
+    let mut moved = Vec::new();
+    if let Some(tested) = &tested.mqtt {
+        // The topics come from the points.
+        let kept = disk.iter().filter_map(|c| c.mqtt.clone()).any(|mut kept| {
+            kept.topics.clone_from(&tested.topics);
+            kept == *tested
+        });
+        if !kept {
+            moved.extend(&tested.password);
+        }
+    }
+    if let Some(tested) = &tested.opcua
+        && let OpcUaAuth::User { password, .. } = &tested.auth
+        && !disk.iter().any(|c| c.opcua.as_ref() == Some(tested))
+    {
+        moved.push(password);
+    }
+    if let Some(tested) = &tested.snmp
+        && !disk.iter().any(|c| c.snmp.as_ref() == Some(tested))
+    {
+        match &tested.security {
+            SnmpSecurity::V2c { community } => moved.push(community),
+            SnmpSecurity::V3 {
+                auth_password,
+                priv_password,
+                ..
+            } => {
+                moved.push(auth_password);
+                moved.extend(priv_password);
+            }
+        }
+    }
+    Ok(moved.into_iter().map(|r| format!("{r:?}")).collect())
+}
+
+/// A test sends a secret at once and leaves no version behind, so a reference that the file holds
+/// stays with the server it has it for. One of the secret store may go anywhere.
+async fn stays(
+    daemon: &DaemonClient,
+    disk: String,
+    text: &str,
+    connection: &str,
+) -> Result<(), Refused> {
+    let (draft, id) = (text.to_owned(), connection.to_owned());
+    let found = task::spawn_blocking(move || {
+        moved(&disk, &draft, &id).map_err(|e| {
+            // Not known what would be sent where, so no reference of it may be kept one.
+            let all = secret_references(&draft).map(|r| r.into_iter().collect::<Vec<_>>());
+            (all.unwrap_or_default(), Box::new(unreadable(e)))
+        })
+    });
+    let (held, unread) = match found.await.map_err(|e| Refused::Internal(e.to_string()))? {
+        Ok(moved) => (moved, None),
+        Err((all, check)) => (all, Some(check)),
+    };
+    if held.is_empty() {
+        return Ok(());
+    }
+    let new = not_stored(daemon, held).await?;
+    match unread {
+        _ if new.is_empty() => Ok(()),
+        Some(check) => Err(Refused::Invalid(check)),
+        None => Err(Refused::NewSecretReference(new)),
+    }
+}
+
 /// What stands between a draft and the daemon, which reads the secrets that a draft names and
 /// sends them where it says: it may name none that the file on disk does not, except those of the
 /// secret store. `Some` is what is wrong with a draft that cannot be read.
@@ -206,18 +297,7 @@ async fn refused(
     let draft = match draft {
         Ok(draft) => draft,
         // Not sent; the lines are told from here.
-        Err(e) => {
-            let diagnostics = e.diagnostics.into_iter().map(|d| DiagnosticReport {
-                path: d.path,
-                line: d.line,
-                column: d.column,
-                message: d.message,
-            });
-            return Ok(Some(ConfigCheck {
-                diagnostics: diagnostics.collect(),
-                ..ConfigCheck::default()
-            }));
-        }
+        Err(e) => return Ok(Some(unreadable(e))),
     };
     let disk = disk.map_err(|_| Refused::FileUnparsable)?;
     let new: Vec<String> = draft.difference(&disk).cloned().collect();
@@ -282,6 +362,7 @@ pub(crate) async fn draft(
     if let Some(unreadable) = refused(daemon, &disk, text).await? {
         return Err(Refused::Invalid(Box::new(unreadable)));
     }
+    stays(daemon, disk, text, connection).await?;
     let body = DraftCall {
         yaml: text,
         connection,

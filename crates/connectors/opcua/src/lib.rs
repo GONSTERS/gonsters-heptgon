@@ -116,6 +116,15 @@ struct Live {
     ended: tokio::sync::watch::Receiver<bool>,
 }
 
+/// A connector that is dropped while connected, as when the caller of a test goes away, must not
+/// leave its session running.
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.inner.abort();
+        self.event_loop.abort();
+    }
+}
+
 /// Stops the library's event loop unless it is kept: a `connect` that fails or is given up half
 /// way must not leave a session to the server behind.
 struct StopUnlessKept(Option<tokio::task::AbortHandle>);
@@ -361,8 +370,6 @@ impl Connector for OpcUaConnector {
     async fn disconnect(&mut self) {
         if let Some(live) = self.live.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), live.session.disconnect()).await;
-            live.inner.abort();
-            live.event_loop.abort();
         }
     }
 
@@ -537,6 +544,11 @@ impl Connector for OpcUaConnector {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use opcua::types::EndpointDescription;
+    use tokio::io::AsyncReadExt as _;
+
     use super::*;
 
     #[test]
@@ -550,5 +562,41 @@ mod tests {
         assert!(node_id("ns=2;i=1234").is_ok());
         assert!(node_id("i=2258").is_ok());
         assert!(node_id("Temp").unwrap_err().contains("not a node id"));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_closes_its_socket() {
+        // A server that takes the connection and says nothing.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("opc.tcp://{}/", server.local_addr().unwrap());
+        let mut client = ClientBuilder::new()
+            .application_name("t")
+            .application_uri("urn:t")
+            .client()
+            .unwrap();
+        let (session, event_loop) = client
+            .connect_to_endpoint_directly(
+                EndpointDescription::from(url.as_str()),
+                IdentityToken::Anonymous,
+            )
+            .unwrap();
+        let inner = event_loop.spawn();
+        let inner_abort = inner.abort_handle();
+        let (_ended_tx, ended) = tokio::sync::watch::channel(false);
+        let live = Live {
+            session,
+            inner: inner_abort,
+            event_loop: tokio::spawn(async move { inner.await.unwrap() }),
+            ended,
+        };
+        let (mut socket, _) = server.accept().await.unwrap();
+
+        drop(live);
+        let mut sent = Vec::new();
+        let closed = socket.read_to_end(&mut sent);
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

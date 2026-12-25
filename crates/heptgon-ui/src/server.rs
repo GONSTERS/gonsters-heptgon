@@ -1162,8 +1162,13 @@ async fn draft(
     connection: String,
     points: Option<Vec<String>>,
 ) -> Result<Response, Failure> {
+    // Only a valid id goes into the audit trail: anything else is text of the request.
+    let action = match Segment::new(&connection) {
+        Ok(id) => format!("{action}:{id}"),
+        Err(_) => action.to_owned(),
+    };
     let Ok(one) = Arc::clone(&state.0.drafting).try_lock_owned() else {
-        state.audit(&writer.user, action, "rate_limited", writer.peer);
+        state.audit(&writer.user, &action, "rate_limited", writer.peer);
         return Err(Failure::DraftBusy);
     };
     // A task, so that the turn is held as long as the daemon works, also when the client leaves.
@@ -1172,9 +1177,9 @@ async fn draft(
         let (store, daemon) = (&state.0.store, &state.0.daemon);
         let points = points.as_deref();
         match apply::draft(store, daemon, path, &text, &connection, points).await {
-            Ok(answer) => passed_on(&state, &writer, action, answer),
+            Ok(answer) => passed_on(&state, &writer, &action, answer),
             Err(refused) => {
-                state.audit(&writer.user, action, refused.code(), writer.peer);
+                state.audit(&writer.user, &action, refused.code(), writer.peer);
                 refused.into_response()
             }
         }
@@ -1183,9 +1188,13 @@ async fn draft(
 }
 
 async fn secrets(State(state): State<AppState>, writer: Writer) -> Result<Response, Failure> {
-    let answer = state.0.daemon.fresh("/v1/secrets").await;
-    let answer = answer.map_err(Failure::Daemon)?;
-    Ok(passed_on(&state, &writer, "secret-list", answer))
+    match state.0.daemon.fresh("/v1/secrets").await {
+        Ok(answer) => Ok(passed_on(&state, &writer, "secret-list", answer)),
+        Err(error) => {
+            state.audit(&writer.user, "secret-list", "failed", writer.peer);
+            Err(Failure::Daemon(error))
+        }
+    }
 }
 
 /// A secret value. No `Debug`, so that it cannot be logged.

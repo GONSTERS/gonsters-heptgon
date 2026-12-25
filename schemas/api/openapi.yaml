@@ -329,6 +329,7 @@ paths:
       description: >-
         The config refers to it as `${file:<dir>/<name>}`, with `dir` of `GET /v1/secrets`. A
         replaced value is used at the next reload that restarts its user. It cannot be read back.
+        The store keeps at most 256 secrets: a new name past that is refused, a replace is not.
       parameters:
         - name: name
           in: path
@@ -354,6 +355,7 @@ paths:
           description: Stored.
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
 components:

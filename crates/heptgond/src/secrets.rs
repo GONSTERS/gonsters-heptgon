@@ -12,6 +12,7 @@ use heptgon_config::secret::Secret;
 
 /// Longest value of a secret, in bytes.
 const MAX_VALUE_BYTES: usize = 4096;
+const MAX_SECRETS: usize = 256;
 
 pub(crate) struct Store {
     dir: PathBuf,
@@ -80,12 +81,20 @@ impl Store {
                 "a secret value is 1 to 4096 bytes without line breaks",
             ));
         }
-        self.write(name, value.as_bytes())
-            .map_err(|e| failed("keep the secret", &e))
+        let io = |e| failed("keep the secret", &e);
+        let _one = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let names = self.names().map_err(io)?;
+        if names.len() >= MAX_SECRETS && !names.iter().any(|kept| kept == name) {
+            return Err(ApiError::new(
+                409,
+                "invalid_request",
+                format!("the secret store is full: it keeps at most {MAX_SECRETS} secrets"),
+            ));
+        }
+        self.write(name, value.as_bytes()).map_err(io)
     }
 
     fn write(&self, name: &str, value: &[u8]) -> io::Result<()> {
-        let _one = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.is_there()? {
             DirBuilder::new()
                 .recursive(true)
@@ -188,6 +197,22 @@ mod tests {
         put(&store, "a", &"x".repeat(MAX_VALUE_BYTES)).unwrap();
         assert_eq!(store.list().unwrap().names, ["a", "broker-pw_1"]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temp left");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn a_full_store_takes_no_new_name_but_replaces() {
+        let state = scratch("full");
+        let store = Store::new(&state);
+        for i in 0..MAX_SECRETS {
+            put(&store, &format!("s{i}"), "v").unwrap();
+        }
+        let e = put(&store, "one-more", "hunter2").unwrap_err();
+        assert_eq!((e.status, e.code), (409, "invalid_request"));
+        assert!(!e.message.contains("hunter2"));
+        assert_eq!(store.list().unwrap().names.len(), MAX_SECRETS);
+        put(&store, "s0", "again").unwrap();
+        assert_eq!(resolve(&store, "s0"), "again");
         std::fs::remove_dir_all(state).unwrap();
     }
 

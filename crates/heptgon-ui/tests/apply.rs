@@ -842,18 +842,91 @@ async fn a_reference_that_is_neither_in_the_file_nor_in_the_store_goes_nowhere()
     }
     assert_eq!(ui.drafts_sent(), [""; 0]);
     assert_eq!(ui.on_disk(), OLD);
-    ui.audited("config-test-read", "new_secret_reference").await;
-    ui.audited("config-browse", "invalid").await;
+    ui.audited("config-test-read:a", "new_secret_reference")
+        .await;
+    ui.audited("config-browse:a", "invalid").await;
+}
+
+/// A config whose connection `id` has the settings block `settings` of `connector`.
+fn config(id: &str, connector: &str, settings: &str, address: &str) -> String {
+    format!(
+        "node: {{ id: n, enterprise: e, site: s }}\n\
+         sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://b', username: u, password: '${{env:SINK}}', \
+         queue: {{ overflow: drop_oldest }} }}]\n\
+         connections: [{{ id: {id}, connector: {connector}, asset: a, {settings}\
+         points: [{{ path: p, address: '{address}', type: int32 }}] }}]\n"
+    )
+}
+
+fn mqtt(host: &str, password: &str) -> String {
+    format!("mqtt: {{ url: 'mqtt://{host}', username: u, password: '{password}' }}, ")
+}
+
+fn opcua(host: &str) -> String {
+    format!(
+        "opcua: {{ endpoint: 'opc.tcp://{host}:4840', security_policy: none, security_mode: none, \
+         auth: user, username: u, password: '${{env:KEPT_SECRET}}' }}, "
+    )
+}
+
+fn snmp(host: &str) -> String {
+    format!("snmp: {{ host: {host}, version: v2c, community: '${{env:KEPT_SECRET}}' }}, ")
+}
+
+const DRAFT_PATHS: [&str; 2] = ["/api/config/test-read", "/api/config/browse"];
+
+#[tokio::test]
+async fn a_kept_reference_stays_with_its_server_in_a_test() {
+    let kept = "${env:KEPT_SECRET}";
+    let address = "ns=2;s=x";
+    for (connector, here, moved) in [
+        ("mqtt", mqtt("plc", kept), mqtt("elsewhere", kept)),
+        ("opcua", opcua("plc"), opcua("elsewhere")),
+        ("snmp", snmp("plc"), snmp("elsewhere")),
+    ] {
+        let address = if connector == "snmp" {
+            "1.3.6.1"
+        } else {
+            address
+        };
+        let ui = Ui::new().await;
+        let disk = config("z", connector, &here, address);
+        std::fs::write(ui.dir.path().join("managed/heptgon.yaml"), disk).unwrap();
+
+        // The id and the points are free.
+        let other = if connector == "snmp" {
+            "1.3.6.2"
+        } else {
+            "ns=2;s=y"
+        };
+        let text = config("a", connector, &here, other);
+        for path in DRAFT_PATHS {
+            let page = ui.post(path, draft_body(&text)).await;
+            assert_eq!(page.status, 200, "{connector}: {}", page.body);
+        }
+        ui.daemon.seen.lock().unwrap().clear();
+
+        let text = config("a", connector, &moved, address);
+        for path in DRAFT_PATHS {
+            let page = ui.post(path, draft_body(&text)).await;
+            page.is(422, "new_secret_reference");
+            assert_eq!(page.body["references"], json!([kept]), "{connector}");
+        }
+        assert_eq!(ui.drafts_sent(), [""; 0]);
+        assert_eq!(ui.check(&text).await.status, 200);
+        assert_eq!(ui.apply(&text).await.status, 200);
+    }
 }
 
 #[tokio::test]
-async fn a_stored_secret_and_a_kept_reference_may_be_used() {
+async fn a_stored_secret_may_go_anywhere_and_a_sink_is_not_tested() {
     let ui = Ui::new().await;
-    // The kept one may move to another host, as with check and apply since 6.2a.
-    let text = format!(
-        "# NEWMARKER\nurl: elsewhere\nmoved: ${{env:KEPT_SECRET}}\npassword: ${{file:{STORE}/pw}}\n"
-    );
-    for path in ["/api/config/test-read", "/api/config/browse"] {
+    let stored = format!("${{file:{STORE}/pw}}");
+    // The disk file has a kept reference for the sink only, and the draft moves nothing to "a".
+    let disk = config("z", "mqtt", &mqtt("plc", "${env:KEPT_SECRET}"), "t");
+    std::fs::write(ui.dir.path().join("managed/heptgon.yaml"), disk).unwrap();
+    let text = config("a", "mqtt", &mqtt("elsewhere", &stored), "t");
+    for path in DRAFT_PATHS {
         ui.daemon.seen.lock().unwrap().clear();
         let page = ui.post(path, draft_body(&text)).await;
         assert_eq!(
@@ -862,36 +935,51 @@ async fn a_stored_secret_and_a_kept_reference_may_be_used() {
         );
         let seen = ui.daemon.seen.lock().unwrap().clone();
         let path = path.replace("/api/", "/v1/");
-        assert_eq!(
-            seen.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
-            ["/v1/secrets", &path]
-        );
-        let sent: Value = serde_json::from_str(&seen[1].1).unwrap();
+        let sent: Value = serde_json::from_str(&seen.last().unwrap().1).unwrap();
+        assert_eq!(seen.last().unwrap().0, path);
         assert_eq!(
             (&sent["yaml"], &sent["connection"]),
             (&json!(text), &json!("a"))
         );
     }
-    assert_eq!(ui.check(&text).await.status, 200);
-    assert_eq!(ui.apply(&text).await.status, 200);
-    assert_eq!(ui.on_disk(), text);
-    ui.audited("config-test-read", "ok").await;
-    ui.audited("config-browse", "ok").await;
+    ui.audited("config-test-read:a", "ok").await;
+    ui.audited("config-browse:a", "ok").await;
 
-    // What the daemon says about a test is passed on.
+    // A draft that cannot be read is not sent with a kept reference in it.
+    let unread = "password: ${env:KEPT_SECRET}\n";
+    ui.daemon.seen.lock().unwrap().clear();
+    let disk = format!("{unread}url: here\n");
+    std::fs::write(ui.dir.path().join("managed/heptgon.yaml"), disk).unwrap();
+    for path in DRAFT_PATHS {
+        ui.post(path, draft_body(unread)).await.is(422, "invalid");
+    }
+    assert_eq!(ui.drafts_sent(), [""; 0]);
+
+    // What the daemon says about a test is passed on. Only a valid id is audited.
     let failed = json!({"error": "connect failed", "code": "source_error"});
     *ui.daemon.draft.lock().unwrap() = Some((502, failed.clone()));
-    let page = ui.post("/api/config/browse", draft_body(&text)).await;
+    let body = json!({"text": "# NEWMARKER\n", "connection": "ID MARKER"}).to_string();
+    let page = ui.post("/api/config/browse", body).await;
     assert_eq!((page.status, page.body), (502, failed));
     ui.audited("config-browse", "failed").await;
+    let audit = format!("{:?}", ui.audit().await);
+    assert!(!audit.contains("MARKER"), "{audit}");
     assert!(!log().contains("NEWMARKER"));
+}
+
+#[tokio::test]
+async fn a_list_of_secrets_is_audited_without_a_daemon() {
+    let ui = Ui::new().await;
+    std::fs::remove_file(ui.dir.path().join("token")).unwrap();
+    assert_eq!(ui.get("/api/secrets").await.status, 502);
+    ui.audited("secret-list", "failed").await;
 }
 
 #[tokio::test]
 async fn one_draft_test_at_a_time_and_it_holds_nothing_else_up() {
     let ui = Ui::new().await;
     ui.daemon.hold();
-    let slow = ui.post("/api/config/browse", draft_body(NEW));
+    let slow = ui.post("/api/config/browse", draft_body("url: x\n"));
     let others = async {
         for _ in 0..500 {
             if !ui.drafts_sent().is_empty() {
@@ -903,14 +991,16 @@ async fn one_draft_test_at_a_time_and_it_holds_nothing_else_up() {
             !ui.drafts_sent().is_empty(),
             "the browse reached the daemon"
         );
-        let second = ui.post("/api/config/test-read", draft_body(NEW)).await;
+        let second = ui
+            .post("/api/config/test-read", draft_body("url: x\n"))
+            .await;
         second.is(429, "rate_limited");
         assert_eq!(ui.check(NEW).await.status, 200);
         ui.daemon.release();
     };
     let (slow, ()) = tokio::join!(slow, others);
     assert_eq!(slow.status, 200, "{}", slow.body);
-    ui.audited("config-test-read", "rate_limited").await;
+    ui.audited("config-test-read:a", "rate_limited").await;
 }
 
 #[tokio::test]
