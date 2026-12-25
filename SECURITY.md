@@ -2,8 +2,7 @@
 
 ## Supported versions
 
-Heptgon is pre-alpha. Until v1.0 is released, only the latest commit on `main`
-receives security fixes.
+Security fixes go to the latest 1.x release and to `main`.
 
 ## Reporting a vulnerability
 
