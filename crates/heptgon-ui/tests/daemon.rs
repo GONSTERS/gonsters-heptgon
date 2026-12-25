@@ -171,6 +171,7 @@ impl Ui {
             state_dir: dir.path().to_owned(),
             state_dir_from_env: false,
             config_file: "/etc/heptgon/heptgon.yaml".into(),
+            mcp_enabled: false,
         };
         let mut ui = Self {
             app: app(AppState::new(&settings, users).unwrap()),

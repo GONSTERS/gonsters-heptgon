@@ -16,7 +16,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post, put};
+use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
 use heptgon_api::{
@@ -38,6 +38,7 @@ use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use crate::agents::{self, Agent, AgentError, AgentStore, Scope};
 use crate::apply::{self, Refused};
 use crate::assets;
 use crate::daemon::{Answer, DaemonClient, DaemonError};
@@ -247,6 +248,24 @@ pub const ROUTES: &[Route] = &[
         session: true,
         handler: || get(config_version),
     },
+    Route {
+        method: "GET",
+        path: "/api/agents",
+        session: true,
+        handler: || get(agent_list),
+    },
+    Route {
+        method: "POST",
+        path: "/api/agents",
+        session: true,
+        handler: || post(agent_create),
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/agents/{name}",
+        session: true,
+        handler: || delete(agent_revoke),
+    },
 ];
 
 /// What the handlers share.
@@ -257,6 +276,7 @@ struct Shared {
     hosts: Vec<String>,
     tls: bool,
     users: UserStore,
+    agents: AgentStore,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
@@ -294,6 +314,8 @@ enum Failure {
     TlsRequired,
     NotActive,
     ApplyBusy,
+    AgentExists,
+    TooManyAgents,
     /// As the daemon's answer to a second draft test.
     DraftBusy,
 }
@@ -315,6 +337,8 @@ impl IntoResponse for Failure {
             Self::TlsRequired => (StatusCode::FORBIDDEN, "tls_required"),
             Self::NotActive => (StatusCode::FORBIDDEN, "not_active"),
             Self::ApplyBusy => (StatusCode::CONFLICT, "apply_busy"),
+            Self::AgentExists => (StatusCode::CONFLICT, "agent_exists"),
+            Self::TooManyAgents => (StatusCode::CONFLICT, "too_many_agents"),
             Self::DraftBusy => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
@@ -375,6 +399,7 @@ impl AppState {
             hosts: settings.hosts.clone(),
             tls: settings.tls.is_some(),
             users,
+            agents: AgentStore::new(&settings.state_dir),
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
@@ -803,6 +828,9 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/browse" => "config-browse",
             "/api/secrets" => "secret-list",
             "/api/secrets/{name}" => "secret-set",
+            "/api/agents" if parts.method == Method::POST => "agent-create",
+            "/api/agents" => "agent-list",
+            "/api/agents/{name}" => "agent-revoke",
             _ => "config-versions",
         };
         let active = HeaderName::from_static(ACTIVE_HEADER);
@@ -1268,6 +1296,98 @@ async fn secret_set(
     setting.await.map_err(internal)?
 }
 
+/// Runs file work off the async threads and audits it there, so also when the client leaves.
+async fn on_agents<T: Send + 'static>(
+    state: AppState,
+    writer: Writer,
+    action: String,
+    work: impl FnOnce(&AgentStore) -> Result<T, AgentError> + Send + 'static,
+) -> Result<T, Failure> {
+    let done = task::spawn_blocking(move || {
+        let outcome = work(&state.0.agents);
+        let (result, outcome) = match outcome {
+            Ok(done) => ("ok", Ok(done)),
+            Err(error) => {
+                let bad = Failure::BadRequest(StatusCode::BAD_REQUEST);
+                let (result, failure) = match error {
+                    AgentError::Name => ("bad_name", bad),
+                    AgentError::Days => ("bad_days", bad),
+                    AgentError::Exists => ("agent_exists", Failure::AgentExists),
+                    AgentError::Full => ("too_many_agents", Failure::TooManyAgents),
+                    AgentError::Unknown => ("not_found", Failure::NotFound),
+                    error => ("failed", internal(error)),
+                };
+                (result, Err(failure))
+            }
+        };
+        state.audit(&writer.user, &action, result, writer.peer);
+        outcome
+    });
+    done.await.map_err(internal)?
+}
+
+/// Only a valid name goes into the audit trail: anything else is text of the request.
+fn agent_action(action: &str, name: &str) -> String {
+    if agents::valid_name(name) {
+        format!("{action}:{name}")
+    } else {
+        action.to_owned()
+    }
+}
+
+#[derive(Serialize)]
+struct AgentList {
+    agents: Vec<Agent>,
+}
+
+async fn agent_list(
+    State(state): State<AppState>,
+    writer: Writer,
+) -> Result<Json<AgentList>, Failure> {
+    let agents = on_agents(state, writer, "agent-list".into(), AgentStore::list).await?;
+    Ok(Json(AgentList { agents }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewAgent {
+    name: String,
+    scope: Scope,
+    days: Option<u32>,
+}
+
+/// The only answer that holds a token. No `Debug`, so that it cannot be logged.
+#[derive(Serialize)]
+struct Created {
+    agent: Agent,
+    token: String,
+}
+
+async fn agent_create(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(NewAgent { name, scope, days }): Body<NewAgent>,
+) -> Result<Response, Failure> {
+    let action = agent_action("agent-create", &name);
+    let days = days.unwrap_or(agents::DEFAULT_DAYS);
+    let (agent, token) = on_agents(state, writer, action, move |store| {
+        store.create(&name, scope, days)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(Created { agent, token })).into_response())
+}
+
+async fn agent_revoke(
+    State(state): State<AppState>,
+    writer: Writer,
+    name: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, Failure> {
+    let name = name.ok().map(|Path(name)| name).unwrap_or_default();
+    let action = agent_action("agent-revoke", &name);
+    on_agents(state, writer, action, move |store| store.revoke(&name)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn not_found() -> Failure {
     Failure::NotFound
 }
@@ -1408,6 +1528,7 @@ mod tests {
             hosts: vec!["gw".into()],
             tls: true,
             users,
+            agents: AgentStore::new(dir.path()),
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),

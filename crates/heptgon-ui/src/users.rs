@@ -1,9 +1,7 @@
 //! Local accounts (ADR-0032): `<state_dir>/users.json`, Argon2id hashes only.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use argon2::{
@@ -208,14 +206,7 @@ impl UserStore {
     ) -> Result<(), UserError> {
         let lock_path = self.dir.join(LOCK_FILE);
         // Dropping the file releases the lock.
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&lock_path)
-            .map_err(io_error(&lock_path))?;
-        lock.lock().map_err(io_error(&lock_path))?;
+        let _lock = files::lock(&lock_path).map_err(io_error(&lock_path))?;
         let mut users = self.load()?;
         change(&mut users)?;
         let path = self.dir.join(FILE);
