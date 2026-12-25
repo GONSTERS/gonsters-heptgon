@@ -44,6 +44,7 @@ use crate::assets;
 use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::first_run::{self, FirstRun};
 use crate::limiter::{self, Attempt, Limiter};
+use crate::mcp;
 use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::store::{Store, StoreError, Version};
@@ -277,6 +278,7 @@ struct Shared {
     tls: bool,
     users: UserStore,
     agents: AgentStore,
+    mcp: bool,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
@@ -368,7 +370,7 @@ fn internal(cause: impl std::fmt::Display) -> Failure {
 }
 
 /// The value of a header that is there exactly once.
-fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+pub(crate) fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
@@ -400,6 +402,7 @@ impl AppState {
             tls: settings.tls.is_some(),
             users,
             agents: AgentStore::new(&settings.state_dir),
+            mcp: settings.mcp_enabled,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
@@ -414,6 +417,18 @@ impl AppState {
             epoch: Epoch::generate()?,
             audit: Mutex::default(),
         })))
+    }
+
+    pub(crate) fn tls(&self) -> bool {
+        self.0.tls
+    }
+
+    pub(crate) fn agents(&self) -> &AgentStore {
+        &self.0.agents
+    }
+
+    pub(crate) fn daemon(&self) -> &DaemonClient {
+        &self.0.daemon
     }
 
     /// Logs a config file that differs from what the daemon runs, as after a death between
@@ -491,7 +506,11 @@ impl AppState {
         if !known && request.uri().path() != HEALTH_PATH {
             return Err(Failure::UnknownHost);
         }
-        if matches!(*request.method(), Method::GET | Method::HEAD) {
+        // Agents send no `Origin`, and `/mcp` takes a token, never the cookie. A browser does
+        // send one, and then it has to be this server, whatever the method.
+        let agent = request.uri().path() == mcp::PATH;
+        let read = matches!(*request.method(), Method::GET | Method::HEAD);
+        if agent && !request.headers().contains_key(header::ORIGIN) || !agent && read {
             return Ok(());
         }
         let origin = single(request.headers(), header::ORIGIN).and_then(|o| o.split_once("://"));
@@ -606,6 +625,7 @@ fn listed(request: &Request) -> bool {
 async fn protect(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let api = path == "/api" || path.starts_with("/api/");
+    let private = api || path == mcp::PATH;
     let listed = !api || listed(&request);
     let mut response = match state.check_sender(&request) {
         Ok(()) if listed => next.run(request).await,
@@ -615,7 +635,7 @@ async fn protect(State(state): State<AppState>, request: Request, next: Next) ->
     // Except the empty 400 or 431 that hyper itself sends for a request it cannot parse.
     let headers = response.headers_mut();
     headers.extend(SECURITY_HEADERS);
-    if api {
+    if private {
         let value = HeaderValue::from_static("no-store");
         headers.insert(header::CACHE_CONTROL, value);
     }
@@ -1404,6 +1424,9 @@ pub fn app(state: AppState) -> Router {
         }
         router = router.route(route.path, handler);
     }
+    if state.0.mcp {
+        router = router.route(mcp::PATH, mcp::route(state.clone()));
+    }
     protected(router, state)
 }
 
@@ -1529,6 +1552,7 @@ mod tests {
             tls: true,
             users,
             agents: AgentStore::new(dir.path()),
+            mcp: false,
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),

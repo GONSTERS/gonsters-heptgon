@@ -7,6 +7,7 @@ pub mod daemon;
 mod files;
 mod first_run;
 mod limiter;
+mod mcp;
 pub mod server;
 mod sessions;
 pub mod settings;
