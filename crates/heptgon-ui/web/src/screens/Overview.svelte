@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Mark from '../components/Mark.svelte';
   import Path from '../components/Path.svelte';
+  import { get } from '../lib/api';
   import { eventText } from '../lib/events';
   import { clock, formatNumber, moment, plain } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
@@ -9,6 +11,8 @@
   import { stateOf } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
   import { connectionHash } from '../lib/route';
+  import { session } from '../lib/session.svelte';
+  import type { ConfigFile } from '../lib/types';
 
   /** Further findings that are listed. */
   const FINDINGS = 3;
@@ -28,6 +32,28 @@
   });
   const rest = $derived(others.filter((f) => !listed.includes(f)));
   const page = (f: Finding) => (isConnection(f) ? connectionHash(f.target!) : '#outputs');
+
+  // A daemon that never answered can be one that has no config yet. Only an Engineer may look.
+  const silent = $derived(!gateway.status && gateway.down?.code === 'daemon_unreachable');
+  let empty = $state(false);
+  $effect(() => {
+    if (!silent || session.user?.role !== 'engineer') return;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const ask = () =>
+      get<ConfigFile>('/api/config/file').then(
+        (file) => (empty = file.reason === 'empty'),
+        // Refused after a reload of the page without input, so it is asked again.
+        () => {
+          if (!over) timer = setTimeout(ask, 30_000);
+        },
+      );
+    untrack(ask);
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  });
 </script>
 
 {#snippet more(n: number, screen: 'outputs' | 'connections')}
@@ -58,6 +84,11 @@
       </div>
     {/if}
   </div>
+  {#if silent && session.user?.role === 'viewer'}
+    <p>{t('start_ask')}</p>
+  {:else if silent && empty}
+    <div class="acts"><a class="b p" href="#start">{t('start_title')}</a></div>
+  {/if}
   {#if others.length}
     <ul class="also">
       {#each listed as finding (finding.kind + finding.target)}

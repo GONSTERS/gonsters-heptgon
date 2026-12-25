@@ -132,13 +132,14 @@ test('a test or browse names its connection, and a refused secret without a name
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  // Nine more calls get the action or the result from a variable, or end in `writer.peer`.
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 9);
+  // Ten more calls get the action or the result from a variable, or end in `writer.peer`.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 10);
   const actions = new Set([...code.matchAll(/"(config-[a-z-]+)"/g)].map(([, action]) => action!));
   expect(actions.size).toBe(11);
   expect(code).toContain('"secret-list"');
   expect(code).toContain('"secret-set:{name}"');
-  for (const action of [...actions, 'secret-list', 'secret-set:plc']) {
+  expect(code).toContain('"first-run"');
+  for (const action of [...actions, 'first-run', 'secret-list', 'secret-set:plc']) {
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action, result);
       expect(en, action).not.toBe(id);

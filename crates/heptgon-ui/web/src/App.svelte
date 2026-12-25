@@ -17,6 +17,7 @@
   import Login from './screens/Login.svelte';
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
+  import Start from './screens/Start.svelte';
   import Yaml from './screens/Yaml.svelte';
 
   let starting = $state(true);
@@ -40,6 +41,7 @@
 
   function title(): string {
     if (!session.user) return t('sign_in');
+    if (route.name === 'start') return t('start_title');
     if (route.name === 'edit') {
       if (route.id === undefined) return t(`edit_add_${route.kind}`);
       return t(`edit_${route.kind}`, { id: route.id });
@@ -178,6 +180,8 @@
         <div class="language"><Language /></div>
       {:else if route.name === 'overview'}
         <Overview />
+      {:else if route.name === 'start'}
+        <Start />
       {:else if route.name === 'outputs'}
         <Outputs />
       {:else if route.name === 'connections'}

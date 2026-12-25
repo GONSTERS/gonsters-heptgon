@@ -36,6 +36,7 @@ const AUDIT = new Map<string, Key>([
 
 /** Actions on the config: the text when it worked, and when it did not. */
 const CONFIG = new Map<string, [Key, Key]>([
+  ['first-run', ['audit_first', 'audit_first_not']],
   ['config-file', ['audit_file', 'audit_file_not']],
   ['config-check', ['audit_check', 'audit_check_not']],
   ['config-apply', ['audit_apply', 'audit_apply_not']],

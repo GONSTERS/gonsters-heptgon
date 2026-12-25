@@ -153,7 +153,7 @@ export type ConfigFile = {
   sha256: string | null;
   managed: boolean;
   writable: boolean;
-  reason: 'not_managed' | 'missing' | 'not_regular' | 'not_utf8' | 'too_large' | 'io' | null;
+  reason: 'not_managed' | 'missing' | 'not_regular' | 'not_utf8' | 'too_large' | 'io' | 'empty' | null;
   running: { state: 'same' | 'differs' | 'unknown'; check: ConfigCheck | null };
 };
 
