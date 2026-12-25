@@ -130,3 +130,9 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 test server (flipped bytes, 0xFF runs, cut chunks) and requires no panic and good values afterwards. It is
 not coverage-guided fuzzing and does not measure memory use. MQTT ingest is not covered. A protocol without
 a checksum can deliver a damaged value as good.
+
+## Size limits on what a device sends
+
+An MTConnect document with more than 64 `xmlns`, or with more than 256 `=` between two `<`, is refused
+before it is parsed: without this, one 8 MB answer could use all memory of the gateway or hold a CPU for
+half a minute (NFR-06). An SNMPv3 engine ID outside 5 to 32 bytes is ignored.

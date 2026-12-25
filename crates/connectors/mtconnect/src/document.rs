@@ -8,6 +8,18 @@ use roxmltree::{Document, Node};
 pub(crate) const UNAVAILABLE: &str = "UNAVAILABLE";
 /// Longest value text kept.
 const MAX_TEXT: usize = 4096;
+// The XML parser copies inherited namespaces into every element that declares one, and compares
+// the attributes of a tag in pairs. Both are bounded before it sees the text.
+const MAX_NAMESPACES: usize = 64;
+// shortcut: counts every '=' between two '<', text included; parse the tags if a real agent hits it.
+const MAX_ATTRIBUTES: usize = 256;
+
+fn bounded(text: &str) -> bool {
+    text.matches("xmlns").count() <= MAX_NAMESPACES
+        && text
+            .split('<')
+            .all(|tag| tag.matches('=').count() <= MAX_ATTRIBUTES)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
@@ -28,6 +40,9 @@ fn rank(name: &str) -> u8 {
 /// Parses a `MTConnectStreams` document; `None` for anything else. A document type definition is
 /// refused by the parser, so no entities are expanded.
 pub(crate) fn parse(text: &str) -> Option<HashMap<String, Item>> {
+    if !bounded(text) {
+        return None;
+    }
     let doc = Document::parse(text).ok()?;
     if doc.root_element().tag_name().name() != "MTConnectStreams" {
         return None;
@@ -89,6 +104,22 @@ mod tests {
             r#"<!DOCTYPE a [<!ENTITY b "bbbbbbbbbb">]><MTConnectStreams>&b;</MTConnectStreams>"#;
         assert!(parse(bomb).is_none());
         assert!(parse("<MTConnectError/>").is_none());
+    }
+
+    #[test]
+    fn documents_that_would_stall_or_exhaust_the_parser_are_refused() {
+        let doc = |inside: String| format!("<MTConnectStreams{inside}</MTConnectStreams>");
+        let spaces: String = (0..=MAX_NAMESPACES)
+            .map(|i| format!(" xmlns:p{i}='u'"))
+            .collect();
+        assert!(parse(&doc(format!("{spaces}>"))).is_none());
+        let attributes: String = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}=''")).collect();
+        assert!(parse(&doc(format!("><a{attributes}/>"))).is_none());
+        // A '<' in a value must not split one tag into several that each pass.
+        let split: String = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}='<'")).collect();
+        assert!(parse(&doc(format!("><a{split}/>"))).is_none());
+        let most: String = (0..MAX_ATTRIBUTES).map(|i| format!(" a{i}=''")).collect();
+        assert!(parse(&doc(format!("><a{most}/>"))).is_some());
     }
 
     proptest! {
