@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock, Semaphore, watch};
 use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsAcceptor;
@@ -313,6 +313,8 @@ struct Shared {
     store: Arc<Store>,
     /// Held while an apply runs.
     applying: Arc<tokio::sync::Mutex<()>>,
+    /// Read while a task of an agent runs.
+    agent_tasks: Arc<RwLock<()>>,
     /// Held while a test read or browse of a draft runs, so that it takes one call to the daemon.
     drafting: Arc<tokio::sync::Mutex<()>>,
     /// New at each start, like the ids of the audit entries.
@@ -440,6 +442,7 @@ impl AppState {
                 &settings.state_dir,
             )),
             applying: Arc::default(),
+            agent_tasks: Arc::default(),
             drafting: Arc::default(),
             epoch: Epoch::generate()?,
             audit: Mutex::default(),
@@ -514,9 +517,25 @@ impl AppState {
         }
     }
 
-    /// Waits for an apply that still runs, for the shutdown.
+    /// Waits for an apply, and for what agents have started, for the shutdown.
     pub async fn settle(&self) {
         let _ = self.0.applying.lock().await;
+        let _ = self.0.agent_tasks.write().await;
+    }
+
+    /// To be held by a task of an agent for as long as it runs: [`AppState::settle`] waits.
+    pub(crate) async fn agent_task(&self) -> OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.0.agent_tasks).read_owned().await
+    }
+
+    /// `(actor, action, result)` of the audit trail.
+    #[cfg(test)]
+    pub(crate) fn audit_trail(&self) -> Vec<(String, String, String)> {
+        let entry = |e: &EventRecord| {
+            let result = e.state.clone().unwrap_or_default();
+            (e.target.clone(), e.kind.clone(), result)
+        };
+        lock(&self.0.audit).iter().map(entry).collect()
     }
 
     /// Records one event for the audit trail: in the log in the form of the daemon's, and in
@@ -1888,6 +1907,7 @@ mod tests {
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
+            agent_tasks: Arc::default(),
             drafting: Arc::default(),
             epoch: Epoch::from_u64(1),
             audit: Mutex::default(),

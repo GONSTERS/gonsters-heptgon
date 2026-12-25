@@ -92,6 +92,10 @@ or `daemon_unreachable`. The message of `heptgond` is not passed on.
 | `test_read` and `browse_source` | one at a time and one a second, for all agents together |
 | Open proposals | 20 for one agent, 100 in all; the newest 100 closed ones are kept |
 
+`check_change` and `propose_change` go on when the client leaves, and are still audited. Their check ends after the same 120
+seconds, with the audit result `busy`. A proposal that is already being stored is finished, so that the audit says what became of
+it. When `heptgon-ui` stops, it waits for both, as it does for an apply.
+
 ## Cost to the gateway
 
 Measured on 2026-12-25 with `MCP=1 CASES='0 idle' testenv/ui-load.sh` on a development machine (aarch64, dev container limited to 4

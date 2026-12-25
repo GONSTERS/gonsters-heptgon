@@ -299,7 +299,7 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         .await
         .is_err()
     {
-        tracing::warn!("stopped while a config change was not finished");
+        tracing::warn!("stopped while a config change, or a call of an agent, was not finished");
     }
     Ok(())
 }

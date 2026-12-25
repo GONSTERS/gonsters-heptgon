@@ -99,6 +99,7 @@ impl std::io::Write for Sink {
 struct Ui {
     dir: TempDir,
     app: Router,
+    state: AppState,
     daemon: Arc<Daemon>,
     agents: AgentStore,
     token: String,
@@ -193,8 +194,10 @@ impl Ui {
             config_file: path.join("heptgon.yaml"),
             mcp_enabled: true,
         };
+        let state = AppState::new(&settings, users).unwrap();
         let mut ui = Self {
-            app: app(AppState::new(&settings, users).unwrap()),
+            app: app(state.clone()),
+            state,
             dir,
             daemon,
             agents,
@@ -805,6 +808,12 @@ async fn a_check_is_audited_with_the_agent_and_no_text_of_the_request() {
 
 /// Starts `check_change` or `propose_change`, leaves while the daemon checks, and lets it go on.
 async fn leave_while_checking(ui: &Ui, name: &str, arguments: Value) {
+    leave_at_the_check(ui, name, arguments).await;
+    ui.daemon.check_gate.get().unwrap().add_permits(100);
+}
+
+/// The same, with the daemon still at its check.
+async fn leave_at_the_check(ui: &Ui, name: &str, arguments: Value) {
     ui.daemon.check_gate.set(Semaphore::new(0)).unwrap();
     let asked = async {
         until(|| {
@@ -821,7 +830,30 @@ async fn leave_while_checking(ui: &Ui, name: &str, arguments: Value) {
     }
     // So that the server has seen that the client is gone.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    ui.daemon.check_gate.get().unwrap().add_permits(100);
+}
+
+#[tokio::test]
+async fn the_shutdown_waits_for_what_a_gone_agent_started() {
+    for (name, arguments, action) in [
+        ("check_change", json!({"change": harmless()}), "agent-check"),
+        (
+            "propose_change",
+            json!({"change": harmless(), "reason": "why"}),
+            "agent-propose",
+        ),
+    ] {
+        let ui = Ui::new().await;
+        leave_at_the_check(&ui, name, arguments).await;
+        let settled = ui.state.settle();
+        tokio::pin!(settled);
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut settled).await;
+        assert!(early.is_err(), "{name}");
+        ui.daemon.check_gate.get().unwrap().add_permits(100);
+        let done = tokio::time::timeout(Duration::from_secs(5), settled).await;
+        assert!(done.is_ok(), "{name}");
+        // Audited by then: nothing is polled for.
+        ui.audited("agent:bot", action, "ok").await;
+    }
 }
 
 async fn audit_appears(ui: &Ui, action: &str) {

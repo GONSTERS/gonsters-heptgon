@@ -2,7 +2,9 @@
 
 use heptgon_config::{Config, items};
 use serde_json::{Map, Value, json};
+use tokio::time::timeout;
 
+use super::CALL_LIMIT;
 use super::guard::Caller;
 use super::read::{Budget, userinfo_free};
 use crate::agents::Scope;
@@ -133,7 +135,9 @@ async fn propose(
     if !proposals::valid_reason(&reason) {
         return Err("bad_arguments");
     }
-    let done = checked(state, &change).await?;
+    // Only the check is cut at the limit: a store that was begun is waited for, so that the
+    // audit line says what became of it.
+    let done = limited(checked(state, &change)).await?;
     if !passes(&done.check) {
         return Err("invalid");
     }
@@ -159,19 +163,38 @@ fn audit(state: &AppState, caller: &Caller, action: &str, outcome: &Result<Value
     state.audit(&actor, action, result, caller.peer);
 }
 
-/// A task, so that a check is audited also when the client leaves.
+/// `work`, for at most as long as a tool call.
+async fn limited<T>(work: impl Future<Output = Result<T, Code>>) -> Result<T, Code> {
+    timeout(CALL_LIMIT, work).await.unwrap_or(Err("busy"))
+}
+
+/// Runs `work` in a task of its own, so that it is audited also when the client leaves. The
+/// shutdown waits for it. It sets no limit: `work` brings its own.
+async fn audited(
+    state: &AppState,
+    caller: &Caller,
+    action: &'static str,
+    work: impl Future<Output = Result<Value, Code>> + Send + 'static,
+) -> Result<Value, Code> {
+    let running = state.agent_task().await;
+    let (state, caller) = (state.clone(), caller.clone());
+    let task = tokio::spawn(async move {
+        let _running = running;
+        let outcome = work.await;
+        audit(&state, &caller, action, &outcome);
+        outcome
+    });
+    task.await.map_err(|_| "internal")?
+}
+
 pub(super) async fn check_change(
     state: &AppState,
     caller: &Caller,
     arguments: Map<String, Value>,
 ) -> Result<Value, Code> {
-    let (state, caller) = (state.clone(), caller.clone());
-    let checking = tokio::spawn(async move {
-        let outcome = check(&state, &caller, arguments).await;
-        audit(&state, &caller, "agent-check", &outcome);
-        outcome
-    });
-    checking.await.map_err(|_| "internal")?
+    let (shared, asking) = (state.clone(), caller.clone());
+    let work = async move { limited(check(&shared, &asking, arguments)).await };
+    audited(state, caller, "agent-check", work).await
 }
 
 /// As [`check_change`]: what is stored is also audited.
@@ -180,11 +203,48 @@ pub(super) async fn propose_change(
     caller: &Caller,
     arguments: Map<String, Value>,
 ) -> Result<Value, Code> {
-    let (state, caller) = (state.clone(), caller.clone());
-    let proposing = tokio::spawn(async move {
-        let outcome = propose(&state, &caller, arguments).await;
-        audit(&state, &caller, "agent-propose", &outcome);
-        outcome
-    });
-    proposing.await.map_err(|_| "internal")?
+    let (shared, asking) = (state.clone(), caller.clone());
+    let work = async move { propose(&shared, &asking, arguments).await };
+    audited(state, caller, "agent-propose", work).await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::future::pending;
+
+    use tokio::time::Instant;
+
+    use super::*;
+    use crate::settings::Settings;
+    use crate::users::UserStore;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_of_an_agent_ends_at_the_call_limit_and_is_audited() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            hosts: Vec::new(),
+            tls: None,
+            api: "127.0.0.1:1".parse().unwrap(),
+            token_file: dir.path().join("token"),
+            state_dir: dir.path().to_owned(),
+            state_dir_from_env: false,
+            config_file: dir.path().join("heptgon.yaml"),
+            mcp_enabled: true,
+        };
+        let users = UserStore::open(dir.path()).unwrap();
+        let state = AppState::new(&settings, users).unwrap();
+        let caller = Caller {
+            agent: "bot".into(),
+            scope: Scope::Propose,
+            peer: "127.0.0.1:5".parse().unwrap(),
+        };
+        let start = Instant::now();
+        let done = audited(&state, &caller, "agent-check", limited(pending())).await;
+        assert_eq!(done, Err("busy"));
+        assert_eq!(start.elapsed(), CALL_LIMIT);
+        let entry = ("agent:bot".into(), "agent-check".into(), "busy".into());
+        assert_eq!(state.audit_trail(), [entry]);
+    }
 }
