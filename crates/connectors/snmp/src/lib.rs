@@ -190,7 +190,9 @@ impl Link {
         );
         self.exchange(&message, |d| {
             let r = usm::unwrap(d, None)?;
-            (r.message_id == i64::from(id) && !r.engine.id.is_empty()).then_some(r.engine)
+            // An engine ID is 5 to 32 bytes (RFC 3411); it is sent back in every request.
+            (r.message_id == i64::from(id) && (5..=32).contains(&r.engine.id.len()))
+                .then_some(r.engine)
         })
         .await
     }
