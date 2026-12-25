@@ -197,6 +197,51 @@ async function checkForm(page: Page, gateway: Gateway) {
   await expect(page.locator('main form')).toHaveCount(0);
 }
 
+/**
+ * Test read, browse and a new password (FR-U04, FR-U06). Saves nothing. No server here can be
+ * browsed, so that answer and the stored names are made up, as long as they can be.
+ */
+async function checkProbes(page: Page, gateway: Gateway) {
+  const read = page.getByRole('button', { name: /^(Read values|Baca nilai)$/ });
+  await open(page, gateway, 'edit/connection/press-01');
+  await read.click();
+  await expect(page.locator('main td.m').filter({ hasText: /^c11$/ })).toBeVisible();
+  await check(page, 'form with values read');
+  // The port is closed.
+  await open(page, gateway, 'edit/connection/oven-02');
+  await read.click();
+  await expect(page.locator('main form p.f[role=alert]')).toBeVisible();
+  await check(page, 'form with a test that did not work');
+
+  const nodes = Array.from({ length: 300 }, (_, i) => ({
+    name: `AVariableWithAVeryLongNameAndNoPlaceToBreakIt_${i}`,
+    address: `ns=2;s=Plant.Line1.Press01.Hydraulics.PressureBehindTheSecondFilter.${i}`,
+    data_type: null,
+  }));
+  await page.route('**/api/config/browse', (route) => route.fulfill({ json: { connection: 'ua', nodes } }));
+  await open(page, gateway, 'edit/connection');
+  await page.getByLabel('id', { exact: true }).fill('ua');
+  await page.getByLabel('connector', { exact: true }).selectOption('opcua');
+  await page.getByRole('button', { name: /^(Browse|Jelajahi)$/ }).click();
+  await page.locator('.nodes input[type=checkbox]').first().check();
+  await check(page, 'form with nodes');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.goto(`${gateway.url}#overview`);
+  await expect(page.locator('main form')).toHaveCount(0);
+
+  const names = ['a'.repeat(64), 'broker'];
+  await page.route('**/api/secrets', (route) => route.fulfill({ json: { dir: '/var/lib/heptgon/secrets', names } }));
+  await open(page, gateway, 'edit/sink/json-uns');
+  await page.locator('main form .acts button.l').click();
+  await expect(page.getByText(names[0]!)).toBeVisible();
+  await page.locator('[data-secret-name]').fill('broker');
+  // Saved without a password.
+  await page.locator('[data-secret-name]').press('Enter');
+  await expect(page.locator('.panel [role=alert]')).toBeVisible();
+  await check(page, 'form with the password panel');
+  await page.unrouteAll();
+}
+
 for (const lang of ['en', 'id']) {
   for (const theme of ['light', 'dark'] as const) {
     test(`every screen fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway }) => {
@@ -218,6 +263,7 @@ for (const lang of ['en', 'id']) {
       await expect(page.locator('h1')).toContainText('oven-02');
       await checkAll(page, gateway);
       await checkForm(page, gateway);
+      await checkProbes(page, gateway);
       await checkConfig(page, gateway);
 
       gateway.proxy.cut();

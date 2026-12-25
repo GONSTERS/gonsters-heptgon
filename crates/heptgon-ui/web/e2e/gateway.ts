@@ -27,12 +27,15 @@ async function freePort(): Promise<number> {
 /** Stands between the gateway and the broker, so that a test can cut the connection. */
 class Proxy {
   port = 0;
+  /** What the gateway sent to the broker. */
+  sent: Buffer[] = [];
   #server?: Server;
   #open = new Set<Socket>();
 
   async restore() {
     this.#server = createServer((near) => {
       const far = connect(BROKER);
+      near.on('data', (chunk: Buffer) => this.sent.push(chunk));
       for (const [from, to] of [[near, far], [far, near]] as const) {
         this.#open.add(from);
         from.pipe(to);
