@@ -47,9 +47,13 @@ brokers can contain instructions aimed at it.
 3. Without TLS only a loopback client gets in. A reverse proxy on the gateway makes every client look local, so it must
    do TLS itself.
 4. `Authorization: Bearer <agent token>`, checked on every request (no sessions), so a revoked or expired token fails on
-   the next call. The cookie is never used.
+   the next call. The cookie is never used. The token is also refused once the Engineer who made it is removed or is no
+   longer an Engineer.
 5. 60 requests a minute per agent, handshake included.
-6. Only then the body is read: at most 64 KiB within 30 seconds. A call ends after 120 seconds.
+6. Only then the body is read: at most 64 KiB within 30 seconds. A call ends after 120 seconds. A string id of more than 128 bytes or
+   with control characters is refused.
+7. `rmcp` writes the id of a request into its log lines as it is, so the default filter is `info,rmcp=off` and `/mcp`
+   logs its refusals itself, without text of the request. A refused token is audited, at most once a minute.
 
 The token and cookie headers are removed before `rmcp` sees the request.
 

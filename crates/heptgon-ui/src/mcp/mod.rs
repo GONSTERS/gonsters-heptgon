@@ -25,7 +25,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use serde_json::{Map, Value, json};
 use tokio::time::timeout;
 
-use self::guard::{Caller, Calls};
+use self::guard::{Caller, Guard};
 use crate::server::AppState;
 
 pub(crate) const PATH: &str = "/mcp";
@@ -120,6 +120,19 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+/// `call`, until the client is gone or [`CALL_LIMIT`] is over.
+async fn bounded(
+    cancelled: impl Future<Output = ()>,
+    call: impl Future<Output = Result<CallToolResult, rmcp::ErrorData>>,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    tokio::select! {
+        () = cancelled => Err(rmcp::ErrorData::internal_error("cancelled", None)),
+        done = timeout(CALL_LIMIT, call) => done.unwrap_or_else(|_| {
+            Ok(CallToolResult::structured_error(json!({ "code": "busy" })))
+        }),
+    }
+}
+
 /// What `rmcp` serves.
 #[derive(Clone)]
 struct Agents(AppState);
@@ -142,7 +155,11 @@ impl Agents {
             "get_config" => read::get_config(state).await,
             "get_config_schema" => read::get_config_schema(),
             "diagnose_connection" => read::diagnose_connection(state, arguments).await,
-            _ => return Err(rmcp::ErrorData::invalid_params("unknown tool", None)),
+            _ => {
+                // Not the name: that is text of the request.
+                tracing::warn!("refused a call of an unknown tool");
+                return Err(rmcp::ErrorData::invalid_params("unknown tool", None));
+            }
         };
         Ok(match answer {
             Ok(answer) => CallToolResult::structured(answer),
@@ -181,7 +198,9 @@ impl ServerHandler for Agents {
             .and_then(|parts| parts.extensions.get::<Caller>())
             .ok_or_else(|| rmcp::ErrorData::internal_error("no caller", None))?;
         let arguments = request.arguments.unwrap_or_default();
-        let result = self.dispatch(caller, &request.name, arguments).await?;
+        // `rmcp` runs this in a task of its own, which the limit of the route does not end.
+        let call = self.dispatch(caller, &request.name, arguments);
+        let result = bounded(context.ct.cancelled(), call).await?;
         Ok(result.into())
     }
 }
@@ -200,14 +219,14 @@ pub(crate) fn route(state: AppState) -> MethodRouter<AppState> {
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    let calls = Calls::default();
+    let guard = Guard::default();
     any(
         move |State(state): State<AppState>,
               ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
               request: Request| {
-            let (service, calls) = (service.clone(), calls.clone());
+            let (service, guard) = (service.clone(), guard.clone());
             async move {
-                let request = match guard::admit(&state, &calls, peer, request).await {
+                let request = match guard::admit(&state, &guard, peer, request).await {
                     Ok(request) => request,
                     Err(refused) => return refused,
                 };
@@ -220,4 +239,19 @@ pub(crate) fn route(state: AppState) -> MethodRouter<AppState> {
         },
     )
     .layer(DefaultBodyLimit::max(guard::MAX_BODY))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::future::pending;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_ends_at_its_limit_and_when_the_client_leaves() {
+        let late = bounded(pending(), pending()).await.unwrap();
+        assert_eq!(late.structured_content, Some(json!({ "code": "busy" })));
+        assert!(bounded(async {}, pending()).await.is_err());
+    }
 }

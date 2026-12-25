@@ -14,7 +14,7 @@ use axum::routing::get;
 use heptgon_ui::agents::{AgentStore, Scope};
 use heptgon_ui::server::{AppState, app, serve};
 use heptgon_ui::settings::{Settings, TlsFiles};
-use heptgon_ui::users::UserStore;
+use heptgon_ui::users::{Role, UserStore};
 use hyper::service::Service as _;
 use hyper_util::service::TowerToHyperService;
 use rmcp::ServiceExt as _;
@@ -38,6 +38,7 @@ const TOOLS: [&str; 9] = [
     "diagnose_connection",
 ];
 
+const PASSWORD: &str = "correct horse battery";
 const REMOTE: &str = "10.0.0.7:5000";
 
 /// The log of the whole test binary.
@@ -117,8 +118,9 @@ impl Ui {
             mcp_enabled: enabled,
         };
         let users = UserStore::open(dir.path()).unwrap();
+        users.add("eng", Role::Engineer, PASSWORD).unwrap();
         let agents = AgentStore::new(dir.path());
-        let token = agents.create("bot", Scope::Read, 1).unwrap().1;
+        let token = agents.create("bot", Scope::Read, 1, "eng").unwrap().1;
         Self {
             app: app(AppState::new(&settings, users).unwrap()),
             dir,
@@ -153,6 +155,10 @@ impl Ui {
     }
 }
 
+fn log() -> String {
+    String::from_utf8(LOG.lock().unwrap().clone()).unwrap()
+}
+
 fn list_body() -> String {
     json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string()
 }
@@ -185,12 +191,12 @@ async fn only_a_valid_token_gets_in_and_nothing_is_read_before() {
     assert!(good.text.contains("get_status"), "{}", good.text);
     assert_eq!(good.headers["cache-control"], "no-store");
 
-    let (_, expired) = ui.agents.create("old", Scope::Read, 1).unwrap();
+    let (_, expired) = ui.agents.create("old", Scope::Read, 1, "eng").unwrap();
     let path = ui.dir.path().join("agents.json");
     let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     file["agents"]["old"]["expires"] = json!(1);
     std::fs::write(&path, file.to_string()).unwrap();
-    let (_, revoked) = ui.agents.create("gone", Scope::Read, 1).unwrap();
+    let (_, revoked) = ui.agents.create("gone", Scope::Read, 1, "eng").unwrap();
     assert_eq!(ui.with_token(&revoked).await.status, 200);
     ui.agents.revoke("gone").unwrap();
 
@@ -275,7 +281,7 @@ async fn the_61st_call_of_a_minute_is_refused_for_that_agent_only() {
     assert_eq!(answer.status, 429, "{}", answer.text);
     assert!(answer.text.contains("rate_limited"));
     assert!(answer.headers.contains_key("retry-after"));
-    let (_, other) = ui.agents.create("other", Scope::Read, 1).unwrap();
+    let (_, other) = ui.agents.create("other", Scope::Read, 1, "eng").unwrap();
     assert_eq!(ui.with_token(&other).await.status, 200);
 }
 
@@ -345,6 +351,79 @@ async fn the_tool_list_is_fixed() {
 
     let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
     assert!(!log.contains(&ui.token), "the token is in the log");
+}
+
+#[tokio::test]
+async fn an_id_cannot_write_lines_into_the_log() {
+    let ui = Ui::new(true, true).await;
+    let bearer = format!("Bearer {}", ui.token);
+    let auth = [("authorization", bearer.as_str())];
+    let send = |body: String| ui.send(REMOTE, mcp(Method::POST, &auth, body));
+    let request = |id: Value| {
+        // An unknown tool, so that `rmcp` would log the id with a warning.
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": "nope"}})
+        .to_string()
+    };
+    let forged = "1\nFORGED audit: actor=eng result=ok";
+    let twice = list_body().replacen('{', r#"{"id":"a\nFORGED twice","#, 1);
+    for body in [
+        request(json!(forged)),
+        request(json!("a\rb")),
+        request(json!("x".repeat(129))),
+        request(json!(["\nFORGED"])),
+        request(json!({"a": "\nFORGED"})),
+        format!("[{}]", request(json!(forged))),
+        r#"["\nFORGED"]"#.to_owned(),
+        twice,
+        "not json".to_owned(),
+    ] {
+        let answer = send(body.clone()).await;
+        assert_eq!(answer.status, 400, "{body}: {}", answer.text);
+    }
+    for id in [json!("x".repeat(128)), json!(7)] {
+        assert_eq!(send(request(id)).await.status, 200);
+    }
+    let log = log();
+    assert!(!log.lines().any(|line| line.starts_with("FORGED")), "{log}");
+    assert!(log.contains("refused a request of an agent"));
+}
+
+#[tokio::test]
+async fn a_token_ends_with_the_engineer_who_made_it() {
+    let ui = Ui::new(true, true).await;
+    let users = UserStore::open(ui.dir.path()).unwrap();
+    assert_eq!(ui.with_token(&ui.token).await.status, 200);
+    users.remove("eng").unwrap();
+    assert_eq!(ui.with_token(&ui.token).await.status, 401);
+    users.add("eng", Role::Viewer, PASSWORD).unwrap();
+    assert_eq!(ui.with_token(&ui.token).await.status, 401);
+}
+
+#[tokio::test]
+async fn refused_tokens_and_a_damaged_file_are_logged_once_a_minute() {
+    let ui = Ui::new(true, true).await;
+    let wrong = "f".repeat(64);
+    for _ in 0..3 {
+        let bearer = format!("Bearer {wrong}");
+        let headers = [("authorization", bearer.as_str())];
+        let request = mcp(Method::POST, &headers, list_body());
+        assert_eq!(ui.send("10.9.9.9:1", request).await.status, 401);
+    }
+    std::fs::write(ui.dir.path().join("agents.json"), "{").unwrap();
+    for _ in 0..3 {
+        assert_eq!(ui.with_token(&ui.token).await.status, 401);
+    }
+    let log = log();
+    let denied: Vec<&str> = log.lines().filter(|l| l.contains("10.9.9.9")).collect();
+    let denied: Vec<&&str> = denied.iter().filter(|l| l.contains("agent-auth")).collect();
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert!(denied[0].contains("denied") && !denied[0].contains(&wrong));
+    let dir = ui.dir.path().to_str().unwrap();
+    let damaged = log
+        .lines()
+        .filter(|l| l.contains("no agent is let in") && l.contains(dir));
+    assert_eq!(damaged.count(), 1);
 }
 
 /// What the daemon would say about one connection, `press`, with `points` points whose values

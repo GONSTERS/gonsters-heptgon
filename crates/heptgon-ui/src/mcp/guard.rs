@@ -11,19 +11,25 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest as _, Request};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::task;
 use tokio::time::{Instant, timeout};
 
-use crate::agents::Scope;
+use crate::agents::{Agent, Scope};
+use crate::limiter::Throttle;
 use crate::server::{AppState, lock, single};
+use crate::users::{Role, UNKNOWN};
 
 /// Of one agent. Every request counts, the handshake too.
 const CALLS_A_MINUTE: usize = 60;
 const MINUTE: Duration = Duration::from_secs(60);
 pub(super) const MAX_BODY: usize = 64 * 1024;
 const BODY_LIMIT: Duration = Duration::from_secs(30);
+/// Of the id of a JSON-RPC request.
+const MAX_ID: usize = 128;
 
 /// Who calls a tool.
 #[derive(Debug, Clone)]
@@ -31,6 +37,15 @@ const BODY_LIMIT: Duration = Duration::from_secs(30);
 pub(crate) struct Caller {
     pub(crate) agent: String,
     pub(crate) scope: Scope,
+}
+
+/// What the guard keeps between requests.
+#[derive(Clone, Default)]
+pub(super) struct Guard {
+    calls: Calls,
+    denied: Throttle,
+    users_unreadable: Throttle,
+    limited: Throttle,
 }
 
 /// The times of the calls of the last minute, by agent.
@@ -59,6 +74,43 @@ impl Calls {
     }
 }
 
+/// Whether the body is one JSON-RPC message whose id can be written into a line of the log.
+fn plain_id(body: &[u8]) -> bool {
+    /// Derived, so that a second `id` is an error: nothing behind may see another one.
+    #[derive(Deserialize)]
+    struct Message {
+        #[serde(default)]
+        id: Value,
+    }
+    // An array would be taken as the fields of `Message`.
+    body.trim_ascii_start().starts_with(b"{")
+        && serde_json::from_slice(body).is_ok_and(|Message { id }| match id {
+            Value::Null | Value::Number(_) => true,
+            Value::String(id) => id.len() <= MAX_ID && !id.chars().any(char::is_control),
+            _ => false,
+        })
+}
+
+/// The agent of the token, while the Engineer who made it is still one. Reads two files.
+fn agent_of(state: &AppState, token: &str, unreadable: &Throttle) -> Option<Agent> {
+    let agent = state.agents().find(token)?;
+    let creator = state.users().get(&agent.created_by).inspect_err(|e| {
+        if unreadable.ready() {
+            tracing::error!("no agent is let in: {e}");
+        }
+    });
+    let engineer = creator
+        .ok()?
+        .is_some_and(|user| user.role == Role::Engineer);
+    engineer.then_some(agent)
+}
+
+/// Refuses a request of a known agent, with a line that holds no text of the request.
+fn refused(agent: &str, status: StatusCode, code: &str) -> Response {
+    tracing::warn!(agent = %agent, code = %code, "refused a request of an agent");
+    refuse(status, code)
+}
+
 pub(super) fn refuse(status: StatusCode, code: &str) -> Response {
     (status, Json(serde_json::json!({ "code": code }))).into_response()
 }
@@ -72,7 +124,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// refuses it. The token is taken out, so that nothing behind can log it.
 pub(super) async fn admit(
     state: &AppState,
-    calls: &Calls,
+    guard: &Guard,
     peer: SocketAddr,
     request: Request,
 ) -> Result<axum::http::Request<Bytes>, Response> {
@@ -81,10 +133,15 @@ pub(super) async fn admit(
     }
     let (mut parts, body) = request.into_parts();
     let token = bearer(&parts.headers).map(str::to_owned);
-    let agents = state.agents().clone();
-    // Reads a file.
-    let found = task::spawn_blocking(move || token.and_then(|token| agents.find(&token))).await;
+    let (shared, unreadable) = (state.clone(), guard.users_unreadable.clone());
+    let found = task::spawn_blocking(move || {
+        token.and_then(|token| agent_of(&shared, &token, &unreadable))
+    })
+    .await;
     let Ok(Some(agent)) = found else {
+        if guard.denied.ready() {
+            state.audit(UNKNOWN, "agent-auth", "denied", peer);
+        }
         let mut response = refuse(StatusCode::UNAUTHORIZED, "bad_token");
         let value = header::HeaderValue::from_static("Bearer");
         response
@@ -92,7 +149,10 @@ pub(super) async fn admit(
             .insert(header::WWW_AUTHENTICATE, value);
         return Err(response);
     };
-    if let Err(wait) = calls.take(&agent.name, Instant::now()) {
+    if let Err(wait) = guard.calls.take(&agent.name, Instant::now()) {
+        if guard.limited.ready() {
+            tracing::warn!(agent = %agent.name, "an agent calls too often");
+        }
         let mut response = refuse(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         let seconds = wait.as_millis().div_ceil(1000) as u64;
         response
@@ -103,7 +163,7 @@ pub(super) async fn admit(
     parts.headers.remove(header::AUTHORIZATION);
     parts.headers.remove(header::COOKIE);
     parts.extensions.insert(Caller {
-        agent: agent.name,
+        agent: agent.name.clone(),
         scope: agent.scope,
     });
     // The extensions carry the route's body limit.
@@ -111,10 +171,17 @@ pub(super) async fn admit(
     let body = match timeout(BODY_LIMIT, Bytes::from_request(limited, &())).await {
         Ok(Ok(body)) => body,
         Ok(Err(rejected)) if rejected.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
+            let status = StatusCode::PAYLOAD_TOO_LARGE;
+            return Err(refused(&agent.name, status, "too_large"));
         }
-        _ => return Err(refuse(StatusCode::BAD_REQUEST, "bad_request")),
+        _ => {
+            return Err(refused(&agent.name, StatusCode::BAD_REQUEST, "bad_request"));
+        }
     };
+    // Only `POST` carries a message; `rmcp` answers the other methods with 405.
+    if parts.method == Method::POST && !plain_id(&body) {
+        return Err(refused(&agent.name, StatusCode::BAD_REQUEST, "bad_request"));
+    }
     Ok(axum::http::Request::from_parts(parts, body))
 }
 

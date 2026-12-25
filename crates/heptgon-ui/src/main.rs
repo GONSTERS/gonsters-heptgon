@@ -210,8 +210,9 @@ fn hand_over(config: &Path, undo: bool) -> Result<String, Failure> {
 
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
+    // `rmcp` writes the id of a request into its lines as it is: `/mcp` logs its refusals itself.
     let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rmcp=warn"));
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rmcp=off"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(io::stderr)

@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 use time::OffsetDateTime;
 
 use crate::files;
+use crate::limiter::Throttle;
 
 const FILE: &str = "agents.json";
 const LOCK_FILE: &str = "agents.lock";
@@ -45,6 +46,8 @@ pub struct Agent {
     pub expires: String,
     /// Whether that time has come.
     pub expired: bool,
+    /// The Engineer who made the token. It is refused once that user is gone or no Engineer.
+    pub created_by: String,
 }
 
 /// Why an operation failed. Never contains a token or a hash.
@@ -96,6 +99,7 @@ struct Stored {
     /// Seconds since 1970.
     created: i64,
     expires: i64,
+    created_by: String,
     /// SHA-256 of the token, hex. A token has 256 random bits, so no salt or slow hash is needed.
     hash: String,
 }
@@ -144,6 +148,7 @@ fn shown(name: String, stored: &Stored) -> Option<Agent> {
         created: rfc3339(stored.created)?,
         expires: rfc3339(stored.expires)?,
         expired: now() >= stored.expires,
+        created_by: stored.created_by.clone(),
     })
 }
 
@@ -151,6 +156,8 @@ fn shown(name: String, stored: &Stored) -> Option<Agent> {
 #[derive(Debug, Clone)]
 pub struct AgentStore {
     dir: PathBuf,
+    /// For the message about a file that cannot be read: anybody can cause it.
+    unreadable: Throttle,
 }
 
 impl AgentStore {
@@ -159,6 +166,7 @@ impl AgentStore {
     pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
+            unreadable: Throttle::default(),
         }
     }
 
@@ -216,6 +224,7 @@ impl AgentStore {
         name: &str,
         scope: Scope,
         days: u32,
+        created_by: &str,
     ) -> Result<(Agent, String), AgentError> {
         if !valid_name(name) {
             return Err(AgentError::Name);
@@ -229,6 +238,7 @@ impl AgentStore {
             scope,
             created,
             expires: created + i64::from(days) * 86_400,
+            created_by: created_by.to_owned(),
             hash: hash(&token),
         };
         let agent = shown(name.to_owned(), &stored).ok_or(AgentError::Days)?;
@@ -274,7 +284,11 @@ impl AgentStore {
         }
         let agents = self
             .load()
-            .inspect_err(|e| tracing::error!("no agent is let in: {e}"))
+            .inspect_err(|e| {
+                if self.unreadable.ready() {
+                    tracing::error!("no agent is let in: {e}");
+                }
+            })
             .ok()?;
         let wanted = hash(token);
         let mut found = None;

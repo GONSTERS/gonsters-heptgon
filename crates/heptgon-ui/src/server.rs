@@ -423,6 +423,10 @@ impl AppState {
         self.0.tls
     }
 
+    pub(crate) fn users(&self) -> &UserStore {
+        &self.0.users
+    }
+
     pub(crate) fn agents(&self) -> &AgentStore {
         &self.0.agents
     }
@@ -463,7 +467,7 @@ impl AppState {
     /// Records one event for the audit trail: in the log in the form of the daemon's, and in
     /// memory for `GET /api/audit`. There the action is the `kind`, the actor the `target`, the
     /// result the `state`, and the client's address the `code`.
-    fn audit(&self, actor: &str, action: &str, result: &str, peer: SocketAddr) {
+    pub(crate) fn audit(&self, actor: &str, action: &str, result: &str, peer: SocketAddr) {
         let address = peer.ip().to_canonical();
         tracing::info!(
             target: "audit",
@@ -1399,8 +1403,9 @@ async fn agent_create(
 ) -> Result<Response, Failure> {
     let action = agent_action("agent-create", &name);
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
+    let creator = writer.user.clone();
     let (agent, token) = on_agents(state, writer, action, move |store| {
-        store.create(&name, scope, days)
+        store.create(&name, scope, days, &creator)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(Created { agent, token })).into_response())
