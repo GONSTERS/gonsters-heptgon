@@ -61,7 +61,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 subtle = "2"
 tracing = "0.1"
-sha2 = "0.10"
+sha2 = "0.11"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter", "ansi", "std"] }
 thiserror = "2"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
@@ -73,10 +73,10 @@ proptest = "1"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 serde_path_to_error = "0.1"
 schemars = "1"
-base64 = "0.22"
+base64 = "0.23"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
-jsonschema = { version = "0.30", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 # UI service (ADR-0032). `ring` is the crypto provider rustls already uses here; no aws-lc.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
