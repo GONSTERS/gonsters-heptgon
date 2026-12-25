@@ -683,3 +683,135 @@ test('a map name that is typed and not added counts as a change', async () => {
   await settle();
   expect(asked).toHaveBeenCalledOnce();
 });
+
+const nodes = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({ address: `ns=2;s=N${i}`, name: `Node ${i}`, data_type: null }));
+const opc = { id: 'ua', connector: 'opcua', asset: 'a', points: [{ path: 'Node_1', address: 'x', type: 'f64' }] };
+const openOpc = async () => {
+  connections = [{ id: 'ua', value: opc, editable: true }];
+  await open('#edit/connection/ua');
+};
+const read = (results: object[]) => () => [200, { connection: 'sim-1', results }] as Answer;
+const later = (path: string) => {
+  let done!: (a: Answer) => void;
+  answers[path] = () => new Promise<Answer>((r) => (done = r));
+  return (a: Answer) => done(a);
+};
+
+test('Read values sends the draft with the form applied, and saves nothing', async () => {
+  answers['POST /api/config/test-read'] = read([
+    { point: 'temp', quality: 'good', reason: null, value: 1.5 },
+    { point: 'p', quality: 'bad', reason: 'timeout', value: null },
+    { point: 'big', quality: 'uncertain', reason: null, value: 18446744073709551615 },
+  ]);
+  await open('#edit/connection/sim-1');
+  expect(main()).toContain('second session');
+  await click('Read values');
+  expect(sent('/api/config/test-read')[0]!.body).toEqual({ text: TEXT, connection: 'sim-1' });
+  expect(changes()).toEqual([]);
+  await type('asset', 'c');
+  expect(main()).not.toContain('Test read at');
+  await click('Read values');
+  expect(changes()[0].change.value.asset).toBe('c');
+  expect(sent('/api/config/test-read')[1]!.body).toEqual({ text: AFTER, connection: 'sim-1' });
+  expect(draftOf('eve').text).toBe(TEXT);
+  expect(main()).toContain('Test read at');
+  expect(main()).toContain('temp1.5Good');
+  expect(main()).toContain('Badthe device did not answer in time');
+  expect(main()).toContain('≈');
+  expect(main()).not.toContain('sign-in');
+});
+
+test('a read that runs says so; its result is dropped when the form changes or is left', async () => {
+  vi.stubGlobal('confirm', () => true);
+  const done = later('POST /api/config/test-read');
+  await open('#edit/connection/sim-1');
+  await click('Read values');
+  expect(main()).toContain('Reading values');
+  expect(button('Read values').getAttribute('aria-disabled')).toBe('true');
+  await click('Read values');
+  expect(sent('/api/config/test-read')).toHaveLength(1);
+  await type('asset', 'c');
+  expect(main()).not.toContain('Reading values');
+  done([200, { connection: 'sim-1', results: [] }]);
+  await settle();
+  expect(main()).not.toContain('Test read at');
+  await click('Read values');
+  await go('#overview');
+  done([200, { connection: 'sim-1', results: [] }]);
+  await settle();
+  expect(main()).not.toContain('Test read at');
+});
+
+test('what a test refuses is said in words', async () => {
+  await open('#edit/connection/sim-1');
+  for (const [status, body, words] of [
+    [422, { code: 'new_secret_reference', references: ['x'] }, 'Apply the draft first, or set a new password'],
+    [422, { code: 'reload_invalid', diagnostics: [{ path: 'p.address', message: 'bad address' }] }, 'p.address: bad address'],
+    [422, { code: 'invalid', check: { diagnostics: [{ path: 'id', message: 'duplicate' }] } }, 'id: duplicate'],
+    [429, { code: 'rate_limited' }, 'Another test'],
+    [501, { code: 'not_supported' }, 'cannot do this'],
+    [502, { code: 'source_error', error: 'connect failed' }, 'connect failed'],
+    [502, { code: 'daemon_unreachable' }, 'daemon_unreachable'],
+  ] as const) {
+    answers['POST /api/config/test-read'] = () => [status, body];
+    await click('Read values');
+    expect($('[role=alert]')!.textContent, body.code).toContain(words);
+  }
+  answers['POST /api/config/test-read'] = read([]);
+  await click('Read values');
+  expect(main()).toContain('gave no values');
+  expect($('[role=alert]')).toBeNull();
+});
+
+test('an mqtt test says that it proves sign-in only; browse is for OPC UA', async () => {
+  connections = [{ id: 'm', value: { id: 'm', connector: 'mqtt', asset: 'a' }, editable: true }];
+  await open('#edit/connection/m');
+  expect(main()).toContain('proves only the sign-in');
+  expect(main()).toContain('Only OPC UA connections can be browsed');
+  expect(button('Browse')).toBeUndefined();
+});
+
+test('10,000 nodes stay usable, and ticked ones become points with valid unique paths', async () => {
+  const found = nodes(10_000);
+  found[1] = { address: 'ns=2;s=a', name: 'Node_1', data_type: null };
+  found[2] = { address: 'ns=2;s=b', name: ' Suhu (°C)/é '.repeat(9), data_type: 'i16' as never };
+  found[3] = { address: 'ns=2;s=c', name: '__', data_type: null };
+  answers['POST /api/config/browse'] = () => [200, { connection: 'ua', nodes: found }];
+  await openOpc();
+  expect(main()).toContain('may be incomplete');
+  await click('Browse');
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+  expect(boxes()).toHaveLength(200);
+  boxes()[1]!.click();
+  boxes()[2]!.click();
+  boxes()[3]!.click();
+  await set($<HTMLInputElement>('#browse-filter')!, 'n9999', 'input');
+  expect(boxes()).toHaveLength(1);
+  boxes()[0]!.click();
+  await settle();
+  await click('Add 4 ticked to the points');
+  expect(main()).toContain('Points added: 4');
+  expect(boxes()).toHaveLength(1);
+  const points = await saved();
+  expect(points).toHaveLength(5);
+  expect(points[1]).toEqual({ path: 'Node_1_2', address: 'ns=2;s=a', type: 'f64' });
+  expect(points[2].type).toBe('i16');
+  expect(points[2].path).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
+  expect(points[3].path).toBe('node');
+  expect(points[4]).toEqual({ path: 'Node_9999', address: 'ns=2;s=N9999', type: 'f64' });
+}, 60_000);
+
+test('a browse that runs is dropped on a change of settings, and an empty one says so', async () => {
+  const done = later('POST /api/config/browse');
+  await openOpc();
+  await click('Browse');
+  expect(main()).toContain('can take up to a minute');
+  await type('asset', 'c');
+  done([200, { connection: 'ua', nodes: nodes(1) }]);
+  await settle();
+  expect($('#browse-filter')).toBeNull();
+  answers['POST /api/config/browse'] = () => [200, { connection: 'ua', nodes: [] }];
+  await click('Browse');
+  expect(main()).toContain('Browse found no nodes');
+});

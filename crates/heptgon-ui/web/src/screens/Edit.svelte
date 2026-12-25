@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import Browse from '../components/Browse.svelte';
   import Mark from '../components/Mark.svelte';
   import Points from '../components/Points.svelte';
   import SchemaFields from '../components/SchemaFields.svelte';
+  import TestRead from '../components/TestRead.svelte';
   import { ApiError, get, post } from '../lib/api';
   import {
     draftOf,
@@ -18,6 +20,7 @@
   import { gateway } from '../lib/gateway.svelte';
   import { t } from '../lib/i18n';
   import { keep } from '../lib/keep';
+  import { Refusal, type Drafted } from '../lib/probe.svelte';
   import { connectionFields, fields, type Field, type Schema } from '../lib/schema';
   import { session } from '../lib/session.svelte';
   import type { ConfigFile } from '../lib/types';
@@ -202,31 +205,59 @@
     edit(next);
   }
 
+  /** What saving would ask for, or why it cannot be asked. */
+  function changeOf(): { next: Values; change?: object } | Refusal {
+    // Only while the box is there to be seen.
+    if (which === 'connection' && value.template == null && pasted.trim()) {
+      return new Refusal(() => t('edit_pasted'));
+    }
+    const next = keep(ready!.start, value) as Values;
+    if (wanted !== undefined && next === ready!.start) return { next };
+    if (next.id === undefined || next.id === '') return new Refusal(() => t('edit_need_id'));
+    const change =
+      wanted === undefined
+        ? { op: 'add', kind: which, value: next }
+        : { op: 'replace', kind: which, id: wanted, value: next };
+    return { next, change };
+  }
+
   function save(event: Event) {
     event.preventDefault();
     if (saving) return;
-    // Only while the box is there to be seen.
-    if (which === 'connection' && value.template == null && pasted.trim()) {
-      return void fault(() => t('edit_pasted'));
-    }
-    const next = keep(ready!.start, value) as Values;
-    if (wanted !== undefined && next === ready!.start) {
+    const made = changeOf();
+    if (made instanceof Refusal) return void fault(made.say);
+    if (!made.change) {
       said = { text: () => t('edit_no_change'), fault: false };
       return;
     }
-    if (next.id === undefined || next.id === '') return void fault(() => t('edit_need_id'));
-    send(
-      wanted === undefined
-        ? { op: 'add', kind: which, value: next }
-        : { op: 'replace', kind: which, id: wanted, value: next },
-    );
+    send(made.change);
   }
+
+  /** For a test read or a browse: the draft as Save would make it, and nothing saved. */
+  const drafted: Drafted = async () => {
+    const text = ready!.text;
+    const moved = new Refusal(() => t('edit_moved'));
+    if (d.text !== text) throw moved;
+    const made = changeOf();
+    if (made instanceof Refusal) throw made;
+    const connection = String(made.next.id);
+    if (!made.change) return { text, connection };
+    try {
+      const answer = await post<{ text: string }>('/api/config/change', { text, change: made.change });
+      return { text: answer.text, connection };
+    } catch (e) {
+      const { code, body } = e as ApiError;
+      const line = (body as { line?: number } | undefined)?.line;
+      throw new Refusal(() => formMessage(code, line));
+    }
+  };
 
   function remove() {
     if (saving || !confirm(t(`edit_remove_${which}`, { id: plain(wanted!) }))) return;
     send({ op: 'remove', kind: which, id: wanted });
   }
 
+  const settings = $derived(JSON.stringify({ ...value, points: undefined }));
   const own = $derived(Array.isArray(value.points) ? (value.points as Values[]) : []);
   // What runs is of the loaded template, not of one that was chosen here.
   const running = $derived(
@@ -295,6 +326,14 @@
             {#if own.length > ROWS}<p>{t('edit_points_more', { n: String(own.length - ROWS) })}</p>{/if}
           {/if}
         {/if}
+        {#if value.template == null && connector}
+          {#if connector === 'opcua'}
+            <Browse draft={drafted} of={settings} points={value.points} onchange={setPoints} />
+          {:else}
+            <p class="soft">{t('browse_none')}</p>
+          {/if}
+        {/if}
+        <TestRead draft={drafted} of={value} mqtt={connector === 'mqtt'} />
       </section>
     {/if}
 

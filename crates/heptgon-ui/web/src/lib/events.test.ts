@@ -115,11 +115,13 @@ test('the entries of the web service say who did what from where', () => {
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  // Four more calls get the action or the result from a variable.
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 4);
-  const actions = new Set([...code.matchAll(/"(config-[a-z]+)"/g)].map(([, action]) => action!));
-  expect(actions.size).toBe(9);
-  for (const action of actions) {
+  // Nine more calls get the action or the result from a variable, or end in `writer.peer`.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 9);
+  const actions = new Set([...code.matchAll(/"(config-[a-z-]+)"/g)].map(([, action]) => action!));
+  expect(actions.size).toBe(11);
+  expect(code).toContain('"secret-list"');
+  expect(code).toContain('"secret-set:{name}"');
+  for (const action of [...actions, 'secret-list', 'secret-set:plc']) {
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action, result);
       expect(en, action).not.toBe(id);

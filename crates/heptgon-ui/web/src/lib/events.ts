@@ -45,6 +45,10 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['config-items', ['audit_items', 'audit_items_not']],
   ['config-change', ['audit_change', 'audit_change_not']],
   ['config-csv', ['audit_csv', 'audit_csv_not']],
+  ['config-test-read', ['audit_test_read', 'audit_test_read_not']],
+  ['config-browse', ['audit_browse', 'audit_browse_not']],
+  ['secret-list', ['audit_secrets', 'audit_secrets_not']],
+  ['secret-set', ['audit_secret_set', 'audit_secret_set_not']],
 ]);
 
 /** A text with the name in it apart, both harmless. `name` is empty if the text has none. */
@@ -88,10 +92,12 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
   let key = AUDIT.get(nameOf(entry));
   // The service does not keep a name that no user has: it may be a password in the wrong field.
   if (key === 'audit_denied' && entry.target === 'unknown') key = 'audit_no_user';
-  const config = CONFIG.get(entry.kind);
+  // `secret-set:<name>` names the secret after the action.
+  const [action = '', ...secret] = entry.kind.split(':');
+  const config = CONFIG.get(action);
   if (config && entry.state) key = config[entry.state === 'ok' ? 0 : 1];
   const what = key
-    ? around(text(lang, key, { result: plain(entry.state ?? '') }), entry.target)
+    ? around(text(lang, key, { result: plain(entry.state ?? ''), secret: plain(secret.join(':')) }), entry.target)
     : unknown(entry);
   if (!entry.code) return what;
   const from = `. ${text(lang, 'audit_address', { address: plain(entry.code) })}`;
