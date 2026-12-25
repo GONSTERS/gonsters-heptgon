@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use heptgon_api::{
     ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues, DiagnosticReport,
-    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
-    TestReadResult, TestReading, ValuesQuery,
+    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, SecretList,
+    StatusSource, TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{ConnectionConfig, FsyncPolicy, OverflowPolicy};
+use heptgon_config::secret::Secret;
 use heptgon_connector_sdk::{Connector, Reading};
 use heptgon_core::time::UtcTime;
 use heptgon_core::topic::Branch;
@@ -24,6 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
 use crate::reload::{Lists, ReloadRequest, prepare_reload};
+use crate::secrets::Store;
 use crate::status::DaemonStatus;
 
 /// Least time between two test reads of one connection.
@@ -41,6 +43,7 @@ pub(crate) struct Backend {
     last_test_read: Mutex<HashMap<String, Instant>>,
     mapper: Arc<Mutex<Mapper>>,
     state_dir: PathBuf,
+    secrets: Store,
 }
 
 /// Clears the busy flag of a reload when the request ends, however it ends.
@@ -67,6 +70,7 @@ impl Backend {
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
             mapper,
+            secrets: Store::new(&state_dir),
             state_dir,
         }
     }
@@ -575,6 +579,14 @@ impl StatusSource for Backend {
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(connection)?;
         read_once(&config.node, conn, &points).await
+    }
+
+    fn secrets(&self) -> Result<SecretList, ApiError> {
+        self.secrets.list()
+    }
+
+    fn put_secret(&self, name: &str, value: &Secret) -> Result<(), ApiError> {
+        self.secrets.put(name, value)
     }
 
     async fn reload(&self, actor: &str) -> Result<ReloadResult, ApiError> {
