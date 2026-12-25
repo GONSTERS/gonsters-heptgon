@@ -799,11 +799,11 @@ test('10,000 nodes stay usable, and ticked ones become points with valid unique 
   expect(boxes()).toHaveLength(1);
   const points = await saved();
   expect(points).toHaveLength(5);
-  expect(points[1]).toEqual({ path: 'Node_1_2', address: 'ns=2;s=a', type: 'f64' });
+  expect(points[1]).toEqual({ path: 'Node_1_2', address: 'ns=2;s=a', type: 'float64' });
   expect(points[2].type).toBe('i16');
   expect(points[2].path).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
   expect(points[3].path).toBe('node');
-  expect(points[4]).toEqual({ path: 'Node_9999', address: 'ns=2;s=N9999', type: 'f64' });
+  expect(points[4]).toEqual({ path: 'Node_9999', address: 'ns=2;s=N9999', type: 'float64' });
 }, 60_000);
 
 test('a browse that runs is dropped on a change of settings, and an empty one says so', async () => {
@@ -861,7 +861,7 @@ test.each([undefined, []])('a browse of a connection with points %j sends a plac
   answers['POST /api/config/browse'] = () => [200, { connection: 'ua', nodes: nodes(1) }];
   await open('#edit/connection/ua');
   await click('Browse');
-  expect(changes()[0].change.value.points).toEqual([{ path: 'browse-placeholder', address: 'i=2258', type: 'f64' }]);
+  expect(changes()[0].change.value.points).toEqual([{ path: 'browse-placeholder', address: 'i=2258', type: 'float64' }]);
   expect(sent('/api/config/browse')[0]!.body).toEqual({ text: AFTER, connection: 'ua' });
   expect(main()).not.toContain('browse-placeholder');
   expect(unload()).toBe(false);
@@ -871,7 +871,7 @@ test.each([undefined, []])('a browse of a connection with points %j sends a plac
   await settle();
   await click('Add 1 ticked to the points');
   await click('Save to the draft');
-  expect(changes().at(-1).change.value.points).toEqual([{ path: 'Node_0', address: 'ns=2;s=N0', type: 'f64' }]);
+  expect(changes().at(-1).change.value.points).toEqual([{ path: 'Node_0', address: 'ns=2;s=N0', type: 'float64' }]);
 });
 
 test('a node whose address is in the points cannot be ticked again', async () => {

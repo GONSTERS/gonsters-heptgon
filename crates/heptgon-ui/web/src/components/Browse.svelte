@@ -28,7 +28,7 @@
   let query = $state('');
   let page = $state(0);
   /** For nodes whose type the server does not say. */
-  let type = $state('f64');
+  let type = $state('float64');
   let added = $state(0);
 
   function reset() {

@@ -257,7 +257,7 @@
   };
 
   // A connection needs a point to be valid. This one is only sent for a browse (OPC UA), never kept.
-  const PLACEHOLDER = { path: 'browse-placeholder', address: 'i=2258', type: 'f64' };
+  const PLACEHOLDER = { path: 'browse-placeholder', address: 'i=2258', type: 'float64' };
   const browsed: Drafted = () => drafted(own.length ? value : { ...value, points: [PLACEHOLDER] });
 
   function remove() {
