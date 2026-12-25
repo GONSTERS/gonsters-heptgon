@@ -1,0 +1,344 @@
+//! Points that are computed from other points (FR-D07): expressions over the last values and
+//! aggregates over time windows.
+//!
+//! The rules (FR-C05): a bad input never gives a value; an uncertain input gives an uncertain
+//! result; a result that is not finite is bad. A window without a good value is bad, and a window
+//! with some values that were not good is uncertain over the good ones.
+
+use std::time::{Duration, Instant};
+
+use heptgon_config::model::{AggregateFunction, Derived, PointConfig};
+use heptgon_connector_sdk::Reading;
+use heptgon_core::hierarchy::{AssetPath, PointId};
+use heptgon_core::quality::{Quality, QualityReason};
+use heptgon_core::value::{DataType, Value};
+
+use crate::pipeline::LastReading;
+
+/// The good values of one window. Constant size, whatever the rate.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Window {
+    good: u64,
+    not_good: u64,
+    sum: f64,
+    // shortcut: integers beyond 2^53 lose precision in min and max, keep `Value` if one matters.
+    min: f64,
+    max: f64,
+    reason: Option<QualityReason>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Rule {
+    Expression {
+        expr: heptgon_config::expression::Expr,
+        inputs: Vec<PointId>,
+    },
+    Aggregate {
+        of: PointId,
+        function: AggregateFunction,
+        window: Window,
+    },
+}
+
+/// The state of one derived point.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DerivedPoint {
+    rule: Rule,
+    data_type: DataType,
+    every: Duration,
+    due: Option<Instant>,
+}
+
+impl DerivedPoint {
+    /// `None` for a point that is read.
+    pub(crate) fn new(asset: &AssetPath, point: &PointConfig) -> Option<Self> {
+        let id =
+            |path: &heptgon_core::hierarchy::PointPath| PointId::new(asset.clone(), path.clone());
+        let (rule, every) = match point.derived.as_ref()? {
+            Derived::Expression { expr, inputs } => (
+                Rule::Expression {
+                    expr: expr.clone(),
+                    inputs: inputs.iter().map(id).collect(),
+                },
+                point.interval,
+            ),
+            Derived::Aggregate {
+                of,
+                function,
+                window,
+            } => (
+                Rule::Aggregate {
+                    of: id(of),
+                    function: *function,
+                    window: Window::default(),
+                },
+                *window,
+            ),
+        };
+        Some(Self {
+            rule,
+            data_type: point.data_type.clone(),
+            every,
+            due: None,
+        })
+    }
+
+    /// The input whose readings this point collects.
+    pub(crate) fn collects(&self) -> Option<&PointId> {
+        match &self.rule {
+            Rule::Aggregate { of, .. } => Some(of),
+            Rule::Expression { .. } => None,
+        }
+    }
+
+    /// Adds one reading of the collected input.
+    pub(crate) fn collect(
+        &mut self,
+        value: Option<&Value>,
+        quality: Quality,
+        reason: Option<QualityReason>,
+    ) {
+        let Rule::Aggregate { window: w, .. } = &mut self.rule else {
+            return;
+        };
+        match value.and_then(number).filter(|_| quality == Quality::Good) {
+            Some(x) => {
+                w.min = if w.good == 0 { x } else { w.min.min(x) };
+                w.max = if w.good == 0 { x } else { w.max.max(x) };
+                w.sum += x;
+                w.good += 1;
+            }
+            None => {
+                w.not_good += 1;
+                w.reason = reason.or(w.reason);
+            }
+        }
+    }
+
+    /// The reading that is due at `now`, if one is. The first call only starts the clock.
+    pub(crate) fn due<'a>(
+        &mut self,
+        now: Instant,
+        last: impl Fn(&PointId) -> Option<&'a LastReading>,
+    ) -> Option<Reading> {
+        let due = *self.due.get_or_insert(now + self.every);
+        if now < due {
+            return None;
+        }
+        // Skips periods that were missed instead of catching up in a burst.
+        self.due = Some((due + self.every).max(now));
+        let (value, quality, reason) = match &mut self.rule {
+            Rule::Expression { expr, inputs } => {
+                let mut values = Vec::with_capacity(inputs.len());
+                let mut worst = (Quality::Good, None);
+                for input in inputs.iter() {
+                    // Nothing to say before every input was read once.
+                    let l = last(input)?;
+                    match l.value.as_ref().and_then(number) {
+                        Some(x) if l.quality != Quality::Bad => values.push(x),
+                        _ => return Some(Reading::bad(l.reason.unwrap_or(QualityReason::Unknown))),
+                    }
+                    if l.quality != Quality::Good {
+                        worst = (l.quality, l.reason);
+                    }
+                }
+                (expr.eval(&values), worst.0, worst.1)
+            }
+            Rule::Aggregate {
+                of,
+                function,
+                window,
+            } => {
+                last(of)?;
+                let w = std::mem::take(window);
+                if w.good == 0 {
+                    return Some(Reading::bad(w.reason.unwrap_or(QualityReason::Unknown)));
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let count = w.good as f64;
+                let x = match function {
+                    AggregateFunction::Min => w.min,
+                    AggregateFunction::Max => w.max,
+                    AggregateFunction::Mean => w.sum / count,
+                    AggregateFunction::Count => count,
+                };
+                if w.not_good == 0 {
+                    (x, Quality::Good, None)
+                } else {
+                    (x, Quality::Uncertain, w.reason)
+                }
+            }
+        };
+        if !value.is_finite() {
+            return Some(Reading::bad(QualityReason::NonFinite));
+        }
+        Some(Reading {
+            value: Some(typed(value, &self.data_type)),
+            quality,
+            reason,
+            source_ts: None,
+        })
+    }
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        other => other.to_f64(),
+    }
+}
+
+/// A computed number as the value to convert to the declared type. Rounding to `float32` is
+/// expected; a fraction for an integer type or another number than 0 or 1 for a bool is not, and
+/// the conversion marks it bad.
+fn typed(x: f64, to: &DataType) -> Value {
+    match to {
+        DataType::Bool if x == 0.0 || x == 1.0 => Value::Bool(x == 1.0),
+        #[allow(clippy::cast_possible_truncation)]
+        DataType::Float32 if (x as f32).is_finite() => Value::F32(x as f32),
+        _ => Value::F64(x),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use heptgon_config::Config;
+    use heptgon_core::time::UtcTime;
+
+    use super::*;
+    use crate::pipeline::{Mapper, build_plan};
+
+    const YAML: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: ratio, type: float32, expression: '[temp/c] / load' }
+      - { path: hot, type: bool, expression: '[temp/c] > 50' }
+      - { path: temp/c, address: 'counter', type: int16 }
+      - { path: load, address: 'counter', type: int16 }
+      - { path: mean, type: float64, aggregate: { of: temp/c, function: mean, window_s: 60 } }
+      - { path: n, type: uint32, aggregate: { of: temp/c, function: count, window_s: 60 } }
+";
+
+    fn ts() -> UtcTime {
+        UtcTime::from_unix_nanos(1_700_000_000_000_000_000).unwrap()
+    }
+
+    fn mapper() -> Mapper {
+        Mapper::new(&build_plan(&Config::parse(YAML).unwrap()).unwrap()).unwrap()
+    }
+
+    fn put(m: &mut Mapper, slot: usize, x: i64, quality: Quality, now: Instant) {
+        let reading = match quality {
+            Quality::Bad => Reading::bad(QualityReason::Timeout),
+            quality => Reading {
+                quality,
+                ..Reading::good(Value::I64(x), None)
+            },
+        };
+        m.map(slot, reading, ts(), now).unwrap();
+    }
+
+    /// Value and quality by point path of the samples that are due.
+    fn tick(m: &mut Mapper, now: Instant) -> Vec<(String, Option<Value>, Quality)> {
+        let mut due: Vec<_> = m
+            .tick(now, ts())
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let point = s.point().to_string();
+                let name = point.rsplit('/').next().unwrap().to_owned();
+                (name, s.value().cloned(), s.quality())
+            })
+            .collect();
+        due.sort_by(|a, b| a.0.cmp(&b.0));
+        due
+    }
+
+    fn of<'a>(
+        due: &'a [(String, Option<Value>, Quality)],
+        name: &str,
+    ) -> (&'a Option<Value>, Quality) {
+        let (_, v, q) = due.iter().find(|d| d.0 == name).unwrap();
+        (v, *q)
+    }
+
+    #[test]
+    fn expressions_and_windows_follow_their_inputs() {
+        let mut m = mapper();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(tick(&mut m, at(0)).is_empty(), "nothing was read yet");
+        put(&mut m, 0, 40, Quality::Good, at(0));
+        put(&mut m, 0, 80, Quality::Good, at(1));
+        put(&mut m, 1, 3, Quality::Good, at(1));
+        let due = tick(&mut m, at(2));
+        #[allow(clippy::cast_possible_truncation)]
+        let third = Value::F32((80.0_f64 / 3.0) as f32);
+        assert_eq!(of(&due, "ratio"), (&Some(third), Quality::Good));
+        assert_eq!(of(&due, "hot"), (&Some(Value::Bool(true)), Quality::Good));
+        assert!(!due.iter().any(|d| d.0 == "mean"), "window still open");
+
+        let due = tick(&mut m, at(61));
+        assert_eq!(of(&due, "mean"), (&Some(Value::F64(60.0)), Quality::Good));
+        assert_eq!(of(&due, "n"), (&Some(Value::U32(2)), Quality::Good));
+    }
+
+    #[test]
+    fn a_bad_input_never_gives_a_value() {
+        let mut m = mapper();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 0, 40, Quality::Good, at(0));
+        put(&mut m, 1, 0, Quality::Good, at(0));
+        let due = tick(&mut m, at(2));
+        assert_eq!(of(&due, "ratio"), (&None, Quality::Bad), "division by zero");
+
+        put(&mut m, 1, 2, Quality::Uncertain, at(2));
+        let due = tick(&mut m, at(4));
+        assert_eq!(of(&due, "ratio").1, Quality::Uncertain);
+
+        put(&mut m, 0, 0, Quality::Bad, at(4));
+        let due = tick(&mut m, at(6));
+        assert_eq!(of(&due, "ratio"), (&None, Quality::Bad));
+        assert_eq!(of(&due, "hot"), (&None, Quality::Bad));
+
+        // One good and one bad reading in the window, then a window without any.
+        let due = tick(&mut m, at(61));
+        assert_eq!(
+            of(&due, "mean"),
+            (&Some(Value::F64(40.0)), Quality::Uncertain)
+        );
+        let due = tick(&mut m, at(121));
+        assert_eq!(of(&due, "mean"), (&None, Quality::Bad));
+    }
+
+    #[test]
+    fn derived_points_are_not_read_and_are_refused_when_they_cannot_work() {
+        let plan = build_plan(&Config::parse(YAML).unwrap()).unwrap();
+        assert_eq!((plan[0].specs.len(), plan[0].derived.len()), (2, 4));
+        for (from, to) in [
+            ("'[temp/c] > 50'", "'ratio > 50'"),
+            ("'[temp/c] > 50'", "'nothing > 50'"),
+            ("'[temp/c] > 50'", "'1 +'"),
+            ("function: mean", "function: median"),
+            ("window_s: 60 } }", "window_s: 0 } }"),
+            ("path: hot, type: bool,", "path: hot, type: string,"),
+            (
+                "path: hot, type: bool,",
+                "path: hot, type: bool, address: counter,",
+            ),
+            ("path: hot, type: bool,", "path: hot, type: bool, bit: 1,"),
+            ("path: load, address: 'counter',", "path: load,"),
+        ] {
+            let yaml = YAML.replacen(from, to, 1);
+            assert_ne!(yaml, YAML, "{from}");
+            assert!(Config::parse(&yaml).is_err(), "{to}");
+        }
+    }
+}

@@ -1,0 +1,19 @@
+# ADR-0037: Derived points with an own expression grammar
+
+Status: accepted (2026-12-25)
+
+## Context
+
+FR-D07 asks for aggregation and safe expression rules.
+
+## Decision
+
+Derived points are points of a connection that the daemon computes. Expressions use a small grammar
+with an own parser in `heptgon-config`: no library, no scripting engine, no file or network access,
+bounded length, depth and inputs. Values are computed as `f64`. Inputs are read points of the same
+connection; the phase plan said "same asset", but one connection keeps reload simple and leaves no
+dependency between connections. A derived point cannot use another one, so there are no cycles.
+
+## Consequences
+
+Integers beyond 2^53 lose precision. Combining points of two connections needs a later decision.
