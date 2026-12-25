@@ -36,7 +36,7 @@ depend on it and runs on when it stops.
 | Sessions | in memory; end after 30 minutes without use, after 12 hours and at a restart; cookie `HttpOnly`, `SameSite=Strict`, and `Secure` with TLS |
 | Guessing passwords | after 5 failures for an account from one address, or 20 from one address, sign-in is blocked for 1 to 15 minutes |
 | Load | 1024 connections in all, 64 from one address (not on loopback), 2 password checks at a time |
-| To the daemon | `GET`; for an Engineer over TLS `POST /v1/config/check` and `POST /v1/reload` ([changing the config](#changing-the-config)); and at its own start, with no session and also without TLS, one `POST /v1/config/check` of the config file, to see whether it differs from what runs; nothing writes to a device |
+| To the daemon | `GET`; for an Engineer over TLS `POST /v1/config/check` and `POST /v1/reload` ([changing the config](#changing-the-config); the [forms](#what-the-forms-ask) send nothing); and at its own start, with no session and also without TLS, one `POST /v1/config/check` of the config file, to see whether it differs from what runs; nothing writes to a device |
 | Process | own user, the same systemd sandbox as `heptgond`; container with read-only root and no capabilities |
 
 **The token copy.** The UI needs the API token of `heptgond`. The package makes `heptgond` write a second copy to
@@ -63,7 +63,30 @@ a compromised `heptgon-ui` process can change what the gateway reads and where i
 | What is written | only a text that `heptgond` checked, only if the file is still the one the draft started from, atomically; a failed reload puts the old text back, unless the file was edited meanwhile or cannot be written, which the page says |
 | Secrets | a config that `heptgond` accepts holds references only, and so do its versions; a password typed into the file by hand is refused, but stays in the file and in a "found on disk" version; a draft that adds a `${file:...}` or `${env:...}` reference is refused before `heptgond` sees it, on check and on apply |
 | Versions | the last 50, in `/var/lib/heptgon-ui/versions` (`0700`) |
-| Trail | `config-file` and `config-versions` (reads of the file and of versions), `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page |
+| Trail | `config-file` and `config-versions` (reads of the file and of versions), `config-check`, `config-apply`, `config-restore` with the user, in the journal and on the Activity page; for the [forms](#what-the-forms-ask) only refusals |
+
+#### What the forms ask
+
+The forms and the points table of the web UI ([ui.md](ui.md#forms)) use four routes of `heptgon-ui`. They read no config file, write
+nothing and send nothing to `heptgond`: they work on the text that the browser sends, and the result goes through check and apply like
+a hand-written draft.
+
+| Route | Does |
+|---|---|
+| `GET /api/config/schema` | gives the JSON Schema of the config file |
+| `POST /api/config/items` | lists the connections, outputs and template names of a draft, as written |
+| `POST /api/config/change` | returns the draft with one connection or output added, replaced or removed |
+| `POST /api/config/csv` | returns the points of a CSV text |
+
+| What | Protection |
+|---|---|
+| Who | as for the config file: `engineer`, TLS also on loopback, recent input, and on `POST` the `Origin` check. A refusal for role, TLS or missing input is audited as `config-schema`, `config-items`, `config-change` or `config-csv`; a success is not audited |
+| Size | a draft or CSV text of at most 1 MiB, as is a new entry (nested at most 32 deep) and the resulting draft; more is answered with 413 |
+| Load | 2 drafts or CSV texts are worked on at once; another waits up to 5 seconds and is then answered with 503 `busy` |
+| Secrets | the answers hold what the draft holds; nothing of a draft or CSV text is logged, though an error answer may quote it |
+
+A password typed into a form, although it is refused at check, is in the draft in the browser and is sent to `heptgon-ui`, like one
+typed on the **Config** page. It is not saved to the file.
 
 What this does **not** prevent. Give `engineer` only to people you would trust with the config file itself.
 

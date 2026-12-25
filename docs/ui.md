@@ -53,7 +53,7 @@ the session cookie also to another program on `localhost` whose page you open, o
 
 ## Change the config from the browser
 
-Two things are needed. Without them the pages **Config** and **Versions** say why they cannot be used, or cannot save.
+Two things are needed. Without them the pages **Config** and **Versions** and the [forms](#forms) say why they cannot be used, or cannot save.
 
 1. **TLS**, also when you open the UI on `localhost`: set `tls` ([certificate](#reach-it-from-another-machine), with
    `--host localhost`). Without it the config file can be neither read nor changed.
@@ -75,6 +75,42 @@ To edit by hand, edit `/etc/heptgon/managed/heptgon.yaml` as root. An editor tha
 In containers this is not set up. `compose.yaml` mounts `heptgon.yaml` only in the `heptgon` container, so the UI does not see it:
 the **Config** page says that the config file does not exist, and `heptgon-ui` warns at its start that it cannot read it. Both are
 expected there.
+
+### Forms
+
+An Engineer can change one connection or one output without writing YAML:
+
+| To | Use |
+|---|---|
+| add a connection | **Connections**, **Add a connection** |
+| change or remove one | the page of the connection, **Edit <id>** |
+| add, change or remove an output | **Outputs**, **Add an output** or **Edit <id>** |
+
+A form changes the draft, not the gateway. **Save to the draft** (or **Remove**) opens **Config**, where you check and apply the draft as
+below. If you leave a form with input that is not in the draft, the page asks first. If your session ends meanwhile, that input is lost.
+
+- A field is named like its key in [config.md](config.md), and its help is in English. The fields follow the `connector` that you choose;
+  the settings block of the connector that you leave is taken out of the entry.
+- Saving a form without a change leaves the text as it is. A changed entry is written anew, and **comments inside it are lost**. Text
+  outside it, comments above it too, stays byte for byte. The changed lines on **Config** show this before you apply.
+- A form cannot edit a list that is written as `[...]`, or an entry without an id of its own. It refuses a change that would alter more
+  than the entry, for example because another entry uses a YAML anchor of it. Edit these as text on **Config**.
+- Forms do not change `node`, or the templates themselves. For a connection with a `template`, the form edits `template` and `params`.
+  It only shows the points: those that run now, and those written in the entry.
+- **A form makes no new secret.** A `password` field takes a `${env:...}` or `${file:...}` reference that the file already has. The field
+  is not masked. Anything else is refused at check ([new secrets are added by hand](#check-apply-go-back)).
+
+### Points table
+
+The form of a connection has its points in a table, 200 rows on a page, with a filter by path and buttons to add, duplicate and delete a
+row. **Enter** and **Shift+Enter** go down and up, as do the arrow keys; left and right go to the next cell when the caret is at the end
+of the text.
+
+To add many points, paste cells from a spreadsheet or CSV text **with a header row** into the box, or choose a CSV file (UTF-8, at most
+1 MiB). Then **Add to the points** or **Replace the points**. The columns are those of `heptgonctl import`:
+`path`, `address` and `type` (required), `unit`, `description`, `interval_ms`, `heartbeat_s`, `stale_after_s`, `bit`, `scale_factor`,
+`scale_offset`, `deadband_abs`, `deadband_percent`, `range_min`, `range_max`. If the text cannot be read, the page says why, with the line where it
+can, and nothing is added. The table accepts two points with the same path and says so; the check refuses them.
 
 ### Check, apply, go back
 
@@ -224,8 +260,8 @@ Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing f
 
 ## What it cannot do
 
-- **Offer forms.** The config is changed as YAML: there are no forms, test reads, browsing of devices or new secrets yet. It never
-  writes to a device.
+- **Try a connection, or take a new secret.** There are no test reads, browsing of devices, new secrets or setup of an empty install yet.
+  It never writes to a device.
 - **Show history.** It shows the last value of each point. For trends, use a consumer of the broker.
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.
   The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`). Only the newest 500 of each are in memory, so many sign-ins
