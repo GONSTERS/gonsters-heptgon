@@ -1,3 +1,11 @@
+<script module lang="ts">
+  /** By user: the input of a form that the end of a session closed. */
+  const held: Record<
+    string,
+    { form: string; start: Record<string, unknown>; value: Record<string, unknown>; pasted: string }
+  > = {};
+</script>
+
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import Browse from '../components/Browse.svelte';
@@ -22,7 +30,7 @@
   import { keep } from '../lib/keep';
   import { Refusal, type Drafted } from '../lib/probe.svelte';
   import { connectionFields, fields, type Field, type Schema } from '../lib/schema';
-  import { session } from '../lib/session.svelte';
+  import { ending, session } from '../lib/session.svelte';
   import type { ConfigFile } from '../lib/types';
 
   type Values = Record<string, unknown>;
@@ -68,8 +76,18 @@
     !!ready &&
     (typing || !!pasted.trim() || named() || unkept() || keep(ready.start, value) !== ready.start);
   openForm.changed = changed;
+  const me = session.user?.user ?? '';
+  // The server ended the session: the input waits for the same user, in memory only.
+  function hold() {
+    if (!ready || !changed()) return;
+    // What is typed in the control that has the focus is not in `value` yet.
+    if (typing) document.activeElement?.dispatchEvent(new Event('change', { bubbles: true }));
+    held[me] = { form: `${which}/${wanted ?? ''}`, start: ready.start, value, pasted };
+  }
+  ending.run = hold;
   onDestroy(() => {
     left = true;
+    if (ending.run === hold) ending.run = () => {};
     // The next form can be there before this one is gone.
     if (openForm.changed === changed) openForm.changed = () => false;
   });
@@ -115,6 +133,14 @@
       }
       value = start;
       ready = { schema, templates: items.templates, text, start };
+      const kept = held[me];
+      delete held[me];
+      // Not onto an entry that is another by now.
+      if (kept?.form === `${which}/${wanted ?? ''}` && JSON.stringify(kept.start) === JSON.stringify(start)) {
+        ready.start = kept.start;
+        value = kept.value;
+        pasted = kept.pasted;
+      }
     } catch (e) {
       const error = e as ApiError;
       const line = (error.body as { line?: number } | undefined)?.line;
@@ -214,6 +240,7 @@
     if (which === 'connection' && value.template == null && pasted.trim()) {
       return new Refusal(() => t('edit_pasted'));
     }
+    if (named()) return new Refusal(() => t('edit_name_unadded'));
     if (unkept()) return new Refusal(() => t('edit_secret_unsaved'));
     const next = keep(ready!.start, of) as Values;
     if (wanted !== undefined && next === ready!.start) return { next };

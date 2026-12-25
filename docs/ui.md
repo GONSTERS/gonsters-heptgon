@@ -87,10 +87,13 @@ An Engineer can change one connection or one output without writing YAML:
 | add, change or remove an output | **Outputs**, **Add an output** or `Edit <id>` |
 
 A form changes the draft, not the gateway. **Save to the draft** (or **Remove**) opens **Config**, where you check and apply the draft as
-below. If you leave a form with input that is not in the draft, the page asks first. If your session ends meanwhile, that input is lost.
+below. If you leave a form with input that is not in the draft, the page asks first. If the server ends your session meanwhile, the page
+holds the input in memory and puts it back when you sign in again. It is lost if another user opens a form first, if you reload or close
+the page, or if the entry has changed by then. A typed and unsaved password or map name is not held.
 
 - A field is named like its key in [config.md](config.md), and its help is in English. The fields follow the `connector` that you choose;
   the settings block of the connector that you leave is taken out of the entry.
+- A text with line breaks has a text box of several lines. A name typed under a map but not added stops **Save to the draft**.
 - Saving a form without a change leaves the text as it is. A changed entry is written anew, and **comments inside it are lost**. Text
   outside it, comments above it too, stays byte for byte. An anchor, alias or merge key inside a changed entry is written out as its
   values, so the entry no longer follows the shared block. The changed lines on **Config** show this before you apply.
@@ -98,7 +101,7 @@ below. If you leave a form with input that is not in the draft, the page asks fi
   than the entry, for example because another entry uses a YAML anchor of it. Edit these as text on **Config**.
 - Forms do not change `node`, or the templates themselves. For a connection with a `template`, the form edits `template` and `params`.
   It only shows the points: those that run now, and those written in the entry.
-- A `password` field holds a reference, not a password, and is not masked. It takes a `${env:...}` or `${file:...}` reference that the
+- A `password` field holds a reference, not a password. What is typed there is masked unless it is a `${...}` reference. It takes a `${env:...}` or `${file:...}` reference that the
   file already has, or one of a password set [under the field](#passwords). Anything else is refused at check.
 
 ### Points table

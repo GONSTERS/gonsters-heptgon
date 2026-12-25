@@ -107,6 +107,16 @@ test('a form keeps what was typed, is worked with the keyboard and leaves an unc
   await page.getByRole('navigation').getByRole('link', { name: 'Outputs' }).click();
   await expect(page).toHaveURL(/#edit\/connection\/press-01$/);
   await expect(field(page, 'asset')).toHaveValue('line9/press01');
+  // Back is refused as well, and the history is not shifted: the next Back still leaves the form.
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.goBack();
+  await expect(page).toHaveURL(/#edit\/connection\/press-01$/);
+  await expect(field(page, 'asset')).toHaveValue('line9/press01');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.goBack();
+  await expect(page).not.toHaveURL(/#edit/);
+  await page.goForward();
+  await field(page, 'asset').fill('line9/press01');
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('navigation').getByRole('link', { name: 'Config', exact: true }).click();
   await expect(editor(page)).toHaveValue(before);

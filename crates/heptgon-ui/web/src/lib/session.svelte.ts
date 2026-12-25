@@ -8,3 +8,6 @@ export const session = $state<{
   /** Node id of the gateway, empty while it is not known. */
   node: string;
 }>({ user: null, ended: false, node: '' });
+
+/** Run when the server ends the session, while the pages are still there. */
+export const ending = { run: () => {} };

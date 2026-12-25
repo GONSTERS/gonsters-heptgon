@@ -25,6 +25,9 @@
   /** Of the screen that is shown. */
   let hash = location.hash;
   let main = $state<HTMLElement>();
+  /** Which entry of the history is shown, to go back to it when leaving it is refused. */
+  let at: number = history.state?.at ?? 0;
+  history.replaceState({ at }, '');
   let lastUser = $state('');
   let shown = false;
 
@@ -47,9 +50,13 @@
   function move() {
     // Also what going back below sets off: the screen is that one already.
     if (location.hash === hash) return;
-    if (!mayLeave()) return history.replaceState(null, '', hash);
+    // An entry without a number is new: a link.
+    const next: number = history.state?.at ?? at + 1;
+    if (!mayLeave()) return history.go(at - next);
     route = current();
     hash = location.hash;
+    at = next;
+    history.replaceState({ at }, '');
   }
 
   resume()

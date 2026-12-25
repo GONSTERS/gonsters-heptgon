@@ -886,3 +886,89 @@ test('a node whose address is in the points cannot be ticked again', async () =>
   expect(boxes().map((b) => [b.disabled, b.checked])).toEqual([[true, false], [false, false]]);
   expect(main()).toContain('already in the points');
 });
+
+test('a map name that was typed and not added stops Save', async () => {
+  connections[1] = { id: 'press', value: templated, editable: true };
+  await open('#edit/connection/press');
+  const box = control('New name');
+  box.value = 'm';
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  await click('Save to the draft');
+  expect(changes()).toEqual([]);
+  expect(main()).toContain('Add the new name or clear its box first.');
+});
+
+test('a multi-line cell of a point keeps its line breaks', async () => {
+  connections[0] = {
+    id: 'sim-1',
+    value: { ...sim, points: [{ path: 'temp', address: 'sine', type: 'f64', description: 'a\nb' }] },
+    editable: true,
+  };
+  await open('#edit/connection/sim-1');
+  const cell = $<HTMLTextAreaElement>('textarea[aria-label="description of row 1"]')!;
+  expect(cell.value).toBe('a\nb');
+});
+
+/** As the server ends it: the next request says so. */
+const endSession = async () => {
+  answers['GET /api/session'] = () => [401, { code: 'signed_out' }];
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+  expect(session.user).toBeNull();
+};
+const signIn = async (user: string) => {
+  session.user = { user, role: 'engineer' };
+  session.ended = false;
+  await settle();
+  await settle();
+};
+
+test('a form gets its input back after the server ended the session, for the same user', async () => {
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x/y');
+  // Typed, and the control not left.
+  const interval = control('interval_ms');
+  interval.focus();
+  interval.value = '250';
+  interval.dispatchEvent(new Event('input', { bubbles: true }));
+  await endSession();
+  await signIn('eve');
+  expect(control('asset').value).toBe('x/y');
+  expect(control('interval_ms').value).toBe('250');
+  expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain('x/y');
+});
+
+test('another user does not get the input of a form', async () => {
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x/y');
+  await endSession();
+  await signIn('mallory');
+  expect(control('asset').value).toBe('a/b');
+});
+
+test('input of a form is dropped when the entry is another by now', async () => {
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x/y');
+  await endSession();
+  connections[0] = { id: 'sim-1', value: { ...sim, asset: 'other' }, editable: true };
+  await signIn('eve');
+  expect(control('asset').value).toBe('other');
+});
+
+test('Back or a link that is refused puts the history back where the form is', async () => {
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x');
+  const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+  vi.stubGlobal('confirm', () => false);
+  const arrive = async (state: unknown, hash: string) => {
+    history.replaceState(state, '', `/${hash}`);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await settle();
+  };
+  // Back to the entry before the form, then a link, which makes a new entry.
+  await arrive({ at: -1 }, '#connections');
+  expect(go).toHaveBeenLastCalledWith(1);
+  await arrive(null, '#outputs');
+  expect(go).toHaveBeenLastCalledWith(-1);
+  go.mockRestore();
+});
