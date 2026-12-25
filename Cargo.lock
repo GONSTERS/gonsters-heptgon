@@ -1277,6 +1277,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-hostlink"
+version = "1.1.0"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-connector-words",
+ "heptgon-core",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-iec104"
 version = "1.1.0"
 dependencies = [
@@ -1515,6 +1526,7 @@ dependencies = [
  "heptgon-connector-dnp3",
  "heptgon-connector-eip",
  "heptgon-connector-fins",
+ "heptgon-connector-hostlink",
  "heptgon-connector-iec104",
  "heptgon-connector-mbus",
  "heptgon-connector-modbus",
