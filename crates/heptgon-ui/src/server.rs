@@ -784,13 +784,22 @@ async fn values(
     // The rule for ids in the config, which leaves nothing that has a meaning in a path.
     let id = id.ok().and_then(|Path(id)| Segment::new(&id).ok());
     let id = id.ok_or(Failure::NotFound)?;
-    let ValuesQuery { q, offset, limit } = known(query)?;
+    let path = values_path(id.as_str(), &known(query)?);
+    let path = path.ok_or(Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+    state.forward(&path).await
+}
+
+/// The daemon's path for the values of connection `id`, which the caller has checked. `None`
+/// if the search text is too long.
+pub(crate) fn values_path(id: &str, query: &ValuesQuery) -> Option<String> {
+    let ValuesQuery { q, offset, limit } = query;
     if q.len() > MAX_SEARCH {
-        return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
+        return None;
     }
     let q: String = q.bytes().map(|b| format!("%{b:02X}")).collect();
-    let path = format!("/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}");
-    state.forward(&path).await
+    Some(format!(
+        "/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}"
+    ))
 }
 
 async fn events(
