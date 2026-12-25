@@ -290,6 +290,7 @@ where
             Ok(mut m) => m.register(&plan),
             Err(_) => return,
         };
+        let points = plan.specs.len() + plan.derived.len();
         let ConnectionPlan {
             id,
             specs,
@@ -298,7 +299,7 @@ where
             interval,
             ..
         } = plan;
-        let conn_metrics = self.status.register_connection(id.as_str(), specs.len());
+        let conn_metrics = self.status.register_connection(id.as_str(), points);
         let (tx, mut rx) = mpsc::channel::<Event>(CHANNEL);
         let (stop, stop_rx) = watch::channel(false);
         let mut settings =

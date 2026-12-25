@@ -129,6 +129,36 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Derived points (FR-D07)
+
+A point can be computed from other points of the same connection instead of being read
+([ADR-0037](adr/0037-derived-points.md)). It has `expression` or `aggregate` instead of `address`,
+and its type is a number or `bool`.
+
+```yaml
+points:
+  - { path: temp_c, address: 'DT100', type: int16 }
+  - { path: temp_f, type: float64, expression: 'temp_c * 9 / 5 + 32' }
+  - { path: temp_avg_1m, type: float64, aggregate: { of: temp_c, function: mean, window_s: 60 } }
+```
+
+**`expression`:** numbers, `true`, `false`, point paths (`temp_c`; write `[spindle/speed]` for a
+path with `/`, `-` or a digit first), `+ - * / %`, `== != < <= > >=`, `&& || !`, parentheses, `abs`,
+`min`, `max`, `round`. At most 256 characters, 16 levels and 16 points. It is evaluated once every
+interval of the derived point, from the last values of its inputs. An integer type needs a whole
+result (use `round`), a `bool` needs 0 or 1; otherwise the sample is bad.
+
+**`aggregate`:** `function` is `min`, `max`, `mean` or `count` (of good values), `window_s` is 1 to
+86400. One sample at the end of each window.
+
+**Quality:** a bad input gives a bad result without a value. An uncertain input gives an uncertain
+result. Division by zero and other results that are not finite are bad. A window without a good
+value is bad; a window with some values that were not good is uncertain over the good ones. An open
+window is lost when the daemon stops or reloads the connection.
+
+`deadband` and `heartbeat_s` work on a derived point; `scale`, `bit` and `stale_after_s` do not.
+An input must be a point that is read, not another derived point.
+
 ### Asset templates
 
 A template is a named point list. Connections that name it get its points, with their own parameters
@@ -167,7 +197,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:`, `sparkplug:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:`, `sparkplug:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -288,6 +318,39 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | the agent |
 | `port` | 5000 | |
 | `device` | all | read one device of the agent |
+
+**`hostlink`** (Keyence KV, reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | |
+| `port` | 8501 | TCP port of the PLC's Host Link (upper link) function |
+
+**`mewtocol`** (Panasonic, reads only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | |
+| `port` | required | TCP port of the PLC's MEWTOCOL connection, as set in its configuration |
+| `station` | 1 | station (unit) number, 1 to 99 |
+
+**`http`** (polls a JSON document, `GET` only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | `http://` or `https://` |
+| `ca_file` | system store | CA certificate of the server (`https`) |
+| `bearer_token` | none | secret reference; `https` only |
+| `username`, `password` | none | basic authentication; `password` is a secret reference; `https` only |
+
+**`file`** (values that another program writes to a file, read only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | path below the ingest directory, ending in `.csv` or `.json` |
+
+The ingest directory is `/var/lib/heptgon-ingest`, or `HEPTGON_INGEST_DIR` in the environment of the
+daemon. The configuration cannot change it.
 
 **`mbus`** (reads meter data only)
 

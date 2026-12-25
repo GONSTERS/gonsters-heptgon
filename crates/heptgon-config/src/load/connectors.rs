@@ -6,15 +6,20 @@
 
 use std::path::PathBuf;
 
+use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
-    Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
-    MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
-    SlmpSettings, SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
+    HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
+    ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
+    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
+    SparkplugIngestSettings,
 };
+use crate::model::{HttpCredentials, HttpSettings};
+use crate::raw::RawFile;
+use crate::raw::RawHttp;
 use crate::raw::{
-    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
-    RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
+    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawMbus,
+    RawMewtocol, RawModbus, RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
 };
 use crate::secret::SecretRef;
 
@@ -38,6 +43,10 @@ pub(super) struct Blocks {
     pub(super) dnp3: Option<Dnp3Settings>,
     pub(super) mtconnect: Option<MtconnectSettings>,
     pub(super) mbus: Option<MbusSettings>,
+    pub(super) hostlink: Option<HostlinkSettings>,
+    pub(super) mewtocol: Option<MewtocolSettings>,
+    pub(super) http: Option<HttpSettings>,
+    pub(super) file: Option<FileSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -68,6 +77,10 @@ pub(super) fn validate(
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
         (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
         (ConnectorKind::Mbus, raw.mbus.is_some()),
+        (ConnectorKind::Hostlink, raw.hostlink.is_some()),
+        (ConnectorKind::Mewtocol, raw.mewtocol.is_some()),
+        (ConnectorKind::Http, raw.http.is_some()),
+        (ConnectorKind::File, raw.file.is_some()),
         (ConnectorKind::Sparkplug, raw.sparkplug.is_some()),
     ];
     for (k, here) in present {
@@ -103,6 +116,10 @@ pub(super) fn validate(
             out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
         }
         ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
+        ConnectorKind::Hostlink => out.hostlink = hostlink(base, raw.hostlink.as_ref(), problems),
+        ConnectorKind::Mewtocol => out.mewtocol = mewtocol(base, raw.mewtocol.as_ref(), problems),
+        ConnectorKind::Http => out.http = http(base, raw.http.as_ref(), problems),
+        ConnectorKind::File => out.file = file(base, raw.file.as_ref(), problems),
         ConnectorKind::Sparkplug => out.sparkplug = sparkplug(base, raw, problems),
     }
     let have = match kind {
@@ -122,6 +139,10 @@ pub(super) fn validate(
         ConnectorKind::Dnp3 => out.dnp3.is_some(),
         ConnectorKind::Mtconnect => out.mtconnect.is_some(),
         ConnectorKind::Mbus => out.mbus.is_some(),
+        ConnectorKind::Hostlink => out.hostlink.is_some(),
+        ConnectorKind::Mewtocol => out.mewtocol.is_some(),
+        ConnectorKind::Http => out.http.is_some(),
+        ConnectorKind::File => out.file.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -478,8 +499,10 @@ fn mqtt_block(
         ok = false;
     }
     let mut topics: Vec<String> = Vec::new();
-    for (i, p) in raw.points.iter().enumerate() {
-        let (topic, pointer) = split_mqtt_address(&p.address.value);
+    // A derived point has no address; a missing one elsewhere is reported with the point.
+    let addressed = raw.points.iter().enumerate();
+    for (i, address) in addressed.filter_map(|(i, p)| Some((i, p.address.as_ref()?))) {
+        let (topic, pointer) = split_mqtt_address(&address.value);
         if !topic_filter_ok(topic) {
             add(
                 problems,
@@ -575,7 +598,9 @@ fn sparkplug(
     let group_id = level(s.group_id.as_ref(), "group_id", problems);
     let edge_node_id = level(s.edge_node_id.as_ref(), "edge_node_id", problems);
     for (i, p) in raw.points.iter().enumerate() {
-        let address = &p.address;
+        let Some(address) = p.address.as_ref() else {
+            continue;
+        };
         let (device, metric) = match address.value.split_once('|') {
             Some((d, m)) => (Some(d), m),
             None => (None, address.value.as_str()),
@@ -1187,6 +1212,173 @@ fn mtconnect(
         device: raw.device.clone(),
     };
     ok.then_some(settings)
+}
+
+fn hostlink(
+    base: &str,
+    raw: Option<&RawHostlink>,
+    problems: &mut Problems,
+) -> Option<HostlinkSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "hostlink", problems);
+        return None;
+    };
+    let b = format!("{base}.hostlink");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = HostlinkSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(8501),
+    };
+    ok.then_some(settings)
+}
+
+fn mewtocol(
+    base: &str,
+    raw: Option<&RawMewtocol>,
+    problems: &mut Problems,
+) -> Option<MewtocolSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "mewtocol", problems);
+        return None;
+    };
+    let b = format!("{base}.mewtocol");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), "not a valid host name");
+        ok = false;
+    }
+    if raw.port.is_none_or(|p| p == 0) {
+        add(
+            problems,
+            format!("{b}.port"),
+            "a port that is not 0 is required",
+        );
+        ok = false;
+    }
+    let station = raw.station.unwrap_or(1);
+    if !(1..=99).contains(&station) {
+        add(problems, format!("{b}.station"), "station must be 1 to 99");
+        ok = false;
+    }
+    let settings = MewtocolSettings {
+        host: host?.to_owned(),
+        port: raw.port?,
+        station,
+    };
+    ok.then_some(settings)
+}
+
+fn http(base: &str, raw: Option<&RawHttp>, problems: &mut Problems) -> Option<HttpSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "http", problems);
+        return None;
+    };
+    let b = format!("{base}.http");
+    let url = required(raw.url.as_ref(), format!("{b}.url"), "url", problems)?;
+    let mut ok = true;
+    // The URL may hold a token in its query: no message repeats it.
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        (None, None) => (false, ""),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || url.contains(char::is_whitespace) {
+        add(
+            problems,
+            format!("{b}.url"),
+            "an http:// or https:// URL without a user name is needed",
+        );
+        ok = false;
+    }
+    let token = secret(
+        raw.bearer_token.as_ref(),
+        format!("{b}.bearer_token"),
+        problems,
+    );
+    let password = secret(raw.password.as_ref(), format!("{b}.password"), problems);
+    let (token, password) = (token?, password?);
+    if raw.username.is_some() != password.is_some() {
+        add(
+            problems,
+            format!("{b}.username"),
+            "username and password go together",
+        );
+        ok = false;
+    }
+    if token.is_some() && password.is_some() {
+        add(
+            problems,
+            format!("{b}.bearer_token"),
+            "use a token or a password, not both",
+        );
+        ok = false;
+    }
+    if (token.is_some() || password.is_some()) && !secure {
+        add(
+            problems,
+            format!("{b}.url"),
+            "credentials are only sent over https",
+        );
+        ok = false;
+    }
+    if raw.ca_file.is_some() && !secure {
+        add(
+            problems,
+            format!("{b}.ca_file"),
+            "ca_file needs an https:// URL",
+        );
+        ok = false;
+    }
+    let auth = match (token, &raw.username, password) {
+        (Some(token), _, _) => Some(HttpCredentials::Bearer(token)),
+        (None, Some(username), Some(password)) => Some(HttpCredentials::Basic {
+            username: username.clone(),
+            password,
+        }),
+        _ => None,
+    };
+    ok.then(|| HttpSettings {
+        url: url.to_owned(),
+        ca_file: raw.ca_file.clone().map(PathBuf::from),
+        auth,
+    })
+}
+
+fn file(base: &str, raw: Option<&RawFile>, problems: &mut Problems) -> Option<FileSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "file", problems);
+        return None;
+    };
+    let path = format!("{base}.file.name");
+    let name = required(raw.name.as_ref(), path.clone(), "name", problems)?;
+    let relative =
+        !name.starts_with('/') && name.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    if !relative || !(name.ends_with(".csv") || name.ends_with(".json")) {
+        add(
+            problems,
+            path,
+            "a relative path without '..' that ends in .csv or .json",
+        );
+        return None;
+    }
+    Some(FileSettings {
+        name: name.to_owned(),
+    })
 }
 
 fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<MbusSettings> {

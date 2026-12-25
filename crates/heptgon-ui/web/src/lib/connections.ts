@@ -22,6 +22,10 @@ const PROTOCOLS = new Map([
   ['dnp3', 'DNP3'],
   ['mtconnect', 'MTConnect'],
   ['mbus', 'M-Bus'],
+  ['hostlink', 'Host Link'],
+  ['mewtocol', 'MEWTOCOL'],
+  ['http', 'HTTP'],
+  ['file', 'File'],
   ['sparkplug', 'Sparkplug B'],
 ]);
 
