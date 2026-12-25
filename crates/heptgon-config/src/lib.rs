@@ -3,6 +3,7 @@
 //! Requirements: FR-M01 (YAML config with helpful errors), FR-M02 (secrets never printed),
 //! ADR-0008 (parser). Use [`Config::load`] for files and [`Config::parse`] for text.
 
+pub mod csv;
 mod edit;
 mod error;
 mod load;
