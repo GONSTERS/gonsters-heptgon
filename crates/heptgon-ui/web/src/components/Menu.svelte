@@ -1,6 +1,6 @@
 <script lang="ts">
   import { signOut } from '../lib/api';
-  import { drafts, unsaved } from '../lib/draft.svelte';
+  import { drafts, mayLeave, unsaved } from '../lib/draft.svelte';
   import { t } from '../lib/i18n';
   import { prefs, setTheme, type Theme } from '../lib/prefs.svelte';
   import type { SignedIn } from '../lib/session.svelte';
@@ -24,7 +24,8 @@
   async function out() {
     failed = false;
     const name = user.user;
-    if (unsaved(drafts[name]) && !confirm(t('yaml_sign_out'))) return;
+    // One question: that about the draft also covers the form.
+    if (unsaved(drafts[name]) ? !confirm(t('yaml_sign_out')) : !mayLeave()) return;
     try {
       await signOut();
       delete drafts[name];

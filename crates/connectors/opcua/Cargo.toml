@@ -20,4 +20,4 @@ async-opcua = { version = "~0.20", default-features = false, features = ["client
 tokio = { workspace = true, features = ["time", "sync", "rt"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "time", "io-util"] }

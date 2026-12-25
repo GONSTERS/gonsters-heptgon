@@ -53,7 +53,7 @@ the session cookie also to another program on `localhost` whose page you open, o
 
 ## Change the config from the browser
 
-Two things are needed. Without them the pages **Config** and **Versions** say why they cannot be used, or cannot save.
+Two things are needed. Without them the pages **Config** and **Versions** and the [forms](#forms) say why they cannot be used, or cannot save.
 
 1. **TLS**, also when you open the UI on `localhost`: set `tls` ([certificate](#reach-it-from-another-machine), with
    `--host localhost`). Without it the config file can be neither read nor changed.
@@ -76,6 +76,85 @@ In containers this is not set up. `compose.yaml` mounts `heptgon.yaml` only in t
 the **Config** page says that the config file does not exist, and `heptgon-ui` warns at its start that it cannot read it. Both are
 expected there.
 
+### Forms
+
+An Engineer can change one connection or one output without writing YAML:
+
+| To | Use |
+|---|---|
+| add a connection | **Connections**, **Add a connection** |
+| change or remove one | the page of the connection, `Edit <id>` |
+| add, change or remove an output | **Outputs**, **Add an output** or `Edit <id>` |
+
+A form changes the draft, not the gateway. **Save to the draft** (or **Remove**) opens **Config**, where you check and apply the draft as
+below. If you leave a form with input that is not in the draft, the page asks first. If the server ends your session meanwhile, the page
+holds the input in memory and puts it back when you sign in again. It is lost if another user opens a form first, if anybody signs out, if you
+reload or close the page, or if the entry has changed by then. A typed and unsaved password or map name is not held.
+
+- A field is named like its key in [config.md](config.md), and its help is in English. The fields follow the `connector` that you choose;
+  the settings block of the connector that you leave is taken out of the entry.
+- A text with line breaks has a text box of several lines. A name typed under a map but not added stops **Save to the draft**.
+- Saving a form without a change leaves the text as it is. A changed entry is written anew, and **comments inside it are lost**. Text
+  outside it, comments above it too, stays byte for byte. **Remove** also takes the comments indented under the entry, up to a blank line. An anchor, alias or merge key inside a changed entry is written out as its
+  values, so the entry no longer follows the shared block. The changed lines on **Config** show this before you apply.
+- A form cannot edit a list that is written as `[...]`, or an entry without an id of its own. It refuses a change that would alter more
+  than the entry, for example because another entry uses a YAML anchor of it. Edit these as text on **Config**.
+- Forms do not change `node`, or the templates themselves. For a connection with a `template`, the form edits `template` and `params`.
+  It only shows the points: those that run now, and those written in the entry.
+- A `password` field holds a reference, not a password. What is typed there is masked unless it is a `${...}` reference. It takes a `${env:...}` or `${file:...}` reference that the
+  file already has, or one of a password set [under the field](#passwords). Anything else is refused at check.
+
+### Points table
+
+The form of a connection has its points in a table, 200 rows on a page, with a filter by path and buttons to add, duplicate and delete a
+row. **Enter** and **Shift+Enter** go down and up, as do the arrow keys; left and right go to the next cell when the caret is at the end
+of the text.
+
+To add many points, paste cells from a spreadsheet or CSV text **with a header row** into the box, or choose a CSV file (UTF-8, at most
+1 MiB). Then **Add to the points** or **Replace the points**. The columns are those of `heptgonctl import`:
+`path`, `address` and `type` (required), `unit`, `description`, `interval_ms`, `heartbeat_s`, `stale_after_s`, `bit`, `scale_factor`,
+`scale_offset`, `deadband_abs`, `deadband_percent`, `range_min`, `range_max`. If the text cannot be read, the page says why, with the line where it
+can, and nothing is added. The table accepts two points with the same path, and the check refuses them. The page warns about such
+paths only after **Add to the points** or **Replace the points**, not after an edit in the table.
+
+### Passwords
+
+Under each field that takes a password, an Engineer can **Set a new password**: a name (`a-z`, `0-9`, `_`, `-`, at most 64) and the
+password (1 to 4096 bytes, no line breaks). The gateway keeps it as a file in the secret store of `heptgond` (`/var/lib/heptgon/secrets`
+in the packages), and the field gets the reference `${file:/var/lib/heptgon/secrets/<name>}`. Save the form and apply the draft as usual.
+
+- The page lists the names, never a password. Nothing reads a password back, and nothing in the browser deletes one. To delete one, remove
+  its file as root once no config and no saved version that you want names it.
+- A temporary file that a crash left in the store is removed when `heptgond` starts.
+- The store holds at most 256 names. A new name past that is refused; a name that is there can still be replaced.
+- A password that is typed and not saved stops **Save to the draft** and tests, and leaving the form asks first.
+- **Replacing a password changes no text**, after a question that names it. To have the new password used by Apply, save it under a new
+  name instead. Every connection and output that uses the name keeps the old one until it is restarted. **Apply** restarts nothing if the text did not change, and neither does `systemctl reload heptgond`. Run
+  `sudo systemctl restart heptgond` (reading stops for a moment), or change that entry and apply.
+- The password crosses the network only over TLS. Your browser may offer to keep it; that is up to the browser.
+
+### Try before saving
+
+The form of a connection can use the device before anything is saved. It works on the draft with the form applied, and saves and
+publishes nothing.
+
+- **Read values** connects, reads the first 50 points once and disconnects. It shows value, quality and reason. A change of the form
+  drops the result.
+- **Browse** (OPC UA without `template` only) lists the variables of the server. Tick some and add them to the points table; the path is
+  made from the name, and the data type is the one that the server declares for the node. For a node without a usable one (a structure, a
+  matrix, a type of the server's own), choose it yourself. A node whose address is already in the table cannot be
+  ticked. A new connection needs no point to be browsed. Browse stops at 2,000 nodes or 6 levels, so the list can be incomplete.
+- **A test is a second session to the device.** A device that allows only one master (IEC 104, DNP3, some PLCs) may drop the running
+  connection or refuse the test.
+- A test of an `mqtt` connection proves only the sign-in: it does not subscribe, so the points read as bad or stale. It uses a client id
+  of its own.
+- One test at a time on the gateway, at most one a second. The connection's `timeout_ms` counts for at most 10 seconds in a test; a
+  browse can take about a minute.
+- A serial port that a running Modbus RTU connection uses is refused. Another serial port that the draft names is opened.
+- A password reference from the config file (not one of the store) is sent by a test only if the connector settings (`mqtt`, `opcua` or
+  `snmp`) are the same as those of a connection in the file; MQTT topics may differ. After another change, apply first, or set a new
+  password under the field.
+
 ### Check, apply, go back
 
 On **Config**, an Engineer edits the whole file as text. **Check** asks `heptgond` whether it would load the text, shows which
@@ -87,14 +166,15 @@ reason, and if `heptgond` may need a restart, the command for it.
 - A draft lives in the browser page only. It is gone when you close or reload the page.
 - If the file changed after your draft started (by hand, or by another Engineer), nothing is overwritten. Open the new file; your
   draft stays below it to copy from. Only one apply runs at a time.
-- **New secrets are added by hand.** A draft may use only the `${env:...}` and `${file:...}` references that the file on the
-  gateway already has. Add a new one as root in `/etc/heptgon/managed/heptgon.yaml`, then `sudo systemctl reload heptgond`.
+- **New references.** A draft may use the `${env:...}` and `${file:...}` references that the file on the gateway already has, and those
+  of the [secret store](#passwords). Add any other one as root in `/etc/heptgon/managed/heptgon.yaml`, then
+  `sudo systemctl reload heptgond`.
 - `node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` need a hand edit and a restart.
 - Removing a connection does not clear its retained messages on the broker.
 - The limits are those of `heptgond`: at most 1 MiB, and see [config.md](config.md#secrets) for the files that the config names.
 - **Versions** holds the last 50 texts, in `/var/lib/heptgon-ui/versions`, with who saved them, when, and an optional note. To go
   back, compare a version, **Use this version**, then check and apply it like any draft. A version that uses a secret reference that
-  the current file no longer has is refused: put the reference back by hand first.
+  is neither in the current file nor in the secret store is refused: put it back by hand first.
 - If the service or the machine stops between saving and reloading, the file is new and `heptgond` still runs the old one. The
   **Config** page says that `heptgond` does not run this file, and the log of `heptgon-ui` says so at its start. Check and apply it,
   or go back to a version.
@@ -108,7 +188,7 @@ Read [what this gives an Engineer](security.md#changing-the-config) before you g
 | Role | May |
 |---|---|
 | `viewer` | see everything except the sign-ins of others |
-| `engineer` | the same, see who signed in and out and who changed the config (Activity), and read and change the config file |
+| `engineer` | the same, see who signed in and out and who changed the config (Activity), read and change the config file, test a connection and set passwords |
 
 ```
 sudo heptgon-ui user add maria --role viewer
@@ -224,8 +304,8 @@ Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing f
 
 ## What it cannot do
 
-- **Offer forms.** The config is changed as YAML: there are no forms, test reads, browsing of devices or new secrets yet. It never
-  writes to a device.
+- **Set up an empty install.** The config file has to exist and be valid first.
+- **Write to a device.** A test connects, reads or browses, and disconnects.
 - **Show history.** It shows the last value of each point. For trends, use a consumer of the broker.
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.
   The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`). Only the newest 500 of each are in memory, so many sign-ins

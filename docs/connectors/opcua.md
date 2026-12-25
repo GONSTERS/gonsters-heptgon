@@ -32,7 +32,9 @@ See [config.md](../config.md#connection-options) (`opcua:` block): `endpoint`, `
 
 A node id in text form: `ns=2;s=Press1.Speed`, `ns=2;i=1234`, `i=2258`. `heptgonctl browse <id>`
 (or `GET /v1/connections/{id}/browse`) lists the variables under the Objects folder (depth 6, at
-most 2000 nodes) and gives each address to copy.
+most 2000 nodes) and gives each address to copy. `data_type` is read from the node's `DataType`
+and `ValueRank` attributes; it is empty for anything but a built-in scalar or one dimensional array, and when the server does not answer
+in time.
 
 ## Quality
 

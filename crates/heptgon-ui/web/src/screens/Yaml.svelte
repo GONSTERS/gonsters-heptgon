@@ -12,6 +12,7 @@
     follow,
     isDirty,
     loadMessage,
+    REASONS,
     takeFile,
     UNTOUCHED,
     type Draft,
@@ -25,14 +26,6 @@
   /** Longer than the server takes to compare the file with what runs. */
   const LOAD_LIMIT = 30_000;
   const MAX_NOTE = 500;
-  const REASONS = {
-    not_managed: 'yaml_not_managed',
-    missing: 'yaml_missing',
-    not_regular: 'yaml_not_regular',
-    not_utf8: 'yaml_not_utf8',
-    too_large: 'yaml_big',
-    io: 'yaml_io',
-  } as const;
   // Both are fixed for this screen: another user gets a new one.
   const engineer = session.user?.role === 'engineer';
   const d: Draft = draftOf(session.user?.user ?? '');

@@ -1,0 +1,408 @@
+<script lang="ts">
+  import { onDestroy, tick, untrack } from 'svelte';
+  import Browse from '../components/Browse.svelte';
+  import Mark from '../components/Mark.svelte';
+  import Points from '../components/Points.svelte';
+  import SchemaFields from '../components/SchemaFields.svelte';
+  import TestRead from '../components/TestRead.svelte';
+  import { ApiError, get, post } from '../lib/api';
+  import {
+    draftOf,
+    editDraft,
+    follow,
+    formMessage,
+    loadMessage,
+    openForm,
+    REASONS,
+    type Draft,
+  } from '../lib/draft.svelte';
+  import { plain } from '../lib/format';
+  import { gateway } from '../lib/gateway.svelte';
+  import { t } from '../lib/i18n';
+  import { keep } from '../lib/keep';
+  import { Refusal, type Drafted } from '../lib/probe.svelte';
+  import { connectionFields, fields, type Field, type Schema } from '../lib/schema';
+  import { ending, session } from '../lib/session.svelte';
+  import type { ConfigFile } from '../lib/types';
+
+  type Values = Record<string, unknown>;
+  type Item = { id: string; value: Values; editable: boolean };
+  type Items = { connections: Item[]; sinks: Item[]; templates: string[] };
+
+  /** Without `id` for a new entry. */
+  let { kind, id }: { kind: 'connection' | 'sink'; id?: string } = $props();
+
+  /** The sink types that the daemon knows. */
+  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug'];
+  const ROWS = 200;
+  // All fixed for this form: another route or user gets a new one.
+  const engineer = session.user?.role === 'engineer';
+  const d: Draft = draftOf(session.user?.user ?? '');
+  const which = untrack(() => kind);
+  const wanted = untrack(() => id);
+
+  let ready = $state.raw<{ schema: Schema; templates: string[]; text: string; start: Values }>();
+  let value = $state.raw<Values>({});
+  /** Why there is no form. */
+  let stop = $state.raw<{ message: string; config?: boolean; retry?: boolean }>();
+  /** What the last action has to say. */
+  let said = $state.raw<{ text: () => string; fault: boolean; config?: boolean; moved?: boolean }>();
+  let alert = $state<HTMLElement>();
+  /** Typed, and not yet in `value`: that happens when the control is left. */
+  let typing = false;
+  let saving = $state(false);
+  let left = false;
+  /** The draft has what the form holds. */
+  let saved = false;
+  /** In the paste box of the points, and not added. */
+  let pasted = $state('');
+  let form = $state<HTMLFormElement>();
+  /** The name of a new map entry, typed and not added. */
+  const named = () =>
+    [...(form?.querySelectorAll<HTMLInputElement>('[data-new-name]') ?? [])].some((i) => i.value);
+  /** A password typed under a field, and not saved. Only asked whether it is empty. */
+  const unkept = () =>
+    [...(form?.querySelectorAll<HTMLInputElement>('[data-new-secret]') ?? [])].some((i) => i.value !== '');
+  const changed = () =>
+    !saved &&
+    !!ready &&
+    (typing || !!pasted.trim() || named() || unkept() || keep(ready.start, value) !== ready.start);
+  openForm.changed = changed;
+  const me = session.user?.user ?? '';
+  // The server ended the session: the input waits for the same user, in memory only.
+  function hold() {
+    if (!ready || !changed()) return;
+    // What is typed in the control that has the focus is not in `value` yet.
+    if (typing) document.activeElement?.dispatchEvent(new Event('change', { bubbles: true }));
+    ending.held = { user: me, form: `${which}/${wanted ?? ''}`, start: ready.start, value, pasted };
+  }
+  // What another user typed can be a password: it does not stay in memory.
+  if (ending.held?.user !== me) delete ending.held;
+  ending.run = hold;
+  onDestroy(() => {
+    left = true;
+    if (ending.run === hold) ending.run = () => {};
+    // The next form can be there before this one is gone.
+    if (openForm.changed === changed) openForm.changed = () => false;
+  });
+
+  const heading = $derived(
+    wanted === undefined ? t(`edit_add_${which}`) : t(`edit_${which}`, { id: plain(wanted) }),
+  );
+
+  async function load() {
+    stop = undefined;
+    let file: ConfigFile;
+    let schema: Schema;
+    try {
+      [schema, file] = await Promise.all([
+        get<Schema>('/api/config/schema'),
+        get<ConfigFile>('/api/config/file'),
+      ]);
+    } catch (e) {
+      stop = { message: loadMessage(e as ApiError), retry: true };
+      return;
+    }
+    // While an apply runs the file is the new one and the base still the old.
+    if (file.text !== null && d.busy !== 'apply') {
+      follow(d, { text: file.text, sha256: file.sha256! });
+    }
+    const text = d.text;
+    if (text === null) {
+      stop = { message: t(REASONS[file.reason ?? 'io']), config: true };
+      return;
+    }
+    try {
+      const items = await post<Items>('/api/config/items', { text });
+      let start: Values = {};
+      if (wanted !== undefined) {
+        const list = which === 'sink' ? items.sinks : items.connections;
+        const item = list.find((i) => i.id === wanted);
+        if (!item?.editable) {
+          const key = item ? 'edit_locked' : 'edit_gone';
+          stop = { message: t(key, { id: plain(wanted) }), config: true };
+          return;
+        }
+        start = item.value;
+      }
+      value = start;
+      ready = { schema, templates: items.templates, text, start };
+      const kept = ending.held;
+      delete ending.held;
+      // Not onto an entry that is another by now.
+      if (kept?.form === `${which}/${wanted ?? ''}` && JSON.stringify(kept.start) === JSON.stringify(start)) {
+        ready.start = kept.start;
+        value = kept.value;
+        pasted = kept.pasted;
+      }
+    } catch (e) {
+      const error = e as ApiError;
+      const line = (error.body as { line?: number } | undefined)?.line;
+      const unparsable = error.code === 'unparsable';
+      stop = { message: formMessage(error.code, line), config: unparsable, retry: !unparsable };
+    }
+  }
+
+  $effect(() => {
+    if (engineer) untrack(load);
+  });
+
+  const connector = $derived(String(value.connector ?? ''));
+  const shape = $derived.by((): Field[] => {
+    if (!ready) return [];
+    const { schema, templates } = ready;
+    const list = which === 'sink' ? fields(schema, 'RawSink') : connectionFields(schema, connector);
+    return list.map((f) => {
+      if (which === 'sink' && f.key === 'type') return { ...f, kind: 'choice', choices: SINK_TYPES };
+      if (f.key === 'template' && templates.length) return { ...f, kind: 'choice', choices: templates };
+      return f;
+    });
+  });
+
+  /** Blocks of connectors that were left, to have them back on return. */
+  const dropped: Values = {};
+
+  function edit(next: Values) {
+    said = undefined;
+    typing = false;
+    const old = connector;
+    const now = String(next.connector ?? '');
+    if (which === 'connection' && now !== old) {
+      const blocks = shape.find((f) => f.key === 'connector')!.choices!;
+      next = { ...next };
+      if (blocks.includes(old)) {
+        // An emptied block must not come back as it was before.
+        if (old in next) dropped[old] = next[old];
+        else delete dropped[old];
+        delete next[old];
+      }
+      if (blocks.includes(now) && now in dropped) next[now] = dropped[now];
+    }
+    value = next;
+  }
+
+  /** The button that was used is off or gone meanwhile, so the focus goes to what is said. */
+  async function fault(text: () => string, more: { config?: boolean; moved?: boolean } = {}) {
+    said = { text, fault: true, ...more };
+    await tick();
+    alert?.focus();
+  }
+  const moved = () => fault(() => t('edit_moved'), { moved: true });
+
+  function reopen() {
+    ready = said = undefined;
+    typing = false;
+    pasted = '';
+    for (const key of Object.keys(dropped)) delete dropped[key];
+    load();
+  }
+
+  async function send(change: object) {
+    const text = ready!.text;
+    said = undefined;
+    if (d.text !== text) return void moved();
+    saving = true;
+    try {
+      const answer = await post<{ text: string }>('/api/config/change', { text, change });
+      // Who has gone elsewhere meanwhile is not pulled back, and nothing changes unseen.
+      if (left) return;
+      if (!editDraft(d, text, answer.text)) return void moved();
+      saved = true;
+      location.hash = '#yaml';
+    } catch (e) {
+      if (left) return;
+      const { code, body } = e as ApiError;
+      const line = (body as { line?: number } | undefined)?.line;
+      const config = ['flow_style', 'would_change_more', 'unparsable'].includes(code);
+      // The button is on again before the focus moves.
+      saving = false;
+      fault(() => formMessage(code, line), { config });
+    } finally {
+      saving = false;
+    }
+  }
+
+  function setPoints(points: unknown[] | undefined) {
+    const next = { ...value, points };
+    if (!points) delete next.points;
+    edit(next);
+  }
+
+  /** What saving would ask for, or why it cannot be asked. */
+  function changeOf(of = value): { next: Values; change?: object } | Refusal {
+    // Only while the box is there to be seen.
+    if (which === 'connection' && value.template == null && pasted.trim()) {
+      return new Refusal(() => t('edit_pasted'));
+    }
+    if (named()) return new Refusal(() => t('edit_name_unadded'));
+    if (unkept()) return new Refusal(() => t('edit_secret_unsaved'));
+    const next = keep(ready!.start, of) as Values;
+    if (wanted !== undefined && next === ready!.start) return { next };
+    if (next.id === undefined || next.id === '') return new Refusal(() => t('edit_need_id'));
+    const change =
+      wanted === undefined
+        ? { op: 'add', kind: which, value: next }
+        : { op: 'replace', kind: which, id: wanted, value: next };
+    return { next, change };
+  }
+
+  function save(event: Event) {
+    event.preventDefault();
+    if (saving) return;
+    const made = changeOf();
+    if (made instanceof Refusal) return void fault(made.say);
+    if (!made.change) {
+      said = { text: () => t('edit_no_change'), fault: false };
+      return;
+    }
+    send(made.change);
+  }
+
+  /** For a test read or a browse: the draft as Save would make it, and nothing saved. */
+  const drafted = async (of = value) => {
+    const text = ready!.text;
+    const moved = new Refusal(() => t('edit_moved'));
+    if (d.text !== text) throw moved;
+    const made = changeOf(of);
+    if (made instanceof Refusal) throw made;
+    const connection = String(made.next.id);
+    if (!made.change) return { text, connection };
+    try {
+      const answer = await post<{ text: string }>('/api/config/change', { text, change: made.change });
+      return { text: answer.text, connection };
+    } catch (e) {
+      const { code, body } = e as ApiError;
+      const line = (body as { line?: number } | undefined)?.line;
+      throw new Refusal(() => formMessage(code, line));
+    }
+  };
+
+  // A connection needs a point to be valid. This one is only sent for a browse (OPC UA), never kept.
+  const PLACEHOLDER = { path: 'browse-placeholder', address: 'i=2258', type: 'float64' };
+  const browsed: Drafted = () => drafted(own.length ? value : { ...value, points: [PLACEHOLDER] });
+
+  function remove() {
+    if (saving || !confirm(t(`edit_remove_${which}`, { id: plain(wanted!) }))) return;
+    send({ op: 'remove', kind: which, id: wanted });
+  }
+
+  const settings = $derived(JSON.stringify({ ...value, points: undefined }));
+  const own = $derived(Array.isArray(value.points) ? (value.points as Values[]) : []);
+  // What runs is of the loaded template, not of one that was chosen here.
+  const running = $derived(
+    value.template == null || value.template !== ready?.start.template
+      ? undefined
+      : gateway.config?.connections.find((c) => c.id === wanted)?.points,
+  );
+</script>
+
+<h1><bdi>{heading}</bdi></h1>
+
+{#if !engineer}
+  <p>{t('edit_engineers')}</p>
+{:else if stop}
+  <p class="f" role="alert"><Mark state="fault" />{stop.message}</p>
+  <div class="acts">
+    {#if stop.retry}<button class="b" type="button" onclick={load}>{t('edit_retry')}</button>{/if}
+    {#if stop.config}<a class="b" href="#yaml">{t('edit_open_config')}</a>{/if}
+  </div>
+{:else if !ready}
+  <p>{t('edit_loading')}</p>
+{:else}
+  <p class="soft intro">{t('edit_intro')}</p>
+  {#if d.stale}<p class="w"><Mark state="warn" />{t('edit_stale')}</p>{/if}
+  <form bind:this={form} onsubmit={save} oninput={() => (typing = true)} onchange={() => (typing = false)} novalidate>
+    <SchemaFields fields={shape} {value} onchange={edit} />
+
+    {#if which === 'connection'}
+      <section aria-labelledby="points">
+        <h2 id="points">{t('edit_points')}</h2>
+        {#if value.template == null}
+          <Points
+            fields={fields(ready.schema, 'RawPoint')}
+            points={value.points}
+            onchange={setPoints}
+            bind:text={pasted}
+          />
+        {:else}
+          <p class="soft">{t('edit_points_note')}</p>
+          {#if running}
+            <p>{t('edit_template_points')}</p>
+            <ul class="m">
+              {#each running.slice(0, ROWS) as point, i (i)}<li><bdi>{plain(point.path)}</bdi></li>{/each}
+            </ul>
+            {#if running.length > ROWS}
+              <p>{t('edit_points_more', { n: String(running.length - ROWS) })}</p>
+            {/if}
+          {:else}
+            <p>{t('edit_template_unknown')}</p>
+          {/if}
+          {#if own.length}
+            <div class="scroll">
+              <table>
+                <thead><tr><th>path</th><th>address</th><th>type</th></tr></thead>
+                <tbody class="m">
+                  {#each own.slice(0, ROWS) as point, i (i)}
+                    <tr>
+                      <td><bdi>{plain(String(point?.path ?? ''))}</bdi></td>
+                      <td><bdi>{plain(String(point?.address ?? ''))}</bdi></td>
+                      <td><bdi>{plain(String(point?.type ?? ''))}</bdi></td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+            {#if own.length > ROWS}<p>{t('edit_points_more', { n: String(own.length - ROWS) })}</p>{/if}
+          {/if}
+        {/if}
+        {#if value.template == null && connector}
+          {#if connector === 'opcua'}
+            <Browse draft={browsed} of={settings} points={value.points} onchange={setPoints} />
+          {:else}
+            <p class="soft">{t('browse_none')}</p>
+          {/if}
+        {/if}
+        <TestRead draft={drafted} of={value} mqtt={connector === 'mqtt'} />
+      </section>
+    {/if}
+
+    {#if said?.fault}
+      <p class="f" role="alert" tabindex="-1" bind:this={alert}><Mark state="fault" />{said.text()}</p>
+      {#if said.config || said.moved}
+        <div class="acts">
+          {#if said.config}<a class="b" href="#yaml">{t('edit_open_config')}</a>{/if}
+          {#if said.moved}<button class="b" type="button" onclick={reopen}>{t('edit_reopen')}</button>{/if}
+        </div>
+      {/if}
+    {/if}
+    <!-- Always there: a screen reader says only what appears in a region that it already knows. -->
+    <p role="status">{saving ? t('edit_saving') : said && !said.fault ? said.text() : ''}</p>
+
+    <div class="acts">
+      <button class="b p" type="submit" disabled={saving || d.busy === 'apply'}>{t('edit_save')}</button>
+      {#if wanted !== undefined}
+        <button class="b" type="button" disabled={saving || d.busy === 'apply'} onclick={remove}
+          >{t('edit_remove')}</button
+        >
+      {/if}
+    </div>
+  </form>
+{/if}
+
+<style>
+  h1 {
+    margin-bottom: 18px;
+  }
+  .intro {
+    max-width: 66ch;
+    margin-bottom: 18px;
+  }
+  form,
+  section {
+    display: grid;
+    gap: 14px;
+  }
+  .acts {
+    margin-top: 10px;
+  }
+</style>

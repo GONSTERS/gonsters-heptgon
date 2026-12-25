@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import { session, type SignedIn } from './session.svelte';
+import { ending, session, type SignedIn } from './session.svelte';
 import type { EventPage } from './types';
 
 /** Longer than the server waits for anything. */
@@ -69,6 +69,7 @@ async function request(
   );
   // Only for the session the request was sent in: a late answer does not end the next one.
   if (error.status === 401 && code === 'signed_out' && user && session.user === user) {
+    ending.run();
     session.ended = true;
     session.user = null;
   }
@@ -86,6 +87,10 @@ export function get<T>(path: string, limit?: number, signal?: AbortSignal): Prom
 /** Sends JSON. Throws only `ApiError`, like `get`. */
 export function post<T>(path: string, body: unknown, limit?: number): Promise<T> {
   return request('POST', path, body, limit) as Promise<T>;
+}
+
+export function put(path: string, body: unknown): Promise<unknown> {
+  return request('PUT', path, body);
 }
 
 /**
@@ -119,6 +124,7 @@ export async function signIn(user: string, password: string) {
 
 export async function signOut() {
   await request('POST', '/api/logout');
+  delete ending.held;
   session.user = null;
   session.ended = false;
 }

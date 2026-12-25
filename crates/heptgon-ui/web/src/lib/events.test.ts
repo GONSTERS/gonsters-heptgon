@@ -112,14 +112,33 @@ test('the entries of the web service say who did what from where', () => {
   expect(auditParts(event('login', 'ok', '::1', 'ana'), 'en')).toEqual({ before: '', name: 'ana', after: ' signed in. Address: ::1' });
 });
 
+test('a test or browse names its connection, and a refused secret without a name reads right', () => {
+  expect(audit('config-test-read:plc-1', 'ok', 'ana', null)).toEqual([
+    'ana tested reading values of the connection plc-1',
+    'ana menguji baca nilai koneksi plc-1',
+  ]);
+  expect(audit('config-test-read:plc-1', 'busy', 'ana', null)[0]).toBe(
+    'ana could not test reading values of the connection plc-1 (busy)',
+  );
+  expect(audit('config-browse:ua', 'ok', 'ana', null)[0]).toContain('ua');
+  expect(audit('config-browse:ua', 'forbidden', 'ana', null)[0]).toContain('ua (forbidden)');
+  expect(audit('config-test-read', 'ok', 'ana', null)[0]).toBe('ana tested reading values of a connection');
+  expect(audit('secret-set', 'forbidden', 'ana', null)).toEqual([
+    'ana could not set a secret (forbidden)',
+    'ana tidak bisa mengisi rahasia (forbidden)',
+  ]);
+});
+
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  // Four more calls get the action or the result from a variable.
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 4);
-  const actions = new Set([...code.matchAll(/"(config-[a-z]+)"/g)].map(([, action]) => action!));
-  expect(actions.size).toBe(5);
-  for (const action of actions) {
+  // Nine more calls get the action or the result from a variable, or end in `writer.peer`.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 9);
+  const actions = new Set([...code.matchAll(/"(config-[a-z-]+)"/g)].map(([, action]) => action!));
+  expect(actions.size).toBe(11);
+  expect(code).toContain('"secret-list"');
+  expect(code).toContain('"secret-set:{name}"');
+  for (const action of [...actions, 'secret-list', 'secret-set:plc']) {
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action, result);
       expect(en, action).not.toBe(id);
