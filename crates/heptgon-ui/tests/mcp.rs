@@ -337,6 +337,12 @@ async fn the_tool_list_is_fixed() {
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert_eq!(names, TOOLS);
+    // Where the entry as written comes from, for an agent that builds a `replace`.
+    for name in ["get_config", "check_change", "propose_change"] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let said = tool.description.as_deref().unwrap();
+        assert!(said.contains("untrusted.before"), "{name}: {said}");
+    }
 
     let call = CallToolRequestParams::new("get_status");
     let result = client.call_tool(call).await.unwrap();

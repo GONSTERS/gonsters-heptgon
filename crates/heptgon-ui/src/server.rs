@@ -1712,22 +1712,27 @@ async fn proposal_reject(
     Path(id): Path<u64>,
 ) -> Result<Response, Failure> {
     // Not while it is applied.
-    let Ok(_one) = state.0.applying.try_lock() else {
+    let Ok(one) = Arc::clone(&state.0.applying).try_lock_owned() else {
         state.audit(&writer.user, "proposal-reject", "apply_busy", writer.peer);
         return Err(Failure::ApplyBusy);
     };
-    let outcome = async {
-        open_proposal(&state, id).await?;
-        let closed = state
-            .on_proposals(move |store| store.close(id, ProposalState::Rejected))
-            .await;
-        closed
-            .ok_or(Refused::Internal("the task did not end".into()))?
-            .map_err(|e| Refused::Internal(e.to_string()))?;
-        Ok(serde_json::json!({ "id": id, "state": "rejected" }))
-    }
-    .await;
-    Ok(audited(&state, &writer, "proposal-reject", outcome))
+    // A task, as for an apply.
+    let rejecting = tokio::spawn(async move {
+        let _one = one;
+        let outcome = async {
+            open_proposal(&state, id).await?;
+            let closed = state
+                .on_proposals(move |store| store.close(id, ProposalState::Rejected))
+                .await;
+            closed
+                .ok_or(Refused::Internal("the task did not end".into()))?
+                .map_err(|e| Refused::Internal(e.to_string()))?;
+            Ok(serde_json::json!({ "id": id, "state": "rejected" }))
+        }
+        .await;
+        audited(&state, &writer, "proposal-reject", outcome)
+    });
+    rejecting.await.map_err(internal)
 }
 
 async fn not_found() -> Failure {

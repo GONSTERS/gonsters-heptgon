@@ -67,7 +67,7 @@ fn entry(text: &str, change: &Value, id: &str) -> Option<Value> {
     list.into_iter().find(|i| i.id == id).map(|i| i.value)
 }
 
-pub(super) async fn check_change(
+async fn check(
     state: &AppState,
     caller: &Caller,
     arguments: Map<String, Value>,
@@ -152,14 +152,39 @@ async fn propose(
     }
 }
 
+/// Audits what became of a call, with the agent and no text of the request (FR-A04).
+fn audit(state: &AppState, caller: &Caller, action: &str, outcome: &Result<Value, Code>) {
+    let actor = format!("agent:{}", caller.agent);
+    let result = outcome.as_ref().err().copied().unwrap_or("ok");
+    state.audit(&actor, action, result, caller.peer);
+}
+
+/// A task, so that a check is audited also when the client leaves.
+pub(super) async fn check_change(
+    state: &AppState,
+    caller: &Caller,
+    arguments: Map<String, Value>,
+) -> Result<Value, Code> {
+    let (state, caller) = (state.clone(), caller.clone());
+    let checking = tokio::spawn(async move {
+        let outcome = check(&state, &caller, arguments).await;
+        audit(&state, &caller, "agent-check", &outcome);
+        outcome
+    });
+    checking.await.map_err(|_| "internal")?
+}
+
+/// As [`check_change`]: what is stored is also audited.
 pub(super) async fn propose_change(
     state: &AppState,
     caller: &Caller,
     arguments: Map<String, Value>,
 ) -> Result<Value, Code> {
-    let outcome = propose(state, caller, arguments).await;
-    let actor = format!("agent:{}", caller.agent);
-    let result = outcome.as_ref().err().copied().unwrap_or("ok");
-    state.audit(&actor, "agent-propose", result, caller.peer);
-    outcome
+    let (state, caller) = (state.clone(), caller.clone());
+    let proposing = tokio::spawn(async move {
+        let outcome = propose(&state, &caller, arguments).await;
+        audit(&state, &caller, "agent-propose", &outcome);
+        outcome
+    });
+    proposing.await.map_err(|_| "internal")?
 }

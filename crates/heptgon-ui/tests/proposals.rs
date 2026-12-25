@@ -45,6 +45,8 @@ struct Daemon {
     file: OnceLock<std::path::PathBuf>,
     /// Closed means that a reload waits.
     gate: OnceLock<Semaphore>,
+    /// Closed means that a check waits.
+    check_gate: OnceLock<Semaphore>,
 }
 
 async fn answer(State(daemon): State<Arc<Daemon>>, uri: Uri, body: Bytes) -> impl IntoResponse {
@@ -54,6 +56,9 @@ async fn answer(State(daemon): State<Arc<Daemon>>, uri: Uri, body: Bytes) -> imp
     let body = if path == "/v1/secrets" {
         json!({"dir": "/var/lib/heptgon/secrets", "names": ["pw"]})
     } else if path == "/v1/config/check" {
+        if let Some(gate) = daemon.check_gate.get() {
+            drop(gate.acquire().await.unwrap());
+        }
         let check = daemon.check.lock().unwrap().clone();
         check.unwrap_or_else(|| {
             json!({"diagnostics": [], "refused": null, "added": [], "removed": [],
@@ -356,6 +361,9 @@ async fn a_change_is_checked_and_shown_before_and_after() {
 
     let answer = ui.check(remove("connection", "plain")).await;
     assert_eq!(answer["untrusted"]["after"], Value::Null, "{answer}");
+    // The entry as written, with all that `get_config` leaves out: what a `replace` starts from.
+    let answer = ui.check(remove("connection", "broker")).await;
+    assert_eq!(answer["untrusted"]["before"], entry("broker"), "{answer}");
 
     *ui.daemon.check.lock().unwrap() = Some(json!({
         "diagnostics": [{"path": "x", "line": 1, "column": 1,
@@ -769,4 +777,121 @@ async fn a_proposal_says_so_when_who_made_the_token_is_no_engineer() {
     assert_eq!(gone().await, "creator");
     users.add("eng", Role::Viewer, PASSWORD).unwrap();
     assert_eq!(gone().await, "creator");
+}
+
+/// Until `done`, for five seconds.
+async fn until(mut done: impl FnMut() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_check_is_audited_with_the_agent_and_no_text_of_the_request() {
+    let ui = Ui::new().await;
+    ui.check(harmless()).await;
+    ui.audited("agent:bot", "agent-check", "ok").await;
+    let refused = remove("connection", "no-such-entry");
+    assert_eq!(ui.check(refused).await["code"], "no_item");
+    ui.audited("agent:bot", "agent-check", "no_item").await;
+    let audit = format!("{:?}", ui.audit().await);
+    assert!(!audit.contains("no-such-entry"), "{audit}");
+}
+
+/// Starts `check_change` or `propose_change`, leaves while the daemon checks, and lets it go on.
+async fn leave_while_checking(ui: &Ui, name: &str, arguments: Value) {
+    ui.daemon.check_gate.set(Semaphore::new(0)).unwrap();
+    let asked = async {
+        until(|| {
+            ui.asked() > 0 && {
+                let seen = ui.daemon.seen.lock().unwrap();
+                seen.iter().any(|(path, _)| path == "/v1/config/check")
+            }
+        })
+        .await;
+    };
+    tokio::select! {
+        answer = ui.tool(&ui.token, name, arguments) => panic!("answered: {answer}"),
+        () = asked => {}
+    }
+    // So that the server has seen that the client is gone.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ui.daemon.check_gate.get().unwrap().add_permits(100);
+}
+
+async fn audit_appears(ui: &Ui, action: &str) {
+    for _ in 0..500 {
+        if ui
+            .audit()
+            .await
+            .iter()
+            .any(|(_, a, r)| a == action && r == "ok")
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no audit of {action}: {:?}", ui.audit().await);
+}
+
+#[tokio::test]
+async fn a_proposal_is_stored_and_audited_when_the_agent_leaves() {
+    let ui = Ui::new().await;
+    let arguments = json!({"change": harmless(), "reason": "why"});
+    leave_while_checking(&ui, "propose_change", arguments).await;
+    audit_appears(&ui, "agent-propose").await;
+    assert_eq!(
+        ui.get("/api/proposals").await["proposals"][0]["state"],
+        "open"
+    );
+}
+
+#[tokio::test]
+async fn a_check_is_audited_when_the_agent_leaves() {
+    let ui = Ui::new().await;
+    leave_while_checking(&ui, "check_change", json!({"change": harmless()})).await;
+    audit_appears(&ui, "agent-check").await;
+}
+
+/// The proposals file as a pipe: reading it waits until the test writes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejection_is_finished_and_audited_when_the_engineer_leaves() {
+    let ui = Ui::new().await;
+    let id = ui.propose(harmless()).await;
+    let store = ui.dir.path().join("proposals.json");
+    let stored = std::fs::read(&store).unwrap();
+    std::fs::remove_file(&store).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&store).status();
+    assert!(made.unwrap().success());
+    // Returns once the server reads.
+    let open = || {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(store))
+    };
+    let writer = open();
+    let writer = tokio::select! {
+        answer = ui.reject(id) => panic!("answered: {answer:?}"),
+        writer = writer => writer.unwrap().unwrap(),
+    };
+    // The client is gone, and the apply lock is still taken.
+    let second = tokio::time::timeout(Duration::from_secs(5), ui.reject(id)).await;
+    assert_eq!(
+        second.expect("the lock was released").1["code"],
+        "apply_busy"
+    );
+    let feed = |mut file: std::fs::File| std::io::Write::write_all(&mut file, &stored).unwrap();
+    feed(writer);
+    // `close` reads it once more.
+    let again = tokio::time::timeout(Duration::from_secs(5), open()).await;
+    feed(again.expect("not finished").unwrap().unwrap());
+    audit_appears(&ui, "proposal-reject").await;
+    assert_eq!(
+        ui.get("/api/proposals").await["proposals"][0]["state"],
+        "rejected"
+    );
 }
