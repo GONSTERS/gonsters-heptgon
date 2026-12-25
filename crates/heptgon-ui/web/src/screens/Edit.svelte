@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import Mark from '../components/Mark.svelte';
+  import Points from '../components/Points.svelte';
   import SchemaFields from '../components/SchemaFields.svelte';
   import { ApiError, get, post } from '../lib/api';
   import {
@@ -16,6 +17,7 @@
   import { plain } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
   import { t } from '../lib/i18n';
+  import { keep } from '../lib/keep';
   import { connectionFields, fields, type Field, type Schema } from '../lib/schema';
   import { session } from '../lib/session.svelte';
   import type { ConfigFile } from '../lib/types';
@@ -144,32 +146,6 @@
     value = next;
   }
 
-  const object = (v: unknown): v is Values => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-  /**
-   * `now`, but with what `was` loaded wherever it says the same: a number that the file writes as
-   * `5.0` or `1_000` is not written anew. Gives back `was` itself when nothing differs.
-   */
-  function keep(was: unknown, now: unknown): unknown {
-    if (was === now) return was;
-    if (typeof was === 'number' && typeof now === 'string' && String(was) === now) return was;
-    if (typeof was === 'string' && typeof now === 'number') {
-      const same = was.trim() !== '' && Number(was.replaceAll('_', '')) === now;
-      return same && Number.isSafeInteger(Math.trunc(now)) ? was : now;
-    }
-    if (Array.isArray(was) && Array.isArray(now)) {
-      const out = now.map((v, i) => keep(was[i], v));
-      return out.length === was.length && out.every((v, i) => v === was[i]) ? was : out;
-    }
-    if (object(was) && object(now)) {
-      const keys = Object.keys(now);
-      const out = Object.fromEntries(keys.map((k) => [k, keep(was[k], now[k])]));
-      const same = keys.length === Object.keys(was).length && keys.every((k) => out[k] === was[k]);
-      return same ? was : out;
-    }
-    return now;
-  }
-
   /** The button that was used is off or gone meanwhile, so the focus goes to what is said. */
   async function fault(text: () => string, more: { config?: boolean; moved?: boolean } = {}) {
     said = { text, fault: true, ...more };
@@ -208,6 +184,12 @@
     } finally {
       saving = false;
     }
+  }
+
+  function setPoints(points: unknown[] | undefined) {
+    const next = { ...value, points };
+    if (!points) delete next.points;
+    edit(next);
   }
 
   function save(event: Event) {
@@ -259,11 +241,16 @@
     <SchemaFields fields={shape} {value} onchange={edit} />
 
     {#if which === 'connection'}
-      <!-- Task 6 puts its table here: `own` in, `edit({ ...value, points })` out. -->
       <section aria-labelledby="points">
         <h2 id="points">{t('edit_points')}</h2>
-        <p class="soft">{t('edit_points_note')}</p>
-        {#if value.template !== undefined}
+        {#if value.template === undefined}
+          <Points
+            fields={fields(ready.schema, 'RawPoint')}
+            points={value.points}
+            onchange={setPoints}
+          />
+        {:else}
+          <p class="soft">{t('edit_points_note')}</p>
           {#if running}
             <p>{t('edit_template_points')}</p>
             <ul class="m">
@@ -275,25 +262,23 @@
           {:else}
             <p>{t('edit_template_unknown')}</p>
           {/if}
-        {/if}
-        {#if own.length}
-          <div class="scroll">
-            <table>
-              <thead><tr><th>path</th><th>address</th><th>type</th></tr></thead>
-              <tbody class="m">
-                {#each own.slice(0, ROWS) as point, i (i)}
-                  <tr>
-                    <td><bdi>{plain(String(point?.path ?? ''))}</bdi></td>
-                    <td><bdi>{plain(String(point?.address ?? ''))}</bdi></td>
-                    <td><bdi>{plain(String(point?.type ?? ''))}</bdi></td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-          {#if own.length > ROWS}<p>{t('edit_points_more', { n: String(own.length - ROWS) })}</p>{/if}
-        {:else if value.template === undefined}
-          <p>{t('edit_no_points')}</p>
+          {#if own.length}
+            <div class="scroll">
+              <table>
+                <thead><tr><th>path</th><th>address</th><th>type</th></tr></thead>
+                <tbody class="m">
+                  {#each own.slice(0, ROWS) as point, i (i)}
+                    <tr>
+                      <td><bdi>{plain(String(point?.path ?? ''))}</bdi></td>
+                      <td><bdi>{plain(String(point?.address ?? ''))}</bdi></td>
+                      <td><bdi>{plain(String(point?.type ?? ''))}</bdi></td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+            {#if own.length > ROWS}<p>{t('edit_points_more', { n: String(own.length - ROWS) })}</p>{/if}
+          {/if}
         {/if}
       </section>
     {/if}

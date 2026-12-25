@@ -175,17 +175,12 @@ test('a change of connector drops the old block, and going back restores it', as
   expect(changes()[0].change.value).not.toHaveProperty('sim');
 });
 
-test('points pass through and are read only', async () => {
-  await open('#edit/connection/sim-1');
-  expect(main()).toContain('temp');
-  expect(main()).toContain('This form does not change points.');
-});
-
 test('a connection with a template shows the template points that run, read only', async () => {
   await open('#edit/connection/press');
   expect(control('template').value).toBe('pump');
   expect(main()).toContain('from/template');
-  expect(main()).toContain('This form does not change points.');
+  expect(main()).toContain('does not change the points');
+  expect($('[data-cell]')).toBeNull();
 });
 
 for (const [code, reason] of [
@@ -427,4 +422,181 @@ test('a number retyped in a text field is not written anew', async () => {
   await type('asset', '5');
   await click('Save to the draft');
   expect(changes()).toEqual([]);
+});
+
+const cell = (row: number, column: string) =>
+  $<HTMLInputElement>(`input[aria-label="${column} of row ${row}"]`)!;
+async function set(el: HTMLInputElement | HTMLTextAreaElement, value: string, kind = 'change') {
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  if (kind === 'change') el.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+}
+const many = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({ path: `p${i + 1}`, address: 'a', type: 'f64', scale: { factor: '5.0' } }));
+const load = (points: object[]) => {
+  connections = [{ id: 'sim-1', value: { ...sim, points }, editable: true }];
+};
+const saved = async () => {
+  await click('Save to the draft');
+  return changes()[0].change.value.points;
+};
+
+test('an edit that is put back leaves the points as loaded', async () => {
+  await open('#edit/connection/sim-1');
+  await set(cell(1, 'unit'), 'C');
+  await set(cell(1, 'unit'), '');
+  await set(cell(1, 'scale.factor'), '6');
+  await set(cell(1, 'scale.factor'), '5');
+  await click('Save to the draft');
+  expect(changes()).toEqual([]);
+});
+
+test('cells write numbers, nested fields and omit what is empty', async () => {
+  load([{ type: 'f64', path: 'a', address: 'x', scale: { factor: '5.0' }, unit: 'C' }]);
+  await open('#edit/connection/sim-1');
+  await set(cell(1, 'unit'), '');
+  await set(cell(1, 'scale.offset'), '2');
+  await set(cell(1, 'deadband.abs'), '0.5');
+  await set(cell(1, 'interval_ms'), '100');
+  const points = await saved();
+  expect(points).toEqual([
+    { type: 'f64', path: 'a', address: 'x', scale: { factor: '5.0', offset: 2 }, deadband: { abs: 0.5 }, interval_ms: 100 },
+  ]);
+  expect(Object.keys(points[0]).slice(0, 4)).toEqual(['type', 'path', 'address', 'scale']);
+});
+
+test('add, duplicate and delete; a copy gets its own path and the others stay as they are', async () => {
+  const points = [
+    { path: 'a', address: '1', type: 'f64', scale: { factor: 5 } },
+    { path: 'a_copy', address: '2', type: 'f64', scale: { factor: '5.0' } },
+  ];
+  load(points);
+  await open('#edit/connection/sim-1');
+  await click('Duplicate row 1');
+  expect(cell(2, 'path').value).toBe('a_copy2');
+  expect(document.activeElement).toBe(cell(2, 'path'));
+  await click('Delete row 1');
+  await click('Add a point');
+  expect(document.activeElement).toBe(cell(3, 'path'));
+  expect(await saved()).toEqual([
+    { ...points[0], path: 'a_copy2' },
+    points[1],
+    { path: '', address: '', type: '' },
+  ]);
+});
+
+test('no points left removes the key', async () => {
+  await open('#edit/connection/sim-1');
+  await click('Delete row 1');
+  await click('Save to the draft');
+  expect(changes()[0].change.value).not.toHaveProperty('points');
+});
+
+test('arrows and Enter move between cells, Tab and text editing are left alone', async () => {
+  load(many(3));
+  await open('#edit/connection/sim-1');
+  const press = (key: string, more: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
+    document.activeElement!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const at = (row: number, column: string) => expect(document.activeElement).toBe(cell(row, column));
+  cell(1, 'path').focus();
+  press('ArrowDown');
+  at(2, 'path');
+  press('Enter');
+  at(3, 'path');
+  // The last row: nothing to go to, and the form is not sent.
+  expect(press('Enter')).toBe(true);
+  press('Enter', { shiftKey: true });
+  at(2, 'path');
+  press('ArrowUp');
+  at(1, 'path');
+  expect(press('Tab')).toBe(false);
+  cell(1, 'path').setSelectionRange(1, 1);
+  expect(press('ArrowRight', { shiftKey: true })).toBe(false);
+  expect(press('ArrowLeft')).toBe(false);
+  expect(press('ArrowRight')).toBe(false);
+  cell(1, 'path').setSelectionRange(2, 2);
+  press('ArrowRight');
+  at(1, 'address');
+  cell(1, 'address').setSelectionRange(0, 0);
+  press('ArrowLeft');
+  at(1, 'path');
+  expect(changes()).toEqual([]);
+});
+
+test('20,000 points keep all after an edit on page 50, and a filter finds by path', async () => {
+  load(many(20_000));
+  await open('#edit/connection/sim-1');
+  expect(document.querySelectorAll('input[data-cell$=",0"]')).toHaveLength(200);
+  await set($<HTMLInputElement>('#points-page')!, '50');
+  expect(cell(9801, 'path').value).toBe('p9801');
+  await set(cell(9801, 'unit'), 'bar');
+  await set($<HTMLInputElement>('#points-filter')!, 'P1999', 'input');
+  expect(document.querySelectorAll('input[data-cell$=",0"]')).toHaveLength(11);
+  // Renamed away from the filter: the row stays until the filter changes.
+  await set(cell(1999, 'path'), 'other');
+  expect(cell(1999, 'path').value).toBe('other');
+  const points = await saved();
+  expect(points).toHaveLength(20_000);
+  expect(points[9800]).toEqual({ ...many(20_000)[9800], unit: 'bar' });
+  expect(points[1998].path).toBe('other');
+  expect(points[19_999]).toEqual(many(20_000)[19_999]);
+}, 60_000);
+
+test('typing in the filter or the paste box does not mark the form as changed', async () => {
+  await open('#edit/connection/sim-1');
+  await set($<HTMLInputElement>('#points-filter')!, 'x', 'input');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path', 'input');
+  const asked = vi.fn(() => false);
+  vi.stubGlobal('confirm', asked);
+  location.hash = '#overview';
+  await settle();
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test('pasted cells go as CSV and are appended or replace the points', async () => {
+  const added = [{ path: 'b', address: 'c', type: 'bool' }];
+  answers['POST /api/config/csv'] = () => [200, { points: added }];
+  await open('#edit/connection/sim-1');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path\taddress\ttype\nb\tc\tbool\n');
+  await click('Add to the points');
+  expect(sent('/api/config/csv')[0]!.body).toEqual({ csv: 'path,address,type\nb,c,bool\n' });
+  expect($<HTMLTextAreaElement>('#points-paste')!.value).toBe('');
+  expect(cell(2, 'path').value).toBe('b');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path,address,type\nb,c,bool\n');
+  vi.stubGlobal('confirm', () => false);
+  await click('Replace the points');
+  expect(sent('/api/config/csv')).toHaveLength(1);
+  vi.stubGlobal('confirm', () => true);
+  await click('Replace the points');
+  expect(await saved()).toEqual(added);
+});
+
+test('a CSV error names the line and changes nothing', async () => {
+  answers['POST /api/config/csv'] = () => [422, { code: 'csv', message: "line 2: 'type' is empty", line: 2 }];
+  await open('#edit/connection/sim-1');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path\taddress\ttype\nb\tc\t\n');
+  await click('Add to the points');
+  expect($('[role=alert]')!.textContent).toContain("line 2: 'type' is empty");
+  expect(document.activeElement).toBe($('[role=alert]'));
+  await click('Save to the draft');
+  expect(changes()).toEqual([]);
+});
+
+test('a chosen file fills the box; a file that is not UTF-8 is refused', async () => {
+  await open('#edit/connection/sim-1');
+  const choose = async (bytes: Uint8Array<ArrayBuffer>) => {
+    const input = $<HTMLInputElement>('#points-file')!;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File([bytes], 'p.csv')] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    await settle();
+  };
+  await choose(new TextEncoder().encode('path,address,type\n'));
+  expect($<HTMLTextAreaElement>('#points-paste')!.value).toBe('path,address,type\n');
+  await choose(new Uint8Array([0xb0, 0x43]));
+  expect($('[role=alert]')!.textContent).toContain('UTF-8');
 });

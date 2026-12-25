@@ -93,3 +93,22 @@ export function connectionFields(schema: Schema, connector: string): Field[] {
     .filter((f) => !blocks.includes(f.key) || f.key === connector)
     .map((f) => (f.key === 'connector' ? { ...f, kind: 'choice', choices: blocks } : f));
 }
+
+/** What was typed for a field that holds one value or a list of texts. `undefined` removes the key. */
+export function readValue(f: Field, typed: string): unknown {
+  if (typed === '') return undefined;
+  if (f.kind === 'bool') return typed === 'true' ? true : typed === 'false' ? false : typed;
+  if (f.kind === 'list') {
+    const lines = typed.split(/\r?\n/).filter(Boolean);
+    return lines.length ? lines : undefined;
+  }
+  if (f.kind !== 'number') return typed;
+  // What cannot be a number without loss is passed on as typed, so that the check refuses it.
+  const trimmed = typed.trim();
+  const n = Number(trimmed);
+  return /^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) && exactly(f, n) ? n : typed;
+}
+
+/** Whether the browser holds this number without loss. */
+export const exactly = (f: Field, n: number) =>
+  Number.isFinite(n) && (!f.integer || !Number.isInteger(n) || Number.isSafeInteger(n));

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
-  import type { Field } from '../lib/schema';
+  import { exactly, readValue, type Field } from '../lib/schema';
   import Self from './SchemaFields.svelte';
 
   type Values = Record<string, unknown>;
@@ -35,22 +35,6 @@
   const setBlock = (key: string, next: Values) =>
     set(key, Object.keys(next).length ? next : undefined);
 
-  function read(f: Field, typed: string): unknown {
-    if (typed === '') return undefined;
-    if (f.kind === 'bool') return typed === 'true' ? true : typed === 'false' ? false : typed;
-    if (f.kind === 'list') {
-      const lines = typed.split(/\r?\n/).filter(Boolean);
-      return lines.length ? lines : undefined;
-    }
-    if (f.kind !== 'number') return typed;
-    // What cannot be a number without loss is passed on as typed, so that the check refuses it.
-    const trimmed = typed.trim();
-    const n = Number(trimmed);
-    const exact =
-      Number.isFinite(n) && (!f.integer || !Number.isInteger(n) || Number.isSafeInteger(n));
-    return /^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) && exact ? n : typed;
-  }
-
   const shown = (v: unknown) => (Array.isArray(v) ? v.join('\n') : String(v ?? ''));
 
   function problem(f: Field, v: unknown): string {
@@ -61,9 +45,7 @@
       if (!NUMERIC.test(String(v))) return t('field_number');
       n = Number(String(v).replaceAll('_', '').trim());
       // Beyond what the browser holds exactly: fine as the file has it, not as typed here.
-      const exact =
-        Number.isFinite(n) && (!f.integer || !Number.isInteger(n) || Number.isSafeInteger(n));
-      if (!exact) return written[f.key] ? t('field_too_large') : '';
+      if (!exactly(f, n)) return written[f.key] ? t('field_too_large') : '';
     }
     if (f.integer && !Number.isInteger(n)) return t('field_integer');
     const { min, max } = f;
@@ -168,7 +150,7 @@
             aria-invalid={error ? true : undefined}
             aria-describedby={described || undefined}
             value={shown(v)}
-            onchange={(e) => set(f.key, read(f, e.currentTarget.value))}
+            onchange={(e) => set(f.key, readValue(f, e.currentTarget.value))}
           >
             <option value="">–</option>
             {#each choices(f, v) as choice (choice)}
@@ -186,7 +168,7 @@
             aria-invalid={error ? true : undefined}
             aria-describedby={described || undefined}
             value={shown(v)}
-            onchange={(e) => set(f.key, read(f, e.currentTarget.value))}
+            onchange={(e) => set(f.key, readValue(f, e.currentTarget.value))}
           ></textarea>
         {:else}
           <input
@@ -200,7 +182,7 @@
             value={shown(v)}
             onchange={(e) => {
               written[f.key] = true;
-              set(f.key, read(f, e.currentTarget.value));
+              set(f.key, readValue(f, e.currentTarget.value));
             }}
           />
         {/if}

@@ -1,0 +1,379 @@
+<script lang="ts">
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { ApiError, post } from '../lib/api';
+  import { formMessage } from '../lib/draft.svelte';
+  import { plain } from '../lib/format';
+  import { t } from '../lib/i18n';
+  import { keep, object } from '../lib/keep';
+  import { asCsv } from '../lib/paste';
+  import { readValue, type Field } from '../lib/schema';
+  import Mark from './Mark.svelte';
+
+  type Values = Record<string, unknown>;
+  /** `undefined` for no points. A point that was not touched is the object that came in. */
+  let {
+    fields,
+    points,
+    onchange,
+  }: { fields: Field[]; points: unknown; onchange: (points: unknown[] | undefined) => void } =
+    $props();
+
+  const ROWS = 200;
+  /** `MAX_CONFIG_BYTES` of the server. */
+  const LIMIT = 1_048_576;
+
+  /** The schema has them in the order of the alphabet. */
+  const FIRST = ['path', 'address', 'type'];
+  const rank = (f: Field) => FIRST.indexOf(f.key) + 1 || FIRST.length + 1;
+  const columns = untrack(() => fields)
+    .toSorted((a, b) => rank(a) - rank(b))
+    .flatMap((f) =>
+      f.fields
+        ? f.fields.map((sub) => ({ name: `${f.key}.${sub.key}`, group: f.key, f: sub }))
+        : [{ name: f.key, group: '', f }],
+    );
+  const block = (v: unknown): Values => (object(v) ? v : {});
+  const pathOf = (p: unknown) => String(block(p).path ?? '');
+  const own = $derived(Array.isArray(points) ? (points as unknown[]) : []);
+
+  /** What a changed point was when it was loaded. */
+  const origins = new WeakMap<object, unknown>();
+
+  let query = $state('');
+  let page = $state(0);
+  /** Goes up when rows are added, removed or replaced. */
+  let revision = $state(0);
+  const count = $derived(own.length);
+  // Not per edit of a cell: a row does not vanish while its path is being changed.
+  const matches = $derived.by(() => {
+    void [revision, count];
+    const needle = query.toLowerCase();
+    return untrack(() => {
+      const out: number[] = [];
+      own.forEach((p, i) => {
+        if (!needle || pathOf(p).toLowerCase().includes(needle)) out.push(i);
+      });
+      return out;
+    });
+  });
+  const pages = $derived(Math.max(1, Math.ceil(matches.length / ROWS)));
+  const current = $derived(Math.min(page, pages - 1));
+  const rows = $derived(matches.slice(current * ROWS, (current + 1) * ROWS));
+
+  let table = $state<HTMLTableElement>();
+  let adder: HTMLButtonElement;
+
+  function put(next: unknown[]) {
+    onchange(next.length ? next : undefined);
+  }
+
+  function setCell(i: number, group: string, f: Field, typed: string) {
+    const was = block(own[i]);
+    const next = { ...was };
+    const target = group ? { ...block(was[group]) } : next;
+    const value = readValue(f, typed) ?? (f.required && !group ? '' : undefined);
+    if (value === undefined) delete target[f.key];
+    else target[f.key] = value;
+    if (group) {
+      if (Object.keys(target).length) next[group] = target;
+      else delete next[group];
+    }
+    const origin = origins.get(was) ?? own[i];
+    const kept = keep(origin, next) as Values;
+    if (kept !== origin) origins.set(kept, origin);
+    put(own.with(i, kept));
+  }
+
+  /** Shows the row and gives its control the focus. */
+  async function show(i: number, control = '[data-cell]') {
+    await tick();
+    const at = matches.indexOf(i);
+    if (at >= 0) page = Math.floor(at / ROWS);
+    await tick();
+    const row = table?.querySelector(`[data-row="${i}"]`);
+    (row?.querySelector<HTMLElement>(control) ?? adder).focus();
+  }
+
+  function insert(at: number, point: Values) {
+    put(own.toSpliced(at, 0, point));
+    revision++;
+    show(at);
+  }
+
+  function add() {
+    query = '';
+    insert(own.length, { path: '', address: '', type: '' });
+  }
+
+  function duplicate(i: number) {
+    const paths = new Set(own.map(pathOf));
+    const base = `${pathOf(own[i])}_copy`;
+    let path = base;
+    for (let n = 2; paths.has(path); n++) path = base + n;
+    insert(i + 1, { ...block(own[i]), path });
+  }
+
+  function remove(i: number) {
+    put(own.toSpliced(i, 1));
+    revision++;
+    show(Math.min(i, own.length - 1), '.delete');
+  }
+
+  function move(event: KeyboardEvent) {
+    const { key, shiftKey } = event;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const input = event.target as HTMLInputElement;
+    let [row, column] = input.dataset.cell!.split(',').map(Number) as [number, number];
+    if (key === 'Enter') {
+      // It must not send the form.
+      event.preventDefault();
+      row += shiftKey ? -1 : 1;
+    } else if (shiftKey) return;
+    else if (key === 'ArrowUp') row--;
+    else if (key === 'ArrowDown') row++;
+    // Left and right belong to the text until the caret is at its end.
+    else if (key === 'ArrowLeft' && input.selectionEnd === 0) column--;
+    else if (key === 'ArrowRight' && input.selectionStart === input.value.length) column++;
+    else return;
+    const target = table!.querySelector<HTMLInputElement>(`[data-cell="${row},${column}"]`);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+    target.select();
+  }
+
+  let text = $state('');
+  let busy = $state(false);
+  let said = $state.raw<{ text: () => string; fault: boolean }>();
+  let alert = $state<HTMLElement>();
+  let gone = false;
+  onDestroy(() => (gone = true));
+
+  async function fault(message: () => string) {
+    said = { text: message, fault: true };
+    await tick();
+    alert?.focus();
+  }
+
+  async function choose(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    if (!file) return;
+    said = undefined;
+    try {
+      if (file.size > LIMIT) return void fault(() => formMessage('too_large'));
+      text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    } catch {
+      fault(() => t('points_not_text'));
+    } finally {
+      // The same file can be chosen again.
+      input.value = '';
+    }
+  }
+
+  async function take(replace: boolean) {
+    if (busy) return;
+    said = undefined;
+    if (!text.trim()) return void fault(() => t('points_nothing'));
+    if (replace && own.length && !confirm(t('points_replace_confirm', { n: String(own.length) })))
+      return;
+    busy = true;
+    try {
+      const answer = await post<{ points: unknown[] }>('/api/config/csv', { csv: asCsv(text) });
+      if (gone) return;
+      const first = replace ? 0 : own.length;
+      put(replace ? answer.points : [...own, ...answer.points]);
+      revision++;
+      query = '';
+      page = Math.floor(first / ROWS);
+      text = '';
+      const n = String(answer.points.length);
+      said = { text: () => t('points_taken', { n }), fault: false };
+    } catch (e) {
+      const { code, body } = e as ApiError;
+      const message = (body as { message?: string } | undefined)?.message;
+      busy = false;
+      fault(() =>
+        code === 'csv' ? t('points_csv_error', { message: plain(message ?? '') }) : formMessage(code),
+      );
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** What is typed around the table is not part of the form until it changes the points. */
+  const quiet = (event: Event) => event.stopPropagation();
+  const noSend = (event: KeyboardEvent) => {
+    if (event.key === 'Enter') event.preventDefault();
+  };
+</script>
+
+{#if own.length}
+  <div class="bar" oninput={quiet} onchange={quiet}>
+    <div class="field">
+      <label for="points-filter">{t('points_filter')}</label>
+      <input
+        id="points-filter"
+        autocomplete="off"
+        spellcheck="false"
+        value={query}
+        onkeydown={noSend}
+        oninput={(e) => {
+          query = e.currentTarget.value;
+          page = 0;
+        }}
+      />
+    </div>
+    <p role="status">
+      {t('points_shown', {
+        from: String(rows.length ? current * ROWS + 1 : 0),
+        to: String(current * ROWS + rows.length),
+        n: String(matches.length),
+        all: String(own.length),
+      })}
+    </p>
+    {#if pages > 1}
+      <div class="acts">
+        <button class="b" type="button" disabled={current === 0} onclick={() => (page = current - 1)}>
+          {t('points_previous')}
+        </button>
+        <label for="points-page">{t('points_page', { pages: String(pages) })}</label>
+        <input
+          id="points-page"
+          class="page"
+          inputmode="numeric"
+          autocomplete="off"
+          value={current + 1}
+          onkeydown={(e) => {
+            noSend(e);
+            if (e.key === 'Enter') e.currentTarget.blur();
+          }}
+          onchange={(e) => {
+            const n = Math.trunc(Number(e.currentTarget.value));
+            if (n >= 1) page = Math.min(n, pages) - 1;
+            e.currentTarget.value = String(Math.min(page, pages - 1) + 1);
+          }}
+        />
+        <button
+          class="b"
+          type="button"
+          disabled={current === pages - 1}
+          onclick={() => (page = current + 1)}>{t('points_next')}</button
+        >
+      </div>
+    {/if}
+  </div>
+
+  <div class="scroll">
+    <table bind:this={table} aria-labelledby="points">
+      <thead>
+        <tr>
+          <th scope="col">{t('points_row')}</th>
+          {#each columns as c (c.name)}<th scope="col" class="m">{c.name}</th>{/each}
+          <th scope="col"><span class="unseen">{t('points_actions')}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each rows as i, r (i)}
+          {const point = $derived(block(own[i]))}
+          <tr data-row={i}>
+            <th scope="row" class="n">{i + 1}</th>
+            {#each columns as c, k (c.name)}
+              <td>
+                <input
+                  class={['m', !c.group && c.f.kind !== 'number' && 'wide']}
+                  data-cell="{r},{k}"
+                  aria-label={t('points_cell', { column: c.name, n: String(i + 1) })}
+                  autocomplete="off"
+                  spellcheck="false"
+                  inputmode={c.f.kind === 'number' ? (c.f.integer ? 'numeric' : 'decimal') : undefined}
+                  value={String((c.group ? block(point[c.group]) : point)[c.f.key] ?? '')}
+                  onkeydown={move}
+                  onchange={(e) => setCell(i, c.group, c.f, e.currentTarget.value)}
+                />
+              </td>
+            {/each}
+            <td class="do">
+              <button type="button" class="l" onclick={() => duplicate(i)}>
+                {t('points_duplicate')} <span class="unseen">{t('points_of_row', { n: String(i + 1) })}</span>
+              </button>
+              <button type="button" class="l delete" onclick={() => remove(i)}>
+                {t('points_delete')} <span class="unseen">{t('points_of_row', { n: String(i + 1) })}</span>
+              </button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+{:else}
+  <p>{t('edit_no_points')}</p>
+{/if}
+
+<div class="acts">
+  <button class="b" type="button" bind:this={adder} onclick={add}>{t('points_add')}</button>
+</div>
+
+<div class="import" oninput={quiet} onchange={quiet}>
+  <div class="field">
+    <label for="points-paste">{t('points_paste')}</label>
+    <textarea id="points-paste" class="m" rows="4" wrap="off" spellcheck="false" bind:value={text}
+    ></textarea>
+  </div>
+  <div class="field">
+    <label for="points-file">{t('points_file')}</label>
+    <input id="points-file" type="file" accept=".csv,text/csv" onchange={(e) => choose(e.currentTarget)} />
+  </div>
+  <div class="acts">
+    <button class="b" type="button" disabled={busy} onclick={() => take(false)}>{t('points_append')}</button>
+    <button class="b" type="button" disabled={busy} onclick={() => take(true)}>{t('points_replace')}</button>
+  </div>
+  {#if said?.fault}
+    <p class="f" role="alert" tabindex="-1" bind:this={alert}><Mark state="fault" />{said.text()}</p>
+  {/if}
+  <p role="status">{said && !said.fault ? said.text() : ''}</p>
+</div>
+
+<style>
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 10px 24px;
+  }
+  .bar .acts {
+    align-items: center;
+  }
+  input.page {
+    width: 6em;
+  }
+  td {
+    padding: 4px;
+  }
+  td input {
+    width: 7em;
+  }
+  td input.wide {
+    width: 12em;
+  }
+  td.do {
+    white-space: nowrap;
+  }
+  td.do button {
+    margin-inline-end: 12px;
+  }
+  .import {
+    display: grid;
+    gap: 12px;
+    max-width: 66ch;
+  }
+  textarea {
+    font-weight: 400;
+    color: inherit;
+    width: 100%;
+    padding: 8px 10px;
+    background: var(--well);
+    border: 1px solid var(--pipe);
+    border-radius: 3px;
+    resize: vertical;
+  }
+</style>
