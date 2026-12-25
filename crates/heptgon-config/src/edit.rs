@@ -20,7 +20,8 @@ use crate::error::ConfigError;
 use crate::refs::syntax_error;
 
 /// Which list an item is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     /// `connections`.
     Connection,
@@ -38,7 +39,8 @@ impl ItemKind {
 }
 
 /// One change of one item.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
 pub enum Change {
     /// Appends an item.
     Add {
@@ -66,7 +68,7 @@ pub enum Change {
 }
 
 /// One item as written in the file, templates not expanded.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Item {
     /// The `id`, empty when there is none.
     pub id: String,

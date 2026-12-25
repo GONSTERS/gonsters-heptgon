@@ -20,7 +20,7 @@ use axum::routing::{MethodRouter, get, post};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
 use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery};
-use heptgon_config::MAX_CONFIG_BYTES;
+use heptgon_config::{ConfigError, EditError, Item, MAX_CONFIG_BYTES};
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
 use heptgon_core::time::UtcTime;
@@ -171,6 +171,30 @@ pub const ROUTES: &[Route] = &[
         path: "/api/config/apply",
         session: true,
         handler: || post(config_apply).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "GET",
+        path: "/api/config/schema",
+        session: true,
+        handler: || get(config_schema),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/items",
+        session: true,
+        handler: || post(config_items).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/change",
+        session: true,
+        handler: || post(config_change).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/csv",
+        session: true,
+        handler: || post(config_csv).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
     },
     Route {
         method: "GET",
@@ -723,6 +747,10 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/file" => "config-file",
             "/api/config/check" => "config-check",
             "/api/config/apply" => "config-apply",
+            "/api/config/schema" => "config-schema",
+            "/api/config/items" => "config-items",
+            "/api/config/change" => "config-change",
+            "/api/config/csv" => "config-csv",
             _ => "config-versions",
         };
         let active = HeaderName::from_static(ACTIVE_HEADER);
@@ -823,6 +851,130 @@ async fn config_apply(
         audited(&state, &writer, "config-apply", outcome)
     });
     applying.await.map_err(internal)
+}
+
+async fn config_schema(_: Writer) -> impl IntoResponse {
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    (json, heptgon_config::json_schema())
+}
+
+/// Why a draft or a CSV text could not be used. The message may quote it, so it is not logged.
+#[derive(Serialize)]
+struct Unusable {
+    #[serde(skip)]
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+}
+
+impl Unusable {
+    fn new(code: &'static str, message: impl ToString) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code,
+            message: message.to_string(),
+            line: None,
+        }
+    }
+
+    fn unparsable(error: &ConfigError) -> Self {
+        Self {
+            line: error.diagnostics.first().and_then(|d| d.line),
+            ..Self::new("unparsable", error)
+        }
+    }
+
+    fn edit(error: EditError) -> Self {
+        let code = match &error {
+            EditError::Unparsable(cause) => return Self::unparsable(cause),
+            EditError::NotFound => "no_item",
+            EditError::Duplicate => "duplicate_id",
+            EditError::FlowStyle => "flow_style",
+            EditError::WouldChangeMore => "would_change_more",
+        };
+        let mut unusable = Self::new(code, &error);
+        if error == EditError::NotFound {
+            unusable.status = StatusCode::NOT_FOUND;
+        }
+        unusable
+    }
+
+    fn csv(message: String) -> Self {
+        // `csv::points` starts its message with `line N: ` where it can.
+        let line = message.strip_prefix("line ");
+        let line = line.and_then(|rest| rest.split_once(':')?.0.parse().ok());
+        Self {
+            line,
+            ..Self::new("csv", message)
+        }
+    }
+}
+
+/// Answers from a text that the browser sent, off the async threads: no file, no daemon.
+async fn from_text<T: Serialize + Send + 'static>(
+    text: String,
+    work: impl FnOnce(&str) -> Result<T, Unusable> + Send + 'static,
+) -> Result<Response, Failure> {
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    let done = task::spawn_blocking(move || work(&text)).await;
+    Ok(match done.map_err(internal)? {
+        Ok(answer) => Json(answer).into_response(),
+        Err(unusable) => (unusable.status, Json(unusable)).into_response(),
+    })
+}
+
+#[derive(Serialize)]
+struct Items {
+    connections: Vec<Item>,
+    sinks: Vec<Item>,
+    templates: Vec<String>,
+}
+
+async fn config_items(_: Writer, Body(Draft { text }): Body<Draft>) -> Result<Response, Failure> {
+    from_text(text, |text| {
+        let (connections, sinks, templates) =
+            heptgon_config::items(text).map_err(|e| Unusable::unparsable(&e))?;
+        Ok(Items {
+            connections,
+            sinks,
+            templates,
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Edit {
+    text: String,
+    change: heptgon_config::Change,
+}
+
+async fn config_change(
+    _: Writer,
+    Body(Edit { text, change }): Body<Edit>,
+) -> Result<Response, Failure> {
+    from_text(text, move |text| {
+        let text = heptgon_config::change(text, &change).map_err(Unusable::edit)?;
+        Ok(serde_json::json!({ "text": text }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Csv {
+    csv: String,
+}
+
+async fn config_csv(_: Writer, Body(Csv { csv }): Body<Csv>) -> Result<Response, Failure> {
+    from_text(csv, |csv| {
+        let points = heptgon_config::csv::points(csv).map_err(Unusable::csv)?;
+        Ok(serde_json::json!({ "points": points }))
+    })
+    .await
 }
 
 /// A version, and whether the file has its text now.
