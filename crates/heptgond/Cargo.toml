@@ -28,6 +28,7 @@ heptgon-config.workspace = true
 heptgon-connector-sdk.workspace = true
 heptgon-connector-modbus = { path = "../connectors/modbus" }
 heptgon-connector-mqtt = { path = "../connectors/mqtt" }
+heptgon-connector-sparkplug = { path = "../connectors/sparkplug" }
 heptgon-plugin-host.workspace = true
 heptgon-connector-opcua = { path = "../connectors/opcua" }
 heptgon-connector-fins = { path = "../connectors/fins" }
@@ -39,6 +40,10 @@ heptgon-connector-snmp = { path = "../connectors/snmp" }
 heptgon-connector-dnp3 = { path = "../connectors/dnp3" }
 heptgon-connector-mtconnect = { path = "../connectors/mtconnect" }
 heptgon-connector-mbus = { path = "../connectors/mbus" }
+heptgon-connector-hostlink = { path = "../connectors/hostlink" }
+heptgon-connector-mewtocol = { path = "../connectors/mewtocol" }
+heptgon-connector-http = { path = "../connectors/http" }
+heptgon-connector-file = { path = "../connectors/file" }
 heptgon-connector-s7 = { path = "../connectors/s7" }
 heptgon-connector-slmp = { path = "../connectors/slmp" }
 heptgon-connector-sim = { path = "../connectors/sim" }

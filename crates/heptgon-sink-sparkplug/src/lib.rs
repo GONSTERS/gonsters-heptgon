@@ -6,7 +6,7 @@
 //! (topic names and device ids), [`session`] (node session state: `bdSeq`, `seq`, aliases, births).
 
 pub mod mapping;
-pub mod proto;
+pub use heptgon_sparkplug_proto as proto;
 pub mod record;
 pub mod session;
 pub mod sink;

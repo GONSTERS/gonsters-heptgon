@@ -169,6 +169,9 @@ pub(crate) struct RawConnection {
     /// `mqtt` connections only.
     #[serde(default)]
     pub(crate) mqtt: Option<RawMqttIngest>,
+    /// `sparkplug` connections only (ingest).
+    #[serde(default)]
+    pub(crate) sparkplug: Option<RawSparkplugIngest>,
     /// `plugin` connections only.
     #[serde(default)]
     pub(crate) plugin: Option<RawPlugin>,
@@ -205,9 +208,21 @@ pub(crate) struct RawConnection {
     /// `mtconnect` connections only.
     #[serde(default)]
     pub(crate) mtconnect: Option<RawMtconnect>,
+    /// `hostlink` connections only.
+    #[serde(default)]
+    pub(crate) hostlink: Option<RawHostlink>,
+    /// `mewtocol` connections only.
+    #[serde(default)]
+    pub(crate) mewtocol: Option<RawMewtocol>,
     /// `mbus` connections only.
     #[serde(default)]
     pub(crate) mbus: Option<RawMbus>,
+    /// `http` connections only.
+    #[serde(default)]
+    pub(crate) http: Option<RawHttp>,
+    /// `file` connections only.
+    #[serde(default)]
+    pub(crate) file: Option<RawFile>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
     /// Template whose points are added to this connection.
@@ -264,6 +279,31 @@ pub(crate) struct RawModbus {
     /// Registers between two points that are still read in one request (default 0).
     #[serde(default)]
     pub(crate) max_gap: Option<u16>,
+}
+
+/// Sparkplug B ingest of one edge node. Point addresses are `metric` or `device|metric`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSparkplugIngest {
+    /// `mqtt://host:1883` or `mqtts://host:8883`.
+    pub(crate) url: Option<String>,
+    /// `3.1.1` or `5` (default `3.1.1`).
+    #[serde(default)]
+    pub(crate) mqtt_version: Option<String>,
+    #[serde(default)]
+    pub(crate) client_id: Option<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// `${env:NAME}` or `${file:/path}`.
+    #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
+    pub(crate) password: Option<String>,
+    #[serde(default)]
+    pub(crate) ca_file: Option<String>,
+    /// Group id of the edge node to read.
+    pub(crate) group_id: Option<String>,
+    /// Edge node id to read.
+    pub(crate) edge_node_id: Option<String>,
 }
 
 /// An out-of-process plugin (experimental). Point addresses are those of the plugin.
@@ -512,6 +552,52 @@ pub(crate) struct RawMtconnect {
     pub(crate) device: Option<String>,
 }
 
+/// Keyence KV Host Link.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawHostlink {
+    pub(crate) host: Option<String>,
+    /// Default 8501.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+}
+
+/// Panasonic MEWTOCOL-COM over TCP (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawMewtocol {
+    pub(crate) host: Option<String>,
+    pub(crate) port: Option<u16>,
+    /// Default 1.
+    #[serde(default)]
+    pub(crate) station: Option<u8>,
+}
+
+/// HTTP polling of a JSON document (`GET` only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawHttp {
+    pub(crate) url: Option<String>,
+    #[serde(default)]
+    pub(crate) ca_file: Option<String>,
+    /// Secret reference.
+    #[serde(default)]
+    pub(crate) bearer_token: Option<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// Secret reference.
+    #[serde(default)]
+    pub(crate) password: Option<String>,
+}
+
+/// A file under the ingest directory (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFile {
+    /// Relative path that ends in `.csv` or `.json`.
+    pub(crate) name: Option<String>,
+}
+
 /// M-Bus meters behind a TCP gateway (read only).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -566,8 +652,10 @@ pub(crate) struct RawSim {
 pub(crate) struct RawPoint {
     #[schemars(with = "String")]
     pub(crate) path: Spanned<String>,
-    #[schemars(with = "String")]
-    pub(crate) address: Spanned<String>,
+    /// Required, except for a derived point.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) address: Option<Spanned<String>>,
     #[serde(rename = "type")]
     #[schemars(with = "String")]
     pub(crate) data_type: Spanned<String>,
@@ -593,6 +681,25 @@ pub(crate) struct RawPoint {
     #[serde(default)]
     #[schemars(with = "Option<u8>")]
     pub(crate) bit: Option<Spanned<u8>>,
+    /// Computes the point from other points of the connection (FR-D07).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) expression: Option<Spanned<String>>,
+    /// Computes the point over time windows of another point of the connection (FR-D07).
+    #[serde(default)]
+    pub(crate) aggregate: Option<RawAggregate>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawAggregate {
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// `min`, `max`, `mean` or `count`.
+    #[schemars(with = "String")]
+    pub(crate) function: Spanned<String>,
+    #[schemars(with = "u32")]
+    pub(crate) window_s: Spanned<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

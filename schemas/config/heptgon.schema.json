@@ -81,6 +81,29 @@
       },
       "additionalProperties": false
     },
+    "RawAggregate": {
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "`min`, `max`, `mean` or `count`.",
+          "type": "string"
+        },
+        "of": {
+          "type": "string"
+        },
+        "window_s": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "function",
+        "window_s"
+      ]
+    },
     "RawApi": {
       "type": "object",
       "properties": {
@@ -178,11 +201,44 @@
             }
           ]
         },
+        "file": {
+          "description": "`file` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fins": {
           "description": "`fins` connections only.",
           "anyOf": [
             {
               "$ref": "#/$defs/RawFins"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hostlink": {
+          "description": "`hostlink` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawHostlink"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "http": {
+          "description": "`http` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawHttp"
             },
             {
               "type": "null"
@@ -244,6 +300,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawMbus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mewtocol": {
+          "description": "`mewtocol` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMewtocol"
             },
             {
               "type": "null"
@@ -356,6 +423,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawSnmp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sparkplug": {
+          "description": "`sparkplug` connections only (ingest).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSparkplugIngest"
             },
             {
               "type": "null"
@@ -498,6 +576,20 @@
       },
       "additionalProperties": false
     },
+    "RawFile": {
+      "description": "A file under the ingest directory (read only).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Relative path that ends in `.csv` or `.json`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "RawFins": {
       "description": "Omron FINS.",
       "type": "object",
@@ -574,6 +666,73 @@
       },
       "additionalProperties": false
     },
+    "RawHostlink": {
+      "description": "Keyence KV Host Link.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "Default 8501.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawHttp": {
+      "description": "HTTP polling of a JSON document (`GET` only).",
+      "type": "object",
+      "properties": {
+        "bearer_token": {
+          "description": "Secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "Secret reference.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
     "RawIec104": {
       "description": "IEC 60870-5-104 controlled station.",
       "type": "object",
@@ -627,6 +786,39 @@
           ],
           "format": "uint16",
           "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMewtocol": {
+      "description": "Panasonic MEWTOCOL-COM over TCP (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "station": {
+          "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
@@ -1078,7 +1270,23 @@
       "type": "object",
       "properties": {
         "address": {
-          "type": "string"
+          "description": "Required, except for a derived point.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "aggregate": {
+          "description": "Computes the point over time windows of another point of the connection (FR-D07).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawAggregate"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "bit": {
           "type": [
@@ -1101,6 +1309,14 @@
           ]
         },
         "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "expression": {
+          "description": "Computes the point from other points of the connection (FR-D07).",
           "type": [
             "string",
             "null"
@@ -1171,7 +1387,6 @@
       "additionalProperties": false,
       "required": [
         "path",
-        "address",
         "type"
       ]
     },
@@ -1669,6 +1884,72 @@
         },
         "version": {
           "description": "`v3` (default) or `v2c`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawSparkplugIngest": {
+      "description": "Sparkplug B ingest of one edge node. Point addresses are `metric` or `device|metric`.",
+      "type": "object",
+      "properties": {
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "edge_node_id": {
+          "description": "Edge node id to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_id": {
+          "description": "Group id of the edge node to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mqtt_version": {
+          "description": "`3.1.1` or `5` (default `3.1.1`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "`${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "x-secret": true
+        },
+        "url": {
+          "description": "`mqtt://host:1883` or `mqtts://host:8883`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
           "type": [
             "string",
             "null"

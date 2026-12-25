@@ -14,9 +14,13 @@ use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
 use heptgon_connector_eip::{EipConnector, EipOptions};
+use heptgon_connector_file::{FileConnector, FileOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
+use heptgon_connector_hostlink::{HostlinkConnector, HostlinkOptions};
+use heptgon_connector_http::{HttpAuth, HttpConnector, HttpOptions};
 use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
 use heptgon_connector_mbus::{MbusConnector, MbusOptions};
+use heptgon_connector_mewtocol::{MewtocolConnector, MewtocolOptions};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
 use heptgon_connector_mqtt::{
     MqttIngestConnector, MqttIngestOptions, Password as MqttPassword, TlsSettings as MqttTls,
@@ -34,6 +38,7 @@ use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
 use heptgon_connector_snmp::{
     AuthProtocol as SnmpAuth, Security as SnmpWire, SnmpConnector, SnmpOptions,
 };
+use heptgon_connector_sparkplug::{SparkplugIngestConnector, SparkplugIngestOptions};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -45,6 +50,7 @@ use heptgon_plugin_host::{PluginConnector, PluginOptions};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
+use crate::derived::DerivedPoint;
 use crate::transform::PointTransform;
 
 /// A connection ready to be supervised.
@@ -54,6 +60,8 @@ pub(crate) struct ConnectionPlan {
     pub(crate) specs: Vec<PointSpec>,
     /// Transforms of each point, in the order of `specs`.
     pub(crate) transforms: Vec<TransformSettings>,
+    /// The points that are computed and not read (FR-D07).
+    pub(crate) derived: Vec<(PointSpec, TransformSettings, DerivedPoint)>,
     pub(crate) connector: AnyConnector,
     /// Scheduling of this connection (FR-C03).
     pub(crate) schedule: heptgon_config::model::ScheduleSettings,
@@ -61,16 +69,25 @@ pub(crate) struct ConnectionPlan {
     pub(crate) interval: std::time::Duration,
 }
 
-/// The point specs of a connection, in config order.
+fn spec(
+    conn: &heptgon_config::model::ConnectionConfig,
+    p: &heptgon_config::model::PointConfig,
+) -> PointSpec {
+    PointSpec {
+        id: conn.point_id(p),
+        address: p.address.clone(),
+        data_type: p.data_type.clone(),
+        interval: p.interval,
+    }
+}
+
+/// The specs of the points that a connection reads, in config order. Derived points are not read;
+/// the config puts them after the others, so an index here is also an index into `conn.points`.
 pub(crate) fn point_specs(conn: &heptgon_config::model::ConnectionConfig) -> Vec<PointSpec> {
     conn.points
         .iter()
-        .map(|p| PointSpec {
-            id: conn.point_id(p),
-            address: p.address.clone(),
-            data_type: p.data_type.clone(),
-            interval: p.interval,
-        })
+        .filter(|p| p.derived.is_none())
+        .map(|p| spec(conn, p))
         .collect()
 }
 
@@ -106,6 +123,7 @@ pub(crate) fn build_connector(
         }
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
+        ConnectorKind::Sparkplug => build_sparkplug(node, conn, specs).map(AnyConnector::Sparkplug),
         ConnectorKind::Plugin => {
             build_plugin(conn, specs).map(|c| AnyConnector::Plugin(Box::new(c)))
         }
@@ -119,6 +137,10 @@ pub(crate) fn build_connector(
         ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
         ConnectorKind::Mtconnect => build_mtconnect(conn, specs).map(AnyConnector::Mtconnect),
         ConnectorKind::Mbus => build_mbus(conn, specs).map(AnyConnector::Mbus),
+        ConnectorKind::Hostlink => build_hostlink(conn, specs).map(AnyConnector::Hostlink),
+        ConnectorKind::Mewtocol => build_mewtocol(conn, specs).map(AnyConnector::Mewtocol),
+        ConnectorKind::Http => build_http(conn, specs).map(AnyConnector::Http),
+        ConnectorKind::File => build_file(conn, specs).map(AnyConnector::File),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -392,6 +414,116 @@ fn build_mtconnect(
     })
 }
 
+fn build_hostlink(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<HostlinkConnector, ConnectorError> {
+    let s = conn.hostlink.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing hostlink settings",
+            conn.id
+        ))
+    })?;
+    let options = HostlinkOptions {
+        host: s.host.clone(),
+        port: s.port,
+        timeout: conn.schedule.timeout,
+    };
+    HostlinkConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_mewtocol(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<MewtocolConnector, ConnectorError> {
+    let s = conn.mewtocol.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing mewtocol settings",
+            conn.id
+        ))
+    })?;
+    let options = MewtocolOptions {
+        host: s.host.clone(),
+        port: s.port,
+        station: s.station,
+        timeout: conn.schedule.timeout,
+    };
+    MewtocolConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_http(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<HttpConnector, ConnectorError> {
+    use heptgon_config::model::HttpCredentials;
+    let named = |msg: String| ConnectorError::Config(format!("connection '{}': {msg}", conn.id));
+    let s = conn
+        .http
+        .as_ref()
+        .ok_or_else(|| named("missing http settings".into()))?;
+    let resolve = |r: &heptgon_config::secret::SecretRef| {
+        r.resolve()
+            .map(|secret| secret.expose().to_owned())
+            .map_err(|e| named(e.to_string()))
+    };
+    let auth = match &s.auth {
+        None => None,
+        Some(HttpCredentials::Bearer(token)) => Some(HttpAuth::Bearer(resolve(token)?)),
+        Some(HttpCredentials::Basic { username, password }) => Some(HttpAuth::Basic {
+            username: username.clone(),
+            password: resolve(password)?,
+        }),
+    };
+    let options = HttpOptions {
+        url: s.url.clone(),
+        ca_file: s.ca_file.clone(),
+        auth,
+        timeout: conn.schedule.timeout,
+    };
+    HttpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => named(msg),
+        other => other,
+    })
+}
+
+/// The directory that `file` connections may read from. It belongs to the host, not to the
+/// configuration, so that whoever edits the configuration cannot point at another file (ADR-0039).
+fn ingest_dir() -> std::path::PathBuf {
+    std::env::var_os("HEPTGON_INGEST_DIR")
+        .unwrap_or_else(|| "/var/lib/heptgon-ingest".into())
+        .into()
+}
+
+fn build_file(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<FileConnector, ConnectorError> {
+    let named = |msg: String| ConnectorError::Config(format!("connection '{}': {msg}", conn.id));
+    let s = conn
+        .file
+        .as_ref()
+        .ok_or_else(|| named("missing file settings".into()))?;
+    let options = FileOptions {
+        root: ingest_dir(),
+        name: s.name.clone(),
+        timeout: conn.schedule.timeout,
+    };
+    FileConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => named(msg),
+        other => other,
+    })
+}
+
 fn build_mbus(
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
@@ -648,6 +780,72 @@ fn build_mqtt(
     })
 }
 
+fn build_sparkplug(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SparkplugIngestConnector, ConnectorError> {
+    use heptgon_config::model::MqttVersion;
+    let s = conn.sparkplug.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing sparkplug settings",
+            conn.id
+        ))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // A password that cannot be resolved stops the start; the error never contains the secret.
+    let password = match &s.password {
+        None => None,
+        Some(reference) => Some(MqttPassword::new(
+            reference
+                .resolve()
+                .map_err(|e| fail("password", e.to_string()))?
+                .expose()
+                .to_owned(),
+        )),
+    };
+    let tls = if s.url.tls {
+        let ca_pem = match &s.ca_file {
+            None => None,
+            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+                fail(
+                    "ca_file",
+                    format!("cannot read '{}': {}", path.display(), e.kind()),
+                )
+            })?),
+        };
+        Some(MqttTls { ca_pem })
+    } else {
+        None
+    };
+    let options = SparkplugIngestOptions {
+        host: s.url.host.clone(),
+        port: s.url.port,
+        version: match s.mqtt_version {
+            MqttVersion::V311 => MqttVersion311,
+            MqttVersion::V5 => MqttVersion5,
+        },
+        tls,
+        client_id: s
+            .client_id
+            .clone()
+            .unwrap_or_else(|| format!("heptgon-{}-{}-ingest", node.id, conn.id)),
+        username: s.username.clone(),
+        password,
+        group_id: s.group_id.clone(),
+        edge_node_id: s.edge_node_id.clone(),
+        timeout: std::time::Duration::from_secs(5),
+    };
+    SparkplugIngestConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
 fn build_plugin(
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
@@ -683,7 +881,20 @@ pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, Connect
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
             specs,
-            transforms: conn.points.iter().map(|p| p.transform).collect(),
+            transforms: conn
+                .points
+                .iter()
+                .filter(|p| p.derived.is_none())
+                .map(|p| p.transform)
+                .collect(),
+            derived: conn
+                .points
+                .iter()
+                .filter_map(|p| {
+                    let state = DerivedPoint::new(&conn.asset, p)?;
+                    Some((spec(conn, p), p.transform, state))
+                })
+                .collect(),
             connector,
             schedule: conn.schedule,
             interval: conn.interval,
@@ -726,6 +937,10 @@ struct PointInfo {
     connection: Segment,
     data_type: DataType,
     transform: PointTransform,
+    /// Set for a computed point.
+    derived: Option<DerivedPoint>,
+    /// Slots of the derived points that collect the readings of this one.
+    feeds: Vec<usize>,
     last: Option<LastReading>,
     /// `false` once a reload removed the point; its slot stays for its `seq` counter.
     configured: bool,
@@ -784,42 +999,62 @@ impl Mapper {
         Ok(mapper)
     }
 
-    /// Gives every point of `plan` a slot and returns the slots in point order. A point that
-    /// already has one keeps it, and with it its `seq` counter (ADR-0011); its transform state
-    /// and settings are replaced.
+    /// Gives every point of `plan` a slot and returns the slots of the points that are read, in
+    /// their order. A point that already has one keeps it, and with it its `seq` counter
+    /// (ADR-0011); its transform state and settings are replaced.
     pub(crate) fn register(&mut self, plan: &ConnectionPlan) -> Vec<usize> {
         for p in &mut self.points {
             p.configured &= p.connection != plan.id;
         }
         let unread = PointsNow {
-            unread: plan.specs.len(),
+            unread: plan.specs.len() + plan.derived.len(),
             ..PointsNow::default()
         };
         self.points_now.insert(plan.id.to_string(), unread);
-        plan.specs
+        let slots: Vec<usize> = plan
+            .specs
             .iter()
             .zip(&plan.transforms)
-            .map(|(s, t)| {
-                let info = PointInfo {
-                    id: s.id.clone(),
-                    address: s.address.clone(),
-                    connection: plan.id.clone(),
-                    data_type: s.data_type.clone(),
-                    transform: PointTransform::new(*t),
-                    last: None,
-                    configured: true,
-                };
-                if let Some(&slot) = self.slots.get(&s.id) {
-                    self.points[slot] = info;
-                    slot
-                } else {
-                    let slot = self.sequencer.add_point();
-                    self.points.push(info);
-                    self.slots.insert(s.id.clone(), slot);
-                    slot
-                }
-            })
-            .collect()
+            .map(|(s, t)| self.place(&plan.id, s, *t, None))
+            .collect();
+        for (s, t, state) in &plan.derived {
+            let slot = self.place(&plan.id, s, *t, Some(state.clone()));
+            if let Some(input) = state.collects().and_then(|id| self.slots.get(id))
+                && let Some(input) = self.points.get_mut(*input)
+            {
+                input.feeds.push(slot);
+            }
+        }
+        slots
+    }
+
+    fn place(
+        &mut self,
+        connection: &Segment,
+        spec: &PointSpec,
+        transform: TransformSettings,
+        derived: Option<DerivedPoint>,
+    ) -> usize {
+        let info = PointInfo {
+            id: spec.id.clone(),
+            address: spec.address.clone(),
+            connection: connection.clone(),
+            data_type: spec.data_type.clone(),
+            transform: PointTransform::new(transform),
+            derived,
+            feeds: Vec::new(),
+            last: None,
+            configured: true,
+        };
+        if let Some(&slot) = self.slots.get(&spec.id) {
+            self.points[slot] = info;
+            slot
+        } else {
+            let slot = self.sequencer.add_point();
+            self.points.push(info);
+            self.slots.insert(spec.id.clone(), slot);
+            slot
+        }
     }
 
     pub(crate) fn sequencer(&self) -> &Sequencer {
@@ -850,7 +1085,7 @@ impl Mapper {
         }
     }
 
-    /// Heartbeat and stale samples that are due at `now`.
+    /// Heartbeat, stale and derived samples that are due at `now`.
     pub(crate) fn tick(&mut self, now: Instant, edge_ts: UtcTime) -> Result<Vec<Sample>, MapError> {
         let mut due = Vec::new();
         for (index, p) in self.points.iter_mut().enumerate() {
@@ -869,9 +1104,28 @@ impl Mapper {
                 due.push((index, s));
             }
         }
-        due.into_iter()
+        let mut samples = due
+            .into_iter()
             .map(|(index, s)| self.build(index, s.value, s.quality, s.reason, None, edge_ts))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        for index in 0..self.points.len() {
+            let Some(mut state) = self
+                .points
+                .get_mut(index)
+                .filter(|p| p.configured)
+                .and_then(|p| p.derived.take())
+            else {
+                continue;
+            };
+            let reading = state.due(now, |id| self.last(id));
+            if let Some(p) = self.points.get_mut(index) {
+                p.derived = Some(state);
+            }
+            if let Some(reading) = reading {
+                samples.extend(self.map(index, reading, edge_ts, now)?);
+            }
+        }
+        Ok(samples)
     }
 
     /// Maps one reading. `index` is the daemon-wide point number. Returns `None` when a
@@ -947,6 +1201,18 @@ impl Mapper {
         last.reason = reason;
         last.read_ts = edge_ts;
         recount(&mut self.points_now, info, before, Some(quality));
+        // Before the deadband: an aggregate is about the readings, not about what was published.
+        if !info.feeds.is_empty() {
+            for slot in info.feeds.clone() {
+                if let Some(d) = self.points.get_mut(slot).and_then(|p| p.derived.as_mut()) {
+                    d.collect(value.as_ref(), quality, reason);
+                }
+            }
+        }
+        let info = self
+            .points
+            .get_mut(index)
+            .ok_or(MapError::UnknownPoint(index))?;
         if !info.transform.admit(value.as_ref(), quality, now) {
             return Ok(None);
         }

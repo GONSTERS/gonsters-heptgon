@@ -136,6 +136,15 @@ sinks:
       - {{ path: spindle/speed, address: 'ramp:min=0,max=3000,period_s=5', type: float64, unit: rpm, description: Spindle speed, range: {{ min: 0, max: 3000 }} }}
       - {{ path: faults/bad, address: 'sine:fault=bad', type: float64 }}
       - {{ path: faults/nan, address: 'sine:fault=nan', type: float64 }}
+      - {{ path: derived/half, type: float64, expression: 'counter / 2' }}
+      - {{ path: derived/peak, type: float64, aggregate: {{ of: spindle/speed, function: max, window_s: 1 }} }}
+  - id: file01
+    connector: file
+    asset: line1/logger01
+    interval_ms: 200
+    file: {{ name: values.csv }}
+    points:
+      - {{ path: temp, address: 'temp', type: float64 }}
 ",
             ent = self.enterprise,
             node = self.node,
@@ -143,6 +152,7 @@ sinks:
             host = host(),
             port = self.port(),
         );
+        std::fs::write(self.dir.join("values.csv"), "temp\n21.5\n").unwrap();
         let path = self.dir.join("config.yaml");
         std::fs::write(&path, yaml).unwrap();
         path
@@ -193,6 +203,7 @@ sinks:
         Command::new(env!("CARGO_BIN_EXE_heptgond"))
             .args(["--config", config.to_str().unwrap(), "--log-format", "json"])
             .env("STATE_DIRECTORY", self.dir.join("state"))
+            .env("HEPTGON_INGEST_DIR", &self.dir)
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -297,6 +308,15 @@ fn daemon_log(s: &Scenario) -> String {
     std::fs::read_to_string(s.dir.join("daemon.log")).unwrap_or_default()
 }
 
+const POINTS: [&str; 6] = [
+    "counter",
+    "spindle/speed",
+    "faults/bad",
+    "faults/nan",
+    "derived/half",
+    "derived/peak",
+];
+
 async fn graceful_run(version: Version, tls: bool) {
     if !broker_up() {
         return;
@@ -310,12 +330,10 @@ async fn graceful_run(version: Version, tls: bool) {
     let ent = s.enterprise.clone();
     wait_until("6 samples per point", Duration::from_secs(30), || {
         let msgs = read_capture(&capture);
-        ["counter", "spindle/speed", "faults/bad", "faults/nan"]
-            .iter()
-            .all(|p| {
-                let topic = format!("{ent}/demo/line1/press01/data/{p}");
-                msgs.iter().filter(|(t, _)| *t == topic).count() >= 6
-            })
+        POINTS.iter().all(|p| {
+            let topic = format!("{ent}/demo/line1/press01/data/{p}");
+            msgs.iter().filter(|(t, _)| *t == topic).count() >= 6
+        })
     });
     terminate(&daemon);
     let status = wait_exit(&mut daemon, Duration::from_secs(15));
@@ -333,11 +351,15 @@ async fn graceful_run(version: Version, tls: bool) {
     // 2. Data topics follow the hierarchy.
     let prefix = format!("{}/demo/line1/press01/", s.enterprise);
     for (t, _) in msgs.iter().filter(|(t, _)| t.contains("/data/")) {
-        assert!(t.starts_with(&format!("{prefix}data/")), "{t}");
+        let logger = format!("{}/demo/line1/logger01/data/", s.enterprise);
+        assert!(
+            t.starts_with(&format!("{prefix}data/")) || t.starts_with(&logger),
+            "{t}"
+        );
     }
 
     // 3. Meta arrives before the first data message of each point.
-    for p in ["counter", "spindle/speed", "faults/bad", "faults/nan"] {
+    for p in POINTS {
         let meta = msgs
             .iter()
             .position(|(t, _)| *t == format!("{prefix}meta/{p}"))
@@ -395,6 +417,30 @@ async fn graceful_run(version: Version, tls: bool) {
     assert_eq!(counter["q"], "good");
     assert!(counter["v"].is_i64());
 
+    // Derived points (FR-D07): computed from the others and published like any point.
+    let half = latest("derived/half");
+    assert_eq!(half["q"], "good");
+    assert!(half["v"].as_f64().is_some());
+    let peak = latest("derived/peak");
+    assert_eq!(peak["q"], "good");
+    assert!(
+        peak["v"]
+            .as_f64()
+            .is_some_and(|v| (0.0..=3000.0).contains(&v))
+    );
+
+    // File ingestion (FR-C08): the value of the last line, from the ingest directory.
+    let logged = msgs
+        .iter()
+        .rev()
+        .find(|(t, _)| *t == format!("{}/demo/line1/logger01/data/temp", s.enterprise))
+        .map(|(_, p)| json(p))
+        .expect("a value from the file");
+    assert_eq!(
+        (logged["q"].as_str(), logged["v"].as_f64()),
+        (Some("good"), Some(21.5))
+    );
+
     // 6. Meta carries the contract, type and unit.
     let meta = json(
         &msgs
@@ -450,7 +496,7 @@ async fn graceful_run(version: Version, tls: bool) {
         get(&format!("/_heptgon/{}/status", s.node)).unwrap()["reason"],
         "shutdown"
     );
-    for p in ["counter", "spindle/speed", "faults/bad", "faults/nan"] {
+    for p in POINTS {
         assert!(get(&format!("meta/{p}")).is_some(), "retained meta for {p}");
         assert!(get(&format!("data/{p}")).is_some(), "retained data for {p}");
     }

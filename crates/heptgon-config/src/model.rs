@@ -251,6 +251,16 @@ pub enum ConnectorKind {
     Mtconnect,
     /// M-Bus.
     Mbus,
+    /// Keyence KV Host Link.
+    Hostlink,
+    /// Panasonic MEWTOCOL-COM.
+    Mewtocol,
+    /// HTTP polling of a JSON document.
+    Http,
+    /// Values that another program writes to a file.
+    File,
+    /// Sparkplug B ingest.
+    Sparkplug,
     /// An out-of-process plugin.
     Plugin,
 }
@@ -263,6 +273,7 @@ impl ConnectorKind {
             Self::Sim => "sim",
             Self::Modbus => "modbus",
             Self::Mqtt => "mqtt",
+            Self::Sparkplug => "sparkplug",
             Self::Plugin => "plugin",
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
@@ -276,6 +287,10 @@ impl ConnectorKind {
             Self::Dnp3 => "dnp3",
             Self::Mtconnect => "mtconnect",
             Self::Mbus => "mbus",
+            Self::Hostlink => "hostlink",
+            Self::Mewtocol => "mewtocol",
+            Self::Http => "http",
+            Self::File => "file",
         }
     }
 }
@@ -365,6 +380,27 @@ pub struct MqttIngestSettings {
     pub topics: Vec<String>,
     /// Topics in the namespace of Heptgon's own sinks are allowed.
     pub allow_own_namespace: bool,
+}
+
+/// Settings of a Sparkplug B ingest connection: one edge node on one broker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparkplugIngestSettings {
+    /// Broker.
+    pub url: BrokerUrl,
+    /// Protocol version.
+    pub mqtt_version: MqttVersion,
+    /// Client id, if set.
+    pub client_id: Option<String>,
+    /// User name.
+    pub username: Option<String>,
+    /// Password reference.
+    pub password: Option<SecretRef>,
+    /// CA file for `mqtts`.
+    pub ca_file: Option<PathBuf>,
+    /// Group id of the edge node to read.
+    pub group_id: String,
+    /// Edge node id to read.
+    pub edge_node_id: String,
 }
 
 /// Settings of a plugin connection.
@@ -600,7 +636,59 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
-/// Settings of an M-Bus gateway connection.
+/// Settings of a file connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSettings {
+    /// Path below the ingest directory of the host.
+    pub name: String,
+}
+
+/// Settings of an HTTP polling connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpSettings {
+    /// URL of the document.
+    pub url: String,
+    /// CA certificate that signed the server's.
+    pub ca_file: Option<PathBuf>,
+    /// Credentials, only with `https`.
+    pub auth: Option<HttpCredentials>,
+}
+
+/// Credentials of an HTTP connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpCredentials {
+    /// Bearer token.
+    Bearer(SecretRef),
+    /// Basic authentication.
+    Basic {
+        /// User name.
+        username: String,
+        /// Password.
+        password: SecretRef,
+    },
+}
+
+/// Settings of a Host Link connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostlinkSettings {
+    /// Host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+}
+
+/// Settings of a MEWTOCOL connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MewtocolSettings {
+    /// Host name or address.
+    pub host: String,
+    /// Port.
+    pub port: u16,
+    /// Station (unit) number, 1 to 99.
+    pub station: u8,
+}
+
+/// Settings of an M-Bus connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbusSettings {
     /// Host name or address of the gateway.
@@ -628,6 +716,8 @@ pub struct ConnectionConfig {
     pub modbus: Option<ModbusSettings>,
     /// Settings of `connector: mqtt`.
     pub mqtt: Option<MqttIngestSettings>,
+    /// Settings of `connector: sparkplug`.
+    pub sparkplug: Option<SparkplugIngestSettings>,
     /// Settings of `connector: plugin`.
     pub plugin: Option<PluginSettings>,
     /// Settings of `connector: opcua`.
@@ -652,8 +742,16 @@ pub struct ConnectionConfig {
     pub dnp3: Option<Dnp3Settings>,
     /// Settings of `connector: mtconnect`.
     pub mtconnect: Option<MtconnectSettings>,
+    /// Settings of `connector: hostlink`.
+    pub hostlink: Option<HostlinkSettings>,
+    /// Settings of `connector: mewtocol`.
+    pub mewtocol: Option<MewtocolSettings>,
     /// Settings of `connector: mbus`.
     pub mbus: Option<MbusSettings>,
+    /// Settings of `connector: http`.
+    pub http: Option<HttpSettings>,
+    /// Settings of `connector: file`.
+    pub file: Option<FileSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }
@@ -742,6 +840,39 @@ pub struct PointConfig {
     pub range: Option<Range>,
     /// Value transforms of this point (FR-D05, FR-D06).
     pub transform: TransformSettings,
+    /// Set for a point that is computed and not read (FR-D07). Its `address` describes it.
+    pub derived: Option<Derived>,
+}
+
+/// How a derived point is computed. Inputs are points of the same connection that are read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Derived {
+    /// From the last values of the inputs, once every interval of the point.
+    Expression {
+        /// The expression.
+        expr: crate::expression::Expr,
+        /// Paths of the inputs, in the numbering of the expression.
+        inputs: Vec<PointPath>,
+    },
+    /// Over consecutive time windows of one point.
+    Aggregate {
+        /// Path of the input.
+        of: PointPath,
+        /// What is computed.
+        function: AggregateFunction,
+        /// Length of a window.
+        window: Duration,
+    },
+}
+
+/// What an aggregate computes over the good values of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum AggregateFunction {
+    Min,
+    Max,
+    Mean,
+    Count,
 }
 
 /// Optional transforms, applied in the order scale, bit, deadband (ADR-0007 order of `seq`).

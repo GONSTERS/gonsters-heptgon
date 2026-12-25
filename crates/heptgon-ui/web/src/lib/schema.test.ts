@@ -39,7 +39,7 @@ test('a connection shows the block of its connector only, derived from the schem
   expect(connector.kind).toBe('choice');
   expect(connector.choices).toContain('modbus');
   expect(connector.choices).not.toContain('params');
-  expect(connector.choices).toHaveLength(16);
+  expect(connector.choices).toHaveLength(21);
   expect(keys('s7')).toContain('s7');
   expect(keys('s7')).not.toContain('modbus');
   expect(keys('')).toEqual(expect.arrayContaining(['id', 'params', 'points']));
@@ -64,6 +64,7 @@ test('the schema marks every field that takes a secret reference', () => {
     'RawSnmp.auth_password',
     'RawSnmp.community',
     'RawSnmp.priv_password',
+    'RawSparkplugIngest.password',
   ]);
 });
 

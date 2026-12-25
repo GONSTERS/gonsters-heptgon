@@ -10,6 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+heptgon-sparkplug-proto.workspace = true
 heptgon-buffer.workspace = true
 heptgon-core.workspace = true
 heptgon-mqtt.workspace = true
