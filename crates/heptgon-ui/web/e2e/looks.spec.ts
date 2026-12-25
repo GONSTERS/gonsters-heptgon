@@ -1,6 +1,6 @@
 import { AxeBuilder } from '@axe-core/playwright';
-import type { Page } from '@playwright/test';
-import { expect, test, type Gateway } from './gateway';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { callTool, expect, test, type Gateway } from './gateway';
 
 /** Good, uncertain and bad values, more rows than fit, long texts, and a device that does not answer. */
 const CONNECTIONS = `
@@ -30,7 +30,7 @@ ${Array.from({ length: 12 }, (_, i) => `      - { path: c${i}, address: 'counter
       - { path: temperature, address: 'hr:1', type: uint16 }`;
 test.use({ connections: CONNECTIONS });
 
-const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes'];
+const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes', 'agents', 'proposals'];
 /** With a point whose details are opened. */
 const POINTS = [
   ['connection/press-01', 'spindle/speed'],
@@ -53,6 +53,8 @@ const FORMS = [
  * table of a form, which has too many columns for any width.
  */
 async function fits(page: Page) {
+  page.removeAllListeners('console');
+  page.on('console', (m) => m.text().startsWith('DBG') && process.stdout.write(`${m.text()}\n`));
   const outside = await page.evaluate(() => {
     const mayPush = innerWidth > 760 && location.hash === '#connection/labels-03';
     const inForm = location.hash.startsWith('#edit/connection') || location.hash === '#start';
@@ -66,6 +68,7 @@ async function fits(page: Page) {
       if (part || !e.checkVisibility() || ((mayPush || inForm) && e.closest('.scroll'))) continue;
       const style = getComputedStyle(e);
       const pushed = !e.matches('textarea, .diff') && /auto|scroll/.test(style.overflowX) && e.scrollWidth > e.clientWidth;
+      if (e.matches('input.m')) console.log('DBG', pushed, style.overflowX, e.scrollWidth, e.clientWidth, e.getBoundingClientRect().right, document.documentElement.clientWidth);
       if (pushed || e.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5) {
         found.push(`${e.tagName} ${e.getAttribute('class')} ${e.textContent!.trim().slice(0, 40)}`);
       }
@@ -242,9 +245,48 @@ async function checkProbes(page: Page, gateway: Gateway) {
   await page.unrouteAll();
 }
 
+/** A token that is shown once, the tables with the longest texts, and a proposal opened. */
+async function checkAgents(page: Page, gateway: Gateway, request: APIRequestContext) {
+  await open(page, gateway, 'agents');
+  await page.locator('input[name=name]').fill('a'.repeat(64));
+  await page.locator('select[name=scope]').selectOption('propose');
+  await page.locator('main form button[type=submit]').click();
+  const shown = page.locator('main input[readonly]');
+  await expect(shown).toBeVisible();
+  const token = await shown.inputValue();
+  await check(page, 'a new token');
+
+  // The oven at another address, with other points.
+  const oven = {
+    id: 'oven-02',
+    connector: 'modbus',
+    asset: 'line2/oven02',
+    interval_ms: 500,
+    modbus: {
+      transport: 'tcp',
+      host: `${'a-host-without-a-place-to-break.'.repeat(4)}example`,
+      port: 9,
+      unit_id: 1,
+      byte_order: 'big',
+      word_order: 'big',
+      address_base: 0,
+    },
+    points: [{ path: 'temperature', address: 'hr:2', type: 'uint16' }],
+  };
+  const change = { op: 'replace', kind: 'connection', id: 'oven-02', value: oven };
+  await callTool(request, gateway.url, token, 'propose_change', { change, reason: 'x'.repeat(1000) });
+
+  await open(page, gateway, 'proposals');
+  await check(page, 'proposals with one');
+  await page.locator('tbody button').click();
+  await expect(page.locator('.first li')).not.toHaveCount(0);
+  await expect(page.locator('.diff .a')).not.toHaveCount(0);
+  await check(page, 'a proposal opened');
+}
+
 for (const lang of ['en', 'id']) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`every screen fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway }) => {
+    test(`every screen fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway, request }) => {
       test.setTimeout(480_000);
       // The language as chosen before, the theme as the system says.
       await page.emulateMedia({ colorScheme: theme });
@@ -265,6 +307,7 @@ for (const lang of ['en', 'id']) {
       await checkForm(page, gateway);
       await checkProbes(page, gateway);
       await checkConfig(page, gateway);
+      await checkAgents(page, gateway, request);
 
       gateway.proxy.cut();
       await page.goto(`${gateway.url}#overview`);

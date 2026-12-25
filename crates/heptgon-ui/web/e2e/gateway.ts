@@ -1,6 +1,6 @@
 // The real services for the browser tests: `heptgond` with the simulator and the test broker behind a
 // proxy, and `heptgon-ui`. Each test has its own ones.
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -73,6 +73,22 @@ export const OVEN = `
     points:
       - { path: temperature, address: 'sine:amplitude=20,offset=180,period_s=30', type: float64, unit: °C }`;
 
+/** One JSON-RPC request of an AI agent: over HTTPS with its token, no cookie and no `Origin`. */
+export const ask = (request: APIRequestContext, url: string, token: string, method: string, params: object = {}) =>
+  request.post(`${url}mcp`, {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' },
+    data: { jsonrpc: '2.0', id: 1, method, params },
+  });
+
+/** What a tool answers. */
+export async function callTool(request: APIRequestContext, url: string, token: string, name: string, args: object = {}) {
+  const response = await ask(request, url, token, 'tools/call', { name, arguments: args });
+  expect(response.status(), await response.text()).toBe(200);
+  const { result } = await response.json();
+  expect(result.isError ?? false, JSON.stringify(result.structuredContent)).toBe(false);
+  return result.structuredContent;
+}
+
 export class Gateway {
   readonly user = 'maria';
   /** Made up for each test, so that nothing in a trace is of use later. */
@@ -104,6 +120,7 @@ token_file: ${this.#dir}/ui-token
 state_dir: ${state}
 config_file: ${this.#dir}/heptgon.yaml
 tls: { cert: ${state}/cert.pem, key: ${state}/key.pem }
+mcp: { enabled: true }
 `,
     );
     this.#run(['cert', 'create', '--host', '127.0.0.1']);
