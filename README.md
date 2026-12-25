@@ -8,7 +8,7 @@ Omron FINS, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP and MQTT
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
-> **Status: v1.1.0.** Modbus TCP/RTU, MQTT ingest, OPC UA, Siemens S7, Mitsubishi SLMP, Omron FINS,
+> **Status: v1.1.1.** Modbus TCP/RTU, MQTT ingest, OPC UA, Siemens S7, Mitsubishi SLMP, Omron FINS,
 > EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP, DNP3 (experimental), MTConnect and M-Bus read
 > into both sinks (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot
 > reload, a local REST API and `heptgonctl` (with CSV point import). Config files support asset templates.
