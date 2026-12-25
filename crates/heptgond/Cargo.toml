@@ -28,6 +28,7 @@ heptgon-config.workspace = true
 heptgon-connector-sdk.workspace = true
 heptgon-connector-modbus = { path = "../connectors/modbus" }
 heptgon-connector-mqtt = { path = "../connectors/mqtt" }
+heptgon-plugin-host.workspace = true
 heptgon-connector-opcua = { path = "../connectors/opcua" }
 heptgon-connector-fins = { path = "../connectors/fins" }
 heptgon-connector-eip = { path = "../connectors/eip" }

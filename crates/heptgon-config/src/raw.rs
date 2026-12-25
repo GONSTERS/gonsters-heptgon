@@ -169,6 +169,9 @@ pub(crate) struct RawConnection {
     /// `mqtt` connections only.
     #[serde(default)]
     pub(crate) mqtt: Option<RawMqttIngest>,
+    /// `plugin` connections only.
+    #[serde(default)]
+    pub(crate) plugin: Option<RawPlugin>,
     /// `opcua` connections only.
     #[serde(default)]
     pub(crate) opcua: Option<RawOpcUa>,
@@ -261,6 +264,24 @@ pub(crate) struct RawModbus {
     /// Registers between two points that are still read in one request (default 0).
     #[serde(default)]
     pub(crate) max_gap: Option<u16>,
+}
+
+/// An out-of-process plugin (experimental). Point addresses are those of the plugin.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawPlugin {
+    /// Absolute path of the program, inside the plugin directory.
+    pub(crate) path: Option<String>,
+    /// SHA-256 of the program, 64 hex characters.
+    #[serde(default)]
+    pub(crate) sha256: Option<String>,
+    /// Passed to the plugin as it is.
+    #[serde(default)]
+    pub(crate) settings: Option<BTreeMap<String, String>>,
+    /// Name to `${env:NAME}` or `${file:/path}`.
+    #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
+    pub(crate) secrets: Option<BTreeMap<String, String>>,
 }
 
 /// MQTT ingest. The topics to subscribe to come from the point addresses.

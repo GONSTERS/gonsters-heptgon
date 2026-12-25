@@ -1,5 +1,6 @@
 //! The validated configuration. Every value here has passed all checks in [`Config::parse`](crate::Config::parse).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -250,6 +251,8 @@ pub enum ConnectorKind {
     Mtconnect,
     /// M-Bus.
     Mbus,
+    /// An out-of-process plugin.
+    Plugin,
 }
 
 impl ConnectorKind {
@@ -260,6 +263,7 @@ impl ConnectorKind {
             Self::Sim => "sim",
             Self::Modbus => "modbus",
             Self::Mqtt => "mqtt",
+            Self::Plugin => "plugin",
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
             Self::Slmp => "slmp",
@@ -361,6 +365,19 @@ pub struct MqttIngestSettings {
     pub topics: Vec<String>,
     /// Topics in the namespace of Heptgon's own sinks are allowed.
     pub allow_own_namespace: bool,
+}
+
+/// Settings of a plugin connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSettings {
+    /// Absolute path of the program. The daemon only runs it from its plugin directory.
+    pub path: PathBuf,
+    /// Pinned SHA-256 of the program, lower case hex.
+    pub sha256: Option<String>,
+    /// Passed to the plugin.
+    pub settings: BTreeMap<String, String>,
+    /// Secret references, resolved by the daemon and passed to the plugin.
+    pub secrets: BTreeMap<String, SecretRef>,
 }
 
 /// OPC UA message security policy.
@@ -611,6 +628,8 @@ pub struct ConnectionConfig {
     pub modbus: Option<ModbusSettings>,
     /// Settings of `connector: mqtt`.
     pub mqtt: Option<MqttIngestSettings>,
+    /// Settings of `connector: plugin`.
+    pub plugin: Option<PluginSettings>,
     /// Settings of `connector: opcua`.
     pub opcua: Option<OpcUaSettings>,
     /// Settings of `connector: s7`.

@@ -41,6 +41,7 @@ use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::sample::{Sample, SampleError, SampleParts, SourceRef};
 use heptgon_core::time::UtcTime;
 use heptgon_core::value::{DataType, Value};
+use heptgon_plugin_host::{PluginConnector, PluginOptions};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
@@ -105,6 +106,9 @@ pub(crate) fn build_connector(
         }
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
+        ConnectorKind::Plugin => {
+            build_plugin(conn, specs).map(|c| AnyConnector::Plugin(Box::new(c)))
+        }
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
         ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
@@ -642,6 +646,32 @@ fn build_mqtt(
         }
         other => other,
     })
+}
+
+fn build_plugin(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<PluginConnector, ConnectorError> {
+    let p = conn.plugin.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing plugin settings", conn.id))
+    })?;
+    let mut secrets = std::collections::BTreeMap::new();
+    // The error never contains the secret.
+    for (name, reference) in &p.secrets {
+        let value = reference.resolve().map_err(|e| {
+            ConnectorError::Config(format!("connection '{}': secret '{name}': {e}", conn.id))
+        })?;
+        secrets.insert(name.clone(), value.expose().to_owned());
+    }
+    let options = PluginOptions {
+        path: p.path.clone(),
+        plugin_dir: heptgon_plugin_host::plugin_dir(),
+        sha256: p.sha256.clone(),
+        settings: p.settings.clone(),
+        secrets,
+        timeout: std::time::Duration::from_secs(10),
+    };
+    Ok(PluginConnector::new(options, specs))
 }
 
 /// Builds every connector. A wrong point address is reported here, before anything starts.

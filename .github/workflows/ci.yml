@@ -286,15 +286,15 @@ jobs:
       - name: Gate - heptgon-core and heptgon-config line coverage >= 80%
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(connector|buffer|sink|api|obs|mqtt)|heptgond|heptgonctl|connectors))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(connector|buffer|sink|api|obs|mqtt|plugin)|heptgond|heptgonctl|connectors))'
       - name: Gate - heptgon-buffer line coverage >= 80% (FR-R01, NFR-04)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(core|config|connector|sink|api|obs|mqtt)|heptgond|heptgonctl|connectors))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(core|config|connector|sink|api|obs|mqtt|plugin)|heptgond|heptgonctl|connectors))'
       - name: Gate - heptgon-sink-sparkplug line coverage >= 80% (FR-S01 to FR-S07)
         run: |
           cargo llvm-cov report --fail-under-lines 80 \
-            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(core|config|connector|buffer|api|obs|mqtt|sink-json)|heptgond|heptgonctl|connectors))'
+            --ignore-filename-regex '(third_party|\.cargo|/rustc/|/tests/|crates/(heptgon-(core|config|connector|buffer|api|obs|mqtt|plugin|sink-json)|heptgond|heptgonctl|connectors))'
       # The connector crates are measured with their own tests against the test servers (the
       # workspace run above has no servers and skips those tests).
       - name: Start test broker and protocol test servers

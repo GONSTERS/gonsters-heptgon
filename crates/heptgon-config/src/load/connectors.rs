@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
-    MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
-    SlmpSettings, SnmpSecurity, SnmpSettings,
+    MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings,
+    S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
 };
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
@@ -25,6 +25,7 @@ use super::{Problems, parse_url};
 pub(super) struct Blocks {
     pub(super) modbus: Option<ModbusSettings>,
     pub(super) mqtt: Option<MqttIngestSettings>,
+    pub(super) plugin: Option<PluginSettings>,
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
     pub(super) slmp: Option<SlmpSettings>,
@@ -67,6 +68,7 @@ pub(super) fn validate(
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
         (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
         (ConnectorKind::Mbus, raw.mbus.is_some()),
+        (ConnectorKind::Plugin, raw.plugin.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -101,11 +103,13 @@ pub(super) fn validate(
             out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
         }
         ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
+        ConnectorKind::Plugin => out.plugin = plugin(base, raw, problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
         ConnectorKind::Modbus => out.modbus.is_some(),
         ConnectorKind::Mqtt => out.mqtt.is_some(),
+        ConnectorKind::Plugin => out.plugin.is_some(),
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
         ConnectorKind::Slmp => out.slmp.is_some(),
@@ -509,6 +513,46 @@ fn mqtt_block(
         allow_own_namespace: m.allow_own_namespace.unwrap_or(false),
     };
     ok.then_some(settings)
+}
+
+fn plugin(base: &str, raw: &RawConnection, problems: &mut Problems) -> Option<PluginSettings> {
+    let Some(p) = raw.plugin.as_ref() else {
+        missing_block(base, "plugin", problems);
+        return None;
+    };
+    let b = format!("{base}.plugin");
+    let mut ok = true;
+    let path = required(p.path.as_ref(), format!("{b}.path"), "path", problems).map(PathBuf::from);
+    if path.as_ref().is_some_and(|p| !p.is_absolute()) {
+        add(problems, format!("{b}.path"), "must be an absolute path");
+        ok = false;
+    }
+    if p.sha256
+        .as_ref()
+        .is_some_and(|h| h.len() != 64 || !h.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        add(
+            problems,
+            format!("{b}.sha256"),
+            "expected 64 hex characters",
+        );
+        ok = false;
+    }
+    let mut secrets = std::collections::BTreeMap::new();
+    for (name, value) in p.secrets.iter().flatten() {
+        match secret(Some(value), format!("{b}.secrets.{name}"), problems) {
+            Some(Some(reference)) => {
+                secrets.insert(name.clone(), reference);
+            }
+            _ => ok = false,
+        }
+    }
+    ok.then_some(PluginSettings {
+        path: path?,
+        sha256: p.sha256.as_ref().map(|h| h.to_ascii_lowercase()),
+        settings: p.settings.clone().unwrap_or_default(),
+        secrets,
+    })
 }
 
 fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<OpcUaSettings> {

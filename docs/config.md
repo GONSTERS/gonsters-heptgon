@@ -167,7 +167,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:`, `plugin:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -295,6 +295,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 |---|---|---|
 | `host` | required | the transparent M-Bus to TCP gateway |
 | `port` | required | gateways differ |
+
+**`plugin`** (experimental, see [plugins.md](plugins.md); addresses are those of the plugin)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | required | absolute path of the program, inside the plugin directory |
+| `sha256` | none | refuse the program if its hash differs |
+| `settings` | none | text values passed to the plugin |
+| `secrets` | none | name to reference, resolved and passed to the plugin |
 
 ### `sim` options
 

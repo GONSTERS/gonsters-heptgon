@@ -92,6 +92,7 @@ fn connector_without_its_block_is_rejected() {
     for k in [
         "modbus",
         "mqtt",
+        "plugin",
         "opcua",
         "s7",
         "slmp",
@@ -232,4 +233,26 @@ fn mqtt_ingest_topics_and_loop_prevention() {
     assert!(e.contains("valid MQTT topic filter"), "{e}");
     let e = err(&MQTT.replace("|/value", "|value"));
     assert!(e.contains("JSON pointer"), "{e}");
+}
+
+const PLUGIN: &str = "  - id: i
+    connector: plugin
+    asset: hall/line1/press
+    plugin: { path: /usr/lib/heptgon/plugins/sample, secrets: { key: '${env:PLUGIN_KEY}' } }
+    points:
+      - { path: temp, address: 'ramp', type: float64 }
+";
+
+#[test]
+fn a_plugin_needs_an_absolute_path_and_secret_references() {
+    Config::parse(&cfg(PLUGIN)).unwrap();
+    let e = err(&PLUGIN.replace("path: /usr", "path: usr"));
+    assert!(e.contains("absolute"), "{e}");
+    let e = err(&PLUGIN.replace("'${env:PLUGIN_KEY}'", "plainvalue123"));
+    assert!(
+        e.contains("secrets.key") && !e.contains("plainvalue123"),
+        "{e}"
+    );
+    let e = err(&PLUGIN.replace("sample,", "sample, sha256: abc,"));
+    assert!(e.contains("64 hex"), "{e}");
 }
