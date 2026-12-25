@@ -1,9 +1,9 @@
 // The real services for the browser tests: `heptgond` with the simulator and the test broker behind a
 // proxy, and `heptgon-ui`. Each test has its own ones.
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -73,6 +73,22 @@ export const OVEN = `
     points:
       - { path: temperature, address: 'sine:amplitude=20,offset=180,period_s=30', type: float64, unit: °C }`;
 
+/** One JSON-RPC request of an AI agent: over HTTPS with its token, no cookie and no `Origin`. */
+export const ask = (request: APIRequestContext, url: string, token: string, method: string, params: object = {}) =>
+  request.post(`${url}mcp`, {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' },
+    data: { jsonrpc: '2.0', id: 1, method, params },
+  });
+
+/** What a tool answers. */
+export async function callTool(request: APIRequestContext, url: string, token: string, name: string, args: object = {}) {
+  const response = await ask(request, url, token, 'tools/call', { name, arguments: args });
+  expect(response.status(), await response.text()).toBe(200);
+  const { result } = await response.json();
+  expect(result.isError ?? false, JSON.stringify(result.structuredContent)).toBe(false);
+  return result.structuredContent;
+}
+
 export class Gateway {
   readonly user = 'maria';
   /** Made up for each test, so that nothing in a trace is of use later. */
@@ -86,8 +102,10 @@ export class Gateway {
   #daemon?: ChildProcess;
   #ui?: ChildProcess;
 
-  async start(connections: string) {
-    const [api, port] = [await freePort(), await freePort()];
+  /** With `null`: as after `setup` on an empty install, so no config and no daemon. */
+  async start(connections: string | null) {
+    // A first config has no `node.api`, so the daemon then listens on its default port.
+    const [api, port] = [connections === null ? 8080 : await freePort(), await freePort()];
     await this.proxy.restore();
     this.#api = api;
     this.url = `https://127.0.0.1:${port}/`;
@@ -102,6 +120,7 @@ token_file: ${this.#dir}/ui-token
 state_dir: ${state}
 config_file: ${this.#dir}/heptgon.yaml
 tls: { cert: ${state}/cert.pem, key: ${state}/key.pem }
+mcp: { enabled: true }
 `,
     );
     this.#run(['cert', 'create', '--host', '127.0.0.1']);
@@ -109,8 +128,12 @@ tls: { cert: ${state}/cert.pem, key: ${state}/key.pem }
     // The layout that `heptgon-ui setup` leaves.
     mkdirSync(join(this.#dir, 'managed'));
     symlinkSync('managed/heptgon.yaml', this.configFile);
-    this.configure(connections);
-    await this.startDaemon();
+    if (connections !== null) {
+      this.configure(connections);
+      await this.startDaemon();
+    }
+    // As `StateDirectory=` of the unit does; the token of a config without `token_file` goes there.
+    mkdirSync(join(this.#dir, 'state'), { recursive: true });
     await this.startUi();
   }
 
@@ -177,6 +200,17 @@ connections:${connections}
   async startDaemon() {
     const args = ['--config', join(this.#dir, 'heptgon.yaml')];
     this.#daemon = await this.#spawn('heptgond', args, 'management API listening');
+  }
+
+  /** As `heptgon-first-run.path`. */
+  async startDaemonWhenConfigured() {
+    await expect.poll(() => existsSync(this.configFile), { message: 'the config is written' }).toBe(true);
+    await this.startDaemon();
+  }
+
+  /** Where the gateway reaches the test broker. */
+  get broker() {
+    return `mqtt://127.0.0.1:${this.proxy.port}`;
   }
 
   async startUi() {
@@ -247,7 +281,7 @@ async function stop(child?: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
   await ended;
 }
 
-export const test = base.extend<{ connections: string; gateway: Gateway; onlyHere: void }>({
+export const test = base.extend<{ connections: string | null; gateway: Gateway; onlyHere: void }>({
   connections: [PRESS + OVEN, { option: true }],
 
   gateway: async ({ connections }, use, info) => {

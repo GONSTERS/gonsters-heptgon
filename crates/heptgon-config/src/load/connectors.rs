@@ -167,6 +167,22 @@ fn host_ok(host: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
 }
 
+/// The message for a host that is not one. A password written before it is not repeated.
+fn bad_host(host: &str) -> String {
+    if host.contains('@') {
+        "not a valid host name: a user or password does not belong there".into()
+    } else {
+        format!("'{host}' is not a valid host name")
+    }
+}
+
+/// Whether there is an `@` after the scheme. Also one behind a `/`, `?` or `#`, which an
+/// unencoded password may hold.
+fn has_userinfo(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(_, rest)| rest.contains('@'))
+}
+
 fn endian(value: Option<&String>, path: String, problems: &mut Problems) -> Option<Endian> {
     match value.map(String::as_str) {
         Some("big") => Some(Endian::Big),
@@ -217,11 +233,7 @@ fn modbus(base: &str, raw: Option<&RawModbus>, problems: &mut Problems) -> Optio
                     port: raw.port.unwrap_or(502),
                 }),
                 Some(h) => {
-                    add(
-                        problems,
-                        format!("{b}.host"),
-                        format!("'{h}' is not a valid host name"),
-                    );
+                    add(problems, format!("{b}.host"), bad_host(h));
                     None
                 }
                 None => None,
@@ -540,7 +552,15 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         "endpoint",
         problems,
     );
-    if let Some(e) = endpoint
+    if endpoint.is_some_and(has_userinfo) {
+        add(
+            problems,
+            format!("{b}.endpoint"),
+            "user and password must not be part of the URL; use auth: user with username and \
+             password: ${env:NAME}",
+        );
+        ok = false;
+    } else if let Some(e) = endpoint
         && !(e.starts_with("opc.tcp://") && e.len() > "opc.tcp://".len())
     {
         add(
@@ -669,7 +689,17 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         .application_uri
         .clone()
         .unwrap_or_else(|| "urn:heptgon:client".to_owned());
-    if application_uri.is_empty() || application_uri.len() > 255 || !application_uri.contains(':') {
+    if has_userinfo(&application_uri) {
+        add(
+            problems,
+            format!("{b}.application_uri"),
+            "user and password must not be part of a URI",
+        );
+        ok = false;
+    } else if application_uri.is_empty()
+        || application_uri.len() > 255
+        || !application_uri.contains(':')
+    {
         add(
             problems,
             format!("{b}.application_uri"),
@@ -704,11 +734,7 @@ fn slmp(base: &str, raw: Option<&RawSlmp>, problems: &mut Problems) -> Option<Sl
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     let port = raw.port.filter(|p| *p != 0);
@@ -754,11 +780,7 @@ fn fins(base: &str, raw: Option<&RawFins>, problems: &mut Problems) -> Option<Fi
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     let udp = match raw.transport.as_deref() {
@@ -801,11 +823,7 @@ fn eip(base: &str, raw: Option<&RawEip>, problems: &mut Problems) -> Option<EipS
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     if raw.port == Some(0) {
@@ -844,11 +862,7 @@ fn ads(base: &str, raw: Option<&RawAds>, problems: &mut Problems) -> Option<AdsS
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     if raw.port == Some(0) {
@@ -891,11 +905,7 @@ fn iec104(base: &str, raw: Option<&RawIec104>, problems: &mut Problems) -> Optio
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     if raw.port == Some(0) {
@@ -929,11 +939,7 @@ fn bacnet(base: &str, raw: Option<&RawBacnet>, problems: &mut Problems) -> Optio
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     if raw.port == Some(0) {
@@ -1298,11 +1304,7 @@ fn s7(base: &str, raw: Option<&RawS7>, problems: &mut Problems) -> Option<S7Sett
     if let Some(h) = host
         && !host_ok(h)
     {
-        add(
-            problems,
-            format!("{b}.host"),
-            format!("'{h}' is not a valid host name"),
-        );
+        add(problems, format!("{b}.host"), bad_host(h));
         ok = false;
     }
     let rack = raw.rack.unwrap_or(0);

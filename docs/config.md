@@ -17,6 +17,15 @@ A secret field (`password`, and any future one) must be a reference, never a lit
 A literal value is a validation error. Secrets are never logged or echoed in errors.
 `--check-secrets` also resolves the references.
 
+No URL takes a user or password: `user:password@host` is refused in `sinks[].url`, `mqtt.url`, `opcua.endpoint` and
+`opcua.application_uri` (any `@` after `://`; write a `@` of an OPC UA path as `%40`). Use `username` and `password` of the sink or
+of the `mqtt` block, and `auth: user` with `username` and `password` for OPC UA.
+
+**Upgrading.** Before this check, `opcua.endpoint` (and `opcua.application_uri`) took a user and password. A config that has one is
+now refused: `heptgond` does not start with it, and a reload keeps the old config. Before you upgrade, take it out of the URL, set
+`auth: user` and `username`, and put the password into a file or an environment variable that `password` refers to. Then run
+`heptgonctl validate --config FILE`.
+
 `heptgond` can keep such files itself, in `<state_dir>/secrets`: `PUT /v1/secrets/{name}` or the web UI ([ui.md](ui.md#passwords)).
 A new value behind the same reference is used when the entry that names it restarts, not at a reload of an unchanged entry.
 
@@ -226,7 +235,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 
 | Key | Default | Meaning |
 |---|---|---|
-| `endpoint` | required | `opc.tcp://host:port/path` |
+| `endpoint` | required | `opc.tcp://host:port/path`, without user or password ([secrets](#secrets)) |
 | `security_policy`, `security_mode` | `none`, `none` | `none` goes with `none`; otherwise `basic256sha256`, `aes128sha256rsaoaep`, `aes256sha256rsapss` with `sign` or `sign_and_encrypt` |
 | `auth` | `anonymous` | `user` needs `username` and `password` (reference); `certificate` needs the certificate files |
 | `client_certificate`, `private_key`, `trust_store` | none | required for a secure mode or certificate login. Certificates may be PEM or DER; the key is an unencrypted PEM file (restrict its permissions). `trust_store` is a directory (or one file) of the server certificates you trust; a server certificate not in it is refused |

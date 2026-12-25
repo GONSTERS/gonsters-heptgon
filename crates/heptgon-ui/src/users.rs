@@ -1,9 +1,7 @@
 //! Local accounts (ADR-0032): `<state_dir>/users.json`, Argon2id hashes only.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use argon2::{
@@ -102,6 +100,18 @@ pub struct User {
     pub role: Role,
     /// Has a random salt, so a user who is removed and added again has another one.
     pub(crate) hash: String,
+}
+
+impl User {
+    /// Tells this account apart from a later one of the same name: a digest of the random salt,
+    /// so nothing of the password is in it. There is no change of a password but to remove the
+    /// user and add them again, which gives another one.
+    #[must_use]
+    pub fn instance(&self) -> String {
+        // `load` has seen that the salt is there: the field before the hash.
+        let salt = self.hash.rsplit('$').nth(1).unwrap_or_default();
+        crate::agents::hex_sha256(salt)
+    }
 }
 
 /// The users file. Every call reads it again, so changes by another process are seen.
@@ -208,14 +218,7 @@ impl UserStore {
     ) -> Result<(), UserError> {
         let lock_path = self.dir.join(LOCK_FILE);
         // Dropping the file releases the lock.
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&lock_path)
-            .map_err(io_error(&lock_path))?;
-        lock.lock().map_err(io_error(&lock_path))?;
+        let _lock = files::lock(&lock_path).map_err(io_error(&lock_path))?;
         let mut users = self.load()?;
         change(&mut users)?;
         let path = self.dir.join(FILE);
@@ -270,6 +273,13 @@ impl UserStore {
     pub fn list(&self) -> Result<Vec<(String, Role)>, UserError> {
         let users = self.load()?.users;
         Ok(users.into_iter().map(|(n, u)| (n, u.role)).collect())
+    }
+
+    /// The Engineers, each with [`User::instance`].
+    pub(crate) fn engineers(&self) -> Result<Vec<(String, String)>, UserError> {
+        let users = self.load()?.users.into_iter();
+        let engineers = users.filter(|(_, u)| u.role == Role::Engineer);
+        Ok(engineers.map(|(n, u)| (n, u.instance())).collect())
     }
 
     /// The user if the password is right. Costs one hash run whether or not the user

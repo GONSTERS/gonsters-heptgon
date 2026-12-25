@@ -210,7 +210,9 @@ fn hand_over(config: &Path, undo: bool) -> Result<String, Failure> {
 
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // `rmcp` writes the id of a request into its lines as it is: `/mcp` logs its refusals itself.
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rmcp=off"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(io::stderr)
@@ -297,7 +299,7 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         .await
         .is_err()
     {
-        tracing::warn!("stopped while a config change was not finished");
+        tracing::warn!("stopped while a config change, or a call of an agent, was not finished");
     }
     Ok(())
 }

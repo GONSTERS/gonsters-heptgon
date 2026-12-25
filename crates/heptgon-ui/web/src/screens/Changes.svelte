@@ -51,7 +51,9 @@
   /** The service writes two notes itself, in English; the other cell already says "found on disk". */
   function note({ user: by, note }: Version): string {
     if (!by) return '';
-    return note === 'restored after a failed reload' ? t('changes_restored') : plain(note);
+    if (note === 'restored after a failed reload') return t('changes_restored');
+    const [, id, agent] = /^proposal (\d+) by agent ([a-z0-9_-]+)$/.exec(note) ?? [];
+    return id && agent ? t('changes_proposal', { id, agent }) : plain(note);
   }
 
   /** By hand: also leaves what was chosen, which may be gone. */

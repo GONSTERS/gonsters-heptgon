@@ -1,7 +1,11 @@
-export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes'] as const;
+export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes', 'agents', 'proposals'] as const;
+/** What only an Engineer has in the navigation: the config file and what agents may do with it. */
+export const FOR_ENGINEERS: readonly Screen[] = ['yaml', 'changes', 'agents', 'proposals'];
 export type Screen = (typeof SCREENS)[number];
 export type Route =
   | { name: Screen }
+  /** The first config of an install. Not in the navigation. */
+  | { name: 'start' }
   | { name: 'connection'; id: string; search?: string }
   /** A form: without `id` for a new entry. */
   | { name: 'edit'; kind: 'connection' | 'sink'; id?: string };
@@ -17,6 +21,7 @@ export function editHash(kind: 'connection' | 'sink', id?: string): string {
 
 /** The route of a hash, or `null` if there is none. */
 export function parse(hash: string): Route | null {
+  if (hash === '#start') return { name: 'start' };
   const [, id, search] = /^#connection\/([^/?]+)(?:\?q=([^/?&]*))?$/.exec(hash) ?? [];
   if (id) {
     try {
