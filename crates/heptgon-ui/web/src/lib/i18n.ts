@@ -498,6 +498,19 @@ const en = {
   yaml_err_not_applied: 'heptgond read another text than the one saved. Check that its --config is this file. The old file is back.',
   yaml_err_edited: 'heptgond read another text than the one saved. The file was edited by hand meanwhile and was left as it is.',
   yaml_err_other: 'The request failed ({code}).',
+
+  field_required: 'Required.',
+  field_number: 'Enter a number.',
+  field_integer: 'Enter a whole number.',
+  field_range: 'Enter a number from {min} to {max}.',
+  field_min: 'Enter a number of at least {min}.',
+  field_too_large: 'This number is too large for the form. Edit it in Config.',
+  field_yes: 'Yes',
+  field_no: 'No',
+  field_new_name: 'New name',
+  field_add: 'Add',
+  field_remove: 'Remove {name}',
+  field_taken: 'This name is in the list already.',
 };
 
 export type Key = keyof typeof en;
@@ -999,6 +1012,19 @@ const id: Record<Key, string> = {
   yaml_err_not_applied: 'heptgond membaca teks lain dari yang disimpan. Periksa apakah --config-nya file ini. File lama sudah dikembalikan.',
   yaml_err_edited: 'heptgond membaca teks lain dari yang disimpan. Sementara itu file diedit langsung dan dibiarkan apa adanya.',
   yaml_err_other: 'Permintaan gagal ({code}).',
+
+  field_required: 'Wajib diisi.',
+  field_number: 'Masukkan angka.',
+  field_integer: 'Masukkan bilangan bulat.',
+  field_range: 'Masukkan angka dari {min} sampai {max}.',
+  field_min: 'Masukkan angka paling sedikit {min}.',
+  field_too_large: 'Angka ini terlalu besar untuk formulir. Ubah di Konfigurasi.',
+  field_yes: 'Ya',
+  field_no: 'Tidak',
+  field_new_name: 'Nama baru',
+  field_add: 'Tambah',
+  field_remove: 'Hapus {name}',
+  field_taken: 'Nama ini sudah ada dalam daftar.',
 };
 
 export const tables = { en, id };

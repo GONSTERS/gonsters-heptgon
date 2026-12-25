@@ -1,0 +1,235 @@
+<script lang="ts">
+  import { t } from '../lib/i18n';
+  import type { Field } from '../lib/schema';
+  import Self from './SchemaFields.svelte';
+
+  type Values = Record<string, unknown>;
+  /** A key that `fields` does not name stays in `value` as it was. */
+  let {
+    fields,
+    value,
+    onchange,
+  }: { fields: Field[]; value: Values; onchange: (value: Values) => void } = $props();
+
+  const uid = $props.id();
+  /** Per map: the name typed for a new entry, and whether it was refused. */
+  let names = $state<Record<string, string>>({});
+  let taken = $state<Record<string, boolean>>({});
+
+  const block = (v: unknown): Values =>
+    typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Values) : {};
+
+  /** `undefined` removes the key. */
+  function set(key: string, next: unknown) {
+    const out: Values = { ...value, [key]: next };
+    if (next === undefined) delete out[key];
+    onchange(out);
+  }
+  const setBlock = (key: string, next: Values) =>
+    set(key, Object.keys(next).length ? next : undefined);
+
+  function read(f: Field, typed: string): unknown {
+    if (typed === '') return undefined;
+    if (f.kind === 'bool') return typed === 'true';
+    if (f.kind === 'list') {
+      const lines = typed.split(/\r?\n/).filter(Boolean);
+      return lines.length ? lines : undefined;
+    }
+    if (f.kind !== 'number') return typed;
+    // What cannot be a number without loss is passed on as typed, so that the check refuses it.
+    const trimmed = typed.trim();
+    const n = Number(trimmed);
+    const exact = Number.isFinite(n) && (!Number.isInteger(n) || Number.isSafeInteger(n));
+    return /^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(trimmed) && exact ? n : typed;
+  }
+
+  const shown = (v: unknown) => (Array.isArray(v) ? v.join('\n') : String(v ?? ''));
+
+  function problem(f: Field, v: unknown): string {
+    if (v === undefined || v === null) return f.required ? t('field_required') : '';
+    if (f.kind !== 'number') return '';
+    if (typeof v !== 'number') {
+      return /^\s*-?\d{16,}\s*$/.test(String(v)) ? t('field_too_large') : t('field_number');
+    }
+    if (f.integer && !Number.isInteger(v)) return t('field_integer');
+    const { min, max } = f;
+    if ((min === undefined || v >= min) && (max === undefined || v <= max)) return '';
+    return max === undefined
+      ? t('field_min', { min: String(min) })
+      : t('field_range', { min: String(min), max: String(max) });
+  }
+
+  const choices = (f: Field, v: unknown) => {
+    const list = f.kind === 'bool' ? ['true', 'false'] : f.choices!;
+    // A value that is not offered is not lost.
+    return v === undefined || v === null || list.includes(String(v)) ? list : [...list, String(v)];
+  };
+
+  function add(key: string) {
+    const name = names[key] ?? '';
+    if (!name) return;
+    const map = block(value[key]);
+    taken[key] = Object.hasOwn(map, name);
+    if (taken[key]) return;
+    names[key] = '';
+    set(key, { ...map, [name]: '' });
+  }
+  function remove(key: string, name: string) {
+    const map = { ...block(value[key]) };
+    delete map[name];
+    setBlock(key, map);
+  }
+</script>
+
+{#snippet help(id: string, text: string)}
+  <!-- The descriptions of the schema are English. -->
+  {#if text}<p {id} class="soft" lang="en">{text}</p>{/if}
+{/snippet}
+
+<div class="fields">
+  {#each fields as f (f.key)}
+    {const id = $derived(`${uid}-${f.key}`)}
+    {#if f.kind === 'object'}
+      <fieldset aria-describedby={f.help ? `${id}-help` : undefined}>
+        <legend class="m">{f.key}</legend>
+        {@render help(`${id}-help`, f.help)}
+        {#if f.fields}
+          <Self fields={f.fields} value={block(value[f.key])} onchange={(v) => setBlock(f.key, v)} />
+        {:else}
+          {#each Object.entries(block(value[f.key])) as [name, entry], i (name)}
+            <div class="entry">
+              <label class="m" for={`${id}-${i}`}>{name}</label>
+              <input
+                id={`${id}-${i}`}
+                autocomplete="off"
+                spellcheck="false"
+                value={shown(entry)}
+                onchange={(e) =>
+                  set(f.key, { ...block(value[f.key]), [name]: e.currentTarget.value })}
+              />
+              <button type="button" class="l" onclick={() => remove(f.key, name)}>
+                {t('field_remove', { name })}
+              </button>
+            </div>
+          {/each}
+          <div class="entry">
+            <label for={`${id}-new`}>{t('field_new_name')}</label>
+            <input
+              id={`${id}-new`}
+              autocomplete="off"
+              spellcheck="false"
+              aria-invalid={taken[f.key] || undefined}
+              aria-describedby={taken[f.key] ? `${id}-taken` : undefined}
+              bind:value={names[f.key]}
+              oninput={() => (taken[f.key] = false)}
+              onkeydown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                add(f.key);
+              }}
+            />
+            <button type="button" class="b" onclick={() => add(f.key)}>{t('field_add')}</button>
+          </div>
+          {#if taken[f.key]}<p id={`${id}-taken`} class="f" role="alert">{t('field_taken')}</p>{/if}
+        {/if}
+      </fieldset>
+    {:else if !f.fields}
+      <!-- A list of blocks (the points) has its own table. -->
+      {const v = $derived(value[f.key])}
+      {const error = $derived(problem(f, v))}
+      {const described = $derived([f.help && `${id}-help`, error && `${id}-error`].filter(Boolean).join(' '))}
+      <div class="field">
+        <label class="m" for={id}>{f.key}</label>
+        {#if f.kind === 'bool' || f.kind === 'choice'}
+          <select
+            {id}
+            required={f.required}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={described || undefined}
+            value={shown(v)}
+            onchange={(e) => set(f.key, read(f, e.currentTarget.value))}
+          >
+            <option value="">–</option>
+            {#each choices(f, v) as choice (choice)}
+              <option value={choice}>
+                {f.kind === 'bool' ? t(choice === 'true' ? 'field_yes' : 'field_no') : choice}
+              </option>
+            {/each}
+          </select>
+        {:else if f.kind === 'list'}
+          <textarea
+            {id}
+            rows="3"
+            spellcheck="false"
+            required={f.required}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={described || undefined}
+            value={shown(v)}
+            onchange={(e) => set(f.key, read(f, e.currentTarget.value))}
+          ></textarea>
+        {:else}
+          <input
+            {id}
+            autocomplete="off"
+            spellcheck="false"
+            inputmode={f.kind === 'number' ? (f.integer ? 'numeric' : 'decimal') : undefined}
+            required={f.required}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={described || undefined}
+            value={shown(v)}
+            onchange={(e) => set(f.key, read(f, e.currentTarget.value))}
+          />
+        {/if}
+        {@render help(`${id}-help`, f.help)}
+        {#if error}<p id={`${id}-error`} class="f">{error}</p>{/if}
+      </div>
+    {/if}
+  {/each}
+</div>
+
+<style>
+  .fields {
+    display: grid;
+    gap: 18px;
+    max-width: 66ch;
+  }
+  .field p {
+    font-weight: 400;
+  }
+  .field p.f {
+    font-weight: 600;
+  }
+  fieldset {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+    padding: 12px 16px 16px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+  }
+  legend {
+    padding: 0 6px;
+    font-weight: 600;
+  }
+  .entry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .entry input {
+    flex: 1 1 12em;
+    width: auto;
+  }
+  textarea {
+    font: inherit;
+    font-weight: 400;
+    color: inherit;
+    width: 100%;
+    padding: 8px 10px;
+    background: var(--well);
+    border: 1px solid var(--pipe);
+    border-radius: 3px;
+    resize: vertical;
+  }
+</style>
