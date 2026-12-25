@@ -124,6 +124,7 @@ export async function signIn(user: string, password: string) {
 
 export async function signOut() {
   await request('POST', '/api/logout');
+  delete ending.held;
   session.user = null;
   session.ended = false;
 }

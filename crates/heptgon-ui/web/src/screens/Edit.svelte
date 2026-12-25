@@ -1,11 +1,3 @@
-<script module lang="ts">
-  /** By user: the input of a form that the end of a session closed. */
-  const held: Record<
-    string,
-    { form: string; start: Record<string, unknown>; value: Record<string, unknown>; pasted: string }
-  > = {};
-</script>
-
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import Browse from '../components/Browse.svelte';
@@ -82,8 +74,10 @@
     if (!ready || !changed()) return;
     // What is typed in the control that has the focus is not in `value` yet.
     if (typing) document.activeElement?.dispatchEvent(new Event('change', { bubbles: true }));
-    held[me] = { form: `${which}/${wanted ?? ''}`, start: ready.start, value, pasted };
+    ending.held = { user: me, form: `${which}/${wanted ?? ''}`, start: ready.start, value, pasted };
   }
+  // What another user typed can be a password: it does not stay in memory.
+  if (ending.held?.user !== me) delete ending.held;
   ending.run = hold;
   onDestroy(() => {
     left = true;
@@ -133,8 +127,8 @@
       }
       value = start;
       ready = { schema, templates: items.templates, text, start };
-      const kept = held[me];
-      delete held[me];
+      const kept = ending.held;
+      delete ending.held;
       // Not onto an entry that is another by now.
       if (kept?.form === `${which}/${wanted ?? ''}` && JSON.stringify(kept.start) === JSON.stringify(start)) {
         ready.start = kept.start;

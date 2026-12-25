@@ -2,6 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import raw from '../../../../../schemas/config/heptgon.schema.json?raw';
 import App from '../App.svelte';
+import { checkUser } from '../lib/api';
 import { events, status } from '../fixtures';
 import { draftOf, drafts, isDirty } from '../lib/draft.svelte';
 import { gateway } from '../lib/gateway.svelte';
@@ -912,7 +913,8 @@ test('a multi-line cell of a point keeps its line breaks', async () => {
 /** As the server ends it: the next request says so. */
 const endSession = async () => {
   answers['GET /api/session'] = () => [401, { code: 'signed_out' }];
-  window.dispatchEvent(new Event('focus'));
+  // Not by focus: the page asks at most once a second.
+  await checkUser().catch(() => {});
   await settle();
   expect(session.user).toBeNull();
 };
@@ -971,4 +973,48 @@ test('Back or a link that is refused puts the history back where the form is', a
   await arrive(null, '#outputs');
   expect(go).toHaveBeenLastCalledWith(-1);
   go.mockRestore();
+});
+
+test('held input is gone once another user opens a form', async () => {
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x/y');
+  await endSession();
+  await signIn('mallory');
+  await endSession();
+  await signIn('eve');
+  expect(control('asset').value).toBe('a/b');
+});
+
+test('held input is gone on sign-out', async () => {
+  answers['POST /api/logout'] = () => [204];
+  await open('#edit/connection/sim-1');
+  await type('asset', 'x/y');
+  await endSession();
+  await go('#overview');
+  await signIn('eve');
+  await click('Sign out');
+  await signIn('eve');
+  await go('#edit/connection/sim-1');
+  await settle();
+  expect(control('asset').value).toBe('a/b');
+});
+
+test('Back between two equal addresses keeps the history position', async () => {
+  const arrive = async (state: unknown, hash: string, event = new HashChangeEvent('hashchange') as Event) => {
+    history.replaceState(state, '', `/${hash}`);
+    window.dispatchEvent(event);
+    await settle();
+  };
+  await open('#overview');
+  // A typed address that names no screen, then Back: the same address, so no hashchange.
+  await arrive(null, '#junk');
+  await arrive({ at: 0 }, '#overview', new PopStateEvent('popstate'));
+  await arrive(null, '#edit/connection/sim-1');
+  await settle();
+  await type('asset', 'x');
+  const back = vi.spyOn(history, 'go').mockImplementation(() => {});
+  vi.stubGlobal('confirm', () => false);
+  await arrive({ at: 0 }, '#overview');
+  expect(back).toHaveBeenLastCalledWith(1);
+  back.mockRestore();
 });

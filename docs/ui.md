@@ -88,8 +88,8 @@ An Engineer can change one connection or one output without writing YAML:
 
 A form changes the draft, not the gateway. **Save to the draft** (or **Remove**) opens **Config**, where you check and apply the draft as
 below. If you leave a form with input that is not in the draft, the page asks first. If the server ends your session meanwhile, the page
-holds the input in memory and puts it back when you sign in again. It is lost if another user opens a form first, if you reload or close
-the page, or if the entry has changed by then. A typed and unsaved password or map name is not held.
+holds the input in memory and puts it back when you sign in again. It is lost if another user opens a form first, if anybody signs out, if you
+reload or close the page, or if the entry has changed by then. A typed and unsaved password or map name is not held.
 
 - A field is named like its key in [config.md](config.md), and its help is in English. The fields follow the `connector` that you choose;
   the settings block of the connector that you leave is taken out of the entry.
