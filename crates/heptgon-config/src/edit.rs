@@ -536,8 +536,10 @@ impl<'s> Node<'s> {
         let kind = match parsed.value {
             Parsed::Scalar(value) => {
                 // `yes`, `007` or `1.50` in plain style: keep the text. A tag or quotes
-                // made it what it is.
-                let quoted = raw.is_empty() || raw.starts_with(['"', '\'']);
+                // made it what it is. A long source (a tagged block scalar) is not kept: each
+                // alias would copy it.
+                let quoted =
+                    raw.is_empty() || raw.len() > SHORT_SOURCE || raw.starts_with(['"', '\'']);
                 Kind::Scalar(match value {
                     Value::Bool(b) if !quoted && raw != b.to_string() => raw.into(),
                     Value::Number(n) if !quoted => number(&n, raw),
@@ -558,6 +560,9 @@ impl<'s> Node<'s> {
         Self { kind, raw }
     }
 }
+
+/// Longest source of a scalar, in bytes, that is copied for its own sake.
+const SHORT_SOURCE: usize = 128;
 
 /// The largest integer a browser keeps exactly.
 const EXACT: u64 = 1 << 53;
