@@ -10,14 +10,14 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use heptgon_api::{ConfigCheck, DiagnosticReport, ReloadResult};
+use heptgon_api::{ConfigCheck, DiagnosticReport, ReloadResult, valid_secret_name};
 use heptgon_config::{MAX_CONFIG_BYTES, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::task;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::daemon::{DaemonClient, DaemonError};
+use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::store::{Store, StoreError, Version};
 
 /// For the page that shows the file, which does not wait longer for a daemon that hangs.
@@ -165,9 +165,40 @@ async fn current(store: &Arc<Store>) -> Result<(String, String), Refused> {
     read.map_err(|e| Refused::Unreadable(reason(&e)))
 }
 
-/// The only way a text reaches the daemon. A check there reads the secrets that the text names, and
-/// a reload would send them where the text says, so it may name none that the file on disk does not.
-async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<ConfigCheck, Refused> {
+/// The answer of the daemon's secret store.
+#[derive(Deserialize)]
+struct Stored {
+    dir: String,
+    names: Vec<String>,
+}
+
+/// Those of `new` that are not `${file:<dir>/<name>}` of a secret in the store, compared as text:
+/// no other spelling of the same path counts.
+async fn not_stored(daemon: &DaemonClient, mut new: Vec<String>) -> Result<Vec<String>, Refused> {
+    let answer = daemon.fresh("/v1/secrets").await.map_err(Refused::Daemon)?;
+    let stored: Stored = (answer.status == StatusCode::OK)
+        .then(|| serde_json::from_slice(&answer.body).ok())
+        .flatten()
+        .ok_or(Refused::Daemon(DaemonError::Invalid))?;
+    let prefix = format!("${{file:{}/", stored.dir);
+    new.retain(|reference| {
+        let name = reference.strip_prefix(&prefix);
+        let name = name.and_then(|rest| rest.strip_suffix('}'));
+        !name.is_some_and(|name| {
+            valid_secret_name(name) && stored.names.iter().any(|stored| stored == name)
+        })
+    });
+    Ok(new)
+}
+
+/// What stands between a draft and the daemon, which reads the secrets that a draft names and
+/// sends them where it says: it may name none that the file on disk does not, except those of the
+/// secret store. `Some` is what is wrong with a draft that cannot be read.
+async fn refused(
+    daemon: &DaemonClient,
+    disk: &str,
+    text: &str,
+) -> Result<Option<ConfigCheck>, Refused> {
     let (disk, draft) = (disk.to_owned(), text.to_owned());
     let found = task::spawn_blocking(move || (secret_references(&disk), secret_references(&draft)));
     let (disk, draft) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
@@ -182,16 +213,27 @@ async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<Config
                 column: d.column,
                 message: d.message,
             });
-            return Ok(ConfigCheck {
+            return Ok(Some(ConfigCheck {
                 diagnostics: diagnostics.collect(),
                 ..ConfigCheck::default()
-            });
+            }));
         }
     };
     let disk = disk.map_err(|_| Refused::FileUnparsable)?;
     let new: Vec<String> = draft.difference(&disk).cloned().collect();
     if !new.is_empty() {
-        return Err(Refused::NewSecretReference(new));
+        let new = not_stored(daemon, new).await?;
+        if !new.is_empty() {
+            return Err(Refused::NewSecretReference(new));
+        }
+    }
+    Ok(None)
+}
+
+/// A check by the daemon of a text that may reach it.
+async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<ConfigCheck, Refused> {
+    if let Some(unreadable) = refused(daemon, disk, text).await? {
+        return Ok(unreadable);
     }
     let body = Bytes::from(text.to_owned());
     let answer = daemon.post("/v1/config/check", "text/yaml", body).await;
@@ -216,6 +258,38 @@ pub(crate) async fn check(
     within_limit(text)?;
     let (disk, _) = current(store).await?;
     checked(daemon, &disk, text).await
+}
+
+#[derive(Serialize)]
+struct DraftCall<'a> {
+    yaml: &'a str,
+    connection: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    points: Option<&'a [String]>,
+}
+
+/// A test read (with `points`) or a browse of one connection of `text`: what the daemon answers.
+pub(crate) async fn draft(
+    store: &Arc<Store>,
+    daemon: &DaemonClient,
+    path: &'static str,
+    text: &str,
+    connection: &str,
+    points: Option<&[String]>,
+) -> Result<Answer, Refused> {
+    within_limit(text)?;
+    let (disk, _) = current(store).await?;
+    if let Some(unreadable) = refused(daemon, &disk, text).await? {
+        return Err(Refused::Invalid(Box::new(unreadable)));
+    }
+    let body = DraftCall {
+        yaml: text,
+        connection,
+        points,
+    };
+    let body = serde_json::to_vec(&body).map_err(|e| Refused::Internal(e.to_string()))?;
+    let answer = daemon.post_draft(path, Bytes::from(body)).await;
+    answer.map_err(Refused::Daemon)
 }
 
 /// How the file relates to the config that the daemon runs.

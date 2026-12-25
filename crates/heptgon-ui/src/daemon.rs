@@ -1,5 +1,5 @@
-//! The daemon's API (ADR-0029): `GET`, and two `POST`s for the config, `/v1/config/check` and
-//! `/v1/reload`. Southbound stays read-only: the daemon has no write method.
+//! The daemon's API (ADR-0029): `GET`, `POST`s about a config (check, reload, test read, browse)
+//! and the `PUT` of a secret. Southbound stays read-only: the daemon has no write method.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{HeaderValue, Request, Response, StatusCode, header};
+use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -27,6 +27,9 @@ const CALL_LIMIT: Duration = Duration::from_secs(5);
 const MAX_CALLS: usize = 8;
 /// A check reads the files the config names, and a reload restarts connections and sinks.
 pub(crate) const POST_LIMIT: Duration = Duration::from_secs(60);
+/// A browse alone may take 60 seconds there, after a connect.
+const DRAFT_LIMIT: Duration = Duration::from_secs(90);
+const _: () = assert!(DRAFT_LIMIT.as_secs() > 60);
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
 const MAX_TOKEN_FILE: usize = 4 * 1024;
 /// How long an answer is given to equal requests.
@@ -36,13 +39,13 @@ const MAX_SHARED: usize = 64;
 /// fails between others that work would fill the log.
 const CALM: Duration = Duration::from_secs(10);
 
-/// What the daemon answered: status 200, or a 4xx that is about the request itself. To a `POST`
-/// also a 5xx, which says why it was not done.
+/// What the daemon answered: status 200, or a 4xx that is about the request itself. To a `POST` or
+/// `PUT` also a 5xx, which says why it was not done, and a 204.
 #[derive(Debug, Clone)]
 pub struct Answer {
     /// HTTP status.
     pub status: StatusCode,
-    /// Valid JSON.
+    /// Valid JSON, empty for a 204.
     pub body: Bytes,
 }
 
@@ -65,8 +68,13 @@ pub enum DaemonError {
 type Trouble = (DaemonError, String);
 type Outcome = Result<Answer, DaemonError>;
 
-/// The body of a `POST` and its content type.
-type Sent = (&'static str, Bytes);
+/// A `POST` or `PUT`.
+struct Sent {
+    method: Method,
+    content_type: &'static str,
+    body: Bytes,
+    limit: Duration,
+}
 
 /// Reads from the daemon's API with the token from its file.
 pub struct DaemonClient(Arc<Inner>);
@@ -147,7 +155,44 @@ impl DaemonClient {
         content_type: &'static str,
         body: Bytes,
     ) -> Result<Answer, DaemonError> {
-        self.0.call(path, Some((content_type, body))).await
+        let sent = Sent {
+            method: Method::POST,
+            content_type,
+            body,
+            limit: POST_LIMIT,
+        };
+        self.0.call(path, Some(sent)).await
+    }
+
+    /// A `POST` of a test read or browse of a draft, which may take longer.
+    pub(crate) async fn post_draft(
+        &self,
+        path: &'static str,
+        body: Bytes,
+    ) -> Result<Answer, DaemonError> {
+        let sent = Sent {
+            method: Method::POST,
+            content_type: "application/json",
+            body,
+            limit: DRAFT_LIMIT,
+        };
+        self.0.call(path, Some(sent)).await
+    }
+
+    /// Sends a `PUT` with a JSON body.
+    pub(crate) async fn put(&self, path: &str, body: Bytes) -> Result<Answer, DaemonError> {
+        let sent = Sent {
+            method: Method::PUT,
+            content_type: "application/json",
+            body,
+            limit: POST_LIMIT,
+        };
+        self.0.call(path, Some(sent)).await
+    }
+
+    /// A `GET` that is never answered from an earlier one.
+    pub(crate) async fn fresh(&self, path: &str) -> Result<Answer, DaemonError> {
+        self.0.call(path, None).await
     }
 }
 
@@ -178,7 +223,7 @@ impl Inner {
     }
 
     async fn call(&self, path: &str, sent: Option<Sent>) -> Outcome {
-        let limit = sent.as_ref().map_or(CALL_LIMIT, |_| POST_LIMIT);
+        let limit = sent.as_ref().map_or(CALL_LIMIT, |sent| sent.limit);
         let fetched = timeout(limit, self.fetch(path, sent.as_ref())).await;
         let fetched = fetched.unwrap_or_else(|_| {
             let reason = format!("no answer within {} seconds", limit.as_secs());
@@ -238,11 +283,12 @@ impl Inner {
     ) -> Result<Option<Answer>, Trouble> {
         let request = match sent {
             None => Request::get(path),
-            Some((content_type, _)) => {
-                Request::post(path).header(header::CONTENT_TYPE, *content_type)
-            }
+            Some(sent) => Request::builder()
+                .method(sent.method.clone())
+                .uri(path)
+                .header(header::CONTENT_TYPE, sent.content_type),
         };
-        let body = sent.map_or_else(Body::empty, |(_, body)| Body::from(body.clone()));
+        let body = sent.map_or_else(Body::empty, |sent| Body::from(sent.body.clone()));
         let request = request
             .header(header::HOST, self.api.to_string())
             .header(header::AUTHORIZATION, token)
@@ -344,6 +390,10 @@ async fn receive(response: Response<Incoming>, failures: bool) -> Result<Option<
     let status = response.status();
     if status == StatusCode::UNAUTHORIZED {
         return Ok(None);
+    }
+    if status == StatusCode::NO_CONTENT && failures {
+        let body = Bytes::new();
+        return Ok(Some(Answer { status, body }));
     }
     let failure = status.is_server_error();
     if status == StatusCode::FORBIDDEN || failure && !failures {

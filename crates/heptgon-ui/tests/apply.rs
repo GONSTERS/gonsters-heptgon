@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, StatusCode, Uri};
+use axum::http::{Method, Request, StatusCode, Uri};
 use axum::response::IntoResponse;
 use heptgon_ui::server::{AppState, app};
 use heptgon_ui::settings::{Settings, TlsFiles};
@@ -28,6 +28,8 @@ const PASSWORD: &str = "correct horse battery";
 /// On disk. No part of it may reach the log.
 const OLD: &str = "# OLDMARKER\npassword: ${env:KEPT_SECRET}\n";
 const NEW: &str = "# NEWMARKER\npassword: ${env:KEPT_SECRET}\n";
+/// The daemon's secret store, which holds `pw`.
+const STORE: &str = "/var/lib/heptgon/secrets";
 
 /// The daemon: what it was asked, and what it answers.
 #[derive(Default)]
@@ -40,6 +42,8 @@ struct Daemon {
     file: OnceLock<PathBuf>,
     /// Closed means that a reload waits.
     gate: OnceLock<Semaphore>,
+    /// What a test read or a browse answers.
+    draft: Mutex<Option<(u16, Value)>>,
 }
 
 impl Daemon {
@@ -64,16 +68,30 @@ fn applied() -> Value {
     json!({"result": "applied", "added": [], "removed": [], "restarted": ["a"], "unchanged": []})
 }
 
-async fn answer(State(daemon): State<Arc<Daemon>>, uri: Uri, body: Bytes) -> impl IntoResponse {
+async fn answer(
+    State(daemon): State<Arc<Daemon>>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> impl IntoResponse {
     let path = uri.path().to_owned();
     let text = String::from_utf8(body.to_vec()).unwrap();
     daemon.seen.lock().unwrap().push((path.clone(), text));
-    let (status, body) = if path == "/v1/config/check" {
+    let (status, body) = if method == Method::PUT {
+        return (StatusCode::NO_CONTENT, String::new());
+    } else if path == "/v1/secrets" {
+        (200, json!({"dir": STORE, "names": ["pw"]}))
+    } else if path == "/v1/config/check" {
         let check = daemon.check.lock().unwrap().clone();
         (200, check.unwrap_or_else(unchanged))
     } else {
         if let Some(gate) = daemon.gate.get() {
             drop(gate.acquire().await.unwrap());
+        }
+        if path != "/v1/reload" {
+            let draft = daemon.draft.lock().unwrap().clone();
+            let (status, body) = draft.unwrap_or_else(|| (200, json!({"connection": "a"})));
+            return (StatusCode::from_u16(status).unwrap(), body.to_string());
         }
         let mut reloads = daemon.reloads.lock().unwrap();
         let (status, mut body) = if reloads.is_empty() {
@@ -262,7 +280,7 @@ impl Ui {
         events
             .iter()
             .map(|e| (text(&e["target"]), text(&e["kind"]), text(&e["state"])))
-            .filter(|(_, action, _)| action.starts_with("config-"))
+            .filter(|(_, action, _)| action.starts_with("config-") || action.starts_with("secret-"))
             .collect()
     }
 
@@ -279,6 +297,7 @@ fn apply_body(base: &str, text: &str) -> String {
 
 fn request(path: &str, cookie: &str, body: Option<String>, drop_headers: &[&str]) -> Request<Body> {
     let mut builder = match body {
+        Some(_) if path.starts_with("/api/secrets/") => Request::put(path),
         Some(_) => Request::post(path),
         None => Request::get(path),
     }
@@ -323,7 +342,13 @@ const WRITES: [&str; 2] = ["/api/config/check", "/api/config/apply"];
 fn routes(base: &str) -> Vec<(&'static str, Option<String>)> {
     let reads = READS.map(|path| (path, None));
     let writes = WRITES.map(|path| (path, Some(apply_body(base, NEW))));
-    reads.into_iter().chain(writes).collect()
+    let more = [
+        ("/api/config/test-read", Some(draft_body(NEW))),
+        ("/api/config/browse", Some(draft_body(NEW))),
+        ("/api/secrets", None),
+        ("/api/secrets/pw", Some(json!({"value": "x"}).to_string())),
+    ];
+    reads.into_iter().chain(writes).chain(more).collect()
 }
 
 #[tokio::test]
@@ -442,7 +467,7 @@ async fn a_new_secret_reference_never_reaches_the_daemon() {
             page.is(422, "new_secret_reference");
             assert_eq!(page.body["references"], json!(["${file:/etc/shadow}"]));
         }
-        assert_eq!(ui.daemon.requests(), [""; 0], "{text}");
+        assert_eq!(ui.drafts_sent(), [""; 0], "{text}");
         assert_eq!(ui.on_disk(), OLD);
     }
     ui.audited("config-apply", "new_secret_reference").await;
@@ -458,13 +483,13 @@ async fn a_new_secret_reference_never_reaches_the_daemon() {
         page.body
     );
     ui.apply("a: [").await.is(422, "invalid");
-    assert_eq!(ui.daemon.requests(), [""; 0]);
+    assert_eq!(ui.drafts_sent(), [""; 0]);
 
     // So does any draft while the file on disk cannot be read.
     std::fs::write(ui.file(), "a: [").unwrap();
     ui.check(NEW).await.is(422, "file_unparsable");
     ui.apply(NEW).await.is(422, "file_unparsable");
-    assert_eq!(ui.daemon.requests(), [""; 0]);
+    assert_eq!(ui.drafts_sent(), [""; 0]);
     assert_eq!(ui.on_disk(), "a: [");
 }
 
@@ -739,4 +764,195 @@ async fn a_file_that_cannot_be_used_is_named() {
     ui.apply_from(&base, &"#".repeat((1 << 20) + 1))
         .await
         .is(413, "too_large");
+}
+
+fn draft_body(text: &str) -> String {
+    json!({"text": text, "connection": "a", "points": ["p"]}).to_string()
+}
+
+impl Ui {
+    /// The calls that carried a draft: all but the question what the store holds.
+    fn drafts_sent(&self) -> Vec<String> {
+        let mut seen = self.daemon.requests();
+        seen.retain(|path| path != "/v1/secrets");
+        seen
+    }
+
+    async fn post(&self, path: &str, body: String) -> Page {
+        self.send(path, &self.engineer, Some(body), &[]).await
+    }
+
+    /// Every route that takes a draft.
+    async fn everywhere(&self, text: &str) -> [Page; 4] {
+        [
+            self.check(text).await,
+            self.apply(text).await,
+            self.post("/api/config/test-read", draft_body(text)).await,
+            self.post("/api/config/browse", draft_body(text)).await,
+        ]
+    }
+}
+
+#[tokio::test]
+async fn a_reference_that_is_neither_in_the_file_nor_in_the_store_goes_nowhere() {
+    let ui = Ui::new().await;
+    for reference in [
+        "${env:OTHER}",
+        "${file:/etc/shadow}",
+        "${file:STORE/nope}",
+        "${file:STORE/}",
+        "${file:STORE//pw}",
+        "${file:STORE/./pw}",
+        "${file:STORE/pw/}",
+        "${file:STORE/../secrets/pw}",
+        "${file:STORE/pw/../../api-token}",
+        "${file:STORE/pw}}",
+        "${file:STORE/pw}${env:OTHER}",
+        "${file:STORE/pw}${file:STORE/pw}",
+        "${file:STORE2/pw}",
+        "${file:STORE/PW}",
+        "${file:/var/lib/heptgon//secrets/pw}",
+    ] {
+        let reference = reference.replace("STORE", STORE);
+        for page in ui.everywhere(&format!("password: '{reference}'")).await {
+            page.is(422, "new_secret_reference");
+            assert_eq!(page.body["references"], json!([reference]));
+        }
+    }
+    // One good reference does not let another through, and it is found however it is written.
+    for text in [
+        "a: ${file:/var/lib/heptgon/secrets/pw}\nb: ${env:OTHER}",
+        "a: \"\\x24{env:OTHER}\"",
+        "a: &s ${env:OTHER}\nb: *s",
+        "a: !!binary JHtlbnY6T1RIRVJ9",
+        "base: &m {password: '${env:OTHER}'}\nsink: {<<: *m}",
+        "a: !x ${env:OTHER}",
+    ] {
+        for page in ui.everywhere(text).await {
+            page.is(422, "new_secret_reference");
+            assert_eq!(page.body["references"], json!(["${env:OTHER}"]), "{text}");
+        }
+    }
+    for path in ["/api/config/test-read", "/api/config/browse"] {
+        let page = ui.post(path, draft_body("a: [")).await;
+        page.is(422, "invalid");
+        assert!(page.body["check"]["diagnostics"][0]["line"].is_u64());
+        let big = "#".repeat(1024 * 1024 + 1);
+        ui.post(path, draft_body(&big)).await.is(413, "too_large");
+    }
+    assert_eq!(ui.drafts_sent(), [""; 0]);
+    assert_eq!(ui.on_disk(), OLD);
+    ui.audited("config-test-read", "new_secret_reference").await;
+    ui.audited("config-browse", "invalid").await;
+}
+
+#[tokio::test]
+async fn a_stored_secret_and_a_kept_reference_may_be_used() {
+    let ui = Ui::new().await;
+    // The kept one may move to another host, as with check and apply since 6.2a.
+    let text = format!(
+        "# NEWMARKER\nurl: elsewhere\nmoved: ${{env:KEPT_SECRET}}\npassword: ${{file:{STORE}/pw}}\n"
+    );
+    for path in ["/api/config/test-read", "/api/config/browse"] {
+        ui.daemon.seen.lock().unwrap().clear();
+        let page = ui.post(path, draft_body(&text)).await;
+        assert_eq!(
+            (page.status, &page.body),
+            (200, &json!({"connection": "a"}))
+        );
+        let seen = ui.daemon.seen.lock().unwrap().clone();
+        let path = path.replace("/api/", "/v1/");
+        assert_eq!(
+            seen.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["/v1/secrets", &path]
+        );
+        let sent: Value = serde_json::from_str(&seen[1].1).unwrap();
+        assert_eq!(
+            (&sent["yaml"], &sent["connection"]),
+            (&json!(text), &json!("a"))
+        );
+    }
+    assert_eq!(ui.check(&text).await.status, 200);
+    assert_eq!(ui.apply(&text).await.status, 200);
+    assert_eq!(ui.on_disk(), text);
+    ui.audited("config-test-read", "ok").await;
+    ui.audited("config-browse", "ok").await;
+
+    // What the daemon says about a test is passed on.
+    let failed = json!({"error": "connect failed", "code": "source_error"});
+    *ui.daemon.draft.lock().unwrap() = Some((502, failed.clone()));
+    let page = ui.post("/api/config/browse", draft_body(&text)).await;
+    assert_eq!((page.status, page.body), (502, failed));
+    ui.audited("config-browse", "failed").await;
+    assert!(!log().contains("NEWMARKER"));
+}
+
+#[tokio::test]
+async fn one_draft_test_at_a_time_and_it_holds_nothing_else_up() {
+    let ui = Ui::new().await;
+    ui.daemon.hold();
+    let slow = ui.post("/api/config/browse", draft_body(NEW));
+    let others = async {
+        for _ in 0..500 {
+            if !ui.drafts_sent().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !ui.drafts_sent().is_empty(),
+            "the browse reached the daemon"
+        );
+        let second = ui.post("/api/config/test-read", draft_body(NEW)).await;
+        second.is(429, "rate_limited");
+        assert_eq!(ui.check(NEW).await.status, 200);
+        ui.daemon.release();
+    };
+    let (slow, ()) = tokio::join!(slow, others);
+    assert_eq!(slow.status, 200, "{}", slow.body);
+    ui.audited("config-test-read", "rate_limited").await;
+}
+
+#[tokio::test]
+async fn secrets_are_listed_and_set_and_their_values_told_nowhere() {
+    let ui = Ui::new().await;
+    let page = ui.get("/api/secrets").await;
+    assert_eq!(page.body, json!({"dir": STORE, "names": ["pw"]}));
+    ui.audited("secret-list", "ok").await;
+    ui.daemon.seen.lock().unwrap().clear();
+
+    let value = json!({"value": "VALUEMARKER \"x"}).to_string();
+    let page = ui.post("/api/secrets/broker-pw_1", value.clone()).await;
+    assert_eq!((page.status, &page.body), (204, &Value::Null));
+    {
+        let seen = ui.daemon.seen.lock().unwrap();
+        assert_eq!(seen[0].0, "/v1/secrets/broker-pw_1");
+        assert_eq!(seen[0].1, value);
+    }
+    ui.audited("secret-set:broker-pw_1", "ok").await;
+    ui.daemon.seen.lock().unwrap().clear();
+
+    for name in ["..", "..%2Fpw", "a%2Fb", "A", "a.tmp", &"a".repeat(65)] {
+        let page = ui
+            .post(&format!("/api/secrets/{name}"), value.clone())
+            .await;
+        page.is(400, "bad_request");
+    }
+    for body in [
+        r#"{"value":["VALUEMARKER"]}"#,
+        r#"{"value":"VALUEMARKER","x":1}"#,
+        r#"{"VALUEMARKER":1}"#,
+        r#""VALUEMARKER""#,
+        r#"{"value":"VALUEMARKER""#,
+    ] {
+        let page = ui.post("/api/secrets/pw", body.into()).await;
+        page.is(400, "bad_request");
+        assert!(!page.body.to_string().contains("VALUEMARKER"));
+    }
+    let big = json!({"value": "x".repeat(33 * 1024)}).to_string();
+    ui.post("/api/secrets/pw", big).await.is(413, "too_large");
+    assert_eq!(ui.daemon.requests(), [""; 0]);
+    let audit = format!("{:?}", ui.audit().await);
+    assert!(!audit.contains("VALUEMARKER"), "{audit}");
+    assert!(!log().contains("VALUEMARKER"), "a value is in the log");
 }

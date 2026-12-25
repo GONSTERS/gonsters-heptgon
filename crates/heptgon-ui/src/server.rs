@@ -16,10 +16,10 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
-use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery};
+use heptgon_api::{EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name};
 use heptgon_config::{ConfigError, EditError, Item, MAX_CONFIG_BYTES};
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
@@ -38,7 +38,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::apply::{self, Refused};
 use crate::assets;
-use crate::daemon::{DaemonClient, DaemonError};
+use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::sessions::Sessions;
 use crate::settings::Settings;
@@ -53,6 +53,8 @@ const MAX_CONFIG_BODY: usize = 6 * MAX_CONFIG_BYTES as usize + MAX_BODY;
 const MAX_NOTE: usize = 500;
 /// Longer than any name that `user add` takes.
 const MAX_USER: usize = 64;
+/// A secret of 4096 bytes as a JSON string, and the rest of the body; the daemon's limit.
+const MAX_SECRET_BODY: usize = 32 * 1024;
 const MAX_HEAD: usize = 32 * 1024;
 /// So that it takes many addresses to shut everybody else out.
 const MAX_CONNECTIONS: usize = 1024;
@@ -201,6 +203,30 @@ pub const ROUTES: &[Route] = &[
         handler: || post(config_csv).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
     },
     Route {
+        method: "POST",
+        path: "/api/config/test-read",
+        session: true,
+        handler: || post(config_test_read).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/browse",
+        session: true,
+        handler: || post(config_browse).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "GET",
+        path: "/api/secrets",
+        session: true,
+        handler: || get(secrets),
+    },
+    Route {
+        method: "PUT",
+        path: "/api/secrets/{name}",
+        session: true,
+        handler: || put(secret_set).layer(DefaultBodyLimit::max(MAX_SECRET_BODY)),
+    },
+    Route {
         method: "GET",
         path: "/api/config/versions",
         session: true,
@@ -230,6 +256,8 @@ struct Shared {
     store: Arc<Store>,
     /// Held while an apply runs.
     applying: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a test read or browse of a draft runs, so that it takes one call to the daemon.
+    drafting: Arc<tokio::sync::Mutex<()>>,
     /// New at each start, like the ids of the audit entries.
     epoch: Epoch,
     audit: Mutex<VecDeque<EventRecord>>,
@@ -257,6 +285,8 @@ enum Failure {
     TlsRequired,
     NotActive,
     ApplyBusy,
+    /// As the daemon's answer to a second draft test.
+    DraftBusy,
 }
 
 impl IntoResponse for Failure {
@@ -276,6 +306,7 @@ impl IntoResponse for Failure {
             Self::TlsRequired => (StatusCode::FORBIDDEN, "tls_required"),
             Self::NotActive => (StatusCode::FORBIDDEN, "not_active"),
             Self::ApplyBusy => (StatusCode::CONFLICT, "apply_busy"),
+            Self::DraftBusy => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
                 StatusCode::BAD_GATEWAY,
@@ -345,6 +376,7 @@ impl AppState {
                 &settings.state_dir,
             )),
             applying: Arc::default(),
+            drafting: Arc::default(),
             epoch: Epoch::generate()?,
             audit: Mutex::default(),
         })))
@@ -757,6 +789,10 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/items" => "config-items",
             "/api/config/change" => "config-change",
             "/api/config/csv" => "config-csv",
+            "/api/config/test-read" => "config-test-read",
+            "/api/config/browse" => "config-browse",
+            "/api/secrets" => "secret-list",
+            "/api/secrets/{name}" => "secret-set",
             _ => "config-versions",
         };
         let active = HeaderName::from_static(ACTIVE_HEADER);
@@ -1061,6 +1097,133 @@ async fn config_version(
     Ok(audited(&state, &writer, "config-versions", text))
 }
 
+/// The daemon's answer as the answer here, and as the result in the audit trail.
+fn passed_on(state: &AppState, writer: &Writer, action: &str, answer: Answer) -> Response {
+    let ok = answer.status.is_success();
+    let result = if ok { "ok" } else { "failed" };
+    state.audit(&writer.user, action, result, writer.peer);
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    (answer.status, json, answer.body).into_response()
+}
+
+#[derive(Deserialize)]
+struct TestRead {
+    text: String,
+    connection: String,
+    #[serde(default)]
+    points: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Browse {
+    text: String,
+    connection: String,
+}
+
+async fn config_test_read(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(request): Body<TestRead>,
+) -> Result<Response, Failure> {
+    let TestRead {
+        text,
+        connection,
+        points,
+    } = request;
+    let points = Some(points);
+    let path = "/v1/config/test-read";
+    draft(
+        state,
+        writer,
+        "config-test-read",
+        path,
+        text,
+        connection,
+        points,
+    )
+    .await
+}
+
+async fn config_browse(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(Browse { text, connection }): Body<Browse>,
+) -> Result<Response, Failure> {
+    let path = "/v1/config/browse";
+    draft(state, writer, "config-browse", path, text, connection, None).await
+}
+
+async fn draft(
+    state: AppState,
+    writer: Writer,
+    action: &'static str,
+    path: &'static str,
+    text: String,
+    connection: String,
+    points: Option<Vec<String>>,
+) -> Result<Response, Failure> {
+    let Ok(one) = Arc::clone(&state.0.drafting).try_lock_owned() else {
+        state.audit(&writer.user, action, "rate_limited", writer.peer);
+        return Err(Failure::DraftBusy);
+    };
+    // A task, so that the turn is held as long as the daemon works, also when the client leaves.
+    let testing = tokio::spawn(async move {
+        let _one = one;
+        let (store, daemon) = (&state.0.store, &state.0.daemon);
+        let points = points.as_deref();
+        match apply::draft(store, daemon, path, &text, &connection, points).await {
+            Ok(answer) => passed_on(&state, &writer, action, answer),
+            Err(refused) => {
+                state.audit(&writer.user, action, refused.code(), writer.peer);
+                refused.into_response()
+            }
+        }
+    });
+    testing.await.map_err(internal)
+}
+
+async fn secrets(State(state): State<AppState>, writer: Writer) -> Result<Response, Failure> {
+    let answer = state.0.daemon.fresh("/v1/secrets").await;
+    let answer = answer.map_err(Failure::Daemon)?;
+    Ok(passed_on(&state, &writer, "secret-list", answer))
+}
+
+/// A secret value. No `Debug`, so that it cannot be logged.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretValue {
+    value: String,
+}
+
+async fn secret_set(
+    State(state): State<AppState>,
+    writer: Writer,
+    name: Result<Path<String>, PathRejection>,
+    // Taken apart here: the extractor's own log line would quote a value of the wrong type.
+    Body(raw): Body<Box<RawValue>>,
+) -> Result<Response, Failure> {
+    let bad = || Failure::BadRequest(StatusCode::BAD_REQUEST);
+    let name = name.ok().map(|Path(name)| name);
+    let name = name
+        .filter(|name| valid_secret_name(name))
+        .ok_or_else(bad)?;
+    let value: SecretValue = serde_json::from_str(raw.get()).map_err(|_| bad())?;
+    let body = serde_json::to_vec(&value).map_err(internal)?;
+    let path = format!("/v1/secrets/{name}");
+    let action = format!("secret-set:{name}");
+    // A task, so that a write is audited also when the client leaves.
+    let setting = tokio::spawn(async move {
+        match state.0.daemon.put(&path, body.into()).await {
+            Ok(answer) => Ok(passed_on(&state, &writer, &action, answer)),
+            Err(error) => {
+                state.audit(&writer.user, &action, "failed", writer.peer);
+                Err(Failure::Daemon(error))
+            }
+        }
+    });
+    setting.await.map_err(internal)?
+}
+
 async fn not_found() -> Failure {
     Failure::NotFound
 }
@@ -1208,6 +1371,7 @@ mod tests {
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
+            drafting: Arc::default(),
             epoch: Epoch::from_u64(1),
             audit: Mutex::default(),
         }));
