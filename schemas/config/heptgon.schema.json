@@ -81,6 +81,29 @@
       },
       "additionalProperties": false
     },
+    "RawAggregate": {
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "`min`, `max`, `mean` or `count`.",
+          "type": "string"
+        },
+        "of": {
+          "type": "string"
+        },
+        "window_s": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "function",
+        "window_s"
+      ]
+    },
     "RawApi": {
       "type": "object",
       "properties": {
@@ -255,6 +278,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawMbus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mewtocol": {
+          "description": "`mewtocol` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawMewtocol"
             },
             {
               "type": "null"
@@ -651,6 +685,39 @@
           ],
           "format": "uint16",
           "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawMewtocol": {
+      "description": "Panasonic MEWTOCOL-COM over TCP (read only).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "station": {
+          "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
@@ -1057,7 +1124,23 @@
       "type": "object",
       "properties": {
         "address": {
-          "type": "string"
+          "description": "Required, except for a derived point.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "aggregate": {
+          "description": "Computes the point over time windows of another point of the connection (FR-D07).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawAggregate"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "bit": {
           "type": [
@@ -1080,6 +1163,14 @@
           ]
         },
         "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "expression": {
+          "description": "Computes the point from other points of the connection (FR-D07).",
           "type": [
             "string",
             "null"
@@ -1150,7 +1241,6 @@
       "additionalProperties": false,
       "required": [
         "path",
-        "address",
         "type"
       ]
     },

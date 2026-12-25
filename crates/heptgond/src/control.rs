@@ -326,14 +326,20 @@ fn point_value(
 /// The indices of the points to test-read: the named ones, else the first ones.
 fn select(conn: &ConnectionConfig, points: &[String]) -> Result<Vec<usize>, ApiError> {
     if points.is_empty() {
-        return Ok((0..conn.points.len().min(MAX_TEST_READ_POINTS)).collect());
+        // Derived points come last and are not read from the source.
+        let read = conn
+            .points
+            .iter()
+            .take_while(|p| p.derived.is_none())
+            .count();
+        return Ok((0..read.min(MAX_TEST_READ_POINTS)).collect());
     }
     points
         .iter()
         .map(|wanted| {
             conn.points
                 .iter()
-                .position(|p| p.path.to_string() == *wanted)
+                .position(|p| p.derived.is_none() && p.path.to_string() == *wanted)
                 .ok_or_else(|| {
                     ApiError::new(
                         400,
