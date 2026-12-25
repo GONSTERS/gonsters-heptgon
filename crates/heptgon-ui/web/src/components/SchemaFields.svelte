@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '../lib/i18n';
   import { exactly, readValue, type Field } from '../lib/schema';
+  import SecretField from './SecretField.svelte';
   import Self from './SchemaFields.svelte';
 
   type Values = Record<string, unknown>;
@@ -189,6 +190,7 @@
         {/if}
         {@render help(`${id}-help`, f.help)}
         {#if error}<p id={`${id}-error`} class="f">{error}</p>{/if}
+        {#if f.secret}<SecretField field={f.key} onsaved={(ref) => set(f.key, ref)} />{/if}
       </div>
     {/if}
   {/each}

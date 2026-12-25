@@ -746,7 +746,7 @@ test('a read that runs says so; its result is dropped when the form changes or i
 test('what a test refuses is said in words', async () => {
   await open('#edit/connection/sim-1');
   for (const [status, body, words] of [
-    [422, { code: 'new_secret_reference', references: ['x'] }, 'Apply the draft first, or set a new password'],
+    [422, { code: 'new_secret_reference', references: ['x'] }, 'Apply the draft first, or use "Set a new password"'],
     [422, { code: 'reload_invalid', diagnostics: [{ path: 'p.address', message: 'bad address' }] }, 'p.address: bad address'],
     [422, { code: 'invalid', check: { diagnostics: [{ path: 'id', message: 'duplicate' }] } }, 'id: duplicate'],
     [429, { code: 'rate_limited' }, 'Another test'],
@@ -814,4 +814,31 @@ test('a browse that runs is dropped on a change of settings, and an empty one sa
   answers['POST /api/config/browse'] = () => [200, { connection: 'ua', nodes: [] }];
   await click('Browse');
   expect(main()).toContain('Browse found no nodes');
+});
+
+test('a password set on a sink goes to the draft only as its reference', async () => {
+  answers['GET /api/secrets'] = () => [200, { dir: '/s', names: [] }];
+  answers['PUT /api/secrets/broker'] = () => [204];
+  await open('#edit/sink/uns');
+  await click('Set a new password for password');
+  const value = $<HTMLInputElement>('input[type=password]')!;
+  await set($<HTMLInputElement>('input[data-secret-name]')!, 'broker');
+  await set(value, 'hunter2-very-secret');
+  await click('Save password');
+  expect(value.isConnected).toBe(false);
+  await click('Save to the draft');
+  expect(changes()[0].change.value.password).toBe('${file:/s/broker}');
+  const kept = [JSON.stringify(changes()), JSON.stringify(drafts), location.href, document.body.innerHTML];
+  expect(kept.join()).not.toContain('hunter2');
+});
+
+test('a password that was typed and not saved is not a change of the form', async () => {
+  answers['GET /api/secrets'] = () => [200, { dir: '/s', names: [] }];
+  vi.stubGlobal('confirm', vi.fn(() => false));
+  await open('#edit/sink/uns');
+  await click('Set a new password for password');
+  await set($<HTMLInputElement>('input[type=password]')!, 'hunter2-very-secret');
+  await go('#overview');
+  expect(confirm).not.toHaveBeenCalled();
+  expect($('input[type=password]')).toBeNull();
 });

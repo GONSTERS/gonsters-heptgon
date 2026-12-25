@@ -88,6 +88,10 @@ export function post<T>(path: string, body: unknown, limit?: number): Promise<T>
   return request('POST', path, body, limit) as Promise<T>;
 }
 
+export function put(path: string, body: unknown): Promise<unknown> {
+  return request('PUT', path, body);
+}
+
 /**
  * What a log has after its entry `last`, or all of it when its service has started again: then the
  * numbers begin again.

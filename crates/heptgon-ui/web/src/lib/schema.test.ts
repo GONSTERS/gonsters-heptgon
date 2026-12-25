@@ -52,3 +52,17 @@ test('an enum is a choice, and an unknown shape is an error', () => {
   const bad: Schema = { $defs: { A: { properties: { m: {} } } } };
   expect(() => fields(bad, 'A')).toThrow('m');
 });
+
+test('the schema marks every field that takes a secret reference', () => {
+  const marked = Object.keys(schema.$defs!).flatMap((def) =>
+    fields(schema, def).filter((f) => f.secret).map((f) => `${def}.${f.key}`),
+  );
+  expect(marked.sort()).toEqual([
+    'RawMqttIngest.password',
+    'RawOpcUa.password',
+    'RawSink.password',
+    'RawSnmp.auth_password',
+    'RawSnmp.community',
+    'RawSnmp.priv_password',
+  ]);
+});

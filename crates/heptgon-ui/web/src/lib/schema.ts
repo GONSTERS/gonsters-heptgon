@@ -14,6 +14,8 @@ export interface Schema {
   description?: string;
   minimum?: number;
   maximum?: number;
+  /** Set in the config schema: the value is a secret reference. */
+  'x-secret'?: boolean;
 }
 
 /**
@@ -27,6 +29,8 @@ export interface Field {
   help: string;
   choices?: string[];
   fields?: Field[];
+  /** `text` only: the value is a secret reference. */
+  secret?: boolean;
   /** `number` only. */
   integer?: boolean;
   min?: number;
@@ -60,7 +64,7 @@ function shape(
   }
   switch ([real.type].flat().find((t) => t !== 'null')) {
     case 'string':
-      return { kind: 'text' };
+      return { kind: 'text', secret: real['x-secret'] };
     case 'boolean':
       return { kind: 'bool' };
     case 'integer':

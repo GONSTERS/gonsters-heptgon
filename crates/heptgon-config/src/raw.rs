@@ -74,6 +74,7 @@ pub(crate) struct RawSink {
     pub(crate) username: Option<String>,
     #[serde(default)]
     #[schemars(with = "Option<String>")]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) password: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
@@ -280,6 +281,7 @@ pub(crate) struct RawMqttIngest {
     pub(crate) username: Option<String>,
     /// `${env:NAME}` or `${file:/path}`.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
@@ -307,6 +309,7 @@ pub(crate) struct RawOpcUa {
     pub(crate) username: Option<String>,
     /// `${env:NAME}` or `${file:/path}`.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) password: Option<String>,
     /// Directory of trusted server certificates.
     #[serde(default)]
@@ -443,6 +446,7 @@ pub(crate) struct RawSnmp {
     pub(crate) version: Option<String>,
     /// `v2c` only: a secret reference.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) community: Option<String>,
     /// `v3` user name.
     #[serde(default)]
@@ -452,9 +456,11 @@ pub(crate) struct RawSnmp {
     pub(crate) auth_protocol: Option<String>,
     /// `v3`: a secret reference.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) auth_password: Option<String>,
     /// `v3` with encryption: a secret reference.
     #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
     pub(crate) priv_password: Option<String>,
 }
 
