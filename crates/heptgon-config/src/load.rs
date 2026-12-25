@@ -1151,12 +1151,13 @@ fn validate_connection(
         "mtconnect" => Some(ConnectorKind::Mtconnect),
         "mbus" => Some(ConnectorKind::Mbus),
         "hostlink" => Some(ConnectorKind::Hostlink),
+        "mewtocol" => Some(ConnectorKind::Mewtocol),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus or hostlink"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink or mewtocol"
                 ),
             );
             None
@@ -1256,6 +1257,7 @@ fn validate_connection(
         mtconnect: blocks.as_ref().and_then(|b| b.mtconnect.clone()),
         mbus: blocks.as_ref().and_then(|b| b.mbus.clone()),
         hostlink: blocks.as_ref().and_then(|b| b.hostlink.clone()),
+        mewtocol: blocks.as_ref().and_then(|b| b.mewtocol.clone()),
         points,
     })
 }

@@ -81,6 +81,7 @@ jobs:
             echo "HEPTGON_TEST_MTCONNECT=127.0.0.1:15000"
             echo "HEPTGON_TEST_MBUS=127.0.0.1:11001"
             echo "HEPTGON_TEST_HOSTLINK=127.0.0.1:18501"
+            echo "HEPTGON_TEST_MEWTOCOL=127.0.0.1:19094"
             echo "HEPTGON_TEST_SLMP=127.0.0.1:15007"
           } >> "$GITHUB_ENV"
       - run: cargo build --workspace --all-targets --locked --target ${{ matrix.target }}
@@ -117,7 +118,7 @@ jobs:
       # Read-only proof on the wire (FR-M07): the test servers log every write or control request.
       - name: No server saw a write or control request
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-mbus-sim-1 heptgon-testenv-mtconnect-sim-1 heptgon-testenv-dnp3-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1 heptgon-testenv-hostlink-sim-1
+        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-mbus-sim-1 heptgon-testenv-mtconnect-sim-1 heptgon-testenv-dnp3-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1 heptgon-testenv-hostlink-sim-1 heptgon-testenv-mewtocol-sim-1
       - name: Stop test broker and servers
         if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
         run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
@@ -224,6 +225,7 @@ jobs:
             echo "HEPTGON_TEST_MTCONNECT=127.0.0.1:15000"
             echo "HEPTGON_TEST_MBUS=127.0.0.1:11001"
             echo "HEPTGON_TEST_HOSTLINK=127.0.0.1:18501"
+            echo "HEPTGON_TEST_MEWTOCOL=127.0.0.1:19094"
             echo "HEPTGON_TEST_SLMP=127.0.0.1:15007"
           } >> "$GITHUB_ENV"
       - name: Mount a 1 MiB filesystem for the disk-full test
@@ -267,7 +269,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: No server saw a write or control request
-        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-mbus-sim-1 heptgon-testenv-mtconnect-sim-1 heptgon-testenv-dnp3-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1 heptgon-testenv-hostlink-sim-1
+        run: testenv/check-no-writes.sh heptgon-testenv-modbus-sim-1 heptgon-testenv-opcua-sim-1 heptgon-testenv-s7-sim-1 heptgon-testenv-slmp-sim-1 heptgon-testenv-mbus-sim-1 heptgon-testenv-mtconnect-sim-1 heptgon-testenv-dnp3-sim-1 heptgon-testenv-bacnet-sim-1 heptgon-testenv-iec104-sim-1 heptgon-testenv-ads-sim-1 heptgon-testenv-eip-sim-1 heptgon-testenv-fins-sim-1 heptgon-testenv-hostlink-sim-1 heptgon-testenv-mewtocol-sim-1
       - name: Stop test broker and servers
         if: always()
         run: docker compose -f testenv/compose/docker-compose.yml --profile sims down
@@ -326,15 +328,16 @@ jobs:
           HEPTGON_TEST_MTCONNECT: 127.0.0.1:15000
           HEPTGON_TEST_MBUS: 127.0.0.1:11001
           HEPTGON_TEST_HOSTLINK: 127.0.0.1:18501
+          HEPTGON_TEST_MEWTOCOL: 127.0.0.1:19094
           HEPTGON_TEST_SLMP: 127.0.0.1:15007
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov --no-report --locked \
-            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7 -p heptgon-connector-slmp -p heptgon-connector-mbus -p heptgon-connector-mtconnect -p heptgon-connector-dnp3 -p heptgon-connector-snmp -p heptgon-connector-bacnet -p heptgon-connector-iec104 -p heptgon-connector-ads -p heptgon-connector-eip -p heptgon-connector-fins -p heptgon-connector-hostlink
+            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7 -p heptgon-connector-slmp -p heptgon-connector-mbus -p heptgon-connector-mtconnect -p heptgon-connector-dnp3 -p heptgon-connector-snmp -p heptgon-connector-bacnet -p heptgon-connector-iec104 -p heptgon-connector-ads -p heptgon-connector-eip -p heptgon-connector-fins -p heptgon-connector-hostlink -p heptgon-connector-mewtocol
       # One gate per connector: everything outside that connector's directory is ignored.
       - name: Gate - each connector line coverage >= 80% (FR-C06, FR-C09)
         run: |
-          for c in modbus mqtt opcua s7 slmp fins eip ads iec104 bacnet snmp dnp3 mtconnect mbus hostlink; do
+          for c in modbus mqtt opcua s7 slmp fins eip ads iec104 bacnet snmp dnp3 mtconnect mbus hostlink mewtocol; do
             others=$(ls crates/connectors | grep -vx "$c" | paste -sd'|')
             echo "== $c"
             cargo llvm-cov report --fail-under-lines 80 \
