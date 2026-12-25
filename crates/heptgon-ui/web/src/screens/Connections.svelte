@@ -8,7 +8,8 @@
   import { t } from '../lib/i18n';
   import { parts, type Source } from '../lib/parts';
   import { prefs } from '../lib/prefs.svelte';
-  import { connectionHash } from '../lib/route';
+  import { connectionHash, editHash } from '../lib/route';
+  import { session } from '../lib/session.svelte';
 
   /** From more connections on, the names can be searched. */
   const FEW = 20;
@@ -46,6 +47,9 @@
 </script>
 
 <h1>{t('nav_connections')}</h1>
+{#if session.user?.role === 'engineer'}
+  <p class="add"><a class="b" href={editHash('connection')}>{t('edit_add_connection')}</a></p>
+{/if}
 {#if gateway.down}<Notice finding={gateway.down} />{/if}
 {#if !gateway.status}
   {#if !gateway.down}<p>{t('loading')}</p>{/if}
@@ -113,6 +117,9 @@
 
 <style>
   h1 {
+    margin-bottom: 18px;
+  }
+  .add {
     margin-bottom: 18px;
   }
   .seen {

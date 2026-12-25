@@ -183,3 +183,16 @@ test('the focus moves to the new name of the map after an entry is removed', () 
   click('Remove n');
   expect(document.activeElement).toBe(control('New name'));
 });
+
+test('numeric text as the file has it is shown without an error', () => {
+  for (const [port, seed] of [['5.0', '18446744073709551615'], ['1_000', '007'], ['0x10', '+1']]) {
+    const value = show({ id: 'a', port, sim: { seed } });
+    expect(control('port').getAttribute('aria-invalid'), port).toBeNull();
+    expect(control('seed').getAttribute('aria-invalid'), seed).toBeNull();
+    expect(value()).toEqual({ id: 'a', port, sim: { seed } });
+    unmount(app!);
+    document.body.innerHTML = '';
+  }
+  show({ id: 'a', port: '70_000' });
+  expect(described(control('port'))).toContain('Enter a number from 0 to 65535.');
+});

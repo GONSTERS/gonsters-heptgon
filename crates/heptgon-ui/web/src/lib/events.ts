@@ -41,6 +41,10 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['config-apply', ['audit_apply', 'audit_apply_not']],
   ['config-restore', ['audit_restore', 'audit_restore_not']],
   ['config-versions', ['audit_versions', 'audit_versions_not']],
+  ['config-schema', ['audit_schema', 'audit_schema_not']],
+  ['config-items', ['audit_items', 'audit_items_not']],
+  ['config-change', ['audit_change', 'audit_change_not']],
+  ['config-csv', ['audit_csv', 'audit_csv_not']],
 ]);
 
 /** A text with the name in it apart, both harmless. `name` is empty if the text has none. */

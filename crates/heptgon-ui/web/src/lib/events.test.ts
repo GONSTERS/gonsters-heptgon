@@ -118,7 +118,7 @@ test('every action and result in the source of the web service has a text in bot
   // Four more calls get the action or the result from a variable.
   expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 4);
   const actions = new Set([...code.matchAll(/"(config-[a-z]+)"/g)].map(([, action]) => action!));
-  expect(actions.size).toBe(5);
+  expect(actions.size).toBe(9);
   for (const action of actions) {
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action, result);

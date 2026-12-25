@@ -16,6 +16,13 @@
   let names = $state<Record<string, string>>({});
   let taken = $state<Record<string, boolean>>({});
 
+  /** Fields that the user wrote into; other text is as the file has it. */
+  let written = $state<Record<string, boolean>>({});
+
+  /** A number as YAML can write it: `5.0`, `1_000`, `007`, `0x10`. */
+  const NUMERIC =
+    /^\s*[+-]?((\d[\d_]*(\.[\d_]*)?|\.\d[\d_]*)([eE][+-]?\d+)?|0x[\da-fA-F_]+|0o[0-7_]+|0b[01_]+)\s*$/;
+
   const block = (v: unknown): Values =>
     typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Values) : {};
 
@@ -49,12 +56,18 @@
   function problem(f: Field, v: unknown): string {
     if (v === undefined || v === null) return f.required ? t('field_required') : '';
     if (f.kind !== 'number') return '';
+    let n = v as number;
     if (typeof v !== 'number') {
-      return /^\s*-?\d{16,}\s*$/.test(String(v)) ? t('field_too_large') : t('field_number');
+      if (!NUMERIC.test(String(v))) return t('field_number');
+      n = Number(String(v).replaceAll('_', '').trim());
+      // Beyond what the browser holds exactly: fine as the file has it, not as typed here.
+      const exact =
+        Number.isFinite(n) && (!f.integer || !Number.isInteger(n) || Number.isSafeInteger(n));
+      if (!exact) return written[f.key] ? t('field_too_large') : '';
     }
-    if (f.integer && !Number.isInteger(v)) return t('field_integer');
+    if (f.integer && !Number.isInteger(n)) return t('field_integer');
     const { min, max } = f;
-    if ((min === undefined || v >= min) && (max === undefined || v <= max)) return '';
+    if ((min === undefined || n >= min) && (max === undefined || n <= max)) return '';
     return max === undefined
       ? t('field_min', { min: String(min) })
       : t('field_range', { min: String(min), max: String(max) });
@@ -185,7 +198,10 @@
             aria-invalid={error ? true : undefined}
             aria-describedby={described || undefined}
             value={shown(v)}
-            onchange={(e) => set(f.key, read(f, e.currentTarget.value))}
+            onchange={(e) => {
+              written[f.key] = true;
+              set(f.key, read(f, e.currentTarget.value));
+            }}
           />
         {/if}
         {@render help(`${id}-help`, f.help)}

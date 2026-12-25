@@ -2,7 +2,7 @@
 // the session, and what was sent is remembered until its answer is there.
 
 import { ApiError, post } from './api';
-import { t } from './i18n';
+import { t, type Key } from './i18n';
 import type { ConfigCheck, ReloadResult } from './types';
 
 /** Longer than the server takes to apply and, if that fails, to put the old file back. */
@@ -50,6 +50,8 @@ export type Draft = {
   checked: { text: string; sha256: string; result: ConfigCheck } | null;
   problem: { action: 'check' | 'apply'; error: ApiError } | null;
   done: ReloadResult['result'] | null;
+  /** Why a form sent the user to the text. */
+  refused: { code: string; line?: number } | null;
   /** Grows when the file has to be read again. */
   round: number;
 };
@@ -61,6 +63,30 @@ export function loadMessage(error: ApiError): string {
   if (error.code === 'tls_required') return t('yaml_err_tls_required');
   if (error.code === 'not_active') return t('yaml_err_not_active');
   return t('yaml_err_other', { code: error.code });
+}
+
+/** Why the items or a change of the draft were not answered. */
+export function formMessage({ code, line }: NonNullable<Draft['refused']>): string {
+  const own = [
+    'unparsable',
+    'flow_style',
+    'would_change_more',
+    'duplicate_id',
+    'no_item',
+    'too_large',
+    'busy',
+    'not_active',
+  ];
+  const usual = ['signed_out', 'forbidden', 'tls_required', 'bad_origin', 'bad_request'];
+  const why =
+    code === 'no_connection'
+      ? t('no_connection')
+      : own.includes(code)
+        ? t(`edit_err_${code}` as Key)
+        : usual.includes(code)
+          ? t(`yaml_err_${code}` as Key)
+          : t('yaml_err_other', { code });
+  return line === undefined ? why : `${why} ${t('yaml_line', { line: String(line) })}`;
 }
 
 export const drafts = $state<Record<string, Draft>>({});
@@ -78,6 +104,7 @@ export function draftOf(user: string): Draft {
     checked: null,
     problem: null,
     done: null,
+    refused: null,
     round: 0,
   };
   return drafts[user];
@@ -142,6 +169,17 @@ export function useVersion(user: string, text: string): boolean {
   draft.base = null;
   draft.unsure = draft.stale = false;
   draft.checked = draft.problem = draft.done = null;
+  return true;
+}
+
+/**
+ * Puts the answer of a form into the draft, which was `sent`. `false` if the draft is another by
+ * now or an apply runs: then nothing changes.
+ */
+export function editDraft(draft: Draft, sent: string, text: string): boolean {
+  if (draft.busy === 'apply' || draft.text !== sent) return false;
+  draft.text = text;
+  draft.problem = draft.done = draft.refused = null;
   return true;
 }
 

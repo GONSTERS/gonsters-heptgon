@@ -13,6 +13,7 @@
   import Changes from './screens/Changes.svelte';
   import Connection from './screens/Connection.svelte';
   import Connections from './screens/Connections.svelte';
+  import Edit from './screens/Edit.svelte';
   import Login from './screens/Login.svelte';
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
@@ -34,6 +35,10 @@
 
   function title(): string {
     if (!session.user) return t('sign_in');
+    if (route.name === 'edit') {
+      if (route.id === undefined) return t(`edit_add_${route.kind}`);
+      return t(`edit_${route.kind}`, { id: route.id });
+    }
     return route.name === 'connection' ? route.id : t(`nav_${route.name}`);
   }
 
@@ -129,7 +134,8 @@
             href="#{screen}"
             aria-current={route.name === screen
               ? 'page'
-              : route.name === 'connection' && screen === 'connections'
+              : (route.name === 'connection' && screen === 'connections') ||
+                  (route.name === 'edit' && screen === (route.kind === 'sink' ? 'outputs' : 'connections'))
                 ? 'true'
                 : undefined}>{t(`nav_${screen}`)}</a
           >
@@ -157,6 +163,8 @@
         <Connections />
       {:else if route.name === 'connection'}
         {#key route}<Connection id={route.id} search={route.search} />{/key}
+      {:else if route.name === 'edit'}
+        {#key route}<Edit kind={route.kind} id={route.id} />{/key}
       {:else if route.name === 'assets'}
         <Assets />
       {:else if route.name === 'yaml'}

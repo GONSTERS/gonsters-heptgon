@@ -1,10 +1,18 @@
 export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes'] as const;
 export type Screen = (typeof SCREENS)[number];
-export type Route = { name: Screen } | { name: 'connection'; id: string; search?: string };
+export type Route =
+  | { name: Screen }
+  | { name: 'connection'; id: string; search?: string }
+  /** A form: without `id` for a new entry. */
+  | { name: 'edit'; kind: 'connection' | 'sink'; id?: string };
 
 /** The page of a connection, with a search for its points if one is given. */
 export function connectionHash(id: string, search = ''): string {
   return `#connection/${encodeURIComponent(id)}${search && `?q=${encodeURIComponent(search)}`}`;
+}
+
+export function editHash(kind: 'connection' | 'sink', id?: string): string {
+  return `#edit/${kind}${id === undefined ? '' : `/${encodeURIComponent(id)}`}`;
 }
 
 /** The route of a hash, or `null` if there is none. */
@@ -14,6 +22,15 @@ export function parse(hash: string): Route | null {
     try {
       const route = { name: 'connection', id: decodeURIComponent(id) } as const;
       return search ? { ...route, search: decodeURIComponent(search) } : route;
+    } catch {
+      return null;
+    }
+  }
+  const [, kind, entry] = /^#edit\/(connection|sink)(?:\/([^/?]+))?$/.exec(hash) ?? [];
+  if (kind === 'connection' || kind === 'sink') {
+    try {
+      const route = { name: 'edit', kind } as const;
+      return entry ? { ...route, id: decodeURIComponent(entry) } : route;
     } catch {
       return null;
     }

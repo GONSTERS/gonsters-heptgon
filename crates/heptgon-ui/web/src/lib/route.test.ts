@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { connectionHash, parse } from './route';
+import { connectionHash, parse, editHash } from './route';
 
 test('a hash names a screen, and nothing else does', () => {
   for (const name of ['overview', 'connections', 'assets', 'outputs', 'activity']) {
@@ -30,4 +30,11 @@ test('a link to a connection can carry a search', () => {
   for (const hash of ['#connection/?q=a', '#connection/a?q=%', '#connection/a?x=1', '#overview?q=a']) {
     expect(parse(hash), hash).toBeNull();
   }
+});
+
+test('a form has its own address, with any id', () => {
+  expect(parse('#edit/sink')).toEqual({ name: 'edit', kind: 'sink' });
+  expect(parse(editHash('connection', 'a/b ?'))).toEqual({ name: 'edit', kind: 'connection', id: 'a/b ?' });
+  expect(parse('#edit/other')).toBeNull();
+  expect(parse('#edit/sink/%')).toBeNull();
 });

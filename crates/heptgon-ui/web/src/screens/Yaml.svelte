@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import Diff from '../components/Diff.svelte';
   import Mark from '../components/Mark.svelte';
   import { ApiError, get } from '../lib/api';
@@ -10,6 +10,7 @@
     discardDraft,
     draftOf,
     follow,
+    formMessage,
     isDirty,
     loadMessage,
     takeFile,
@@ -43,6 +44,8 @@
   let gutter = $state<HTMLElement>();
   let status = $state<HTMLElement>();
   let asked = 0;
+  // Said once: the next visit is not about that form.
+  onDestroy(() => (d.refused = null));
 
   async function load() {
     const mine = ++asked;
@@ -94,6 +97,7 @@
     d.text = typed(d.text!, area!.value, d.base?.text ?? d.text!);
     d.done = null;
     d.problem = null;
+    d.refused = null;
   }
 
   // These buttons go away with what they do, and the focus must not go with them.
@@ -248,6 +252,12 @@
     {:else if file.running.state === 'unknown' && file.text !== null}
       <p class="soft">{t('yaml_unknown')}</p>
     {/if}
+  {/if}
+
+  {#if d.refused}
+    <p class="said w" role="alert">
+      <Mark state="warn" />{t('edit_reason', { reason: formMessage(d.refused) })}
+    </p>
   {/if}
 
   {#if d.stale && file?.text != null}
