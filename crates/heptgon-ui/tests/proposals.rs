@@ -418,18 +418,21 @@ async fn a_change_is_checked_and_shown_before_and_after() {
 
 #[tokio::test]
 async fn userinfo_of_the_file_does_not_reach_the_agent() {
-    let file = FILE.replace("opc.tcp://h:4840", "opc.tcp://bob:hun/ter2 hunter2@h:4840");
-    let file = file.replace("address: counter", "address: 'x://bob:hunter2@h'");
-    let ui = Ui::with(&file).await;
-    for id in ["press", "plain"] {
-        let answer = ui.check(remove("connection", id)).await;
-        let text = answer.to_string();
-        assert!(answer["untrusted"]["before"].is_object(), "{answer}");
-        assert!(
-            !text.contains("hun/ter2") && !text.contains("bob"),
-            "{text}"
-        );
-    }
+    // Text that is no URL of the config, so the config check lets it be.
+    let address = "address: 'x://bob:hun/ter2 hunter2@h'";
+    let ui = Ui::with(&FILE.replace("address: counter", address)).await;
+    let answer = ui.check(remove("connection", "plain")).await;
+    let text = answer.to_string();
+    assert!(answer["untrusted"]["before"].is_object(), "{answer}");
+    assert!(
+        !text.contains("hun/ter2") && !text.contains("bob"),
+        "{text}"
+    );
+    // A file with a password in a URL of the config is refused as a whole.
+    let endpoint = "opc.tcp://bob:hun/ter2 hunter2@h:4840";
+    let ui = Ui::with(&FILE.replace("opc.tcp://h:4840", endpoint)).await;
+    let answer = ui.check(remove("connection", "plain")).await;
+    assert_eq!(answer, json!({"code": "file_unparsable"}));
 }
 
 /// Decision 5: no reference is added, and no setting of an entry that holds one changes.
