@@ -1167,10 +1167,11 @@ mod tests {
             tx.send_modify(|v| v.last_error = Some(error.into()));
             settle().await;
         }
-        tx.send_modify(|v| {
-            v.connected = true;
-            v.last_error = None;
-        });
+        // A reload that fixes the password replaces the sink: still the same outage.
+        let (tx, rx) = watch::channel(SinkStatus::default());
+        s.register_sink("out", rx, (0, 0));
+        s.watch_sink("out");
+        tx.send_modify(|v| v.connected = true);
         settle().await;
         let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = text.lines().collect();
