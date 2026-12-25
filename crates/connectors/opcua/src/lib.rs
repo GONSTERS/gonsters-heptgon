@@ -244,6 +244,17 @@ impl OpcUaConnector {
     }
 }
 
+/// Levels of a browse, one request each.
+const MAX_DEPTH: u32 = 6;
+
+/// What a browse has left for the types: `heptgond` gives all of it `MAX_DEPTH` timeouts.
+fn types_budget(timeout: Duration, spent: Duration) -> Duration {
+    // A tenth of one timeout stays free, so that the answer arrives before that limit.
+    (timeout * MAX_DEPTH - timeout / 10)
+        .saturating_sub(spent)
+        .min(timeout)
+}
+
 /// Fills in the data types of the browsed variables, until a request fails.
 async fn read_types(session: &Session, ids: &[NodeId], found: &mut [BrowseNode]) {
     /// Nodes in one Read request, two attributes each.
@@ -539,8 +550,8 @@ impl Connector for OpcUaConnector {
     }
 
     async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
-        const MAX_DEPTH: usize = 6;
         const MAX_NODES: usize = 2000;
+        let started = tokio::time::Instant::now();
         let session = self.session()?.clone();
         let mut found = Vec::new();
         let mut ids = Vec::new();
@@ -587,8 +598,8 @@ impl Connector for OpcUaConnector {
         }
         found.truncate(MAX_NODES);
         // The types are a help only: what cannot be read in time stays empty.
-        let _ = tokio::time::timeout(self.options.timeout, read_types(&session, &ids, &mut found))
-            .await;
+        let budget = types_budget(self.options.timeout, started.elapsed());
+        let _ = tokio::time::timeout(budget, read_types(&session, &ids, &mut found)).await;
         Ok(found)
     }
 }
@@ -613,6 +624,14 @@ mod tests {
         assert!(node_id("ns=2;i=1234").is_ok());
         assert!(node_id("i=2258").is_ok());
         assert!(node_id("Temp").unwrap_err().contains("not a node id"));
+    }
+
+    #[test]
+    fn the_type_read_gets_only_what_the_browse_has_left() {
+        let s = Duration::from_secs;
+        assert_eq!(types_budget(s(10), s(1)), s(10));
+        assert_eq!(types_budget(s(10), s(55)), s(4));
+        assert_eq!(types_budget(s(10), s(60)), s(0));
     }
 
     #[tokio::test]
