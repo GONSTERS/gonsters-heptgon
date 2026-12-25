@@ -52,6 +52,8 @@ depends = "$auto, heptgon (= 1.1.0-1), adduser"
 assets = [
     ["target/release/heptgon-ui", "usr/bin/", "755"],
     ["../../deploy/systemd/heptgon-ui.service", "usr/lib/systemd/system/", "644"],
+    ["../../deploy/systemd/heptgon-first-run.path", "usr/lib/systemd/system/", "644"],
+    ["../../deploy/systemd/heptgon-first-run.service", "usr/lib/systemd/system/", "644"],
     ["../../deploy/systemd/heptgond-ui-token.conf", "usr/lib/systemd/system/heptgond.service.d/ui-token.conf", "644"],
     ["../../deploy/systemd/heptgon-ui.sysusers", "usr/lib/sysusers.d/heptgon-ui.conf", "644"],
     ["../../examples/heptgon-ui.yaml", "etc/heptgon-ui/heptgon-ui.yaml.example", "644"],
@@ -70,6 +72,8 @@ post_uninstall_script = "../../deploy/packaging/ui/postrm"
 assets = [
     { source = "../../target/release/heptgon-ui", dest = "/usr/bin/heptgon-ui", mode = "755" },
     { source = "../../deploy/systemd/heptgon-ui.service", dest = "/usr/lib/systemd/system/heptgon-ui.service", mode = "644" },
+    { source = "../../deploy/systemd/heptgon-first-run.path", dest = "/usr/lib/systemd/system/heptgon-first-run.path", mode = "644" },
+    { source = "../../deploy/systemd/heptgon-first-run.service", dest = "/usr/lib/systemd/system/heptgon-first-run.service", mode = "644" },
     { source = "../../deploy/systemd/heptgond-ui-token.conf", dest = "/usr/lib/systemd/system/heptgond.service.d/ui-token.conf", mode = "644" },
     { source = "../../deploy/systemd/heptgon-ui.sysusers", dest = "/usr/lib/sysusers.d/heptgon-ui.conf", mode = "644" },
     { source = "../../examples/heptgon-ui.yaml", dest = "/etc/heptgon-ui/heptgon-ui.yaml.example", mode = "644" },
