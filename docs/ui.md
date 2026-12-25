@@ -125,6 +125,7 @@ in the packages), and the field gets the reference `${file:/var/lib/heptgon/secr
 
 - The page lists the names, never a password. Nothing reads a password back, and nothing in the browser deletes one. To delete one, remove
   its file as root once no config and no saved version that you want names it.
+- A temporary file that a crash left in the store is removed when `heptgond` starts.
 - The store holds at most 256 names. A new name past that is refused; a name that is there can still be replaced.
 - A password that is typed and not saved stops **Save to the draft** and tests, and leaving the form asks first.
 - **Replacing a password changes no text**, after a question that names it. To have the new password used by Apply, save it under a new

@@ -25,10 +25,33 @@ impl Store {
         let dir = state_dir.join("secrets");
         // A `${file:}` reference must be absolute. This fails only without a working directory.
         let dir = std::path::absolute(&dir).unwrap_or(dir);
-        Self {
+        let store = Self {
             dir,
             write: Mutex::new(()),
+        };
+        if let Err(e) = store.sweep() {
+            tracing::warn!(error = %e.kind(), "cannot remove leftovers of the secret store");
         }
+        store
+    }
+
+    /// Removes what a crash in `write` left behind: a value in a temporary file.
+    fn sweep(&self) -> io::Result<()> {
+        if !self.is_there()? {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let ours = name
+                .to_str()
+                .and_then(|n| n.strip_prefix('.')?.strip_suffix(".tmp"))
+                .is_some_and(valid_secret_name);
+            if ours && entry.file_type()?.is_file() {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// The names of the regular files with a valid name. A missing store is empty.
@@ -102,7 +125,7 @@ impl Store {
                 .create(&self.dir)?;
         }
         std::fs::set_permissions(&self.dir, Permissions::from_mode(0o700))?;
-        // No secret name has a '.', so this is never another secret.
+        // No secret name has a '.', so this is never another secret. `sweep` knows this pattern.
         let temp = self.dir.join(format!(".{name}.tmp"));
         match std::fs::remove_file(&temp) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -198,6 +221,37 @@ mod tests {
         assert_eq!(store.list().unwrap().names, ["a", "broker-pw_1"]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temp left");
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn opening_the_store_removes_only_the_leftovers_of_a_write() {
+        let state = scratch("leftover");
+        let dir = state.join("secrets");
+        put(&Store::new(&state), "pw", "v").unwrap();
+        let kept = ["pw", ".A.tmp", ".a.b.tmp", "x.tmp", ".x", "..tmp", "note"];
+        for name in kept.iter().skip(1).chain([&".pw.tmp", &".old-1.tmp"]) {
+            std::fs::write(dir.join(name), "v").unwrap();
+        }
+        symlink(dir.join("pw"), dir.join(".link.tmp")).unwrap();
+        Store::new(&state);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let mut want: Vec<&str> = kept.into_iter().chain([".link.tmp"]).collect();
+        want.sort_unstable();
+        assert_eq!(left, want);
+
+        // A link in place of the store is not gone into.
+        let other = scratch("leftover-link");
+        std::fs::write(other.join(".pw.tmp"), "v").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        symlink(&other, &dir).unwrap();
+        Store::new(&state);
+        assert!(other.join(".pw.tmp").exists());
+        std::fs::remove_dir_all(state).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
     }
 
     #[test]
