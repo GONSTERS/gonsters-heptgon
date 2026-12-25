@@ -3,7 +3,7 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -86,8 +86,10 @@ export class Gateway {
   #daemon?: ChildProcess;
   #ui?: ChildProcess;
 
-  async start(connections: string) {
-    const [api, port] = [await freePort(), await freePort()];
+  /** With `null`: as after `setup` on an empty install, so no config and no daemon. */
+  async start(connections: string | null) {
+    // A first config has no `node.api`, so the daemon then listens on its default port.
+    const [api, port] = [connections === null ? 8080 : await freePort(), await freePort()];
     await this.proxy.restore();
     this.#api = api;
     this.url = `https://127.0.0.1:${port}/`;
@@ -109,8 +111,12 @@ tls: { cert: ${state}/cert.pem, key: ${state}/key.pem }
     // The layout that `heptgon-ui setup` leaves.
     mkdirSync(join(this.#dir, 'managed'));
     symlinkSync('managed/heptgon.yaml', this.configFile);
-    this.configure(connections);
-    await this.startDaemon();
+    if (connections !== null) {
+      this.configure(connections);
+      await this.startDaemon();
+    }
+    // As `StateDirectory=` of the unit does; the token of a config without `token_file` goes there.
+    mkdirSync(join(this.#dir, 'state'), { recursive: true });
     await this.startUi();
   }
 
@@ -177,6 +183,17 @@ connections:${connections}
   async startDaemon() {
     const args = ['--config', join(this.#dir, 'heptgon.yaml')];
     this.#daemon = await this.#spawn('heptgond', args, 'management API listening');
+  }
+
+  /** As `heptgon-first-run.path`. */
+  async startDaemonWhenConfigured() {
+    await expect.poll(() => existsSync(this.configFile), { message: 'the config is written' }).toBe(true);
+    await this.startDaemon();
+  }
+
+  /** Where the gateway reaches the test broker. */
+  get broker() {
+    return `mqtt://127.0.0.1:${this.proxy.port}`;
   }
 
   async startUi() {
@@ -247,7 +264,7 @@ async function stop(child?: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
   await ended;
 }
 
-export const test = base.extend<{ connections: string; gateway: Gateway; onlyHere: void }>({
+export const test = base.extend<{ connections: string | null; gateway: Gateway; onlyHere: void }>({
   connections: [PRESS + OVEN, { option: true }],
 
   gateway: async ({ connections }, use, info) => {

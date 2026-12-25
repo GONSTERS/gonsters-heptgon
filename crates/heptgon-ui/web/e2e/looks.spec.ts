@@ -55,7 +55,7 @@ const FORMS = [
 async function fits(page: Page) {
   const outside = await page.evaluate(() => {
     const mayPush = innerWidth > 760 && location.hash === '#connection/labels-03';
-    const inForm = location.hash.startsWith('#edit/connection');
+    const inForm = location.hash.startsWith('#edit/connection') || location.hash === '#start';
     const found: string[] = [];
     for (const e of document.querySelectorAll('body *')) {
       let part: Element | null = e;
@@ -308,4 +308,48 @@ test('on a phone screen readers still get the heads of the columns, and each day
   const log = await tables();
   expect(log.heads).toEqual(['Time', 'Event']);
   expect(log.tables).toEqual(await page.locator('main h2').allTextContents());
+});
+
+test.describe('an empty install', () => {
+  test.use({ connections: null });
+
+  for (const lang of ['en', 'id']) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`the first run fits and is accessible: ${lang}, ${theme}`, async ({ page, gateway }) => {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.addInitScript((l) => localStorage.setItem('heptgon.lang', l), lang);
+        // Only for the message of a slow start.
+        await page.clock.install();
+        await page.goto(gateway.url);
+        await page.locator('input[name=username]').fill(gateway.user);
+        await page.locator('input[name=password]').fill(gateway.password);
+        await page.keyboard.press('Enter');
+
+        const offer = page.locator('main a[href="#start"]');
+        await expect(offer).toBeVisible();
+        await check(page, 'overview of an empty install');
+        await offer.click();
+        const submit = page.locator('main form button[type=submit]');
+        await expect(submit).toBeVisible();
+        await check(page, 'first run');
+
+        await submit.click();
+        await expect(page.locator('main form > [role=alert]')).toBeVisible();
+        await check(page, 'first run that cannot be used');
+
+        const fill = (section: string, field: string, text: string) =>
+          page.locator(`section[aria-labelledby=start-${section}]`).getByLabel(field, { exact: true }).fill(text);
+        await fill('node', 'id', gateway.enterprise);
+        await fill('node', 'enterprise', gateway.enterprise);
+        await fill('node', 'site', 'demo');
+        await fill('broker', 'url', gateway.broker);
+        await submit.click();
+        await expect(page.locator('main p[tabindex]')).toBeFocused();
+        await check(page, 'first run, waiting');
+        await page.clock.fastForward(31_000);
+        await expect(page.locator('main pre')).toBeVisible();
+        await check(page, 'first run, late');
+      });
+    }
+  }
 });
