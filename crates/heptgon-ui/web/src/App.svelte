@@ -126,6 +126,10 @@
 <svelte:head><title>{title()} - Heptgon</title></svelte:head>
 <svelte:window
   onhashchange={move}
+  onpopstate={() => {
+    // Between two equal addresses no `hashchange` follows.
+    if (location.hash === hash) at = history.state?.at ?? at;
+  }}
   onfocus={seen}
   onbeforeunload={(event) => {
     if (openForm.changed() || Object.values(drafts).some(unsaved)) event.preventDefault();
