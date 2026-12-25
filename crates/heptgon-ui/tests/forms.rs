@@ -271,8 +271,7 @@ async fn the_answers() {
 
     assert_eq!(files(ui.dir.path()), before);
     assert_eq!(*ui.seen.lock().unwrap(), [""; 0]);
-    let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
-    assert!(!log.contains("PLAINSECRET") && !log.contains("KEEPMARKER"));
+    assert_not_logged();
 }
 
 #[tokio::test]
@@ -291,7 +290,7 @@ async fn the_errors() {
     let remove = |id: &str| json!({"op": "remove", "kind": "connection", "id": id});
     let path = "/api/config/change";
 
-    let bad = "a: 1\nb: [\n";
+    let bad = "PLAINSECRET: 1\nb: [\n";
     let answer = fails(
         "/api/config/items",
         json!({ "text": bad }),
@@ -315,6 +314,8 @@ async fn the_errors() {
     let answer = fails("/api/config/csv", csv, 422, "csv").await;
     assert_eq!(answer.get("line"), None);
 
+    let big = json!({"op": "add", "kind": "sink", "value": {"id": "k", "v": "a".repeat(1 << 20)}});
+    fails(path, change(TEXT, big), 413, "too_large").await;
     fails(
         path,
         change(TEXT, json!({"op": "swap"})),
@@ -333,4 +334,13 @@ async fn the_errors() {
     // Over the limit of the request body itself.
     let huge = json!({ "text": "a".repeat(7 << 20) });
     fails("/api/config/items", huge, 413, "too_large").await;
+    assert_not_logged();
+}
+
+/// The log of the binary so far: written to, and without the drafts.
+#[track_caller]
+fn assert_not_logged() {
+    let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("audit"), "nothing captured");
+    assert!(!log.contains("PLAINSECRET") && !log.contains("KEEPMARKER"));
 }

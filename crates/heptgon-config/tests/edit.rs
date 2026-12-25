@@ -409,7 +409,7 @@ fn one_line_entries_stay_one_line() {
     value["points"][0]["description"] = json!("d".repeat(200_000));
     assert!(matches!(
         change(&out, &replace(C, "a", value)),
-        Err(EditError::Unparsable(_))
+        Err(EditError::TooLarge)
     ));
 }
 
@@ -566,4 +566,32 @@ fn copied_and_renamed_entries_keep_number_texts_readable() {
          - 9007199254740993\n      - 123456789012345678901234567890\n      - \"5\"\n      \
          - \"yes\"\n      - \"true\"\n      - \"~\"\n      - \" 5.0\"\n      - \"5.0 # x\"\n"
     );
+}
+
+#[test]
+fn a_value_or_result_over_the_limits_is_too_large() {
+    let text = "sinks:\n  - id: j\n";
+    let add = |value| {
+        change(
+            text,
+            &Change::Add {
+                kind: ItemKind::Sink,
+                value,
+            },
+        )
+    };
+    let nested = |depth: usize| {
+        let mut v = json!(1);
+        for _ in 1..depth {
+            v = json!([v]);
+        }
+        json!({"id": "k", "v": v})
+    };
+    assert!(add(nested(32)).is_ok());
+    assert_eq!(add(nested(33)), Err(EditError::TooLarge));
+    let huge = json!({"id": "k", "v": vec![1; 600_000]});
+    assert_eq!(add(huge), Err(EditError::TooLarge));
+    // Under the limit as JSON, over it with the text around it.
+    let big = json!({"id": "k", "v": "a".repeat((1 << 20) - 20)});
+    assert_eq!(add(big), Err(EditError::TooLarge));
 }

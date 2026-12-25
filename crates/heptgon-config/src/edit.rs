@@ -97,6 +97,42 @@ pub enum EditError {
     /// anchor of this one.
     #[error("this change would alter more than the item; use the YAML editor")]
     WouldChangeMore,
+    /// The new value or the result is over [`MAX_CONFIG_BYTES`], or the value is nested deeper
+    /// than [`MAX_DEPTH`].
+    #[error("the value or the result is too large or nested too deeply")]
+    TooLarge,
+}
+
+/// Lists and mappings inside each other that a requested value may have, itself included.
+const MAX_DEPTH: usize = 32;
+
+/// Whether a requested value is small enough to write out: the memory that takes grows with the
+/// size times the depth.
+fn within_limits(value: &Value) -> bool {
+    fn shallow(value: &Value, left: usize) -> bool {
+        let below = |v| left > 0 && shallow(v, left - 1);
+        match value {
+            Value::Array(a) => left > 0 && a.iter().all(below),
+            Value::Object(m) => left > 0 && m.values().all(below),
+            _ => true,
+        }
+    }
+    shallow(value, MAX_DEPTH) && serde_json::to_writer(Room(MAX_CONFIG_BYTES), value).is_ok()
+}
+
+/// Takes this many bytes and then fails.
+struct Room(u64);
+
+impl std::io::Write for Room {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let left = self.0.checked_sub(bytes.len() as u64);
+        self.0 = left.ok_or(std::io::ErrorKind::FileTooLarge)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The connections, the sinks and the template names of a config text.
@@ -153,6 +189,9 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
         Change::Replace { kind, id, value } => (*kind, Some(id), Some(value)),
         Change::Remove { kind, id } => (*kind, Some(id), None),
     };
+    if new.is_some_and(|new| !within_limits(new)) {
+        return Err(EditError::TooLarge);
+    }
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bom = &text[..text.len() - body.len()];
     let root = parse(body)?;
@@ -278,7 +317,7 @@ pub fn change(text: &str, change: &Change) -> Result<String, EditError> {
         )]));
     }
     if out.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(ConfigError::single("", "the result is larger than the limit").into());
+        return Err(EditError::TooLarge);
     }
     let got = parse(&out[bom.len()..]).map_err(|_| EditError::WouldChangeMore)?;
     if got.value() == expected {
@@ -450,19 +489,20 @@ fn locate(lines: &[&str], key: &str, count: usize) -> Result<Place, EditError> {
 }
 
 /// A parsed value that remembers how its scalars are written and the order of its keys.
-struct Node {
-    kind: Kind,
+struct Node<'s> {
+    kind: Kind<'s>,
     /// The source of a scalar. For a collection only its first character matters: see `flow`.
-    raw: String,
+    /// Borrowed: an alias repeats the source of its anchor.
+    raw: &'s str,
 }
 
-enum Kind {
+enum Kind<'s> {
     Scalar(Value),
-    Seq(Vec<Node>),
-    Map(Vec<(String, Node)>),
+    Seq(Vec<Node<'s>>),
+    Map(Vec<(String, Node<'s>)>),
 }
 
-impl Node {
+impl<'s> Node<'s> {
     fn value(&self) -> Value {
         match &self.kind {
             Kind::Scalar(v) => v.clone(),
@@ -483,7 +523,7 @@ impl Node {
         }
     }
 
-    fn new(parsed: Spanned<Parsed>, source: &str) -> Self {
+    fn new(parsed: Spanned<Parsed>, source: &'s str) -> Self {
         let span = parsed.defined.span();
         let raw = span
             .byte_offset()
@@ -515,7 +555,6 @@ impl Node {
                     .collect(),
             ),
         };
-        let raw = raw.to_owned();
         Self { kind, raw }
     }
 }
@@ -632,7 +671,7 @@ fn read_yaml(text: &str) -> Result<Spanned<Parsed>, serde_saphyr::Error> {
 }
 
 /// The document. Its top is a mapping, or nothing.
-fn parse(text: &str) -> Result<Node, ConfigError> {
+fn parse(text: &str) -> Result<Node<'_>, ConfigError> {
     if text.len() as u64 > MAX_CONFIG_BYTES {
         return Err(ConfigError::single("", "file is larger than the limit"));
     }
@@ -648,7 +687,7 @@ fn parse(text: &str) -> Result<Node, ConfigError> {
     }
 }
 
-fn list(root: &Node, kind: ItemKind) -> Result<&[Node], ConfigError> {
+fn list<'a, 's>(root: &'a Node<'s>, kind: ItemKind) -> Result<&'a [Node<'s>], ConfigError> {
     match root.get(kind.key()).map(|n| &n.kind) {
         None | Some(Kind::Scalar(Value::Null)) => Ok(&[]),
         Some(Kind::Seq(items)) => Ok(items),
@@ -667,7 +706,7 @@ fn id_of(value: &Value) -> String {
 /// The old entry of a sequence that a new one stands for, and whether there is one: the same
 /// value, else the same `path` or `id`, else the same but for those, else the same place. Without one the last entry still
 /// gives the style and key order.
-fn matched<'a>(new: &[Value], old: Option<&'a Node>) -> Vec<(Option<&'a Node>, bool)> {
+fn matched<'a, 's>(new: &[Value], old: Option<&'a Node<'s>>) -> Vec<(Option<&'a Node<'s>>, bool)> {
     let Some(Node {
         kind: Kind::Seq(old),
         ..
@@ -736,7 +775,7 @@ fn matched<'a>(new: &[Value], old: Option<&'a Node>) -> Vec<(Option<&'a Node>, b
 }
 
 /// The entries of a mapping node by key.
-fn entries(old: Option<&Node>) -> HashMap<&str, &Node> {
+fn entries<'a, 's>(old: Option<&'a Node<'s>>) -> HashMap<&'a str, &'a Node<'s>> {
     match old {
         Some(Node {
             kind: Kind::Map(m), ..
@@ -856,7 +895,7 @@ fn scalar(value: &Value, old: Option<&Node>, in_flow: bool) -> String {
         // The source of a tagged value does not include the tag: read it alone.
         && read_yaml(raw).is_ok_and(|p| Node::new(p, raw).value() == *before)
     {
-        return raw.clone();
+        return (*raw).to_owned();
     }
     match value {
         Value::String(s) if plain(s) || number_text(s) => s.clone(),

@@ -63,6 +63,9 @@ const FINISH_LIMIT: Duration = Duration::from_secs(5);
 /// Each password check takes about 19 MiB and a CPU for a moment.
 const MAX_PASSWORD_CHECKS: usize = 2;
 const PASSWORD_QUEUE_LIMIT: Duration = Duration::from_secs(5);
+/// Drafts and CSV texts worked on at once: one may take tens of MiB.
+const MAX_TEXT_JOBS: usize = 2;
+const TEXT_QUEUE_LIMIT: Duration = Duration::from_secs(5);
 /// Audit entries kept in memory.
 const MAX_AUDIT: usize = 500;
 /// Longest search text for the values, in bytes.
@@ -221,6 +224,7 @@ struct Shared {
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
+    text_jobs: Arc<Semaphore>,
     daemon: DaemonClient,
     store: Arc<Store>,
     /// Held while an apply runs.
@@ -333,6 +337,7 @@ impl AppState {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
             daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
             store: Arc::new(Store::new(
                 settings.config_file.clone(),
@@ -888,6 +893,7 @@ impl Unusable {
 
     fn edit(error: EditError) -> Self {
         let code = match &error {
+            EditError::TooLarge => "too_large",
             EditError::Unparsable(cause) => return Self::unparsable(cause),
             EditError::NotFound => "no_item",
             EditError::Duplicate => "duplicate_id",
@@ -895,8 +901,10 @@ impl Unusable {
             EditError::WouldChangeMore => "would_change_more",
         };
         let mut unusable = Self::new(code, &error);
-        if error == EditError::NotFound {
-            unusable.status = StatusCode::NOT_FOUND;
+        match error {
+            EditError::NotFound => unusable.status = StatusCode::NOT_FOUND,
+            EditError::TooLarge => unusable.status = StatusCode::PAYLOAD_TOO_LARGE,
+            _ => {}
         }
         unusable
     }
@@ -913,18 +921,30 @@ impl Unusable {
 }
 
 /// Answers from a text that the browser sent, off the async threads: no file, no daemon.
-async fn from_text<T: Serialize + Send + 'static>(
+async fn from_text<T: Serialize>(
+    state: &AppState,
     text: String,
     work: impl FnOnce(&str) -> Result<T, Unusable> + Send + 'static,
 ) -> Result<Response, Failure> {
     if text.len() as u64 > MAX_CONFIG_BYTES {
         return Err(Failure::TooLarge);
     }
-    let done = task::spawn_blocking(move || work(&text)).await;
-    Ok(match done.map_err(internal)? {
-        Ok(answer) => Json(answer).into_response(),
-        Err(unusable) => (unusable.status, Json(unusable)).into_response(),
-    })
+    let turn = Arc::clone(&state.0.text_jobs).acquire_owned();
+    let Ok(Ok(turn)) = timeout(TEXT_QUEUE_LIMIT, turn).await else {
+        return Err(Failure::Busy);
+    };
+    // Goes on when the client is gone, so the turn belongs in here, and so does the writing of
+    // the answer.
+    let done = task::spawn_blocking(move || {
+        let _turn = turn;
+        match work(&text) {
+            Ok(answer) => (StatusCode::OK, serde_json::to_vec(&answer)),
+            Err(unusable) => (unusable.status, serde_json::to_vec(&unusable)),
+        }
+    });
+    let (status, body) = done.await.map_err(internal)?;
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    Ok((status, json, body.map_err(internal)?).into_response())
 }
 
 #[derive(Serialize)]
@@ -934,8 +954,12 @@ struct Items {
     templates: Vec<String>,
 }
 
-async fn config_items(_: Writer, Body(Draft { text }): Body<Draft>) -> Result<Response, Failure> {
-    from_text(text, |text| {
+async fn config_items(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Draft { text }): Body<Draft>,
+) -> Result<Response, Failure> {
+    from_text(&state, text, |text| {
         let (connections, sinks, templates) =
             heptgon_config::items(text).map_err(|e| Unusable::unparsable(&e))?;
         Ok(Items {
@@ -954,10 +978,11 @@ struct Edit {
 }
 
 async fn config_change(
+    State(state): State<AppState>,
     _: Writer,
     Body(Edit { text, change }): Body<Edit>,
 ) -> Result<Response, Failure> {
-    from_text(text, move |text| {
+    from_text(&state, text, move |text| {
         let text = heptgon_config::change(text, &change).map_err(Unusable::edit)?;
         Ok(serde_json::json!({ "text": text }))
     })
@@ -969,8 +994,12 @@ struct Csv {
     csv: String,
 }
 
-async fn config_csv(_: Writer, Body(Csv { csv }): Body<Csv>) -> Result<Response, Failure> {
-    from_text(csv, |csv| {
+async fn config_csv(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Csv { csv }): Body<Csv>,
+) -> Result<Response, Failure> {
+    from_text(&state, csv, |csv| {
         let points = heptgon_config::csv::points(csv).map_err(Unusable::csv)?;
         Ok(serde_json::json!({ "points": points }))
     })
@@ -1160,6 +1189,7 @@ mod tests {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
@@ -1241,6 +1271,29 @@ mod tests {
         }
         let answer = sign_in(&state, PASSWORD).await;
         assert!(matches!(answer, Err(Failure::TooManyAttempts(_))));
+    }
+
+    /// In real time: a paused clock stands still while a blocking task runs.
+    #[tokio::test]
+    async fn a_text_job_waits_for_its_turn_and_keeps_it_when_the_client_leaves() {
+        let (_dir, state) = state();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let held = from_text(&state, String::new(), move |_| Ok(wait.recv().is_ok()));
+        tokio::select! {
+            biased;
+            _ = held => unreachable!("it has to wait"),
+            () = std::future::ready(()) => {}
+        }
+        // Dropped, and the work still runs.
+        assert_eq!(state.0.text_jobs.available_permits(), MAX_TEXT_JOBS - 1);
+        let rest = state.0.text_jobs.acquire_many(1).await.unwrap();
+        let start = Instant::now();
+        let answer = from_text(&state, String::new(), |_| Ok(())).await;
+        assert!(matches!(answer, Err(Failure::Busy)));
+        assert_eq!(start.elapsed().as_secs(), 5);
+        release.send(()).unwrap();
+        drop(rest);
+        drop(state.0.text_jobs.acquire_many(2).await.unwrap());
     }
 
     #[tokio::test]
