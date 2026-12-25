@@ -250,6 +250,8 @@ pub enum ConnectorKind {
     Mtconnect,
     /// M-Bus.
     Mbus,
+    /// Values that another program writes to a file.
+    File,
 }
 
 impl ConnectorKind {
@@ -272,6 +274,7 @@ impl ConnectorKind {
             Self::Dnp3 => "dnp3",
             Self::Mtconnect => "mtconnect",
             Self::Mbus => "mbus",
+            Self::File => "file",
         }
     }
 }
@@ -583,6 +586,13 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
+/// Settings of a file connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSettings {
+    /// Path below the ingest directory of the host.
+    pub name: String,
+}
+
 /// Settings of an M-Bus gateway connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MbusSettings {
@@ -635,6 +645,8 @@ pub struct ConnectionConfig {
     pub mtconnect: Option<MtconnectSettings>,
     /// Settings of `connector: mbus`.
     pub mbus: Option<MbusSettings>,
+    /// Settings of `connector: file`.
+    pub file: Option<FileSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

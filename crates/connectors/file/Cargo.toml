@@ -1,0 +1,23 @@
+[package]
+name = "heptgon-connector-file"
+description = "File ingestion: reads the last line of a CSV file or a whole JSON file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }

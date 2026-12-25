@@ -17,6 +17,7 @@ members = [
     "crates/connectors/opcua",
     "crates/connectors/s7",
     "crates/connectors/mbus",
+    "crates/connectors/file",
     "crates/connectors/mtconnect",
     "crates/connectors/dnp3",
     "crates/connectors/snmp",

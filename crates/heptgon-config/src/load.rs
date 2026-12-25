@@ -1150,12 +1150,13 @@ fn validate_connection(
         "dnp3" => Some(ConnectorKind::Dnp3),
         "mtconnect" => Some(ConnectorKind::Mtconnect),
         "mbus" => Some(ConnectorKind::Mbus),
+        "file" => Some(ConnectorKind::File),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect or mbus"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus or file"
                 ),
             );
             None
@@ -1254,6 +1255,7 @@ fn validate_connection(
         dnp3: blocks.as_ref().and_then(|b| b.dnp3.clone()),
         mtconnect: blocks.as_ref().and_then(|b| b.mtconnect.clone()),
         mbus: blocks.as_ref().and_then(|b| b.mbus.clone()),
+        file: blocks.as_ref().and_then(|b| b.file.clone()),
         points,
     })
 }

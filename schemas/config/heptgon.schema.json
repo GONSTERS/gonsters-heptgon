@@ -178,6 +178,17 @@
             }
           ]
         },
+        "file": {
+          "description": "`file` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fins": {
           "description": "`fins` connections only.",
           "anyOf": [
@@ -483,6 +494,20 @@
           "default": null,
           "maximum": 255,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawFile": {
+      "description": "A file under the ingest directory (read only).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Relative path that ends in `.csv` or `.json`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

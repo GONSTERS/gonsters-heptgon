@@ -205,6 +205,9 @@ pub(crate) struct RawConnection {
     /// `mbus` connections only.
     #[serde(default)]
     pub(crate) mbus: Option<RawMbus>,
+    /// `file` connections only.
+    #[serde(default)]
+    pub(crate) file: Option<RawFile>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
     /// Template whose points are added to this connection.
@@ -489,6 +492,14 @@ pub(crate) struct RawMtconnect {
     pub(crate) port: Option<u16>,
     #[serde(default)]
     pub(crate) device: Option<String>,
+}
+
+/// A file under the ingest directory (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFile {
+    /// Relative path that ends in `.csv` or `.json`.
+    pub(crate) name: Option<String>,
 }
 
 /// M-Bus meters behind a TCP gateway (read only).

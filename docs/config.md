@@ -167,7 +167,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `mbus:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -288,6 +288,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | the agent |
 | `port` | 5000 | |
 | `device` | all | read one device of the agent |
+
+**`file`** (values that another program writes to a file, read only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | path below the ingest directory, ending in `.csv` or `.json` |
+
+The ingest directory is `/var/lib/heptgon-ingest`, or `HEPTGON_INGEST_DIR` in the environment of the
+daemon. The configuration cannot change it.
 
 **`mbus`** (reads meter data only)
 

@@ -53,7 +53,7 @@ is claimed until hardware testing has been done and documented.
 | Path | Contents |
 |---|---|
 | `crates/` | Rust workspace crates (`heptgon-*`), the daemon `heptgond` and the CLI `heptgonctl` |
-| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `mbus`, `mtconnect`, `dnp3`, `snmp`, `bacnet`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
+| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `mbus`, `file`, `mtconnect`, `dnp3`, `snmp`, `bacnet`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
 | `schemas/` | JSON UNS and configuration schemas, and the Sparkplug field numbers the encoder is checked against |
 | `testenv/` | Docker Compose test environment (Mosquitto, simulators) |
 | `deploy/` | systemd and container packaging |

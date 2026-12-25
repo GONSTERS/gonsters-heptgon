@@ -96,6 +96,7 @@ fn connector_without_its_block_is_rejected() {
         "s7",
         "slmp",
         "mbus",
+        "file",
         "mtconnect",
         "dnp3",
         "snmp",

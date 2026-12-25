@@ -331,7 +331,7 @@ jobs:
       # One gate per connector: everything outside that connector's directory is ignored.
       - name: Gate - each connector line coverage >= 80% (FR-C06, FR-C09)
         run: |
-          for c in modbus mqtt opcua s7 slmp fins eip ads iec104 bacnet snmp dnp3 mtconnect mbus; do
+          for c in modbus mqtt opcua s7 slmp fins eip ads iec104 bacnet snmp dnp3 mtconnect mbus file; do
             others=$(ls crates/connectors | grep -vx "$c" | paste -sd'|')
             echo "== $c"
             cargo llvm-cov report --fail-under-lines 80 \

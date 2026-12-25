@@ -6,12 +6,14 @@
 
 use std::path::PathBuf;
 
+use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
     MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
     SlmpSettings, SnmpSecurity, SnmpSettings,
 };
+use crate::raw::RawFile;
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
     RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
@@ -37,6 +39,7 @@ pub(super) struct Blocks {
     pub(super) dnp3: Option<Dnp3Settings>,
     pub(super) mtconnect: Option<MtconnectSettings>,
     pub(super) mbus: Option<MbusSettings>,
+    pub(super) file: Option<FileSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -67,6 +70,7 @@ pub(super) fn validate(
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
         (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
         (ConnectorKind::Mbus, raw.mbus.is_some()),
+        (ConnectorKind::File, raw.file.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -101,6 +105,7 @@ pub(super) fn validate(
             out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
         }
         ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
+        ConnectorKind::File => out.file = file(base, raw.file.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -118,6 +123,7 @@ pub(super) fn validate(
         ConnectorKind::Dnp3 => out.dnp3.is_some(),
         ConnectorKind::Mtconnect => out.mtconnect.is_some(),
         ConnectorKind::Mbus => out.mbus.is_some(),
+        ConnectorKind::File => out.file.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -1095,6 +1101,28 @@ fn mtconnect(
         device: raw.device.clone(),
     };
     ok.then_some(settings)
+}
+
+fn file(base: &str, raw: Option<&RawFile>, problems: &mut Problems) -> Option<FileSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "file", problems);
+        return None;
+    };
+    let path = format!("{base}.file.name");
+    let name = required(raw.name.as_ref(), path.clone(), "name", problems)?;
+    let relative =
+        !name.starts_with('/') && name.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    if !relative || !(name.ends_with(".csv") || name.ends_with(".json")) {
+        add(
+            problems,
+            path,
+            "a relative path without '..' that ends in .csv or .json",
+        );
+        return None;
+    }
+    Some(FileSettings {
+        name: name.to_owned(),
+    })
 }
 
 fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<MbusSettings> {

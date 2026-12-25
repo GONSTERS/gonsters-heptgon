@@ -136,6 +136,13 @@ sinks:
       - {{ path: spindle/speed, address: 'ramp:min=0,max=3000,period_s=5', type: float64, unit: rpm, description: Spindle speed, range: {{ min: 0, max: 3000 }} }}
       - {{ path: faults/bad, address: 'sine:fault=bad', type: float64 }}
       - {{ path: faults/nan, address: 'sine:fault=nan', type: float64 }}
+  - id: file01
+    connector: file
+    asset: line1/logger01
+    interval_ms: 200
+    file: {{ name: values.csv }}
+    points:
+      - {{ path: temp, address: 'temp', type: float64 }}
 ",
             ent = self.enterprise,
             node = self.node,
@@ -143,6 +150,7 @@ sinks:
             host = host(),
             port = self.port(),
         );
+        std::fs::write(self.dir.join("values.csv"), "temp\n21.5\n").unwrap();
         let path = self.dir.join("config.yaml");
         std::fs::write(&path, yaml).unwrap();
         path
@@ -193,6 +201,7 @@ sinks:
         Command::new(env!("CARGO_BIN_EXE_heptgond"))
             .args(["--config", config.to_str().unwrap(), "--log-format", "json"])
             .env("STATE_DIRECTORY", self.dir.join("state"))
+            .env("HEPTGON_INGEST_DIR", &self.dir)
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -333,7 +342,11 @@ async fn graceful_run(version: Version, tls: bool) {
     // 2. Data topics follow the hierarchy.
     let prefix = format!("{}/demo/line1/press01/", s.enterprise);
     for (t, _) in msgs.iter().filter(|(t, _)| t.contains("/data/")) {
-        assert!(t.starts_with(&format!("{prefix}data/")), "{t}");
+        let logger = format!("{}/demo/line1/logger01/data/", s.enterprise);
+        assert!(
+            t.starts_with(&format!("{prefix}data/")) || t.starts_with(&logger),
+            "{t}"
+        );
     }
 
     // 3. Meta arrives before the first data message of each point.
@@ -394,6 +407,18 @@ async fn graceful_run(version: Version, tls: bool) {
     let counter = latest("counter");
     assert_eq!(counter["q"], "good");
     assert!(counter["v"].is_i64());
+
+    // File ingestion (FR-C08): the value of the last line, from the ingest directory.
+    let logged = msgs
+        .iter()
+        .rev()
+        .find(|(t, _)| *t == format!("{}/demo/line1/logger01/data/temp", s.enterprise))
+        .map(|(_, p)| json(p))
+        .expect("a value from the file");
+    assert_eq!(
+        (logged["q"].as_str(), logged["v"].as_f64()),
+        (Some("good"), Some(21.5))
+    );
 
     // 6. Meta carries the contract, type and unit.
     let meta = json(
