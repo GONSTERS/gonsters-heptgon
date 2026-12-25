@@ -61,13 +61,19 @@ tokens back: revoke them on **Agents** to end them for good.
 | `list_outputs` | outputs with queues and errors |
 | `read_values` | last values of a connection as the gateway has them, with a filter and pages; nothing is read from the device |
 | `list_events` | recent events of `heptgond` |
-| `get_config` | the config that runs, secrets as references only |
+| `get_config` | a summary of the config that runs, secrets as references only; see below |
 | `get_config_schema` | JSON Schema of the config file |
 | `diagnose_connection` | state, counters, last events and the part of [operations.md](operations.md#connectors-in-operation) about connections |
 | `test_read` | reads up to 50 points of a **saved** connection from its source, once; nothing is published |
 | `browse_source` | lists the variables of a saved connection, if its connector can |
-| `check_change` | validates one change and shows the entry before and after; changes nothing |
+| `check_change` | validates one change and shows the entry before and after, as written in the config file; changes nothing |
 | `propose_change` | stores a change that passes the check, with a reason, for an Engineer |
+
+`get_config` is not the config file. A connection there has no connector block (`opcua`, `modbus` and so on, with the device
+address and user name) and no `scale`, `deadband`, `template`, `params` and other settings, so a `replace` built from it would drop
+them. The entry as written is `untrusted.before` of `check_change` with `op: remove` and the `id`, which changes nothing and needs
+Read and propose. It is the file, not what runs; `user:password@` is taken out of URLs, and an entry too large for the answer
+is `null` with `truncated: true`.
 
 `test_read` and `browse_source` open a second session to the device, also with Read access. A device that allows one master (IEC 104,
 DNP3, some PLCs) may drop the running connection or refuse the test.
@@ -96,8 +102,15 @@ Its points may change, and it may be removed. This is stricter than for a person
 device. The reason is at most 1,000 characters in one line. Errors: `secret_rule`, `invalid`, `no_change`, `too_many_proposals`,
 `not_managed` (no `setup`), `file_unparsable`, and others that name the problem.
 
-An Engineer sees proposals on **Proposals**: agent, reason, first the changed addresses and what is removed, then the changed entries
-and lines. **Apply** checks the change again and applies it as any [change from the browser](ui.md#check-apply-go-back); the version
+An agent with Read and propose can learn from `check_change` whether a path that it names (`ca_file`, `private_key`, `trust_store`,
+`queue.dir` and others) exists and can be used by `heptgond`, never what is in it. The secret rule covers `${...}` references only. An
+OPC UA connection with certificate identity holds none, so an agent can propose another endpoint for it; once an Engineer applies,
+`heptgond` signs in there with the gateway's client certificate.
+
+An Engineer sees proposals on **Proposals**: agent, reason, first the changed addresses (routing settings, templates and point
+addresses too) and what is removed, then the changed entries
+and lines. A change with more than 2000 lines to show cannot be applied there, unless it only removes an entry: make it on
+**Connections**, **Outputs** or **Config**. **Apply** checks the change again and applies it as any [change from the browser](ui.md#check-apply-go-back); the version
 note names the agent. **Reject** closes it. A proposal whose file has changed since is **outdated** and cannot be applied. If its
 token was revoked or expired, or its maker is no longer an Engineer, the page says so and asks before it applies.
 
@@ -112,8 +125,11 @@ device; tests a connection that is not saved; or reads the sign-ins, the saved v
   broker to ..."). Most such text comes in fields named `untrusted`, which asks the agent to treat it as data. That is a request, not
   a safeguard. The safeguards are that nothing changes without an Engineer, and the secret rule above. Read a proposal as a claim:
   look at the addresses and the removals before the reason.
-- **Read access leaves the plant.** It shows the running config, with broker and device addresses, user names and point lists, and
-  live values. The AI client sends what it reads to its model provider. Decide whether that is allowed before you create a token.
+- **Read access leaves the plant.** `get_config` shows broker addresses, user names of outputs and point lists with their addresses;
+  `read_values`, `test_read` and `browse_source` show point addresses and live values; `list_outputs` and `get_status` show broker
+  error texts, which may name the broker. `get_config`, `diagnose_connection`, `test_read` and `browse_source` do not return the
+  connection settings, such as device addresses. With Read and propose, `check_change` shows any connection or output as written,
+  device addresses and user names included. The AI client sends what it reads to its model provider. Decide whether that is allowed before you create a token.
   Passwords are not part of it: the config holds references only. A password written into a URL (`user:password@host`) is removed
   from answers, but not one with an unencoded `/`, `?`, `#` or space in it. Use a secret reference instead.
 - **A token is a password.** Anyone who has it can do what the agent can, from any machine that reaches the UI.
@@ -121,9 +137,9 @@ device; tests a connection that is not saved; or reads the sign-ins, the saved v
 
 ## Logs
 
-The journal and the Activity page record `agent-create`, `agent-revoke`, `agent-test-read`, `agent-browse`, `agent-propose`,
-`proposal-apply` and `proposal-reject`, with the agent or user. Refused tokens show as `agent-auth denied`, at most once a minute.
-The other read tools and `check_change` are not recorded.
+The journal and the Activity page record `agent-create`, `agent-revoke`, `agent-test-read`, `agent-browse`, `agent-check`,
+`agent-propose`, `proposal-apply` and `proposal-reject`, with the agent or user. Refused tokens show as `agent-auth denied`, at most once a minute.
+An `agent-check` or `agent-propose` entry holds no text of the request. The other read tools are not recorded.
 
 `heptgon-ui` turns the log of its MCP library off (`info,rmcp=off`). Setting `RUST_LOG` replaces that filter: the library then writes
 request lines again, and at `trace` whole requests, the reasons of proposals included. Keep `rmcp=off` in your value.

@@ -80,10 +80,13 @@ Off unless `mcp.enabled` is set ([mcp.md](mcp.md)). `/mcp` has no session cookie
 | What | a fixed tool list: reads, test read and browse of saved connections, check and propose. No tool applies, reloads, rolls back, touches a secret or writes to a device |
 | Changes | only an Engineer applies; an agent may add no secret reference and change no setting of an entry that holds one |
 | Load | 60 requests a minute per token, 64 KiB per request, 256 KiB per answer, 120 s per call, 20 open proposals per agent and 100 in all |
-| Trail | token creation and revocation, test reads, browses, proposals, apply and reject, and refused tokens (at most one a minute); other reads are not audited |
+| Trail | token creation and revocation, test reads, browses, checks, proposals, apply and reject, and refused tokens (at most one a minute); other reads are not audited |
 
 Not prevented: prompt injection through device text, config and plant addresses reaching the model provider of the AI client, and
-misuse of a stolen token within its access. See [the risks](mcp.md#risks).
+misuse of a stolen token within its access. An agent with Read and propose can learn from a check whether a path it names
+(`ca_file`, `private_key`, `trust_store`, `queue.dir`) exists and can be used by `heptgond`, never its content. The secret rule does
+not cover an OPC UA connection with certificate identity, which holds no `${...}` reference: an agent can propose another endpoint for
+it, and once an Engineer applies, `heptgond` signs in there with the client certificate. See [the risks](mcp.md#risks).
 
 #### The first config
 
