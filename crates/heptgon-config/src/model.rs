@@ -723,6 +723,39 @@ pub struct PointConfig {
     pub range: Option<Range>,
     /// Value transforms of this point (FR-D05, FR-D06).
     pub transform: TransformSettings,
+    /// Set for a point that is computed and not read (FR-D07). Its `address` describes it.
+    pub derived: Option<Derived>,
+}
+
+/// How a derived point is computed. Inputs are points of the same connection that are read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Derived {
+    /// From the last values of the inputs, once every interval of the point.
+    Expression {
+        /// The expression.
+        expr: crate::expression::Expr,
+        /// Paths of the inputs, in the numbering of the expression.
+        inputs: Vec<PointPath>,
+    },
+    /// Over consecutive time windows of one point.
+    Aggregate {
+        /// Path of the input.
+        of: PointPath,
+        /// What is computed.
+        function: AggregateFunction,
+        /// Length of a window.
+        window: Duration,
+    },
+}
+
+/// What an aggregate computes over the good values of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum AggregateFunction {
+    Min,
+    Max,
+    Mean,
+    Count,
 }
 
 /// Optional transforms, applied in the order scale, bit, deadband (ADR-0007 order of `seq`).
