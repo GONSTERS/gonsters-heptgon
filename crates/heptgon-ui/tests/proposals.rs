@@ -869,11 +869,9 @@ async fn a_rejection_is_finished_and_audited_when_the_engineer_leaves() {
     let made = std::process::Command::new("mkfifo").arg(&store).status();
     assert!(made.unwrap().success());
     // Returns once the server reads.
-    let open = || {
-        let store = store.clone();
-        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(store))
-    };
-    let writer = open();
+    let pipe = store.clone();
+    let writer =
+        tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(pipe));
     let writer = tokio::select! {
         answer = ui.reject(id) => panic!("answered: {answer:?}"),
         writer = writer => writer.unwrap().unwrap(),
@@ -884,11 +882,13 @@ async fn a_rejection_is_finished_and_audited_when_the_engineer_leaves() {
         second.expect("the lock was released").1["code"],
         "apply_busy"
     );
-    let feed = |mut file: std::fs::File| std::io::Write::write_all(&mut file, &stored).unwrap();
-    feed(writer);
-    // `close` reads it once more.
-    let again = tokio::time::timeout(Duration::from_secs(5), open()).await;
-    feed(again.expect("not finished").unwrap().unwrap());
+    // The server holds the pipe open. `close` reads once more: that finds a file again.
+    let file = ui.dir.path().join("proposals.file");
+    std::fs::write(&file, &stored).unwrap();
+    std::fs::rename(&file, &store).unwrap();
+    let mut writer = writer;
+    std::io::Write::write_all(&mut writer, &stored).unwrap();
+    drop(writer);
     audit_appears(&ui, "proposal-reject").await;
     assert_eq!(
         ui.get("/api/proposals").await["proposals"][0]["state"],
