@@ -13,7 +13,7 @@ function all(list: Field[]): Field[] {
 test('every block of the schema yields a field per property, each of a known kind', () => {
   for (const [name, def] of Object.entries(schema.$defs!)) {
     const list = fields(schema, name);
-    expect(list.map((f) => f.key), name).toEqual(Object.keys(def.properties!));
+    expect(list.map((f) => f.key).toSorted(), name).toEqual(Object.keys(def.properties!).toSorted());
     for (const f of all(list)) expect(KINDS, `${name}.${f.key}`).toContain(f.kind);
   }
 });
@@ -65,4 +65,13 @@ test('the schema marks every field that takes a secret reference', () => {
     'RawSnmp.community',
     'RawSnmp.priv_password',
   ]);
+});
+
+test('the fields that name an entry come first', () => {
+  const schema = JSON.parse(raw);
+  const keys = (list: { key: string }[]) => list.map((f) => f.key);
+  expect(keys(connectionFields(schema, 'modbus')).slice(0, 3)).toEqual(['id', 'connector', 'modbus']);
+  expect(keys(fields(schema, 'RawSink')).slice(0, 3)).toEqual(['id', 'type', 'url']);
+  const modbus = connectionFields(schema, 'modbus').find((f) => f.key === 'modbus')!;
+  expect(['host', 'url', 'address']).toContain(modbus.fields![0]!.key);
 });

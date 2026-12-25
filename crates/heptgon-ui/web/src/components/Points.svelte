@@ -303,7 +303,20 @@
           <tr data-row={i}>
             <th scope="row" class="n">{i + 1}</th>
             {#each columns as c, k (c.name)}
+              {const cell = $derived(String((c.group ? block(point[c.group]) : point)[c.f.key] ?? ''))}
               <td>
+                {#if cell.includes('\n')}
+                  <!-- A one-line input would drop the line breaks. The arrows stay in the text. -->
+                  <textarea
+                    class="m"
+                    rows="3"
+                    data-cell="{r},{k}"
+                    aria-label={t('points_cell', { column: c.name, n: String(i + 1) })}
+                    spellcheck="false"
+                    value={cell}
+                    onchange={(e) => setCell(i, c.group, c.f, e.currentTarget.value)}
+                  ></textarea>
+                {:else}
                 <input
                   class={['m', !c.group && c.f.kind !== 'number' && 'wide']}
                   data-cell="{r},{k}"
@@ -311,10 +324,11 @@
                   autocomplete="off"
                   spellcheck="false"
                   inputmode={c.f.kind === 'number' ? (c.f.integer ? 'numeric' : 'decimal') : undefined}
-                  value={String((c.group ? block(point[c.group]) : point)[c.f.key] ?? '')}
+                  value={cell}
                   onkeydown={move}
                   onchange={(e) => setCell(i, c.group, c.f, e.currentTarget.value)}
                 />
+                {/if}
               </td>
             {/each}
             <td class="do">

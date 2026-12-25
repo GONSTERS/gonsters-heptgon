@@ -37,16 +37,22 @@ export interface Field {
   max?: number;
 }
 
-/** The fields of one block in `$defs`, in the order of the schema. */
+/** What names an entry and where it is. The schema has the keys in the order of the alphabet. */
+const FIRST = ['id', 'connector', 'type', 'address', 'host', 'endpoint', 'url', 'port'];
+const rank = (key: string) => FIRST.indexOf(key) + 1 || FIRST.length + 1;
+
+/** The fields of one block in `$defs`: those of `FIRST`, then the others in the order of the schema. */
 export function fields(schema: Schema, def: string): Field[] {
   const block = schema.$defs?.[def];
   const required = block?.required ?? [];
-  return Object.entries(block?.properties ?? {}).map(([key, property]) => ({
-    key,
-    required: required.includes(key),
-    help: property.description ?? '',
-    ...shape(schema, property, key),
-  }));
+  return Object.entries(block?.properties ?? {})
+    .toSorted(([a], [b]) => rank(a) - rank(b))
+    .map(([key, property]) => ({
+      key,
+      required: required.includes(key),
+      help: property.description ?? '',
+      ...shape(schema, property, key),
+    }));
 }
 
 function shape(
@@ -93,9 +99,13 @@ function shape(
 export function connectionFields(schema: Schema, connector: string): Field[] {
   const all = fields(schema, 'RawConnection');
   const blocks = all.filter((f) => f.kind === 'object' && f.fields).map((f) => f.key);
-  return all
-    .filter((f) => !blocks.includes(f.key) || f.key === connector)
-    .map((f) => (f.key === 'connector' ? { ...f, kind: 'choice', choices: blocks } : f));
+  const own = all
+    .filter((f) => !blocks.includes(f.key))
+    .map((f): Field => (f.key === 'connector' ? { ...f, kind: 'choice', choices: blocks } : f));
+  // The block holds the address of the device, so it follows the choice of the connector.
+  const block = all.find((f) => f.key === connector && blocks.includes(f.key));
+  if (block) own.splice(own.findIndex((f) => f.key === 'connector') + 1, 0, block);
+  return own;
 }
 
 /** What was typed for a field that holds one value or a list of texts. `undefined` removes the key. */

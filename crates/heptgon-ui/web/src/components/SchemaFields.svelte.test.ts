@@ -196,3 +196,45 @@ test('numeric text as the file has it is shown without an error', () => {
   show({ id: 'a', port: '70_000' });
   expect(described(control('port'))).toContain('Enter a number from 0 to 65535.');
 });
+
+test('a literal password in a secret field is masked, a reference is not', () => {
+  app = mount(SchemaFields, {
+    target: document.body,
+    props: {
+      fields: [{ key: 'password', kind: 'text', required: false, help: '', secret: true }],
+      value: { password: 'hunter2' },
+      onchange: () => {},
+    },
+  });
+  flushSync();
+  const input = control('password');
+  expect(input.type).toBe('password');
+  expect(input.getAttribute('autocomplete')).toBe('new-password');
+  const typed = (text: string, event = 'input') => {
+    input.value = text;
+    input.dispatchEvent(new Event(event, { bubbles: true }));
+    flushSync();
+    return input.type;
+  };
+  expect(typed('')).toBe('text');
+  expect(typed('${env:PW}')).toBe('text');
+  expect(typed('${env:PW}', 'change')).toBe('text');
+  expect(typed('pa${x}')).toBe('password');
+  expect(typed('${half', 'change')).toBe('password');
+});
+
+test('a text with line breaks gets a text area, also in a map', () => {
+  const value = show({ id: 'a\nb', params: { n: '1\n2' } });
+  for (const name of ['id', 'n']) expect(control(name).tagName, name).toBe('TEXTAREA');
+  type('id', 'a\nc');
+  type('n', '1\n3');
+  expect(value()).toEqual({ id: 'a\nc', params: { n: '1\n3' } });
+});
+
+test('an error that appears is announced', () => {
+  show({ id: 'a' });
+  const region = control('port').parentElement!.querySelector('[aria-live="polite"]')!;
+  expect(region.textContent).toBe('');
+  type('port', 'abc');
+  expect(region.textContent).toBe('Enter a number.');
+});

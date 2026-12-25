@@ -37,6 +37,12 @@
     set(key, Object.keys(next).length ? next : undefined);
 
   const shown = (v: unknown) => (Array.isArray(v) ? v.join('\n') : String(v ?? ''));
+  /** A one-line control would drop the line breaks. */
+  const long = (v: unknown) => shown(v).includes('\n');
+
+  // A password is masked. A reference is not one: clear once complete, or while it is begun.
+  const clear = (text: string) => text === '' || text === '$' || /^\$\{[^}]*\}$/.test(text);
+  const begun = (text: string) => clear(text) || (text.startsWith('${') && !text.includes('}'));
 
   function problem(f: Field, v: unknown): string {
     if (v === undefined || v === null) return f.required ? t('field_required') : '';
@@ -103,12 +109,14 @@
           {#each Object.entries(block(value[f.key])) as [name, entry], i (name)}
             <div class="entry">
               <label class="m" for={`${id}-${i}`}>{name}</label>
-              <input
+              <svelte:element
+                this={long(entry) ? 'textarea' : 'input'}
                 id={`${id}-${i}`}
                 autocomplete="off"
                 spellcheck="false"
+                rows={long(entry) ? 3 : undefined}
                 value={shown(entry)}
-                onchange={(e) =>
+                onchange={(e: Event & { currentTarget: HTMLInputElement }) =>
                   set(f.key, { ...block(value[f.key]), [name]: e.currentTarget.value })}
               />
               <button type="button" class="l" onclick={() => remove(f.key, name)}>
@@ -161,7 +169,7 @@
               </option>
             {/each}
           </select>
-        {:else if f.kind === 'list'}
+        {:else if f.kind === 'list' || (f.kind === 'text' && !f.secret && long(v))}
           <textarea
             {id}
             rows="3"
@@ -175,21 +183,27 @@
         {:else}
           <input
             {id}
-            autocomplete="off"
+            type={f.secret && !clear(shown(v)) ? 'password' : 'text'}
+            autocomplete={f.secret ? 'new-password' : 'off'}
             spellcheck="false"
             inputmode={f.kind === 'number' ? (f.integer ? 'numeric' : 'decimal') : undefined}
             required={f.required}
             aria-invalid={error ? true : undefined}
             aria-describedby={described || undefined}
             value={shown(v)}
+            oninput={(e) => {
+              if (f.secret) e.currentTarget.type = begun(e.currentTarget.value) ? 'text' : 'password';
+            }}
             onchange={(e) => {
+              if (f.secret) e.currentTarget.type = clear(e.currentTarget.value) ? 'text' : 'password';
               written[f.key] = true;
               set(f.key, readValue(f, e.currentTarget.value));
             }}
           />
         {/if}
         {@render help(`${id}-help`, f.help)}
-        {#if error}<p id={`${id}-error`} class="f">{error}</p>{/if}
+        <!-- There before the error is, so that a screen reader says one that appears. -->
+        <p id={`${id}-error`} class="f" aria-live="polite">{error}</p>
         {#if f.secret}<SecretField field={f.key} onsaved={(ref) => set(f.key, ref)} />{/if}
       </div>
     {/if}
@@ -207,6 +221,10 @@
   }
   .field p.f {
     font-weight: 600;
+  }
+  /* Out of the grid, so that it takes no gap. */
+  .field p.f:empty {
+    position: absolute;
   }
   fieldset {
     display: grid;
