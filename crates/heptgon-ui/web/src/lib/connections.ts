@@ -22,6 +22,7 @@ const PROTOCOLS = new Map([
   ['dnp3', 'DNP3'],
   ['mtconnect', 'MTConnect'],
   ['mbus', 'M-Bus'],
+  ['sparkplug', 'Sparkplug B'],
 ]);
 
 /** Name of a connector. An unknown one is shown itself. */

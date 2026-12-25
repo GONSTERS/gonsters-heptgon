@@ -250,6 +250,8 @@ pub enum ConnectorKind {
     Mtconnect,
     /// M-Bus.
     Mbus,
+    /// Sparkplug B ingest.
+    Sparkplug,
 }
 
 impl ConnectorKind {
@@ -260,6 +262,7 @@ impl ConnectorKind {
             Self::Sim => "sim",
             Self::Modbus => "modbus",
             Self::Mqtt => "mqtt",
+            Self::Sparkplug => "sparkplug",
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
             Self::Slmp => "slmp",
@@ -361,6 +364,27 @@ pub struct MqttIngestSettings {
     pub topics: Vec<String>,
     /// Topics in the namespace of Heptgon's own sinks are allowed.
     pub allow_own_namespace: bool,
+}
+
+/// Settings of a Sparkplug B ingest connection: one edge node on one broker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparkplugIngestSettings {
+    /// Broker.
+    pub url: BrokerUrl,
+    /// Protocol version.
+    pub mqtt_version: MqttVersion,
+    /// Client id, if set.
+    pub client_id: Option<String>,
+    /// User name.
+    pub username: Option<String>,
+    /// Password reference.
+    pub password: Option<SecretRef>,
+    /// CA file for `mqtts`.
+    pub ca_file: Option<PathBuf>,
+    /// Group id of the edge node to read.
+    pub group_id: String,
+    /// Edge node id to read.
+    pub edge_node_id: String,
 }
 
 /// OPC UA message security policy.
@@ -611,6 +635,8 @@ pub struct ConnectionConfig {
     pub modbus: Option<ModbusSettings>,
     /// Settings of `connector: mqtt`.
     pub mqtt: Option<MqttIngestSettings>,
+    /// Settings of `connector: sparkplug`.
+    pub sparkplug: Option<SparkplugIngestSettings>,
     /// Settings of `connector: opcua`.
     pub opcua: Option<OpcUaSettings>,
     /// Settings of `connector: s7`.

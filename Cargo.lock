@@ -1399,6 +1399,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-connector-sparkplug"
+version = "1.1.1"
+dependencies = [
+ "heptgon-connector-sdk",
+ "heptgon-core",
+ "heptgon-mqtt",
+ "heptgon-sparkplug-proto",
+ "proptest",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-connector-words"
 version = "1.1.1"
 dependencies = [
@@ -1458,11 +1470,19 @@ dependencies = [
  "heptgon-core",
  "heptgon-mqtt",
  "heptgon-obs",
+ "heptgon-sparkplug-proto",
  "prost",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "heptgon-sparkplug-proto"
+version = "1.1.1"
+dependencies = [
+ "prost",
 ]
 
 [[package]]
@@ -1526,6 +1546,7 @@ dependencies = [
  "heptgon-connector-sim",
  "heptgon-connector-slmp",
  "heptgon-connector-snmp",
+ "heptgon-connector-sparkplug",
  "heptgon-core",
  "heptgon-obs",
  "heptgon-sink-json",

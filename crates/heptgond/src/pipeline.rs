@@ -34,6 +34,7 @@ use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
 use heptgon_connector_snmp::{
     AuthProtocol as SnmpAuth, Security as SnmpWire, SnmpConnector, SnmpOptions,
 };
+use heptgon_connector_sparkplug::{SparkplugIngestConnector, SparkplugIngestOptions};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -105,6 +106,7 @@ pub(crate) fn build_connector(
         }
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
+        ConnectorKind::Sparkplug => build_sparkplug(node, conn, specs).map(AnyConnector::Sparkplug),
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
         ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
@@ -637,6 +639,72 @@ fn build_mqtt(
         timeout: std::time::Duration::from_secs(5),
     };
     MqttIngestConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_sparkplug(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SparkplugIngestConnector, ConnectorError> {
+    use heptgon_config::model::MqttVersion;
+    let s = conn.sparkplug.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing sparkplug settings",
+            conn.id
+        ))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // A password that cannot be resolved stops the start; the error never contains the secret.
+    let password = match &s.password {
+        None => None,
+        Some(reference) => Some(MqttPassword::new(
+            reference
+                .resolve()
+                .map_err(|e| fail("password", e.to_string()))?
+                .expose()
+                .to_owned(),
+        )),
+    };
+    let tls = if s.url.tls {
+        let ca_pem = match &s.ca_file {
+            None => None,
+            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+                fail(
+                    "ca_file",
+                    format!("cannot read '{}': {}", path.display(), e.kind()),
+                )
+            })?),
+        };
+        Some(MqttTls { ca_pem })
+    } else {
+        None
+    };
+    let options = SparkplugIngestOptions {
+        host: s.url.host.clone(),
+        port: s.url.port,
+        version: match s.mqtt_version {
+            MqttVersion::V311 => MqttVersion311,
+            MqttVersion::V5 => MqttVersion5,
+        },
+        tls,
+        client_id: s
+            .client_id
+            .clone()
+            .unwrap_or_else(|| format!("heptgon-{}-{}-ingest", node.id, conn.id)),
+        username: s.username.clone(),
+        password,
+        group_id: s.group_id.clone(),
+        edge_node_id: s.edge_node_id.clone(),
+        timeout: std::time::Duration::from_secs(5),
+    };
+    SparkplugIngestConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

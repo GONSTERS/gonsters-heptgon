@@ -23,6 +23,7 @@ use heptgon_connector_sdk::{
 use heptgon_connector_sim::SimConnector;
 use heptgon_connector_slmp::SlmpConnector;
 use heptgon_connector_snmp::SnmpConnector;
+use heptgon_connector_sparkplug::SparkplugIngestConnector;
 
 /// A connector of any kind.
 #[derive(Debug)]
@@ -30,6 +31,7 @@ pub(crate) enum AnyConnector {
     Sim(SimConnector),
     Modbus(ModbusConnector),
     Mqtt(MqttIngestConnector),
+    Sparkplug(SparkplugIngestConnector),
     OpcUa(OpcUaConnector),
     Fins(FinsConnector),
     Eip(EipConnector),
@@ -51,6 +53,7 @@ macro_rules! delegate {
             AnyConnector::Sim($c) => $call,
             AnyConnector::Modbus($c) => $call,
             AnyConnector::Mqtt($c) => $call,
+            AnyConnector::Sparkplug($c) => $call,
             AnyConnector::OpcUa($c) => $call,
             AnyConnector::Fins($c) => $call,
             AnyConnector::Eip($c) => $call,

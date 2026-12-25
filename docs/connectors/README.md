@@ -19,6 +19,7 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `dnp3` | [dnp3.md](dnp3.md) | read (class 0) | own code ([ADR-0026](../adr/0026-dnp3-client.md)) | own test servers; opendnp3 once by hand |
 | `mtconnect` | [mtconnect.md](mtconnect.md) | read (`current`) | `hyper`, `roxmltree` ([ADR-0027](../adr/0027-mtconnect-client.md)) | own test agents; cppagent once by hand |
 | `mbus` | [mbus.md](mbus.md) | read (`REQ_UD2`) | own code ([ADR-0028](../adr/0028-mbus-client.md)) | own test meters; frames checked once with pyMeterBus |
+| `sparkplug` | [sparkplug.md](sparkplug.md) | subscribe (push) | own code ([ADR-0040](../adr/0040-sparkplug-ingest.md)) | messages built by this project |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 
 Rules that hold for every connector:

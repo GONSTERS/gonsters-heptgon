@@ -10,7 +10,7 @@ use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     Iec104Settings, MbusSettings, ModbusSettings, ModbusTransport, MqttIngestSettings, MqttVersion,
     MtconnectSettings, OpcUaAuth, OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, S7Settings,
-    SlmpSettings, SnmpSecurity, SnmpSettings,
+    SlmpSettings, SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
 };
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawIec104, RawMbus, RawModbus,
@@ -25,6 +25,7 @@ use super::{Problems, parse_url};
 pub(super) struct Blocks {
     pub(super) modbus: Option<ModbusSettings>,
     pub(super) mqtt: Option<MqttIngestSettings>,
+    pub(super) sparkplug: Option<SparkplugIngestSettings>,
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
     pub(super) slmp: Option<SlmpSettings>,
@@ -67,6 +68,7 @@ pub(super) fn validate(
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
         (ConnectorKind::Mtconnect, raw.mtconnect.is_some()),
         (ConnectorKind::Mbus, raw.mbus.is_some()),
+        (ConnectorKind::Sparkplug, raw.sparkplug.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -101,11 +103,13 @@ pub(super) fn validate(
             out.mtconnect = mtconnect(base, raw.mtconnect.as_ref(), problems)
         }
         ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
+        ConnectorKind::Sparkplug => out.sparkplug = sparkplug(base, raw, problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
         ConnectorKind::Modbus => out.modbus.is_some(),
         ConnectorKind::Mqtt => out.mqtt.is_some(),
+        ConnectorKind::Sparkplug => out.sparkplug.is_some(),
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
         ConnectorKind::Slmp => out.slmp.is_some(),
@@ -507,6 +511,94 @@ fn mqtt_block(
         ca_file: m.ca_file.as_ref().map(PathBuf::from),
         topics,
         allow_own_namespace: m.allow_own_namespace.unwrap_or(false),
+    };
+    ok.then_some(settings)
+}
+
+fn sparkplug(
+    base: &str,
+    raw: &RawConnection,
+    problems: &mut Problems,
+) -> Option<SparkplugIngestSettings> {
+    let Some(s) = raw.sparkplug.as_ref() else {
+        missing_block(base, "sparkplug", problems);
+        return None;
+    };
+    let b = format!("{base}.sparkplug");
+    let mut ok = true;
+    let url = required(s.url.as_ref(), format!("{b}.url"), "url", problems).and_then(|u| {
+        parse_url(u)
+            .map_err(|e| add(problems, format!("{b}.url"), e))
+            .ok()
+    });
+    let version = match s.mqtt_version.as_deref() {
+        None | Some("3.1.1") => Some(MqttVersion::V311),
+        Some("5") => Some(MqttVersion::V5),
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.mqtt_version"),
+                format!("unsupported MQTT version '{o}'; expected 3.1.1 or 5"),
+            );
+            None
+        }
+    };
+    let password = secret(s.password.as_ref(), format!("{b}.password"), problems);
+    if s.password.is_some() && s.username.is_none() {
+        add(
+            problems,
+            format!("{b}.username"),
+            "password is set but username is missing",
+        );
+        ok = false;
+    }
+    if s.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+        add(
+            problems,
+            format!("{b}.ca_file"),
+            "ca_file needs an mqtts:// URL",
+        );
+        ok = false;
+    }
+    let mut level = |value: Option<&String>, key: &str, problems: &mut Problems| {
+        let v = required(value, format!("{b}.{key}"), key, problems)?;
+        if v.len() > 128 || v.contains(['/', '+', '#', '\0']) {
+            add(
+                problems,
+                format!("{b}.{key}"),
+                "must be 1 to 128 bytes without '/', '+', '#' or NUL (it is a topic level)",
+            );
+            ok = false;
+        }
+        Some(v.to_owned())
+    };
+    let group_id = level(s.group_id.as_ref(), "group_id", problems);
+    let edge_node_id = level(s.edge_node_id.as_ref(), "edge_node_id", problems);
+    for (i, p) in raw.points.iter().enumerate() {
+        let address = &p.address;
+        let (device, metric) = match address.value.split_once('|') {
+            Some((d, m)) => (Some(d), m),
+            None => (None, address.value.as_str()),
+        };
+        if metric.is_empty() || device.is_some_and(|d| d.is_empty() || d.contains(['/', '+', '#']))
+        {
+            add(
+                problems,
+                format!("{base}.points[{i}].address"),
+                "expected 'metric' or 'device|metric'",
+            );
+            ok = false;
+        }
+    }
+    let settings = SparkplugIngestSettings {
+        url: url?,
+        mqtt_version: version?,
+        client_id: s.client_id.clone(),
+        username: s.username.clone(),
+        password: password?,
+        ca_file: s.ca_file.as_ref().map(PathBuf::from),
+        group_id: group_id?,
+        edge_node_id: edge_node_id?,
     };
     ok.then_some(settings)
 }

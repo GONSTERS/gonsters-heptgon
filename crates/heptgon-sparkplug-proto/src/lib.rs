@@ -1,8 +1,8 @@
-//! Sparkplug B payload messages (FR-S01).
+//! Sparkplug B payload messages (FR-S01), shared by the sink and by ingest (ADR-0002, ADR-0040).
 //!
 //! Hand-written `prost` structs. The field numbers come from the Sparkplug B v3.0 specification
 //! and are listed in `schemas/sparkplug/field-numbers.txt`; a test keeps the two in step
-//! (ADR-0013). Only what the sink writes is defined. A decoder skips fields it does not know.
+//! (ADR-0013). Only what Heptgon writes is defined. A decoder skips fields it does not know.
 
 use prost::Message;
 

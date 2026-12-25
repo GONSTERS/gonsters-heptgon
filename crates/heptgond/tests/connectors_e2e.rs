@@ -717,3 +717,83 @@ fn mqtt_ingest_reaches_both_sinks_and_survives_a_source_outage() {
     stop.store(true, Ordering::SeqCst);
     feeder.join().unwrap();
 }
+
+#[test]
+fn sparkplug_ingest_reaches_both_sinks_and_survives_a_source_outage() {
+    use heptgon_sink_sparkplug::proto::{Metric, metric};
+
+    if !broker_up() {
+        return;
+    }
+    let group = unique("extspb");
+    let file = std::env::temp_dir().join(format!("{group}.bin"));
+    let stop = Arc::new(AtomicBool::new(false));
+    // An edge node that repeats its births and data, so a reader that reconnects learns them again.
+    let feeder = {
+        let (stop, group, file) = (stop.clone(), group.clone(), file.clone());
+        std::thread::spawn(move || {
+            let m = |name: &str, code: u32, value: metric::Value| Metric {
+                name: Some(name.into()),
+                datatype: Some(code),
+                value: Some(value),
+                ..Metric::default()
+            };
+            let temp = m("temp", datatype::DOUBLE, metric::Value::DoubleValue(21.5));
+            let state = m(
+                "state",
+                datatype::STRING,
+                metric::Value::StringValue("run".into()),
+            );
+            // -7 as two's complement.
+            let n = m("n", datatype::INT32, metric::Value::IntValue(0xFFFF_FFF9));
+            let messages = [
+                ("NBIRTH/press", vec![temp]),
+                ("DBIRTH/press/drive", vec![state.clone(), n.clone()]),
+                ("DDATA/press/drive", vec![state, n]),
+            ];
+            while !stop.load(Ordering::SeqCst) {
+                for (seq, (topic, metrics)) in (0..).zip(&messages) {
+                    let payload = Payload {
+                        seq: Some(seq),
+                        metrics: metrics.clone(),
+                        ..Payload::default()
+                    };
+                    std::fs::write(&file, payload.to_bytes()).unwrap();
+                    let (kind, rest) = topic.split_once('/').unwrap();
+                    let _ = Command::new("mosquitto_pub")
+                        .args(["-h", &host(), "-p", &BROKER.to_string(), "-q", "1", "-t"])
+                        .arg(format!("spBv1.0/{group}/{kind}/{rest}"))
+                        .arg("-f")
+                        .arg(&file)
+                        .status();
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        })
+    };
+    let proxy = Proxy::start((host(), BROKER));
+    run_connector(&Run {
+        name: "spb01",
+        block: format!(
+            "    connector: sparkplug\n    sparkplug: {{ url: 'mqtt://127.0.0.1:PORT', group_id: {group}, edge_node_id: press }}\n"
+        ),
+        points: vec![
+            (
+                "temp".into(),
+                expect("temp", "float64", datatype::DOUBLE, 21.5.into()),
+            ),
+            (
+                "drive|state".into(),
+                expect("state", "string", datatype::STRING, "run".into()),
+            ),
+            (
+                "drive|n".into(),
+                expect("n", "int32", datatype::INT32, (-7).into()),
+            ),
+        ],
+        proxy,
+    });
+    stop.store(true, Ordering::SeqCst);
+    feeder.join().unwrap();
+    let _ = std::fs::remove_file(&file);
+}
