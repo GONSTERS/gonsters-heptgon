@@ -207,6 +207,7 @@ async fn main() -> ExitCode {
         Arc::new(config.clone()),
         reload_tx.clone(),
         Arc::clone(&mapper),
+        settings::state_dir(),
     ));
     if let Err(e) = reload_on_sighup(reload_tx) {
         tracing::error!(error = %e, "cannot install the SIGHUP handler");

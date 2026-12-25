@@ -115,7 +115,17 @@ test('the entries of the web service say who did what from where', () => {
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length);
+  // Four more calls get the action or the result from a variable.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 4);
+  const actions = new Set([...code.matchAll(/"(config-[a-z]+)"/g)].map(([, action]) => action!));
+  expect(actions.size).toBe(5);
+  for (const action of actions) {
+    for (const result of ['ok', 'forbidden']) {
+      const [en, id] = audit(action, result);
+      expect(en, action).not.toBe(id);
+      expect(en, action).not.toContain(action);
+    }
+  }
   const found = calls.map(([, , action, result]) => `${action} ${result}`);
   expect(found.sort()).toEqual(['login denied', 'login ok', 'logout ok']);
   for (const name of found) {

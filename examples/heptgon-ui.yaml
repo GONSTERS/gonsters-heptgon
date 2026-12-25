@@ -7,6 +7,8 @@ state_dir: /var/lib/heptgon-ui
 token_file: /run/heptgon/ui-token
 # The API of heptgond: `node.api.bind` in heptgon.yaml. Loopback only.
 api: 127.0.0.1:8080
+# Config file of heptgond, for `sudo heptgon-ui setup`. The unit lets the UI write /etc/heptgon/managed only.
+config_file: /etc/heptgon/heptgon.yaml
 
 # As it is here, only this machine can open the UI: http://localhost:8443
 listen: 127.0.0.1:8443

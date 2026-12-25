@@ -196,6 +196,23 @@ paths:
             application/json:
               schema: { type: object }
         "401": { $ref: "#/components/responses/Error" }
+  /v1/config/check:
+    post:
+      summary: Say what a reload of the sent config would do, without applying it
+      requestBody:
+        required: true
+        description: The whole config file, at most 1 MiB.
+        content:
+          text/yaml:
+            schema: { type: string }
+      responses:
+        "200":
+          description: The body was read. Invalid and refused files are answered here too.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigCheck" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /v1/reload:
     post:
       summary: Reload the configuration file (same as SIGHUP)
@@ -212,6 +229,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ReloadInvalid" }
+        "500":
+          description: >-
+            The reload failed while it changed things. `reload_undone`: everything was undone and the
+            old config runs. `internal`: it was not restored, or what runs is not certain.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The daemon is shutting down (`internal`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 components:
   securitySchemes:
     bearer:
@@ -237,7 +266,7 @@ components:
         error: { type: string }
         code:
           type: string
-          enum: [unauthorized, not_found, not_supported, rate_limited, invalid_request, reload_invalid, reload_refused, reload_busy, source_error, internal]
+          enum: [unauthorized, not_found, not_supported, rate_limited, invalid_request, reload_invalid, reload_refused, reload_busy, reload_undone, source_error, internal]
     Health:
       type: object
       required: [status]
@@ -436,6 +465,26 @@ components:
         unchanged: { type: array, items: { type: string } }
         config_sha256_before: { type: string }
         config_sha256_after: { type: string }
+    ConfigCheck:
+      type: object
+      required: [diagnostics, refused, added, removed, restarted, unchanged]
+      properties:
+        diagnostics:
+          type: array
+          description: Why a reload would answer reload_invalid. Empty if the file is valid.
+          items:
+            type: object
+            required: [path, message]
+            properties:
+              path: { type: string }
+              line: { type: [integer, "null"] }
+              column: { type: [integer, "null"] }
+              message: { type: string }
+        refused: { type: [string, "null"], description: "Why a reload would answer reload_refused." }
+        added: { type: array, items: { type: string } }
+        removed: { type: array, items: { type: string } }
+        restarted: { type: array, items: { type: string } }
+        unchanged: { type: array, items: { type: string } }
     ReloadInvalid:
       type: object
       required: [error, code, diagnostics]

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { signOut } from '../lib/api';
+  import { drafts, unsaved } from '../lib/draft.svelte';
   import { t } from '../lib/i18n';
   import { prefs, setTheme, type Theme } from '../lib/prefs.svelte';
   import type { SignedIn } from '../lib/session.svelte';
@@ -22,8 +23,11 @@
 
   async function out() {
     failed = false;
+    const name = user.user;
+    if (unsaved(drafts[name]) && !confirm(t('yaml_sign_out'))) return;
     try {
       await signOut();
+      delete drafts[name];
     } catch {
       failed = true;
     }

@@ -1,8 +1,10 @@
 //! The settings file of the UI service.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::Read as _;
 use std::net::SocketAddr;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -29,6 +31,8 @@ pub struct Settings {
     pub state_dir: PathBuf,
     /// `state_dir` is not in the file but came from `$STATE_DIRECTORY`.
     pub state_dir_from_env: bool,
+    /// Config file of the daemon, the one `setup` hands to this service.
+    pub config_file: PathBuf,
 }
 
 /// Paths of the certificate and its key, both PEM.
@@ -58,6 +62,7 @@ struct Raw {
     api: Option<String>,
     token_file: Option<PathBuf>,
     state_dir: Option<PathBuf>,
+    config_file: Option<PathBuf>,
 }
 
 impl Settings {
@@ -66,7 +71,36 @@ impl Settings {
     /// # Errors
     /// The file cannot be read, is not valid, or asks for something unsafe.
     pub fn load(path: &Path) -> Result<Self, SettingsError> {
-        read(path)
+        Self::from_file(path, |_| Ok(()))
+    }
+
+    /// As [`Self::load`], for a caller that acts as root on what the file says: only `root` may
+    /// own it and nobody else may write it. The same open file is checked and read.
+    ///
+    /// # Errors
+    /// As [`Self::load`], or somebody else can change the file.
+    pub fn load_trusted(path: &Path, root: u32) -> Result<Self, SettingsError> {
+        Self::from_file(path, |file| {
+            let meta = file.metadata().map_err(|e| format!("cannot read: {e}"))?;
+            if meta.uid() != root || meta.mode() & 0o022 != 0 {
+                return Err("only root may own and write the settings for setup; run: \
+                     sudo chown root:heptgon-ui <file> && sudo chmod 0640 <file>"
+                    .into());
+            }
+            Ok(())
+        })
+    }
+
+    fn from_file(
+        path: &Path,
+        check: impl FnOnce(&File) -> Result<(), String>,
+    ) -> Result<Self, SettingsError> {
+        File::open(path)
+            .map_err(|e| format!("cannot read: {e}"))
+            .and_then(|file| {
+                check(&file)?;
+                read(file)
+            })
             .and_then(|text| parse(&text, std::env::var_os("STATE_DIRECTORY")))
             .map_err(|message| SettingsError {
                 file: path.to_owned(),
@@ -75,10 +109,10 @@ impl Settings {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
+fn read(file: File) -> Result<String, String> {
     let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut text))
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
         .map_err(|e| format!("cannot read: {e}"))?;
     if text.len() as u64 > MAX_BYTES {
         return Err(format!("file is larger than {MAX_BYTES} bytes"));
@@ -146,6 +180,9 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
     let token_file = raw
         .token_file
         .unwrap_or_else(|| "/run/heptgon/ui-token".into());
+    let config_file = raw
+        .config_file
+        .unwrap_or_else(|| "/etc/heptgon/heptgon.yaml".into());
     Ok(Settings {
         listen,
         hosts,
@@ -154,6 +191,7 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         token_file: absolute("token_file", token_file)?,
         state_dir,
         state_dir_from_env,
+        config_file: absolute("config_file", config_file)?,
     })
 }
 
@@ -172,6 +210,7 @@ mod tests {
         assert_eq!(s.state_dir, Path::new("/s"));
         assert!(!s.state_dir_from_env);
         assert_eq!(s.tls, None);
+        assert_eq!(s.config_file, Path::new("/etc/heptgon/heptgon.yaml"));
     }
 
     #[test]
@@ -184,5 +223,29 @@ mod tests {
         }
         let e = parse("state_dir: s\n", None).unwrap_err();
         assert!(e.contains("`state_dir`"), "{e}");
+    }
+
+    #[test]
+    fn only_a_file_that_nobody_else_can_change_is_trusted() {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.yaml");
+        std::fs::write(&file, "state_dir: /s\n").unwrap();
+        let owner = std::fs::metadata(&file).unwrap().uid();
+        let mode = |m| std::fs::set_permissions(&file, Permissions::from_mode(m)).unwrap();
+        mode(0o640);
+        Settings::load_trusted(&file, owner).unwrap();
+        let refused = |owner| {
+            let e = Settings::load_trusted(&file, owner)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("only root"), "{e}");
+        };
+        refused(owner + 1);
+        for writable in [0o660, 0o602] {
+            mode(writable);
+            refused(owner);
+        }
     }
 }

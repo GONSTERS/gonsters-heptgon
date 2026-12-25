@@ -4,8 +4,9 @@
   import { duration, t } from '../lib/i18n';
   import { session } from '../lib/session.svelte';
 
-  /** `name`: who was signed in before. `error`: why the start of the page failed. */
-  let { name = '', error }: { name?: string; error?: ApiError } = $props();
+  /** `name`: who was signed in before, `draft`: with unapplied text. `error`: why the start failed. */
+  let { name = '', draft = false, error }: { name?: string; draft?: boolean; error?: ApiError } =
+    $props();
 
   // svelte-ignore state_referenced_locally
   let user = $state(name);
@@ -59,6 +60,7 @@
 </script>
 
 <h1>{t('sign_in')}</h1>
+{#if draft}<p>{t('yaml_kept_session', { user: name })}</p>{/if}
 <form onsubmit={submit}>
   <!-- Filled in anew for each message, so that the same one is announced again. -->
   {#key problem}

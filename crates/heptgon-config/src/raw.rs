@@ -13,7 +13,7 @@ pub(crate) struct RawConfig {
     pub(crate) sinks: Vec<RawSink>,
     #[serde(default)]
     pub(crate) connections: Vec<RawConnection>,
-    /// Named point lists that connections reuse (ADR-0029).
+    /// Named point lists that connections reuse (ADR-0034).
     #[serde(default)]
     pub(crate) templates: BTreeMap<String, RawTemplate>,
 }

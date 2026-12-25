@@ -1,5 +1,6 @@
 #!/bin/sh
 # Keeps /etc/heptgon-ui (settings), /var/lib/heptgon-ui (users, certificate) and the service user, also on `purge`.
+# Keeps /etc/heptgon too: after `heptgon-ui setup` the link and /etc/heptgon/managed stay, so heptgond reads on.
 # Arguments: deb `remove`, `purge` or `upgrade`, rpm the number of versions that stay (0: removal).
 set -e
 case "$1" in

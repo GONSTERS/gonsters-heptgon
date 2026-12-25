@@ -15,7 +15,7 @@ remove() { if command -v dnf >/dev/null; then dnf remove -y -q heptgon-ui; else 
 # Names, modes, owners and contents of what belongs to the operator.
 snapshot() {
   find /etc/heptgon-ui /var/lib/heptgon-ui /etc/heptgon /var/lib/heptgon -not -name '*.example' -printf '%p %m %u:%g\n' | sort
-  sha256sum /etc/heptgon-ui/heptgon-ui.yaml /var/lib/heptgon-ui/users.json /var/lib/heptgon-ui/tls/*
+  sha256sum /etc/heptgon-ui/heptgon-ui.yaml /etc/heptgon/heptgon.yaml /var/lib/heptgon-ui/users.json /var/lib/heptgon-ui/tls/*
   id heptgon-ui
 }
 service_groups="$(value heptgon-ui.service SupplementaryGroups)"
@@ -92,6 +92,22 @@ works
 [ "$(curl -s -o /dev/null -w '%{http_code}' --cacert /var/lib/heptgon-ui/tls/cert.pem https://localhost:8443/api/status)" = 401 ] || fail "status without sign-in"
 echo "pages, sign-in and status: ok"
 
+echo "-- setup hands the config to the service, and back (FR-U05)"
+config=/etc/heptgon/heptgon.yaml
+install -o root -g heptgon -m 0640 "$config.example" "$config"
+original() { [ ! -L "$config" ] && [ "$(stat -c %a:%U:%G "$config")" = 640:root:heptgon ] && cmp "$config" "$config.example"; }
+handed() {
+  [ "$(readlink "$config")" = managed/heptgon.yaml ] \
+    && [ "$(stat -c %a:%U:%G /etc/heptgon/managed /etc/heptgon/managed/heptgon.yaml | xargs)" = "2750:heptgon-ui:heptgon 640:heptgon-ui:heptgon" ]
+}
+heptgon-ui setup && heptgon-ui setup && handed || fail "setup: $(ls -laR /etc/heptgon)"
+as_user heptgon heptgonctl validate "$config" || fail "heptgond cannot read through the link"
+as_service sh -c 'touch /etc/heptgon/managed/x && rm /etc/heptgon/managed/x && ! touch /etc/heptgon/x 2>/dev/null' \
+  || fail "the service writes elsewhere than managed/, or not there"
+heptgon-ui setup --undo && original && [ ! -e /etc/heptgon/managed ] || fail "undo: $(ls -laR /etc/heptgon)"
+heptgon-ui setup && handed || fail "setup after undo"
+echo "setup twice, undo, setup: ok"
+
 echo "-- an upgrade and the removal, with a systemctl that only writes down what it is asked"
 printf '#!/bin/sh\necho "$*" >>/tmp/systemctl.log\n' >/usr/bin/systemctl
 chmod +x /usr/bin/systemctl
@@ -102,6 +118,8 @@ asked() { [ "$(sort /tmp/systemctl.log)" = "$1" ] || fail "asked systemd for: $(
 chown root:root /etc/heptgon-ui; chmod 0755 /etc/heptgon-ui
 chmod 0750 /var/lib/heptgon-ui; chmod 0600 /etc/heptgon-ui/heptgon-ui.yaml
 chown heptgon-ui /etc/heptgon-ui/heptgon-ui.yaml
+# Root must not act on settings that the service can write.
+! heptgon-ui setup --undo >/tmp/setup.log 2>&1 && grep -q 'only root' /tmp/setup.log && handed || fail "setup trusted settings of the service"
 before="$(snapshot)"
 reinstall >/tmp/pkg.log 2>&1 || { cat /tmp/pkg.log; fail "upgrade"; }
 diff <(echo "$before") <(snapshot) || fail "an upgrade changed files of the operator"
@@ -130,4 +148,5 @@ if command -v dpkg >/dev/null; then
   dpkg --purge heptgon-ui >/dev/null 2>&1
   diff <(echo "$before") <(snapshot) || fail "purge changed files of the operator"
 fi
+handed && as_user heptgon heptgonctl validate "$config" || fail "the config is not reachable after the removal"
 echo "removal keeps files and heptgond, removes the drop-in and the token copy: ok"

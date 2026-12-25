@@ -1,4 +1,4 @@
-# ADR-0029: Asset templates
+# ADR-0034: Asset templates
 
 - **Status:** accepted under the autonomous mandate, to be reviewed
 - **Date:** 2026-12-24

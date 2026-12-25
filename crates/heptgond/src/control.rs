@@ -2,13 +2,14 @@
 //! test read and reload (ADR-0012).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, BrowseEntry, BrowseResult, Check, ConnectionValues, DiagnosticReport, EventPage,
-    MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
+    ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues, DiagnosticReport,
+    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, StatusSource,
     TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
@@ -22,7 +23,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
-use crate::reload::ReloadRequest;
+use crate::reload::{Lists, ReloadRequest, prepare_reload};
 use crate::status::DaemonStatus;
 
 /// Least time between two test reads of one connection.
@@ -39,6 +40,7 @@ pub(crate) struct Backend {
     reload_busy: Arc<AtomicBool>,
     last_test_read: Mutex<HashMap<String, Instant>>,
     mapper: Arc<Mutex<Mapper>>,
+    state_dir: PathBuf,
 }
 
 /// Clears the busy flag of a reload when the request ends, however it ends.
@@ -56,6 +58,7 @@ impl Backend {
         config: Arc<Config>,
         reloads: mpsc::Sender<ReloadRequest>,
         mapper: Arc<Mutex<Mapper>>,
+        state_dir: PathBuf,
     ) -> Self {
         Self {
             status,
@@ -64,6 +67,7 @@ impl Backend {
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
             mapper,
+            state_dir,
         }
     }
 
@@ -513,6 +517,36 @@ impl StatusSource for Backend {
             .map_or(serde_json::Value::Null, |c| config_json(&c))
     }
 
+    fn check(&self, yaml: &[u8]) -> ConfigCheck {
+        let epoch = self.mapper.lock().ok().map(|m| m.sequencer().epoch());
+        let (Some(running), Some(epoch)) = (self.running(), epoch) else {
+            return invalid_check(ApiError::new(500, "internal", "state poisoned"));
+        };
+        let started = self.status.started;
+        match prepare_reload(&running, yaml, &self.state_dir, epoch, started) {
+            Ok(prepared) => {
+                let Lists {
+                    added,
+                    removed,
+                    restarted,
+                    unchanged,
+                } = prepared.changes.lists();
+                ConfigCheck {
+                    added,
+                    removed,
+                    restarted,
+                    unchanged,
+                    ..ConfigCheck::default()
+                }
+            }
+            Err(e) if e.code == "reload_refused" => ConfigCheck {
+                refused: Some(e.message),
+                ..ConfigCheck::default()
+            },
+            Err(e) => invalid_check(e),
+        }
+    }
+
     async fn browse(&self, connection: &str) -> Result<BrowseResult, ApiError> {
         let config = self
             .running()
@@ -567,6 +601,24 @@ impl StatusSource for Backend {
     }
 }
 
+/// A check of a file a reload would not accept. Problems without a place in the file (secrets,
+/// queues, connector addresses) have an empty path.
+fn invalid_check(e: ApiError) -> ConfigCheck {
+    let mut diagnostics = e.diagnostics;
+    if diagnostics.is_empty() {
+        diagnostics.push(DiagnosticReport {
+            path: String::new(),
+            line: None,
+            column: None,
+            message: e.message,
+        });
+    }
+    ConfigCheck {
+        diagnostics,
+        ..ConfigCheck::default()
+    }
+}
+
 /// Diagnostics of a failed parse, for a 422 answer.
 pub(crate) fn diagnostics(e: &heptgon_config::ConfigError) -> Vec<DiagnosticReport> {
     e.diagnostics
@@ -611,7 +663,7 @@ connections:
         let (tx, _rx) = mpsc::channel(1);
         let plan = build_plan(&config).unwrap();
         let mapper = Arc::new(Mutex::new(Mapper::new(&plan).unwrap()));
-        Backend::new(status, config, tx, mapper)
+        Backend::new(status, config, tx, mapper, std::env::temp_dir())
     }
 
     fn feed(b: &Backend, slot: usize, value: Value) {
