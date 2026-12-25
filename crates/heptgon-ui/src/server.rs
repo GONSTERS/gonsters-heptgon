@@ -28,6 +28,7 @@ use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, watch};
@@ -929,6 +930,14 @@ async fn from_text<T: Serialize>(
     if text.len() as u64 > MAX_CONFIG_BYTES {
         return Err(Failure::TooLarge);
     }
+    in_turn(state, move || Ok(work(&text))).await
+}
+
+/// [`from_text`] for work that can also refuse the request as a whole.
+async fn in_turn<T: Serialize>(
+    state: &AppState,
+    work: impl FnOnce() -> Result<Result<T, Unusable>, Failure> + Send + 'static,
+) -> Result<Response, Failure> {
     let turn = Arc::clone(&state.0.text_jobs).acquire_owned();
     let Ok(Ok(turn)) = timeout(TEXT_QUEUE_LIMIT, turn).await else {
         return Err(Failure::Busy);
@@ -937,12 +946,12 @@ async fn from_text<T: Serialize>(
     // the answer.
     let done = task::spawn_blocking(move || {
         let _turn = turn;
-        match work(&text) {
+        work().map(|answer| match answer {
             Ok(answer) => (StatusCode::OK, serde_json::to_vec(&answer)),
             Err(unusable) => (unusable.status, serde_json::to_vec(&unusable)),
-        }
+        })
     });
-    let (status, body) = done.await.map_err(internal)?;
+    let (status, body) = done.await.map_err(internal)??;
     let json = [(header::CONTENT_TYPE, "application/json")];
     Ok((status, json, body.map_err(internal)?).into_response())
 }
@@ -980,11 +989,17 @@ struct Edit {
 async fn config_change(
     State(state): State<AppState>,
     _: Writer,
-    Body(Edit { text, change }): Body<Edit>,
+    // Checked to be JSON, not yet taken apart: as values it is many times as large.
+    Body(raw): Body<Box<RawValue>>,
 ) -> Result<Response, Failure> {
-    from_text(&state, text, move |text| {
-        let text = heptgon_config::change(text, &change).map_err(Unusable::edit)?;
-        Ok(serde_json::json!({ "text": text }))
+    in_turn(&state, move || {
+        let Edit { text, change } = serde_json::from_str(raw.get())
+            .map_err(|_| Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(Failure::TooLarge);
+        }
+        let changed = heptgon_config::change(&text, &change).map_err(Unusable::edit);
+        Ok(changed.map(|text| serde_json::json!({ "text": text })))
     })
     .await
 }
@@ -1294,6 +1309,28 @@ mod tests {
         release.send(()).unwrap();
         drop(rest);
         drop(state.0.text_jobs.acquire_many(2).await.unwrap());
+    }
+
+    /// A change expands to many times its size, so that waits for the turn too.
+    #[tokio::test]
+    async fn the_body_of_a_change_is_taken_apart_only_in_its_turn() {
+        let (_dir, state) = state();
+        let turns = state.0.text_jobs.acquire_many(2).await.unwrap();
+        let writer = Writer {
+            user: "eng".into(),
+            peer: ([10, 0, 0, 7], 5000).into(),
+        };
+        let raw = serde_json::from_str("[]").unwrap();
+        let answer = config_change(State(state.clone()), writer, Body(raw));
+        tokio::pin!(answer);
+        // Not an `Edit`, and no answer about that before the turn.
+        tokio::select! {
+            biased;
+            _ = &mut answer => unreachable!("it has to wait"),
+            () = std::future::ready(()) => {}
+        }
+        drop(turns);
+        assert!(matches!(answer.await, Err(Failure::BadRequest(_))));
     }
 
     #[tokio::test]

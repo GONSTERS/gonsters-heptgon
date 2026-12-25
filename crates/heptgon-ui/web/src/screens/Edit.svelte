@@ -53,8 +53,14 @@
   let saved = false;
   /** In the paste box of the points, and not added. */
   let pasted = $state('');
+  let form = $state<HTMLFormElement>();
+  /** The name of a new map entry, typed and not added. */
+  const named = () =>
+    [...(form?.querySelectorAll<HTMLInputElement>('[data-new-name]') ?? [])].some((i) => i.value);
   const changed = () =>
-    !saved && !!ready && (typing || !!pasted.trim() || keep(ready.start, value) !== ready.start);
+    !saved &&
+    !!ready &&
+    (typing || !!pasted.trim() || named() || keep(ready.start, value) !== ready.start);
   openForm.changed = changed;
   onDestroy(() => {
     left = true;
@@ -199,6 +205,10 @@
   function save(event: Event) {
     event.preventDefault();
     if (saving) return;
+    // Only while the box is there to be seen.
+    if (which === 'connection' && value.template == null && pasted.trim()) {
+      return void fault(() => t('edit_pasted'));
+    }
     const next = keep(ready!.start, value) as Values;
     if (wanted !== undefined && next === ready!.start) {
       said = { text: () => t('edit_no_change'), fault: false };
@@ -220,7 +230,7 @@
   const own = $derived(Array.isArray(value.points) ? (value.points as Values[]) : []);
   // What runs is of the loaded template, not of one that was chosen here.
   const running = $derived(
-    value.template === undefined || value.template !== ready?.start.template
+    value.template == null || value.template !== ready?.start.template
       ? undefined
       : gateway.config?.connections.find((c) => c.id === wanted)?.points,
   );
@@ -241,13 +251,13 @@
 {:else}
   <p class="soft intro">{t('edit_intro')}</p>
   {#if d.stale}<p class="w"><Mark state="warn" />{t('edit_stale')}</p>{/if}
-  <form onsubmit={save} oninput={() => (typing = true)} onchange={() => (typing = false)} novalidate>
+  <form bind:this={form} onsubmit={save} oninput={() => (typing = true)} onchange={() => (typing = false)} novalidate>
     <SchemaFields fields={shape} {value} onchange={edit} />
 
     {#if which === 'connection'}
       <section aria-labelledby="points">
         <h2 id="points">{t('edit_points')}</h2>
-        {#if value.template === undefined}
+        {#if value.template == null}
           <Points
             fields={fields(ready.schema, 'RawPoint')}
             points={value.points}

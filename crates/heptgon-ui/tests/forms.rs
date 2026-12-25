@@ -126,7 +126,18 @@ impl Ui {
         body: Option<String>,
         drop_headers: &[&str],
     ) -> (u16, Value) {
-        let request = request(path, cookie, body, drop_headers);
+        self.call(request(path, cookie, body, drop_headers)).await
+    }
+
+    /// As `send`, with a body of this content type.
+    async fn raw(&self, path: &str, cookie: &str, kind: &str, body: String) -> (u16, Value) {
+        let mut request = request(path, cookie, Some(body), &[]);
+        let headers = request.headers_mut();
+        headers.insert("content-type", kind.parse().unwrap());
+        self.call(request).await
+    }
+
+    async fn call(&self, request: Request<Body>) -> (u16, Value) {
         let app = TowerToHyperService::new(self.app.clone());
         let response = app.call(request).await.unwrap();
         let status = response.status().as_u16();
@@ -335,6 +346,37 @@ async fn the_errors() {
     let huge = json!({ "text": "a".repeat(7 << 20) });
     fails("/api/config/items", huge, 413, "too_large").await;
     assert_not_logged();
+}
+
+/// The body of a change is read before its turn and taken apart in it: the answers are those of
+/// every other route.
+#[tokio::test]
+async fn the_bodies_of_a_change() {
+    let ui = Ui::new(true).await;
+    let path = "/api/config/change";
+    let ok = json!({"text": TEXT, "change": {"op": "remove", "kind": "connection", "id": "a"}});
+    let ok = ok.to_string();
+    for (kind, body, status) in [
+        ("application/json", ok.clone(), 200),
+        ("text/plain", ok.clone(), 415),
+        ("application/json", String::new(), 400),
+        ("application/json", "{".into(), 400),
+        ("application/json", format!("{ok}x"), 400),
+        ("application/json", "[]".into(), 400),
+        ("application/json", r#"{"text":"a"}"#.into(), 400),
+        (
+            "application/json",
+            "[".repeat(1000) + &"]".repeat(1000),
+            400,
+        ),
+        ("application/json", "a".repeat(7 << 20), 413),
+    ] {
+        let (got, answer) = ui.raw(path, &ui.engineer, kind, body.clone()).await;
+        assert_eq!(got, status, "{kind} {:.40}: {answer}", body);
+        // Who may not is told so, whatever the body is.
+        let (got, _) = ui.raw(path, "", kind, body).await;
+        assert_eq!(got, 401);
+    }
 }
 
 /// The log of the binary so far: written to, and without the drafts.

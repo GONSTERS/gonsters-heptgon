@@ -119,6 +119,7 @@
             <label for={`${id}-new`}>{t('field_new_name')}</label>
             <input
               id={`${id}-new`}
+              data-new-name
               autocomplete="off"
               spellcheck="false"
               aria-invalid={taken[f.key] || undefined}

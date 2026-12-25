@@ -647,3 +647,39 @@ test('a chosen file fills the box; a file that is not UTF-8 is refused', async (
   await choose(new Uint8Array([0xb0, 0x43]));
   expect($('[role=alert]')!.textContent).toContain('UTF-8');
 });
+
+test('pasted points that were not added stop a save, while the table is there', async () => {
+  vi.stubGlobal('confirm', () => true);
+  await open('#edit/connection/sim-1');
+  await set($<HTMLTextAreaElement>('#points-paste')!, 'path,address,type\n', 'input');
+  await click('Save to the draft');
+  expect($('[role=alert]')!.textContent).toContain('Add the pasted points or clear the box');
+  await type('asset', 'c');
+  await click('Save to the draft');
+  expect(changes()).toEqual([]);
+  // The box is gone with a template: it does not hold the form back.
+  await type('template', 'pump');
+  await click('Save to the draft');
+  expect(changes()).toHaveLength(1);
+});
+
+test('a template that the file writes as ~ keeps the points table', async () => {
+  connections[0]!.value = { ...sim, template: null };
+  await open('#edit/connection/sim-1');
+  expect($('#points-paste')).not.toBeNull();
+  expect(main()).not.toContain('does not change the points');
+});
+
+test('a map name that is typed and not added counts as a change', async () => {
+  const asked = vi.fn(() => false);
+  vi.stubGlobal('confirm', asked);
+  await open('#edit/connection/press');
+  const name = control('New name');
+  name.value = 'm';
+  name.dispatchEvent(new Event('input', { bubbles: true }));
+  name.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  location.hash = '#overview';
+  await settle();
+  expect(asked).toHaveBeenCalledOnce();
+});
