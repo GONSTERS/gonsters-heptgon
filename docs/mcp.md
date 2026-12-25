@@ -92,6 +92,22 @@ or `daemon_unreachable`. The message of `heptgond` is not passed on.
 | `test_read` and `browse_source` | one at a time and one a second, for all agents together |
 | Open proposals | 20 for one agent, 100 in all; the newest 100 closed ones are kept |
 
+## Cost to the gateway
+
+Measured on 2026-12-25 with `MCP=1 CASES='0 idle' testenv/ui-load.sh` on a development machine (aarch64, dev container limited to 4
+CPUs, 1000 points every 100 ms, 30 s, 3 rounds): `heptgond` alone, and with `heptgon-ui` running with MCP on and no client. Median
+(lowest to highest):
+
+| `heptgond` | alone | UI with MCP on, idle |
+|---|---|---|
+| delivered messages/s | 9986 (9960 to 9996) | 9988 (9984 to 9991) |
+| p95 latency, ms | 17 (17 to 22) | 18 (17 to 19) |
+| peak RSS, MiB | 13.0 (13.0 to 13.2) | 13.3 (13.1 to 13.4) |
+| CPU, % of one core | 16 (15 to 16) | 16 (15 to 16) |
+
+No difference beyond the spread of the runs. This is not evidence for NFR-01 to NFR-03: the reference hardware was not used, and
+neither was the cost of an agent that calls tools.
+
 ## Proposals
 
 A change is **one entry**: `{op: add|replace|remove, kind: connection|sink, id, value}`, where `value` is the whole entry. `node` and
