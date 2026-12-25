@@ -31,3 +31,8 @@ test('an unclosed quote takes no noticeable time', () => {
   asCsv(`path\taddress\ttype\n"${'x\n'.repeat(80_000)}`);
   expect(performance.now() - started).toBeLessThan(1000);
 });
+
+test('a quote that opens in a later column and closes in an earlier one gives a row with cells to spare', () => {
+  // The check of the CSV refuses such a row, so nothing is merged unseen.
+  expect(asCsv('path\taddress\tdescription\na\t1\t"b\nc"\t2\td')).toBe('path,address,description\na,1,"b\nc",2,d\n');
+});
