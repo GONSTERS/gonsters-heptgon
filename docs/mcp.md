@@ -152,8 +152,9 @@ device; tests a connection that is not saved; or reads the sign-ins, the saved v
   error texts, which may name the broker. `get_config`, `diagnose_connection`, `test_read` and `browse_source` do not return the
   connection settings, such as device addresses. With Read and propose, `check_change` shows any connection or output as written,
   device addresses and user names included. The AI client sends what it reads to its model provider. Decide whether that is allowed before you create a token.
-  Passwords are not part of it: the config holds references only. A password written into a URL (`user:password@host`) is removed
-  from answers, but not one with an unencoded `/`, `?`, `#` or space in it. Use a secret reference instead.
+  Passwords are not part of it: the config holds references only, and a URL with `user:password@` is
+  [refused](config.md#secrets). `user:password@` in other text, such as an error of a broker, is removed from answers, but not a
+  password with an unencoded `/`, `?`, `#` or space in it.
 - **A token is a password.** Anyone who has it can do what the agent can, from any machine that reaches the UI.
 - A compromised agent can use up its limits and fill the proposal list. Revoke its token.
 

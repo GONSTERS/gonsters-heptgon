@@ -76,8 +76,8 @@ impl Budget {
 
 /// Takes `user:password@` out of every URL in a text: a connection URL may carry one, and a
 /// device may say it back. Never longer than before, so a budget still holds.
-// shortcut: a password with an unencoded `/`, `?`, `#` or space is not found; refuse userinfo
-// in the config check when that changes.
+// The config check refuses userinfo in the URLs of the file; this is for other text, such as
+// an error of a broker. There a password with an unencoded `/`, `?`, `#` or space is not found.
 fn without_userinfo(text: &str) -> String {
     let mut parts = text.split("://");
     let mut out = parts.next().unwrap_or_default().to_owned();

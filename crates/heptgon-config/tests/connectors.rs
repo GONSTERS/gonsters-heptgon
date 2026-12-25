@@ -233,3 +233,67 @@ fn mqtt_ingest_topics_and_loop_prevention() {
     let e = err(&MQTT.replace("|/value", "|value"));
     assert!(e.contains("JSON pointer"), "{e}");
 }
+
+/// `conn` is refused at `at`, and nothing of the password is repeated.
+fn refused_unseen(conn: &str, at: &str) {
+    let e = err(conn);
+    assert!(e.contains(at), "{e}");
+    for part in ["bob", "hunter", "ter2"] {
+        assert!(!e.contains(part), "{e}");
+    }
+}
+
+#[test]
+fn a_url_takes_no_user_or_password() {
+    for endpoint in [
+        "opc.tcp://bob:hunter2@h:4840",
+        "opc.tcp://hunter2@h:4840",
+        // A `/`, `?` or `#` in the password does not hide the `@`.
+        "opc.tcp://bob:hun/ter2@h:4840",
+        "opc.tcp://bob:hun?ter2#@h",
+    ] {
+        let conn = OPCUA.replace("opc.tcp://srv:4840", endpoint);
+        refused_unseen(&conn, "connections[0].opcua.endpoint");
+        assert!(err(&conn).contains("use auth: user with username and password"));
+    }
+    let uri = "4840', application_uri: 'opc.tcp://bob:hunter2@h' }";
+    let conn = OPCUA.replace("4840' }", uri);
+    refused_unseen(&conn, "connections[0].opcua.application_uri");
+    // Not a URL with a user.
+    let uri = "4840', application_uri: 'urn:gw@plant:client' }";
+    Config::parse(&cfg(&OPCUA.replace("4840' }", uri))).unwrap();
+}
+
+#[test]
+fn a_host_with_a_password_is_refused_without_repeating_it() {
+    let at = "bob:hunter2@h";
+    refused_unseen(
+        &MODBUS.replace("10.0.0.5", at),
+        "connections[0].modbus.host",
+    );
+    for (kind, block) in [
+        ("s7", "host: H"),
+        ("slmp", "host: H, port: 1"),
+        ("fins", "host: H"),
+        ("eip", "host: H"),
+        ("ads", "host: H, target_net_id: '1.2.3.4.1.1'"),
+        ("iec104", "host: H"),
+        ("bacnet", "host: H"),
+        ("snmp", "host: H, version: v2c, community: '${env:C}'"),
+        ("dnp3", "host: H"),
+        ("mtconnect", "host: H"),
+        ("mbus", "host: H, port: 1"),
+    ] {
+        let block = block.replace('H', &format!("'{at}'"));
+        let conn = format!(
+            "  - id: c\n    connector: {kind}\n    asset: a/b/c\n    interval_ms: 1000\n    {kind}: {{ {block} }}\n    points:\n      - {{ path: p, address: 'x', type: int32 }}\n"
+        );
+        refused_unseen(&conn, &format!("connections[0].{kind}.host"));
+    }
+}
+
+#[test]
+fn a_broker_url_of_ingest_takes_no_password_either() {
+    let conn = "  - id: c\n    connector: mqtt\n    asset: a/b/c\n    mqtt: { url: 'mqtt://bob:hunter2@h' }\n    points:\n      - { path: p, address: 't', type: int32 }\n";
+    refused_unseen(conn, "connections[0].mqtt.url");
+}
