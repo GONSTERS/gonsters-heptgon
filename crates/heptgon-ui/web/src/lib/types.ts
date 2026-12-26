@@ -180,3 +180,5 @@ export type ProposalDetail = Proposal & {
   after: string | null;
   problem: string | null;
 };
+/** The answer of `GET /api/update`. */
+export type Update = { enabled: boolean; current: string; latest: string | null; newer: boolean; failed: boolean };

@@ -171,7 +171,7 @@ fn pem_error<E>(path: &Path, what: &'static str) -> impl FnOnce(E) -> TlsError {
     move |_| TlsError::Pem { path, what }
 }
 
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     // Deliberate: ring needs no C build (ADR-0004). rustls marks it deprecated only because it
     // lacks post-quantum key exchange.
     #[allow(deprecated)]

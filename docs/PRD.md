@@ -134,6 +134,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-U07 P1:** Create the first config on a new installation.
 - **FR-U08 P1:** English and Indonesian; light and dark; WCAG 2.2 AA; usable offline without external resources.
 - **FR-U09 P1:** Audit entry with the user name for logins, tests, changes and secret updates.
+- **FR-U11 P2:** The UI can check for a newer release and tell. It is off by default, sends nothing about the gateway, and installs nothing.
 
 ### 5.8 AI agent access (MCP, part of `heptgon-ui`)
 - **FR-A01 P1:** MCP server, off by default, with read-only tools for status, values, events, config and diagnosis.

@@ -430,3 +430,19 @@ sudo userdel heptgon-ui
 ```
 
 Without `apt purge` first, a later installation counts as an upgrade: it prints no next steps and does not close `/etc/heptgon-ui` to others.
+
+## Checking for a new release
+
+Off by default. In `/etc/heptgon-ui/heptgon-ui.yaml`:
+
+```yaml
+update:
+  check: true
+  # url: https://api.github.com/repos/GONSTERS/gonsters-heptgon/releases/latest
+```
+
+Restart `heptgon-ui`. The **About** screen then says whether a newer release exists. The service
+asks when that screen is opened, at most once in six hours, over HTTPS with the certificates of the
+system, and sends only the name `heptgon-ui`. It does not use a proxy. Nothing is downloaded or
+installed: an administrator upgrades the packages as in [packaging.md](packaging.md). `url` points
+to a mirror that answers like the GitHub API (`{"tag_name": "v1.3.0"}`).

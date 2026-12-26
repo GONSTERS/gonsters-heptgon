@@ -25,6 +25,7 @@ hyper-util.workspace = true
 rcgen.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 rpassword.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde-saphyr.workspace = true

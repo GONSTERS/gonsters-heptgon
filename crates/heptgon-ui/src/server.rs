@@ -50,6 +50,7 @@ use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::store::{Store, StoreError, Version};
 use crate::stream::WriteLimit;
+use crate::update::{Checker, Update};
 use crate::users::{Role, UNKNOWN, User, UserStore};
 
 const MAX_BODY: usize = 16 * 1024;
@@ -141,6 +142,12 @@ pub const ROUTES: &[Route] = &[
         path: "/api/status",
         session: true,
         handler: || get(status),
+    },
+    Route {
+        method: "GET",
+        path: "/api/update",
+        session: true,
+        handler: || get(update),
     },
     Route {
         method: "GET",
@@ -305,6 +312,7 @@ struct Shared {
     agents: AgentStore,
     proposals: Arc<ProposalStore>,
     mcp: bool,
+    updates: Checker,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
@@ -428,6 +436,7 @@ impl AppState {
         Ok(Self(Arc::new(Shared {
             hosts: settings.hosts.clone(),
             tls: settings.tls.is_some(),
+            updates: Checker::new(settings.update_url.clone()),
             users,
             agents: AgentStore::new(&settings.state_dir),
             proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
@@ -828,6 +837,10 @@ async fn logout(
 
 async fn session(signed_in: SignedIn) -> Json<SignedIn> {
     Json(signed_in)
+}
+
+async fn update(State(state): State<AppState>, _: SignedIn) -> Json<Update> {
+    Json(state.0.updates.get().await)
 }
 
 async fn status(State(state): State<AppState>) -> Result<Response, Failure> {
@@ -1908,6 +1921,7 @@ mod tests {
             agents: AgentStore::new(dir.path()),
             proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,
+            updates: Checker::new(None),
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
