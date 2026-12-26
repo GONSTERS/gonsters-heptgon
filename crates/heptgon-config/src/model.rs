@@ -1,5 +1,6 @@
 //! The validated configuration. Every value here has passed all checks in [`Config::parse`](crate::Config::parse).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -256,6 +257,12 @@ pub enum ConnectorKind {
     Mewtocol,
     /// HTTP polling of a JSON document.
     Http,
+    /// Values that another program writes to a file.
+    File,
+    /// Sparkplug B ingest.
+    Sparkplug,
+    /// An out-of-process plugin.
+    Plugin,
 }
 
 impl ConnectorKind {
@@ -266,6 +273,8 @@ impl ConnectorKind {
             Self::Sim => "sim",
             Self::Modbus => "modbus",
             Self::Mqtt => "mqtt",
+            Self::Sparkplug => "sparkplug",
+            Self::Plugin => "plugin",
             Self::OpcUa => "opcua",
             Self::S7 => "s7",
             Self::Slmp => "slmp",
@@ -281,6 +290,7 @@ impl ConnectorKind {
             Self::Hostlink => "hostlink",
             Self::Mewtocol => "mewtocol",
             Self::Http => "http",
+            Self::File => "file",
         }
     }
 }
@@ -370,6 +380,40 @@ pub struct MqttIngestSettings {
     pub topics: Vec<String>,
     /// Topics in the namespace of Heptgon's own sinks are allowed.
     pub allow_own_namespace: bool,
+}
+
+/// Settings of a Sparkplug B ingest connection: one edge node on one broker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparkplugIngestSettings {
+    /// Broker.
+    pub url: BrokerUrl,
+    /// Protocol version.
+    pub mqtt_version: MqttVersion,
+    /// Client id, if set.
+    pub client_id: Option<String>,
+    /// User name.
+    pub username: Option<String>,
+    /// Password reference.
+    pub password: Option<SecretRef>,
+    /// CA file for `mqtts`.
+    pub ca_file: Option<PathBuf>,
+    /// Group id of the edge node to read.
+    pub group_id: String,
+    /// Edge node id to read.
+    pub edge_node_id: String,
+}
+
+/// Settings of a plugin connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSettings {
+    /// Absolute path of the program. The daemon only runs it from its plugin directory.
+    pub path: PathBuf,
+    /// Pinned SHA-256 of the program, lower case hex.
+    pub sha256: Option<String>,
+    /// Passed to the plugin.
+    pub settings: BTreeMap<String, String>,
+    /// Secret references, resolved by the daemon and passed to the plugin.
+    pub secrets: BTreeMap<String, SecretRef>,
 }
 
 /// OPC UA message security policy.
@@ -592,6 +636,13 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
+/// Settings of a file connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSettings {
+    /// Path below the ingest directory of the host.
+    pub name: String,
+}
+
 /// Settings of an HTTP polling connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpSettings {
@@ -665,6 +716,10 @@ pub struct ConnectionConfig {
     pub modbus: Option<ModbusSettings>,
     /// Settings of `connector: mqtt`.
     pub mqtt: Option<MqttIngestSettings>,
+    /// Settings of `connector: sparkplug`.
+    pub sparkplug: Option<SparkplugIngestSettings>,
+    /// Settings of `connector: plugin`.
+    pub plugin: Option<PluginSettings>,
     /// Settings of `connector: opcua`.
     pub opcua: Option<OpcUaSettings>,
     /// Settings of `connector: s7`.
@@ -695,6 +750,8 @@ pub struct ConnectionConfig {
     pub mbus: Option<MbusSettings>,
     /// Settings of `connector: http`.
     pub http: Option<HttpSettings>,
+    /// Settings of `connector: file`.
+    pub file: Option<FileSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

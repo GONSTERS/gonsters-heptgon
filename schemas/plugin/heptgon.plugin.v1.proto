@@ -1,0 +1,110 @@
+// Heptgon plugin protocol, version 1. Experimental (FR-C07, ADR-0041).
+//
+// The daemon is the gRPC client and the plugin the server, over one Unix socket connection that
+// the plugin opens to the path in HEPTGON_PLUGIN_SOCKET. There is no write call (FR-M07).
+syntax = "proto3";
+
+package heptgon.plugin.v1;
+
+service Plugin {
+  rpc Hello(HelloRequest) returns (HelloReply);
+  rpc Configure(ConfigureRequest) returns (Empty);
+  rpc Connect(Empty) returns (Empty);
+  rpc Disconnect(Empty) returns (Empty);
+  rpc Read(ReadRequest) returns (ReadReply);
+  rpc Subscribe(ReadRequest) returns (stream Change);
+  rpc Health(Empty) returns (HealthReply);
+}
+
+message Empty {}
+
+message HelloRequest {
+  uint32 protocol = 1;
+}
+
+// The manifest of the plugin.
+message HelloReply {
+  uint32 protocol = 1;
+  string name = 2;
+  string version = 3;
+  // The plugin pushes changes instead of being polled.
+  bool subscribe = 4;
+  bool batch = 5;
+}
+
+message Point {
+  // For example "int16" or "array<float32>".
+  string data_type = 1;
+  string address = 2;
+  uint64 interval_ms = 3;
+}
+
+message ConfigureRequest {
+  map<string, string> settings = 1;
+  map<string, string> secrets = 2;
+  repeated Point points = 3;
+}
+
+message ReadRequest {
+  // Indices into ConfigureRequest.points.
+  repeated uint32 points = 1;
+}
+
+message Value {
+  oneof kind {
+    bool boolean = 1;
+    sint64 signed = 2;
+    uint64 unsigned = 3;
+    double float = 4;
+    string text = 5;
+    bytes raw = 6;
+    sint64 unix_nanos = 7;
+    string json = 8;
+    List list = 9;
+  }
+}
+
+message List {
+  repeated Value items = 1;
+}
+
+enum Quality {
+  QUALITY_BAD = 0;
+  QUALITY_GOOD = 1;
+  QUALITY_UNCERTAIN = 2;
+}
+
+enum Reason {
+  REASON_NONE = 0;
+  REASON_COMM_FAILURE = 1;
+  REASON_TIMEOUT = 2;
+  REASON_STALE = 3;
+  REASON_CONFIG_ERROR = 4;
+  REASON_TYPE_MISMATCH = 5;
+  REASON_SOURCE_REPORTED = 6;
+  REASON_NON_FINITE = 7;
+  REASON_UNKNOWN = 8;
+}
+
+message Reading {
+  Value value = 1;
+  Quality quality = 2;
+  Reason reason = 3;
+  optional sint64 source_unix_nanos = 4;
+}
+
+// In the order of the request.
+message ReadReply {
+  repeated Reading readings = 1;
+}
+
+message Change {
+  // Index into ConfigureRequest.points.
+  uint32 point = 1;
+  Reading reading = 2;
+}
+
+message HealthReply {
+  // Empty when healthy.
+  string degraded = 1;
+}

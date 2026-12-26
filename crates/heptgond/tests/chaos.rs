@@ -527,8 +527,10 @@ connections:
             );
         }
         // Retained messages of this enterprise must not stay on the shared broker.
-        let _ = Command::new("mosquitto_sub")
+        let _ = Command::new("timeout")
             .args([
+                "20",
+                "mosquitto_sub",
                 "-h",
                 &host(),
                 "-p",
@@ -595,8 +597,10 @@ fn check_delivery(c: &Chaos, point: &str) -> BTreeMap<String, BTreeSet<u64>> {
 /// What a new subscriber is told is retained: it must never be a replayed message. This is the
 /// broker-side check of "replayed samples are published non-retained".
 fn assert_retained_is_live(c: &Chaos) {
-    let out = Command::new("mosquitto_sub")
+    let out = Command::new("timeout")
         .args([
+            "20",
+            "mosquitto_sub",
             "-h",
             &host(),
             "-p",
@@ -1147,8 +1151,10 @@ fn a_slow_broker_does_not_grow_the_daemon() {
 
 /// Retained data seen by a new subscriber right now, as documents.
 fn retained_data(c: &Chaos) -> Vec<Json> {
-    let out = Command::new("mosquitto_sub")
+    let out = Command::new("timeout")
         .args([
+            "20",
+            "mosquitto_sub",
             "-h",
             &host(),
             "-p",

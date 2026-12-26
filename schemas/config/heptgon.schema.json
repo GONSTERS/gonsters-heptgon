@@ -201,6 +201,17 @@
             }
           ]
         },
+        "file": {
+          "description": "`file` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fins": {
           "description": "`fins` connections only.",
           "anyOf": [
@@ -358,6 +369,17 @@
           },
           "default": {}
         },
+        "plugin": {
+          "description": "`plugin` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawPlugin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "points": {
           "type": "array",
           "items": {
@@ -401,6 +423,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawSnmp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sparkplug": {
+          "description": "`sparkplug` connections only (ingest).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSparkplugIngest"
             },
             {
               "type": "null"
@@ -539,6 +572,20 @@
           "default": null,
           "maximum": 255,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawFile": {
+      "description": "A file under the ingest directory (read only).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Relative path that ends in `.csv` or `.json`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -1176,6 +1223,51 @@
       },
       "additionalProperties": false
     },
+    "RawPlugin": {
+      "description": "An out-of-process plugin (experimental). Point addresses are those of the plugin.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Absolute path of the program, inside the plugin directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secrets": {
+          "description": "Name to `${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null,
+          "x-secret": true
+        },
+        "settings": {
+          "description": "Passed to the plugin as it is.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "sha256": {
+          "description": "SHA-256 of the program, 64 hex characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
     "RawPoint": {
       "type": "object",
       "properties": {
@@ -1794,6 +1886,72 @@
         },
         "version": {
           "description": "`v3` (default) or `v2c`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawSparkplugIngest": {
+      "description": "Sparkplug B ingest of one edge node. Point addresses are `metric` or `device|metric`.",
+      "type": "object",
+      "properties": {
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "edge_node_id": {
+          "description": "Edge node id to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_id": {
+          "description": "Group id of the edge node to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mqtt_version": {
+          "description": "`3.1.1` or `5` (default `3.1.1`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "`${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "x-secret": true
+        },
+        "url": {
+          "description": "`mqtt://host:1883` or `mqtts://host:8883`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
           "type": [
             "string",
             "null"

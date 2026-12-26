@@ -213,7 +213,7 @@ pub(crate) fn unreadable(error: ConfigError) -> ConfigCheck {
 }
 
 /// The references that a test of the connection `id` of `draft` would send to a server that no
-/// connection of `disk` has them for: its `mqtt`, `opcua`, `http` and `snmp` settings are the only ones of
+/// connection of `disk` has them for: its `mqtt`, `opcua`, `http`, `sparkplug`, `plugin` and `snmp` settings are the only ones of
 /// a connection that hold a secret, and a test uses no sink.
 fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> {
     let draft = Config::parse(draft)?;
@@ -247,6 +247,16 @@ fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> 
             HttpCredentials::Bearer(token) => token,
             HttpCredentials::Basic { password, .. } => password,
         });
+    }
+    if let Some(tested) = &tested.sparkplug
+        && !disk.iter().any(|c| c.sparkplug.as_ref() == Some(tested))
+    {
+        moved.extend(&tested.password);
+    }
+    if let Some(tested) = &tested.plugin
+        && !disk.iter().any(|c| c.plugin.as_ref() == Some(tested))
+    {
+        moved.extend(tested.secrets.values());
     }
     if let Some(tested) = &tested.snmp
         && !disk.iter().any(|c| c.snmp.as_ref() == Some(tested))

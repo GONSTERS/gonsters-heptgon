@@ -8,6 +8,7 @@ use heptgon_connector_ads::AdsConnector;
 use heptgon_connector_bacnet::BacnetConnector;
 use heptgon_connector_dnp3::Dnp3Connector;
 use heptgon_connector_eip::EipConnector;
+use heptgon_connector_file::FileConnector;
 use heptgon_connector_fins::FinsConnector;
 use heptgon_connector_hostlink::HostlinkConnector;
 use heptgon_connector_http::HttpConnector;
@@ -26,6 +27,8 @@ use heptgon_connector_sdk::{
 use heptgon_connector_sim::SimConnector;
 use heptgon_connector_slmp::SlmpConnector;
 use heptgon_connector_snmp::SnmpConnector;
+use heptgon_connector_sparkplug::SparkplugIngestConnector;
+use heptgon_plugin_host::PluginConnector;
 
 /// A connector of any kind.
 #[derive(Debug)]
@@ -33,6 +36,8 @@ pub(crate) enum AnyConnector {
     Sim(SimConnector),
     Modbus(ModbusConnector),
     Mqtt(MqttIngestConnector),
+    Sparkplug(SparkplugIngestConnector),
+    Plugin(Box<PluginConnector>),
     OpcUa(OpcUaConnector),
     Fins(FinsConnector),
     Eip(EipConnector),
@@ -46,6 +51,7 @@ pub(crate) enum AnyConnector {
     Hostlink(HostlinkConnector),
     Mewtocol(MewtocolConnector),
     Http(HttpConnector),
+    File(FileConnector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -57,6 +63,8 @@ macro_rules! delegate {
             AnyConnector::Sim($c) => $call,
             AnyConnector::Modbus($c) => $call,
             AnyConnector::Mqtt($c) => $call,
+            AnyConnector::Sparkplug($c) => $call,
+            AnyConnector::Plugin($c) => $call,
             AnyConnector::OpcUa($c) => $call,
             AnyConnector::Fins($c) => $call,
             AnyConnector::Eip($c) => $call,
@@ -70,6 +78,7 @@ macro_rules! delegate {
             AnyConnector::Hostlink($c) => $call,
             AnyConnector::Mewtocol($c) => $call,
             AnyConnector::Http($c) => $call,
+            AnyConnector::File($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }

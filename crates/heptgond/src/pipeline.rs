@@ -14,6 +14,7 @@ use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
 use heptgon_connector_eip::{EipConnector, EipOptions};
+use heptgon_connector_file::{FileConnector, FileOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
 use heptgon_connector_hostlink::{HostlinkConnector, HostlinkOptions};
 use heptgon_connector_http::{HttpAuth, HttpConnector, HttpOptions};
@@ -37,6 +38,7 @@ use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
 use heptgon_connector_snmp::{
     AuthProtocol as SnmpAuth, Security as SnmpWire, SnmpConnector, SnmpOptions,
 };
+use heptgon_connector_sparkplug::{SparkplugIngestConnector, SparkplugIngestOptions};
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -44,6 +46,7 @@ use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::sample::{Sample, SampleError, SampleParts, SourceRef};
 use heptgon_core::time::UtcTime;
 use heptgon_core::value::{DataType, Value};
+use heptgon_plugin_host::{PluginConnector, PluginOptions};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
@@ -120,6 +123,10 @@ pub(crate) fn build_connector(
         }
         ConnectorKind::Modbus => build_modbus(conn, specs).map(AnyConnector::Modbus),
         ConnectorKind::Mqtt => build_mqtt(node, conn, specs).map(AnyConnector::Mqtt),
+        ConnectorKind::Sparkplug => build_sparkplug(node, conn, specs).map(AnyConnector::Sparkplug),
+        ConnectorKind::Plugin => {
+            build_plugin(conn, specs).map(|c| AnyConnector::Plugin(Box::new(c)))
+        }
         ConnectorKind::OpcUa => build_opcua(conn, specs).map(AnyConnector::OpcUa),
         ConnectorKind::Fins => build_fins(conn, specs).map(AnyConnector::Fins),
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
@@ -133,6 +140,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Hostlink => build_hostlink(conn, specs).map(AnyConnector::Hostlink),
         ConnectorKind::Mewtocol => build_mewtocol(conn, specs).map(AnyConnector::Mewtocol),
         ConnectorKind::Http => build_http(conn, specs).map(AnyConnector::Http),
+        ConnectorKind::File => build_file(conn, specs).map(AnyConnector::File),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -488,6 +496,34 @@ fn build_http(
     })
 }
 
+/// The directory that `file` connections may read from. It belongs to the host, not to the
+/// configuration, so that whoever edits the configuration cannot point at another file (ADR-0039).
+fn ingest_dir() -> std::path::PathBuf {
+    std::env::var_os("HEPTGON_INGEST_DIR")
+        .unwrap_or_else(|| "/var/lib/heptgon-ingest".into())
+        .into()
+}
+
+fn build_file(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<FileConnector, ConnectorError> {
+    let named = |msg: String| ConnectorError::Config(format!("connection '{}': {msg}", conn.id));
+    let s = conn
+        .file
+        .as_ref()
+        .ok_or_else(|| named("missing file settings".into()))?;
+    let options = FileOptions {
+        root: ingest_dir(),
+        name: s.name.clone(),
+        timeout: conn.schedule.timeout,
+    };
+    FileConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => named(msg),
+        other => other,
+    })
+}
+
 fn build_mbus(
     conn: &heptgon_config::model::ConnectionConfig,
     specs: &[PointSpec],
@@ -742,6 +778,98 @@ fn build_mqtt(
         }
         other => other,
     })
+}
+
+fn build_sparkplug(
+    node: &heptgon_config::model::NodeConfig,
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<SparkplugIngestConnector, ConnectorError> {
+    use heptgon_config::model::MqttVersion;
+    let s = conn.sparkplug.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!(
+            "connection '{}': missing sparkplug settings",
+            conn.id
+        ))
+    })?;
+    let fail = |what: &str, why: String| {
+        ConnectorError::Config(format!("connection '{}': {what}: {why}", conn.id))
+    };
+    // A password that cannot be resolved stops the start; the error never contains the secret.
+    let password = match &s.password {
+        None => None,
+        Some(reference) => Some(MqttPassword::new(
+            reference
+                .resolve()
+                .map_err(|e| fail("password", e.to_string()))?
+                .expose()
+                .to_owned(),
+        )),
+    };
+    let tls = if s.url.tls {
+        let ca_pem = match &s.ca_file {
+            None => None,
+            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+                fail(
+                    "ca_file",
+                    format!("cannot read '{}': {}", path.display(), e.kind()),
+                )
+            })?),
+        };
+        Some(MqttTls { ca_pem })
+    } else {
+        None
+    };
+    let options = SparkplugIngestOptions {
+        host: s.url.host.clone(),
+        port: s.url.port,
+        version: match s.mqtt_version {
+            MqttVersion::V311 => MqttVersion311,
+            MqttVersion::V5 => MqttVersion5,
+        },
+        tls,
+        client_id: s
+            .client_id
+            .clone()
+            .unwrap_or_else(|| format!("heptgon-{}-{}-ingest", node.id, conn.id)),
+        username: s.username.clone(),
+        password,
+        group_id: s.group_id.clone(),
+        edge_node_id: s.edge_node_id.clone(),
+        timeout: std::time::Duration::from_secs(5),
+    };
+    SparkplugIngestConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_plugin(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<PluginConnector, ConnectorError> {
+    let p = conn.plugin.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing plugin settings", conn.id))
+    })?;
+    let mut secrets = std::collections::BTreeMap::new();
+    // The error never contains the secret.
+    for (name, reference) in &p.secrets {
+        let value = reference.resolve().map_err(|e| {
+            ConnectorError::Config(format!("connection '{}': secret '{name}': {e}", conn.id))
+        })?;
+        secrets.insert(name.clone(), value.expose().to_owned());
+    }
+    let options = PluginOptions {
+        path: p.path.clone(),
+        plugin_dir: heptgon_plugin_host::plugin_dir(),
+        sha256: p.sha256.clone(),
+        settings: p.settings.clone(),
+        secrets,
+        timeout: std::time::Duration::from_secs(10),
+    };
+    Ok(PluginConnector::new(options, specs))
 }
 
 /// Builds every connector. A wrong point address is reported here, before anything starts.

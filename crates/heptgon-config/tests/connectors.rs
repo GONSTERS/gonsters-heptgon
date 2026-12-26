@@ -92,6 +92,8 @@ fn connector_without_its_block_is_rejected() {
     for k in [
         "modbus",
         "mqtt",
+        "sparkplug",
+        "plugin",
         "opcua",
         "s7",
         "slmp",
@@ -99,6 +101,7 @@ fn connector_without_its_block_is_rejected() {
         "hostlink",
         "mewtocol",
         "http",
+        "file",
         "mtconnect",
         "dnp3",
         "snmp",
@@ -235,6 +238,51 @@ fn mqtt_ingest_topics_and_loop_prevention() {
     assert!(e.contains("valid MQTT topic filter"), "{e}");
     let e = err(&MQTT.replace("|/value", "|value"));
     assert!(e.contains("JSON pointer"), "{e}");
+}
+
+const SPARKPLUG: &str = "  - id: i
+    connector: sparkplug
+    asset: hall/line1/press
+    sparkplug: { url: 'mqtt://src.local:1883', group_id: plant, edge_node_id: press1 }
+    points:
+      - { path: temp, address: 'drive|Motor/Temp', type: float64 }
+";
+
+#[test]
+fn sparkplug_ingest_addresses_and_loop_prevention() {
+    Config::parse(&cfg(SPARKPLUG)).unwrap();
+    let e = err(&SPARKPLUG.replace("drive|Motor/Temp", "a/b|x"));
+    assert!(e.contains("device|metric"), "{e}");
+    let e = err(&SPARKPLUG.replace("group_id: plant", "group_id: 'a+b'"));
+    assert!(e.contains("topic level"), "{e}");
+    let with_sink = cfg(SPARKPLUG).replace(
+        "sinks:\n",
+        "sinks:\n  - { id: spb, type: mqtt-sparkplug, url: 'mqtt://broker.local:1883', group_id: plant, edge_node_id: press1, queue: { overflow: drop_oldest } }\n",
+    );
+    let e = Config::parse(&with_sink).unwrap_err().to_string();
+    assert!(e.contains("would loop"), "{e}");
+}
+
+const PLUGIN: &str = "  - id: i
+    connector: plugin
+    asset: hall/line1/press
+    plugin: { path: /usr/lib/heptgon/plugins/sample, secrets: { key: '${env:PLUGIN_KEY}' } }
+    points:
+      - { path: temp, address: 'ramp', type: float64 }
+";
+
+#[test]
+fn a_plugin_needs_an_absolute_path_and_secret_references() {
+    Config::parse(&cfg(PLUGIN)).unwrap();
+    let e = err(&PLUGIN.replace("path: /usr", "path: usr"));
+    assert!(e.contains("absolute"), "{e}");
+    let e = err(&PLUGIN.replace("'${env:PLUGIN_KEY}'", "plainvalue123"));
+    assert!(
+        e.contains("secrets.key") && !e.contains("plainvalue123"),
+        "{e}"
+    );
+    let e = err(&PLUGIN.replace("sample,", "sample, sha256: abc,"));
+    assert!(e.contains("64 hex"), "{e}");
 }
 
 /// `conn` is refused at `at`, and nothing of the password is repeated.

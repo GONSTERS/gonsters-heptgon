@@ -6,13 +6,16 @@
 
 use std::path::PathBuf;
 
+use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
     ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
-    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
+    OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings, SnmpSecurity,
+    SnmpSettings, SparkplugIngestSettings,
 };
 use crate::model::{HttpCredentials, HttpSettings};
+use crate::raw::RawFile;
 use crate::raw::RawHttp;
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawMbus,
@@ -27,6 +30,8 @@ use super::{Problems, parse_url};
 pub(super) struct Blocks {
     pub(super) modbus: Option<ModbusSettings>,
     pub(super) mqtt: Option<MqttIngestSettings>,
+    pub(super) sparkplug: Option<SparkplugIngestSettings>,
+    pub(super) plugin: Option<PluginSettings>,
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
     pub(super) slmp: Option<SlmpSettings>,
@@ -42,6 +47,7 @@ pub(super) struct Blocks {
     pub(super) hostlink: Option<HostlinkSettings>,
     pub(super) mewtocol: Option<MewtocolSettings>,
     pub(super) http: Option<HttpSettings>,
+    pub(super) file: Option<FileSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -75,6 +81,9 @@ pub(super) fn validate(
         (ConnectorKind::Hostlink, raw.hostlink.is_some()),
         (ConnectorKind::Mewtocol, raw.mewtocol.is_some()),
         (ConnectorKind::Http, raw.http.is_some()),
+        (ConnectorKind::File, raw.file.is_some()),
+        (ConnectorKind::Sparkplug, raw.sparkplug.is_some()),
+        (ConnectorKind::Plugin, raw.plugin.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -112,11 +121,16 @@ pub(super) fn validate(
         ConnectorKind::Hostlink => out.hostlink = hostlink(base, raw.hostlink.as_ref(), problems),
         ConnectorKind::Mewtocol => out.mewtocol = mewtocol(base, raw.mewtocol.as_ref(), problems),
         ConnectorKind::Http => out.http = http(base, raw.http.as_ref(), problems),
+        ConnectorKind::File => out.file = file(base, raw.file.as_ref(), problems),
+        ConnectorKind::Sparkplug => out.sparkplug = sparkplug(base, raw, problems),
+        ConnectorKind::Plugin => out.plugin = plugin(base, raw, problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
         ConnectorKind::Modbus => out.modbus.is_some(),
         ConnectorKind::Mqtt => out.mqtt.is_some(),
+        ConnectorKind::Sparkplug => out.sparkplug.is_some(),
+        ConnectorKind::Plugin => out.plugin.is_some(),
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
         ConnectorKind::Slmp => out.slmp.is_some(),
@@ -132,6 +146,7 @@ pub(super) fn validate(
         ConnectorKind::Hostlink => out.hostlink.is_some(),
         ConnectorKind::Mewtocol => out.mewtocol.is_some(),
         ConnectorKind::Http => out.http.is_some(),
+        ConnectorKind::File => out.file.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -537,6 +552,136 @@ fn mqtt_block(
         allow_own_namespace: m.allow_own_namespace.unwrap_or(false),
     };
     ok.then_some(settings)
+}
+
+fn sparkplug(
+    base: &str,
+    raw: &RawConnection,
+    problems: &mut Problems,
+) -> Option<SparkplugIngestSettings> {
+    let Some(s) = raw.sparkplug.as_ref() else {
+        missing_block(base, "sparkplug", problems);
+        return None;
+    };
+    let b = format!("{base}.sparkplug");
+    let mut ok = true;
+    let url = required(s.url.as_ref(), format!("{b}.url"), "url", problems).and_then(|u| {
+        parse_url(u)
+            .map_err(|e| add(problems, format!("{b}.url"), e))
+            .ok()
+    });
+    let version = match s.mqtt_version.as_deref() {
+        None | Some("3.1.1") => Some(MqttVersion::V311),
+        Some("5") => Some(MqttVersion::V5),
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.mqtt_version"),
+                format!("unsupported MQTT version '{o}'; expected 3.1.1 or 5"),
+            );
+            None
+        }
+    };
+    let password = secret(s.password.as_ref(), format!("{b}.password"), problems);
+    if s.password.is_some() && s.username.is_none() {
+        add(
+            problems,
+            format!("{b}.username"),
+            "password is set but username is missing",
+        );
+        ok = false;
+    }
+    if s.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+        add(
+            problems,
+            format!("{b}.ca_file"),
+            "ca_file needs an mqtts:// URL",
+        );
+        ok = false;
+    }
+    let mut level = |value: Option<&String>, key: &str, problems: &mut Problems| {
+        let v = required(value, format!("{b}.{key}"), key, problems)?;
+        if v.len() > 128 || v.contains(['/', '+', '#', '\0']) {
+            add(
+                problems,
+                format!("{b}.{key}"),
+                "must be 1 to 128 bytes without '/', '+', '#' or NUL (it is a topic level)",
+            );
+            ok = false;
+        }
+        Some(v.to_owned())
+    };
+    let group_id = level(s.group_id.as_ref(), "group_id", problems);
+    let edge_node_id = level(s.edge_node_id.as_ref(), "edge_node_id", problems);
+    for (i, p) in raw.points.iter().enumerate() {
+        let Some(address) = p.address.as_ref() else {
+            continue;
+        };
+        let (device, metric) = match address.value.split_once('|') {
+            Some((d, m)) => (Some(d), m),
+            None => (None, address.value.as_str()),
+        };
+        if metric.is_empty() || device.is_some_and(|d| d.is_empty() || d.contains(['/', '+', '#']))
+        {
+            add(
+                problems,
+                format!("{base}.points[{i}].address"),
+                "expected 'metric' or 'device|metric'",
+            );
+            ok = false;
+        }
+    }
+    let settings = SparkplugIngestSettings {
+        url: url?,
+        mqtt_version: version?,
+        client_id: s.client_id.clone(),
+        username: s.username.clone(),
+        password: password?,
+        ca_file: s.ca_file.as_ref().map(PathBuf::from),
+        group_id: group_id?,
+        edge_node_id: edge_node_id?,
+    };
+    ok.then_some(settings)
+}
+
+fn plugin(base: &str, raw: &RawConnection, problems: &mut Problems) -> Option<PluginSettings> {
+    let Some(p) = raw.plugin.as_ref() else {
+        missing_block(base, "plugin", problems);
+        return None;
+    };
+    let b = format!("{base}.plugin");
+    let mut ok = true;
+    let path = required(p.path.as_ref(), format!("{b}.path"), "path", problems).map(PathBuf::from);
+    if path.as_ref().is_some_and(|p| !p.is_absolute()) {
+        add(problems, format!("{b}.path"), "must be an absolute path");
+        ok = false;
+    }
+    if p.sha256
+        .as_ref()
+        .is_some_and(|h| h.len() != 64 || !h.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        add(
+            problems,
+            format!("{b}.sha256"),
+            "expected 64 hex characters",
+        );
+        ok = false;
+    }
+    let mut secrets = std::collections::BTreeMap::new();
+    for (name, value) in p.secrets.iter().flatten() {
+        match secret(Some(value), format!("{b}.secrets.{name}"), problems) {
+            Some(Some(reference)) => {
+                secrets.insert(name.clone(), reference);
+            }
+            _ => ok = false,
+        }
+    }
+    ok.then_some(PluginSettings {
+        path: path?,
+        sha256: p.sha256.as_ref().map(|h| h.to_ascii_lowercase()),
+        settings: p.settings.clone().unwrap_or_default(),
+        secrets,
+    })
 }
 
 fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<OpcUaSettings> {
@@ -1261,6 +1406,28 @@ fn http(base: &str, raw: Option<&RawHttp>, problems: &mut Problems) -> Option<Ht
         url: url.to_owned(),
         ca_file: raw.ca_file.clone().map(PathBuf::from),
         auth,
+    })
+}
+
+fn file(base: &str, raw: Option<&RawFile>, problems: &mut Problems) -> Option<FileSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "file", problems);
+        return None;
+    };
+    let path = format!("{base}.file.name");
+    let name = required(raw.name.as_ref(), path.clone(), "name", problems)?;
+    let relative =
+        !name.starts_with('/') && name.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    if !relative || !(name.ends_with(".csv") || name.ends_with(".json")) {
+        add(
+            problems,
+            path,
+            "a relative path without '..' that ends in .csv or .json",
+        );
+        return None;
+    }
+    Some(FileSettings {
+        name: name.to_owned(),
     })
 }
 

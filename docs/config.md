@@ -206,7 +206,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:`, `sparkplug:`, `plugin:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -352,12 +352,41 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `bearer_token` | none | secret reference; `https` only |
 | `username`, `password` | none | basic authentication; `password` is a secret reference; `https` only |
 
+**`file`** (values that another program writes to a file, read only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | path below the ingest directory, ending in `.csv` or `.json` |
+
+The ingest directory is `/var/lib/heptgon-ingest`, or `HEPTGON_INGEST_DIR` in the environment of the
+daemon. The configuration cannot change it.
+
 **`mbus`** (reads meter data only)
 
 | Key | Default | Meaning |
 |---|---|---|
 | `host` | required | the transparent M-Bus to TCP gateway |
 | `port` | required | gateways differ |
+
+**`sparkplug`** (subscribes only; addresses are `metric` or `device|metric`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | `mqtt://host:1883` or `mqtts://host:8883` |
+| `mqtt_version` | `3.1.1` | `3.1.1` or `5` |
+| `client_id` | `heptgon-<node>-<connection>-ingest` | |
+| `username`, `password` | none | the password is a reference |
+| `ca_file` | system roots | `mqtts` only |
+| `group_id`, `edge_node_id` | required | the edge node to read |
+
+**`plugin`** (experimental, see [plugins.md](plugins.md); addresses are those of the plugin)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | required | absolute path of the program, inside the plugin directory |
+| `sha256` | none | refuse the program if its hash differs |
+| `settings` | none | text values passed to the plugin |
+| `secrets` | none | name to reference, resolved and passed to the plugin |
 
 ### `sim` options
 

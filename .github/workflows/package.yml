@@ -97,11 +97,8 @@ jobs:
       - name: Build the pages of heptgon-ui
         working-directory: crates/heptgon-ui/web
         run: npm ci --ignore-scripts && npm run build
-      - run: cargo build --release --locked -p heptgond -p heptgonctl
-      # On its own: in one build, cargo would give heptgond the features that only heptgon-ui needs.
-      - run: cargo build --release --locked -p heptgon-ui
-        env:
-          HEPTGON_UI_REQUIRE_WEB: "1"
+      - name: Build against the glibc of bookworm
+        run: deploy/packaging/compile.sh
       - run: |
           mkdir -p dist
           for crate in heptgond heptgon-ui; do
