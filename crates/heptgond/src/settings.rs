@@ -9,7 +9,9 @@ use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
 use std::collections::HashMap;
 
-use heptgon_sink_json::client::{LinkSettings, Password, PayloadKind, TlsSettings, Version};
+use heptgon_sink_json::client::{
+    ClientIdentity, LinkSettings, Password, PayloadKind, TlsSettings, Version,
+};
 use heptgon_sink_json::encode::{NodeInfo, Options, PointMeta, will_message};
 use heptgon_sink_json::message::Message;
 use heptgon_sink_json::sink::{ConnectionInfo, DeliverySettings, Setup};
@@ -141,11 +143,38 @@ fn credentials(sink: &SinkConfig) -> Result<(Option<Password>, Option<TlsSetting
                 )
             }
         };
-        Some(TlsSettings { ca_pem })
+        let identity = client_identity(
+            sink.client_cert_file.as_deref(),
+            sink.client_key_file.as_deref(),
+        )
+        .map_err(|(path, reason)| StartError::CaFile {
+            sink: sink.id.to_string(),
+            path,
+            reason,
+        })?;
+        Some(TlsSettings { ca_pem, identity })
     } else {
         None
     };
     Ok((password, tls))
+}
+
+/// Reads the client certificate and key of `mqtts`, or the path and reason of what cannot be read.
+pub(crate) fn client_identity(
+    cert: Option<&std::path::Path>,
+    key: Option<&std::path::Path>,
+) -> Result<Option<ClientIdentity>, (String, String)> {
+    let read = |path: &std::path::Path| {
+        heptgon_config::read_small_file(path)
+            .map_err(|e| (path.display().to_string(), e.kind().to_string()))
+    };
+    let (Some(cert), Some(key)) = (cert, key) else {
+        return Ok(None);
+    };
+    Ok(Some(ClientIdentity {
+        cert_pem: read(cert)?,
+        key_pem: read(key)?,
+    }))
 }
 
 fn link(

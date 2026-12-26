@@ -749,7 +749,17 @@ fn build_mqtt(
                 )
             })?),
         };
-        Some(MqttTls { ca_pem })
+        let identity = crate::settings::client_identity(
+            m.client_cert_file.as_deref(),
+            m.client_key_file.as_deref(),
+        )
+        .map_err(|(path, reason)| {
+            fail(
+                "client certificate",
+                format!("cannot read '{path}': {reason}"),
+            )
+        })?;
+        Some(MqttTls { ca_pem, identity })
     } else {
         None
     };
@@ -816,7 +826,17 @@ fn build_sparkplug(
                 )
             })?),
         };
-        Some(MqttTls { ca_pem })
+        let identity = crate::settings::client_identity(
+            s.client_cert_file.as_deref(),
+            s.client_key_file.as_deref(),
+        )
+        .map_err(|(path, reason)| {
+            fail(
+                "client certificate",
+                format!("cannot read '{path}': {reason}"),
+            )
+        })?;
+        Some(MqttTls { ca_pem, identity })
     } else {
         None
     };

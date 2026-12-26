@@ -56,6 +56,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `include_source_mapping` | `false` | `mqtt-json` only. Add connector name and address to `meta`. Off because addresses reveal plant internals. |
 | `username`, `password` | none | `password` must be a secret reference. |
 | `ca_file` | system roots | Extra CA for `mqtts://`. Requires `mqtts`. |
+| `client_cert_file`, `client_key_file` | none | Mutual TLS: a PEM certificate (with any intermediates) and its key, not encrypted. Both or neither; `mqtts` only. Read when the daemon starts or the entry restarts. |
 | `client_id` | `heptgon-{node}-{sink}` | MQTT client id. Must be unique per broker. |
 | `queue` | required | Durable queue in front of the sink, see below. |
 
@@ -229,6 +230,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `url` | required | `mqtt://` or `mqtts://` |
 | `mqtt_version`, `qos`, `client_id` | `3.1.1`, 1, generated | |
 | `username`, `password`, `ca_file` | none | `password` is a reference; `ca_file` needs `mqtts://` |
+| `client_cert_file`, `client_key_file` | none | Mutual TLS, as for a sink |
 | `allow_own_namespace` | false | Topics that can match `<enterprise>/...` or `spBv1.0/...` (also `#` and `+` at the first level) are refused to prevent loops |
 
 **`opcua`** (Read, Browse, Subscribe only)
@@ -377,6 +379,7 @@ daemon. The configuration cannot change it.
 | `client_id` | `heptgon-<node>-<connection>-ingest` | |
 | `username`, `password` | none | the password is a reference |
 | `ca_file` | system roots | `mqtts` only |
+| `client_cert_file`, `client_key_file` | none | Mutual TLS, as for a sink |
 | `group_id`, `edge_node_id` | required | the edge node to read |
 
 **`plugin`** (experimental, see [plugins.md](plugins.md); addresses are those of the plugin)

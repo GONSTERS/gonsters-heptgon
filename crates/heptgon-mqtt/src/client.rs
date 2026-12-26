@@ -30,6 +30,23 @@ pub enum Version {
 pub struct TlsSettings {
     /// PEM certificates that verify the broker.
     pub ca_pem: Option<Vec<u8>>,
+    /// The certificate the client shows the broker (mutual TLS).
+    pub identity: Option<ClientIdentity>,
+}
+
+/// A client certificate chain and its private key, both PEM. The key is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClientIdentity {
+    /// The certificate, then any intermediates.
+    pub cert_pem: Vec<u8>,
+    /// The private key of the first certificate, not encrypted.
+    pub key_pem: Vec<u8>,
+}
+
+impl fmt::Debug for ClientIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClientIdentity(***)")
+    }
 }
 
 /// A broker password. It prints as `***`.
@@ -317,8 +334,8 @@ impl Retry {
 }
 
 fn tls_config(tls: &TlsSettings) -> Result<Arc<rustls::ClientConfig>, LinkError> {
-    use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
     let mut roots = rustls::RootCertStore::empty();
     match &tls.ca_pem {
@@ -350,8 +367,22 @@ fn tls_config(tls: &TlsSettings) -> Result<Arc<rustls::ClientConfig>, LinkError>
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| LinkError::Settings(format!("TLS versions: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_root_certificates(roots);
+    let Some(identity) = &tls.identity else {
+        return Ok(Arc::new(config.with_no_client_auth()));
+    };
+    // The parser's and rustls's messages do not quote the key.
+    let certs = CertificateDer::pem_slice_iter(&identity.cert_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .filter(|certs| !certs.is_empty())
+        .ok_or_else(|| LinkError::Settings("client certificate file is not valid PEM".into()))?;
+    let key = PrivateKeyDer::from_pem_slice(&identity.key_pem).map_err(|_| {
+        LinkError::Settings("client key file holds no private key in PEM, not encrypted".into())
+    })?;
+    let config = config
+        .with_client_auth_cert(certs, key)
+        .map_err(|e| LinkError::Settings(format!("client certificate and key: {e}")))?;
     Ok(Arc::new(config))
 }
 
@@ -755,11 +786,31 @@ mod tests {
     fn bad_ca_bundle_is_a_settings_error() {
         let bad = TlsSettings {
             ca_pem: Some(b"not a certificate".to_vec()),
+            ..TlsSettings::default()
         };
         assert!(matches!(tls_config(&bad), Err(LinkError::Settings(_))));
         let empty = TlsSettings {
             ca_pem: Some(Vec::new()),
+            ..TlsSettings::default()
         };
         assert!(matches!(tls_config(&empty), Err(LinkError::Settings(_))));
+    }
+
+    #[test]
+    fn a_client_identity_that_cannot_be_used_is_a_settings_error() {
+        let identity = ClientIdentity {
+            cert_pem: b"not a certificate".to_vec(),
+            key_pem: b"-----BEGIN PRIVATE KEY-----\nSECRETMARKER\n".to_vec(),
+        };
+        let printed = format!("{identity:?}");
+        assert_eq!(printed, "ClientIdentity(***)");
+        let tls = TlsSettings {
+            ca_pem: None,
+            identity: Some(identity),
+        };
+        let Err(LinkError::Settings(why)) = tls_config(&tls) else {
+            unreachable!("accepted");
+        };
+        assert!(!why.contains("SECRETMARKER"), "{why}");
     }
 }
