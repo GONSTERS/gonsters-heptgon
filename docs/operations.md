@@ -282,19 +282,20 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on. `M
 ### Serial ports (Modbus RTU)
 
 Modbus RTU is the only connector that opens a serial device. The packaged `heptgond.service` sets
-`PrivateDevices=true`, so the service does not see the host's serial ports. To allow them, run
-`sudo systemctl edit heptgond`, add:
+`PrivateDevices=true`, so the service does not see the host's serial ports. The package ships a
+drop-in that opens them ([packaging.md](packaging.md)):
 
 ```
-[Service]
-PrivateDevices=false
-SupplementaryGroups=dialout
+sudo install -D -m 644 /usr/share/doc/heptgon/modbus-rtu.conf.example \
+  /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudoedit /etc/systemd/system/heptgond.service.d/modbus-rtu.conf   # name your device
+sudo systemctl daemon-reload && sudo systemctl restart heptgond
 ```
 
-then `sudo systemctl restart heptgond`. This loosens the sandbox: the service now sees the host's
-devices, and the `dialout` group may open every serial port. Prefer a stable name such as
-`/dev/serial/by-id/...` for `device`. This override has not been tested on hardware, and RTU
-itself only against a pseudo-terminal ([modbus.md](connectors/modbus.md#simulator-gaps)).
+This loosens the sandbox: the service gets the devices the drop-in lists, and the `dialout` group.
+Prefer a stable name such as `/dev/serial/by-id/...` for `device`. The drop-in has not been tested
+on hardware, and RTU itself only against a pseudo-terminal
+([modbus.md](connectors/modbus.md#simulator-gaps)).
 
 ### Connector chaos tests
 
