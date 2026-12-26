@@ -36,3 +36,4 @@ soak-out-*/
 node_modules/
 # Traces and pictures of failed browser tests
 /crates/heptgon-ui/web/test-results/
+/third_party/rumqttc/target
