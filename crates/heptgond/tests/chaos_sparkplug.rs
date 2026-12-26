@@ -506,8 +506,10 @@ connections:
 
     /// Retained Sparkplug messages of this group: there must be none, replayed or not.
     fn assert_nothing_retained(&self) {
-        let out = Command::new("mosquitto_sub")
+        let out = Command::new("timeout")
             .args([
+                "20",
+                "mosquitto_sub",
                 "-h",
                 &host(),
                 "-p",

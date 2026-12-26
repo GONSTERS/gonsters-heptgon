@@ -288,7 +288,11 @@ connections:
             "-W".into(),
             "3".into(),
         ]);
-        let out = Command::new("mosquitto_sub").args(args).output().unwrap();
+        let out = Command::new("timeout")
+            .args(["20", "mosquitto_sub"])
+            .args(args)
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(str::to_owned)
@@ -443,7 +447,10 @@ fn both_sinks_publish_side_by_side_and_the_node_dies_cleanly() {
         "-W".into(),
         "3".into(),
     ]);
-    let _ = Command::new("mosquitto_sub").args(args).output();
+    let _ = Command::new("timeout")
+        .args(["20", "mosquitto_sub"])
+        .args(args)
+        .output();
     std::fs::remove_dir_all(&s.dir).unwrap();
 }
 
@@ -630,7 +637,10 @@ fn a_sparkplug_sink_without_a_broker_does_not_disturb_the_json_sink() {
         "-W".into(),
         "3".into(),
     ]);
-    let _ = Command::new("mosquitto_sub").args(args).output();
+    let _ = Command::new("timeout")
+        .args(["20", "mosquitto_sub"])
+        .args(args)
+        .output();
     std::fs::remove_dir_all(&s.dir).unwrap();
 }
 
@@ -662,6 +672,9 @@ fn a_birth_larger_than_10_kib_is_delivered() {
         "-W".into(),
         "3".into(),
     ]);
-    let _ = Command::new("mosquitto_sub").args(args).output();
+    let _ = Command::new("timeout")
+        .args(["20", "mosquitto_sub"])
+        .args(args)
+        .output();
     std::fs::remove_dir_all(&s.dir).unwrap();
 }
