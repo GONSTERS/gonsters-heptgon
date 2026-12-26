@@ -39,7 +39,7 @@ test('a connection shows the block of its connector only, derived from the schem
   expect(connector.kind).toBe('choice');
   expect(connector.choices).toContain('modbus');
   expect(connector.choices).not.toContain('params');
-  expect(connector.choices).toHaveLength(17);
+  expect(connector.choices).toHaveLength(18);
   expect(keys('s7')).toContain('s7');
   expect(keys('s7')).not.toContain('modbus');
   expect(keys('')).toEqual(expect.arrayContaining(['id', 'params', 'points']));
@@ -58,6 +58,8 @@ test('the schema marks every field that takes a secret reference', () => {
     fields(schema, def).filter((f) => f.secret).map((f) => `${def}.${f.key}`),
   );
   expect(marked.sort()).toEqual([
+    'RawHttp.bearer_token',
+    'RawHttp.password',
     'RawMqttIngest.password',
     'RawOpcUa.password',
     'RawSink.password',

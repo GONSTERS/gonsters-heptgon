@@ -206,7 +206,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -342,6 +342,15 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | |
 | `port` | required | TCP port of the PLC's MEWTOCOL connection, as set in its configuration |
 | `station` | 1 | station (unit) number, 1 to 99 |
+
+**`http`** (polls a JSON document, `GET` only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | `http://` or `https://` |
+| `ca_file` | system store | CA certificate of the server (`https`) |
+| `bearer_token` | none | secret reference; `https` only |
+| `username`, `password` | none | basic authentication; `password` is a secret reference; `https` only |
 
 **`mbus`** (reads meter data only)
 

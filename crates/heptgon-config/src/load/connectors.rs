@@ -12,6 +12,8 @@ use crate::model::{
     ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
     OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
 };
+use crate::model::{HttpCredentials, HttpSettings};
+use crate::raw::RawHttp;
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawMbus,
     RawMewtocol, RawModbus, RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
@@ -39,6 +41,7 @@ pub(super) struct Blocks {
     pub(super) mbus: Option<MbusSettings>,
     pub(super) hostlink: Option<HostlinkSettings>,
     pub(super) mewtocol: Option<MewtocolSettings>,
+    pub(super) http: Option<HttpSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -71,6 +74,7 @@ pub(super) fn validate(
         (ConnectorKind::Mbus, raw.mbus.is_some()),
         (ConnectorKind::Hostlink, raw.hostlink.is_some()),
         (ConnectorKind::Mewtocol, raw.mewtocol.is_some()),
+        (ConnectorKind::Http, raw.http.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -107,6 +111,7 @@ pub(super) fn validate(
         ConnectorKind::Mbus => out.mbus = mbus(base, raw.mbus.as_ref(), problems),
         ConnectorKind::Hostlink => out.hostlink = hostlink(base, raw.hostlink.as_ref(), problems),
         ConnectorKind::Mewtocol => out.mewtocol = mewtocol(base, raw.mewtocol.as_ref(), problems),
+        ConnectorKind::Http => out.http = http(base, raw.http.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -126,6 +131,7 @@ pub(super) fn validate(
         ConnectorKind::Mbus => out.mbus.is_some(),
         ConnectorKind::Hostlink => out.hostlink.is_some(),
         ConnectorKind::Mewtocol => out.mewtocol.is_some(),
+        ConnectorKind::Http => out.http.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -1179,6 +1185,83 @@ fn mewtocol(
         station,
     };
     ok.then_some(settings)
+}
+
+fn http(base: &str, raw: Option<&RawHttp>, problems: &mut Problems) -> Option<HttpSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "http", problems);
+        return None;
+    };
+    let b = format!("{base}.http");
+    let url = required(raw.url.as_ref(), format!("{b}.url"), "url", problems)?;
+    let mut ok = true;
+    // The URL may hold a token in its query: no message repeats it.
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        (None, None) => (false, ""),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || url.contains(char::is_whitespace) {
+        add(
+            problems,
+            format!("{b}.url"),
+            "an http:// or https:// URL without a user name is needed",
+        );
+        ok = false;
+    }
+    let token = secret(
+        raw.bearer_token.as_ref(),
+        format!("{b}.bearer_token"),
+        problems,
+    );
+    let password = secret(raw.password.as_ref(), format!("{b}.password"), problems);
+    let (token, password) = (token?, password?);
+    if raw.username.is_some() != password.is_some() {
+        add(
+            problems,
+            format!("{b}.username"),
+            "username and password go together",
+        );
+        ok = false;
+    }
+    if token.is_some() && password.is_some() {
+        add(
+            problems,
+            format!("{b}.bearer_token"),
+            "use a token or a password, not both",
+        );
+        ok = false;
+    }
+    if (token.is_some() || password.is_some()) && !secure {
+        add(
+            problems,
+            format!("{b}.url"),
+            "credentials are only sent over https",
+        );
+        ok = false;
+    }
+    if raw.ca_file.is_some() && !secure {
+        add(
+            problems,
+            format!("{b}.ca_file"),
+            "ca_file needs an https:// URL",
+        );
+        ok = false;
+    }
+    let auth = match (token, &raw.username, password) {
+        (Some(token), _, _) => Some(HttpCredentials::Bearer(token)),
+        (None, Some(username), Some(password)) => Some(HttpCredentials::Basic {
+            username: username.clone(),
+            password,
+        }),
+        _ => None,
+    };
+    ok.then(|| HttpSettings {
+        url: url.to_owned(),
+        ca_file: raw.ca_file.clone().map(PathBuf::from),
+        auth,
+    })
 }
 
 fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<MbusSettings> {

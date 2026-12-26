@@ -877,6 +877,10 @@ fn snmp(host: &str) -> String {
     format!("snmp: {{ host: {host}, version: v2c, community: '${{env:KEPT_SECRET}}' }}, ")
 }
 
+fn http(host: &str) -> String {
+    format!("http: {{ url: 'https://{host}/x', username: u, password: '${{env:KEPT_SECRET}}' }}, ")
+}
+
 const DRAFT_PATHS: [&str; 2] = ["/api/config/test-read", "/api/config/browse"];
 
 #[tokio::test]
@@ -887,9 +891,12 @@ async fn a_kept_reference_stays_with_its_server_in_a_test() {
         ("mqtt", mqtt("plc", kept), mqtt("elsewhere", kept)),
         ("opcua", opcua("plc"), opcua("elsewhere")),
         ("snmp", snmp("plc"), snmp("elsewhere")),
+        ("http", http("plc"), http("elsewhere")),
     ] {
         let address = if connector == "snmp" {
             "1.3.6.1"
+        } else if connector == "http" {
+            "/x"
         } else {
             address
         };

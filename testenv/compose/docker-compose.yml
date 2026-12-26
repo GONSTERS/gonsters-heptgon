@@ -124,6 +124,13 @@ services:
     ports:
       - "127.0.0.1:19094:9094"
 
+  http-sim:
+    profiles: ["sims"]
+    build: ../simulators/http
+    image: heptgon-http-sim:local
+    ports:
+      - "127.0.0.1:18080:8080"
+
   mbus-sim:
     profiles: ["sims"]
     build: ../simulators/mbus

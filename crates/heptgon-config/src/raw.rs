@@ -211,6 +211,9 @@ pub(crate) struct RawConnection {
     /// `mbus` connections only.
     #[serde(default)]
     pub(crate) mbus: Option<RawMbus>,
+    /// `http` connections only.
+    #[serde(default)]
+    pub(crate) http: Option<RawHttp>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
     /// Template whose points are added to this connection.
@@ -516,6 +519,25 @@ pub(crate) struct RawMewtocol {
     /// Default 1.
     #[serde(default)]
     pub(crate) station: Option<u8>,
+}
+
+/// HTTP polling of a JSON document (`GET` only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawHttp {
+    pub(crate) url: Option<String>,
+    #[serde(default)]
+    pub(crate) ca_file: Option<String>,
+    /// Secret reference.
+    #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
+    pub(crate) bearer_token: Option<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// Secret reference.
+    #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
+    pub(crate) password: Option<String>,
 }
 
 /// M-Bus meters behind a TCP gateway (read only).

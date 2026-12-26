@@ -639,6 +639,20 @@ fn mewtocol_case() -> Option<Case> {
     })
 }
 
+fn http_case() -> Option<Case> {
+    let upstream = server("HEPTGON_TEST_HTTP", None)?;
+    Some(Case {
+        name: "web01",
+        block: "    connector: http\n    http: { url: 'http://127.0.0.1:PORT/data.json' }\n".into(),
+        points: vec![
+            ("/press/temp".into(), "real", "float32"),
+            ("/press/count".into(), "int", "int16"),
+            ("/press/running".into(), "in1", "bool"),
+        ],
+        server: Proxy::start(upstream),
+    })
+}
+
 fn mbus_case() -> Option<Case> {
     let upstream = server("HEPTGON_TEST_MBUS", None)?;
     Some(Case {
@@ -779,6 +793,11 @@ fn mewtocol_broker_outage_is_replayed() {
 }
 
 #[test]
+fn http_broker_outage_is_replayed() {
+    http_case().iter().for_each(broker_outage);
+}
+
+#[test]
 fn mbus_broker_outage_is_replayed() {
     mbus_case().iter().for_each(broker_outage);
 }
@@ -859,6 +878,11 @@ fn mewtocol_survives_20_server_outages() {
 }
 
 #[test]
+fn http_survives_20_server_outages() {
+    http_case().iter().for_each(server_outages);
+}
+
+#[test]
 fn mbus_survives_20_server_outages() {
     mbus_case().iter().for_each(server_outages);
 }
@@ -911,7 +935,7 @@ fn hostile_server(case: &Case) {
 
 #[test]
 fn hostile_answers_do_not_panic_any_connector() {
-    let cases: [fn() -> Option<Case>; 15] = [
+    let cases: [fn() -> Option<Case>; 16] = [
         modbus_case,
         opcua_case,
         s7_case,
@@ -927,6 +951,7 @@ fn hostile_answers_do_not_panic_any_connector() {
         mbus_case,
         hostlink_case,
         mewtocol_case,
+        http_case,
     ];
     // At once: each run is mostly waiting.
     std::thread::scope(|scope| {
