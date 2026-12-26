@@ -100,6 +100,8 @@ async function check(page: Page, what: string, ready?: (width: number) => Promis
 }
 
 async function open(page: Page, gateway: Gateway, screen: string) {
+  // A form asks for recent input (60 s), and the checks of the screens before it can take longer.
+  await page.keyboard.press('Shift');
   await page.goto(`${gateway.url}#${screen}`);
   const [name, id, entry] = screen.split('/');
   const section = name === 'edit' ? (id === 'sink' ? 'outputs' : 'connections') : id ? 'connections' : name;
