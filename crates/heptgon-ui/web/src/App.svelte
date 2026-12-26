@@ -8,6 +8,7 @@
   import { t } from './lib/i18n';
   import { FOR_ENGINEERS, parse, SCREENS, type Route } from './lib/route';
   import { session } from './lib/session.svelte';
+  import About from './screens/About.svelte';
   import Activity from './screens/Activity.svelte';
   import Agents from './screens/Agents.svelte';
   import Assets from './screens/Assets.svelte';
@@ -16,6 +17,7 @@
   import Connections from './screens/Connections.svelte';
   import Edit from './screens/Edit.svelte';
   import Login from './screens/Login.svelte';
+  import Manual from './screens/Manual.svelte';
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
   import Proposals from './screens/Proposals.svelte';
@@ -201,6 +203,10 @@
         <Agents />
       {:else if route.name === 'proposals'}
         <Proposals />
+      {:else if route.name === 'manual'}
+        <Manual />
+      {:else if route.name === 'about'}
+        <About />
       {:else}
         <Activity />
       {/if}

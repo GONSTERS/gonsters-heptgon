@@ -7,7 +7,10 @@ ARG RUST_VERSION=1.100.1
 
 # Node.js is only here: the pages of heptgon-ui are the same for every architecture.
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS web
-WORKDIR /web
+# The pages take the version from the workspace and the manual from the documentation.
+WORKDIR /src/crates/heptgon-ui/web
+COPY Cargo.toml /src/
+COPY docs/user-manual.md docs/user-manual.id.md /src/docs/
 COPY crates/heptgon-ui/web/package.json crates/heptgon-ui/web/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY crates/heptgon-ui/web/ ./
@@ -15,12 +18,12 @@ RUN npm run build
 
 # deploy/packaging/build.sh takes the pages from here.
 FROM scratch AS web-files
-COPY --from=web /web/dist /
+COPY --from=web /src/crates/heptgon-ui/web/dist /
 
 FROM rust:${RUST_VERSION}-slim-bookworm AS build-ui
 WORKDIR /src
 COPY . .
-COPY --from=web /web/dist crates/heptgon-ui/web/dist
+COPY --from=web /src/crates/heptgon-ui/web/dist crates/heptgon-ui/web/dist
 RUN HEPTGON_UI_REQUIRE_WEB=1 cargo build --release --locked -p heptgon-ui \
     && install -D target/release/heptgon-ui /out/usr/bin/heptgon-ui
 

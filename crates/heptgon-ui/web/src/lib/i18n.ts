@@ -660,6 +660,15 @@ const en = {
 
   nav_agents: 'Agents',
   nav_proposals: 'Proposals',
+  nav_manual: 'Manual',
+  nav_about: 'About',
+  about_what: 'Heptgon reads machines and publishes their values. It never writes to a device.',
+  about_gateway: 'Gateway version',
+  about_ui: 'Web UI version',
+  about_unknown: 'not known',
+  about_licence: 'Licence',
+  about_licence_text: 'Apache-2.0. The licences of the parts it is built from are in the documentation folder of the package.',
+  about_source: 'Source and documentation',
   changes_proposal: 'Proposal {id} by agent {agent}',
 
   agents_title: 'Agents',
@@ -1433,6 +1442,15 @@ const id: Record<Key, string> = {
 
   nav_agents: 'Agen',
   nav_proposals: 'Usulan',
+  nav_manual: 'Manual',
+  nav_about: 'Tentang',
+  about_what: 'Heptgon membaca mesin dan mengirim nilainya. Heptgon tidak pernah menulis ke perangkat.',
+  about_gateway: 'Versi gateway',
+  about_ui: 'Versi UI web',
+  about_unknown: 'tidak diketahui',
+  about_licence: 'Lisensi',
+  about_licence_text: 'Apache-2.0. Lisensi komponen penyusunnya ada di folder dokumentasi paket.',
+  about_source: 'Kode sumber dan dokumentasi',
   changes_proposal: 'Usulan {id} dari agen {agent}',
 
   agents_title: 'Agen',
