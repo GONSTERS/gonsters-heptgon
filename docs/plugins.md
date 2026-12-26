@@ -37,6 +37,10 @@ connections:
 Each connect starts a new process. A plugin that exits, does not answer in 10 s or answers wrongly
 makes its own points `bad`; the daemon restarts it with backoff. Messages are limited to 1 MiB.
 
+## Plugins in this repository
+
+- [SQL polling of PostgreSQL](connectors/sql.md).
+
 ## Writing one
 
 In Rust: implement `Connector` and call `heptgon_plugin_proto::serve`

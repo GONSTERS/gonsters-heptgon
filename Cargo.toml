@@ -4,6 +4,7 @@ members = [
     "crates/heptgon-plugin-proto",
     "crates/heptgon-plugin-host",
     "crates/heptgon-plugin-sample",
+    "crates/heptgon-plugin-sql",
     "crates/heptgon-core",
     "crates/heptgon-config",
     "crates/heptgon-connector-sdk",

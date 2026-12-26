@@ -24,6 +24,7 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `file` | [file.md](file.md) | read | own code ([ADR-0039](../adr/0039-file-ingestion.md)) | real files |
 | `mbus` | [mbus.md](mbus.md) | read (`REQ_UD2`) | own code ([ADR-0028](../adr/0028-mbus-client.md)) | own test meters; frames checked once with pyMeterBus |
 | `sparkplug` | [sparkplug.md](sparkplug.md) | subscribe (push) | own code ([ADR-0040](../adr/0040-sparkplug-ingest.md)) | messages built by this project |
+| `plugin`: SQL | [sql.md](sql.md) | read (`select`) | `tokio-postgres` ([ADR-0042](../adr/0042-sql-polling-plugin.md)) | PostgreSQL 17 |
 | `sim` | [../config.md](../config.md) | generated | none | nothing to test against |
 
 Rules that hold for every connector:
