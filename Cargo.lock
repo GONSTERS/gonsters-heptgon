@@ -1561,6 +1561,7 @@ dependencies = [
  "heptgon-api",
  "heptgon-config",
  "heptgon-core",
+ "heptgon-mqtt",
  "hyper",
  "hyper-util",
  "rcgen",

@@ -30,3 +30,7 @@ listen: 127.0.0.1:8443
 # Ask for the latest release when the About screen is opened (docs/ui.md). Off by default.
 # update:
 #   check: true
+
+# Show other gateways from their status on a broker (docs/ui.md). Off by default.
+# fleet:
+#   url: mqtts://broker:8883

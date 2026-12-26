@@ -20,6 +20,7 @@ getrandom.workspace = true
 heptgon-api.workspace = true
 heptgon-config.workspace = true
 heptgon-core.workspace = true
+heptgon-mqtt.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
 rcgen.workspace = true

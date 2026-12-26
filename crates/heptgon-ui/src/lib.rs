@@ -6,6 +6,7 @@ mod assets;
 pub mod daemon;
 mod files;
 mod first_run;
+pub mod fleet;
 mod limiter;
 mod mcp;
 mod proposals;

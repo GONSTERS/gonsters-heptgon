@@ -21,6 +21,7 @@
   import Outputs from './screens/Outputs.svelte';
   import Overview from './screens/Overview.svelte';
   import Proposals from './screens/Proposals.svelte';
+  import Fleet from './screens/Fleet.svelte';
   import Start from './screens/Start.svelte';
   import Yaml from './screens/Yaml.svelte';
 
@@ -205,6 +206,8 @@
         <Proposals />
       {:else if route.name === 'manual'}
         <Manual />
+      {:else if route.name === 'fleet'}
+        <Fleet />
       {:else if route.name === 'about'}
         <About />
       {:else}

@@ -1,4 +1,4 @@
-export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes', 'agents', 'proposals'] as const;
+export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'fleet', 'yaml', 'changes', 'agents', 'proposals'] as const;
 /** Reached from the menu of the user, not from the navigation. */
 export const HELP = ['manual', 'about'] as const;
 /** What only an Engineer has in the navigation: the config file and what agents may do with it. */
