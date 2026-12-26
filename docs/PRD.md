@@ -113,6 +113,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-R03 P0:** Bound memory and control replay rate; preserve per-point ordering and detect gaps via sequence.
 - **FR-R04 P0:** Surface disk full, overflow, corrupt queue and broker outages as metrics/events.
 - **FR-R05 P0:** Configurable fsync/durability trade-off, documented loss window.
+- **FR-R06 P2:** Warm standby: a gateway reads the devices only while the named active gateway's status on the broker is offline or silent, and stops when it is back. A split network may make both publish; the guide says so.
 
 ### 5.6 Configuration, API and security
 - **FR-M01 P0:** YAML files for node, connections, mappings and sinks; generated JSON Schema; `heptgonctl validate`.

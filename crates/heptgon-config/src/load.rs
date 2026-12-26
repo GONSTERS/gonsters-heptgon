@@ -14,6 +14,7 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
+use crate::model::StandbyConfig;
 use crate::model::{AggregateFunction, Derived};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
@@ -153,6 +154,10 @@ impl Problems {
 
 fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigError> {
     let node = validate_node(&raw.node, &mut problems);
+    if raw.node.standby.is_some() && !raw.sinks.iter().any(|s| s.kind.value == "mqtt-json") {
+        let why = "a standby watches the broker of an 'mqtt-json' sink: there is none";
+        problems.add::<()>("node.standby".into(), None, why);
+    }
 
     if raw.sinks.is_empty() {
         problems.add::<()>("sinks".into(), None, "at least one sink is required");
@@ -376,6 +381,25 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
         site: site?,
         hierarchy: hierarchy?,
         api: api?,
+        standby: validate_standby(raw, problems),
+    })
+}
+
+fn validate_standby(raw: &RawNode, problems: &mut Problems) -> Option<StandbyConfig> {
+    let standby = raw.standby.as_ref()?;
+    let of = segment(&standby.of, "node.standby.of".into(), problems)?;
+    if standby.of.value == raw.id.value {
+        let why = "a gateway cannot stand by for itself";
+        problems.add("node.standby.of".into(), Some(&standby.of), why);
+    }
+    let after = standby.takeover_after_s.unwrap_or(30);
+    if !(10..=3600).contains(&after) {
+        let why = "expected 10 to 3600 seconds";
+        problems.add::<()>("node.standby.takeover_after_s".into(), None, why);
+    }
+    Some(StandbyConfig {
+        of,
+        takeover_after: Duration::from_secs(after),
     })
 }
 

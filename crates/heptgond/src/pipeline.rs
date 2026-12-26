@@ -1072,6 +1072,16 @@ impl Mapper {
     }
 
     /// Records that a connection's source is up or down. Coming up restarts the stale clock.
+    /// Silences the points of a connection that this gateway stops reading for another one:
+    /// no heartbeat or stale sample may follow. `register` brings them back.
+    pub(crate) fn unregister(&mut self, connection: &Segment) {
+        for p in &mut self.points {
+            p.configured &= p.connection != *connection;
+        }
+        self.online.remove(connection);
+        self.points_now.remove(connection.as_str());
+    }
+
     pub(crate) fn set_online(&mut self, connection: &Segment, online: bool, now: Instant) {
         self.online.insert(connection.clone(), online);
         if online {

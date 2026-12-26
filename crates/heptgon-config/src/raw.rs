@@ -39,6 +39,20 @@ pub(crate) struct RawNode {
     pub(crate) hierarchy: Option<Spanned<Vec<String>>>,
     #[serde(default)]
     pub(crate) api: Option<RawApi>,
+    /// Warm standby: read the devices only while another gateway is away.
+    #[serde(default)]
+    pub(crate) standby: Option<RawStandby>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawStandby {
+    /// Node id of the active gateway, with the same enterprise and site.
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// Seconds without the active gateway before this one takes over: 10 to 3600, default 30.
+    #[serde(default)]
+    pub(crate) takeover_after_s: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

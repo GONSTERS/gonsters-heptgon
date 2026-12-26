@@ -708,3 +708,16 @@ fn a_replay_limit_below_the_point_rate_is_warned_about() {
     assert!(with("replay_max_msgs_per_s: 0").is_empty());
     assert!(with("replay_max_msgs_per_s: 1")[0].contains("is below"));
 }
+
+#[test]
+fn a_standby_names_another_gateway_and_a_sane_time() {
+    let with_standby = |s: &str| with("node:\n", &format!("node:\n  standby: {s}\n"));
+    let c = Config::parse(&with_standby("{ of: other }")).unwrap();
+    let standby = c.node.standby.unwrap();
+    assert_eq!(standby.takeover_after.as_secs(), 30);
+    for bad in ["{ of: other, takeover_after_s: 5 }", "{ of: '+' }"] {
+        assert!(err(&with_standby(bad)).contains("node.standby"), "{bad}");
+    }
+    let own = format!("{{ of: {} }}", c.node.id);
+    assert!(err(&with_standby(&own)).contains("for itself"));
+}

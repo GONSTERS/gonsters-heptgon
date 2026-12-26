@@ -55,6 +55,17 @@ pub struct NodeConfig {
     pub hierarchy: Hierarchy,
     /// Management API settings.
     pub api: ApiConfig,
+    /// Warm standby of another gateway. `None`: this one always reads.
+    pub standby: Option<StandbyConfig>,
+}
+
+/// The gateway that this one stands by for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandbyConfig {
+    /// Its node id.
+    pub of: Segment,
+    /// How long it has to be away before this one takes over.
+    pub takeover_after: Duration,
 }
 
 /// Management API settings (FR-M04). The API only listens on a loopback address.
