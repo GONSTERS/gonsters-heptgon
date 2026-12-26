@@ -1300,19 +1300,34 @@ fn validate_connection(
     })
 }
 
+/// `path`, with the dataset of the point before it.
+fn point_path(base: &str, raw: &RawPoint, problems: &mut Problems) -> Option<PointPath> {
+    let mut parse = |at: &str, value: &str, spanned: &Spanned<String>| {
+        let parsed = PointPath::parse(value);
+        parsed
+            .inspect_err(|e| problems.add(format!("{base}.{at}"), Some(spanned), e.to_string()))
+            .ok()
+    };
+    let Some(dataset) = &raw.dataset else {
+        return parse("path", &raw.path.value, &raw.path);
+    };
+    if dataset.value.contains('/') {
+        let why = "a dataset is one level: it cannot hold '/'";
+        problems.add(format!("{base}.dataset"), Some(dataset), why);
+        return None;
+    }
+    parse("dataset", &dataset.value, dataset)?;
+    let joined = format!("{}/{}", dataset.value, raw.path.value);
+    parse("path", &joined, &raw.path)
+}
+
 fn validate_point(
     base: &str,
     raw: &RawPoint,
     default_interval: Option<Duration>,
     problems: &mut Problems,
 ) -> Option<PointConfig> {
-    let path = match PointPath::parse(&raw.path.value) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            problems.add(format!("{base}.path"), Some(&raw.path), e.to_string());
-            None
-        }
-    };
+    let path = point_path(base, raw, problems);
     let data_type = match raw.data_type.value.parse::<DataType>() {
         Ok(t) => Some(t),
         Err(e) => {

@@ -51,7 +51,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
-         unknown field `adress`, expected one of `path`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`"
+         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -707,4 +707,18 @@ fn a_replay_limit_below_the_point_rate_is_warned_about() {
     assert!(with("replay_max_msgs_per_s: 10000").is_empty());
     assert!(with("replay_max_msgs_per_s: 0").is_empty());
     assert!(with("replay_max_msgs_per_s: 1")[0].contains("is below"));
+}
+
+#[test]
+fn a_dataset_is_the_first_level_of_the_point() {
+    let c = Config::parse(&with("path: counter", "dataset: motor, path: counter")).unwrap();
+    let path = c.connections[0].points[1].path.to_string();
+    assert_eq!(path, "motor/counter");
+    for bad in ["a/b", "''", "'+'"] {
+        let e = err(&with(
+            "path: counter",
+            &format!("dataset: {bad}, path: counter"),
+        ));
+        assert!(e.contains(".dataset"), "{bad}: {e}");
+    }
 }

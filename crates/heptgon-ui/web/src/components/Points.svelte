@@ -29,7 +29,7 @@
   const LIMIT = 1_048_576;
 
   /** The schema has them in the order of the alphabet. */
-  const FIRST = ['path', 'address', 'type'];
+  const FIRST = ['path', 'address', 'type', 'dataset'];
   const rank = (f: Field) => FIRST.indexOf(f.key) + 1 || FIRST.length + 1;
   const columns = untrack(() => fields)
     .toSorted((a, b) => rank(a) - rank(b))
@@ -39,7 +39,8 @@
         : [{ name: f.key, group: '', f }],
     );
   const block = (v: unknown): Values => (object(v) ? v : {});
-  const pathOf = (p: unknown) => String(block(p).path ?? '');
+  /** As the gateway names the point: its dataset is the first level. */
+  const pathOf = (p: unknown) => [block(p).dataset, block(p).path ?? ''].filter((part) => part !== undefined).join('/');
   const own = $derived(Array.isArray(points) ? (points as unknown[]) : []);
 
   /** What a changed point was when it was loaded. */
@@ -115,7 +116,7 @@
     // The copy has to be seen.
     query = '';
     const paths = new Set(own.map(pathOf));
-    const base = `${pathOf(own[i])}_copy`;
+    const base = `${String(block(own[i]).path ?? '')}_copy`;
     let path = base;
     for (let n = 2; paths.has(path); n++) path = base + n;
     insert(i + 1, { ...block(own[i]), path });

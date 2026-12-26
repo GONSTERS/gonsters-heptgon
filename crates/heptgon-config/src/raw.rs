@@ -654,6 +654,10 @@ pub(crate) struct RawSim {
 pub(crate) struct RawPoint {
     #[schemars(with = "String")]
     pub(crate) path: Spanned<String>,
+    /// A named group of signals. It is put before `path`, so it is a level of the topic.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) dataset: Option<Spanned<String>>,
     /// Required, except for a derived point.
     #[serde(default)]
     #[schemars(with = "Option<String>")]

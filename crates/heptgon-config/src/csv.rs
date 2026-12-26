@@ -4,7 +4,7 @@
 use serde_json::{Map, Number, Value};
 
 /// Columns a CSV file may have. `path`, `address` and `type` are required.
-const TEXT: [&str; 5] = ["path", "address", "type", "unit", "description"];
+const TEXT: [&str; 6] = ["path", "address", "type", "dataset", "unit", "description"];
 const NUMBER: [&str; 4] = ["interval_ms", "heartbeat_s", "stale_after_s", "bit"];
 /// `(column, YAML group, key)`.
 const GROUPED: [(&str, &str, &str); 6] = [

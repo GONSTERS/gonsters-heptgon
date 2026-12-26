@@ -1300,6 +1300,14 @@
           "maximum": 255,
           "minimum": 0
         },
+        "dataset": {
+          "description": "A named group of signals. It is put before `path`, so it is a level of the topic.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "deadband": {
           "anyOf": [
             {
