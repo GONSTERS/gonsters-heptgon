@@ -14,6 +14,7 @@ use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
 use heptgon_connector_eip::{EipConnector, EipOptions};
+use heptgon_connector_file::{FileConnector, FileOptions};
 use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransport};
 use heptgon_connector_hostlink::{HostlinkConnector, HostlinkOptions};
 use heptgon_connector_http::{HttpAuth, HttpConnector, HttpOptions};
@@ -133,6 +134,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Hostlink => build_hostlink(conn, specs).map(AnyConnector::Hostlink),
         ConnectorKind::Mewtocol => build_mewtocol(conn, specs).map(AnyConnector::Mewtocol),
         ConnectorKind::Http => build_http(conn, specs).map(AnyConnector::Http),
+        ConnectorKind::File => build_file(conn, specs).map(AnyConnector::File),
         ConnectorKind::S7 => build_s7(conn, specs).map(AnyConnector::S7),
         ConnectorKind::Slmp => build_slmp(conn, specs).map(AnyConnector::Slmp),
     }
@@ -483,6 +485,34 @@ fn build_http(
         timeout: conn.schedule.timeout,
     };
     HttpConnector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => named(msg),
+        other => other,
+    })
+}
+
+/// The directory that `file` connections may read from. It belongs to the host, not to the
+/// configuration, so that whoever edits the configuration cannot point at another file (ADR-0039).
+fn ingest_dir() -> std::path::PathBuf {
+    std::env::var_os("HEPTGON_INGEST_DIR")
+        .unwrap_or_else(|| "/var/lib/heptgon-ingest".into())
+        .into()
+}
+
+fn build_file(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<FileConnector, ConnectorError> {
+    let named = |msg: String| ConnectorError::Config(format!("connection '{}': {msg}", conn.id));
+    let s = conn
+        .file
+        .as_ref()
+        .ok_or_else(|| named("missing file settings".into()))?;
+    let options = FileOptions {
+        root: ingest_dir(),
+        name: s.name.clone(),
+        timeout: conn.schedule.timeout,
+    };
+    FileConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => named(msg),
         other => other,
     })

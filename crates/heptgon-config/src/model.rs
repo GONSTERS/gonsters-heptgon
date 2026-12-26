@@ -256,6 +256,8 @@ pub enum ConnectorKind {
     Mewtocol,
     /// HTTP polling of a JSON document.
     Http,
+    /// Values that another program writes to a file.
+    File,
 }
 
 impl ConnectorKind {
@@ -281,6 +283,7 @@ impl ConnectorKind {
             Self::Hostlink => "hostlink",
             Self::Mewtocol => "mewtocol",
             Self::Http => "http",
+            Self::File => "file",
         }
     }
 }
@@ -592,6 +595,13 @@ pub struct MtconnectSettings {
     pub device: Option<String>,
 }
 
+/// Settings of a file connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSettings {
+    /// Path below the ingest directory of the host.
+    pub name: String,
+}
+
 /// Settings of an HTTP polling connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpSettings {
@@ -695,6 +705,8 @@ pub struct ConnectionConfig {
     pub mbus: Option<MbusSettings>,
     /// Settings of `connector: http`.
     pub http: Option<HttpSettings>,
+    /// Settings of `connector: file`.
+    pub file: Option<FileSettings>,
     /// The points, in file order.
     pub points: Vec<PointConfig>,
 }

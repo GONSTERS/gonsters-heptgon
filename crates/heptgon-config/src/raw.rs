@@ -214,6 +214,9 @@ pub(crate) struct RawConnection {
     /// `http` connections only.
     #[serde(default)]
     pub(crate) http: Option<RawHttp>,
+    /// `file` connections only.
+    #[serde(default)]
+    pub(crate) file: Option<RawFile>,
     #[serde(default)]
     pub(crate) points: Vec<RawPoint>,
     /// Template whose points are added to this connection.
@@ -538,6 +541,14 @@ pub(crate) struct RawHttp {
     #[serde(default)]
     #[schemars(extend("x-secret" = true))]
     pub(crate) password: Option<String>,
+}
+
+/// A file under the ingest directory (read only).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFile {
+    /// Relative path that ends in `.csv` or `.json`.
+    pub(crate) name: Option<String>,
 }
 
 /// M-Bus meters behind a TCP gateway (read only).

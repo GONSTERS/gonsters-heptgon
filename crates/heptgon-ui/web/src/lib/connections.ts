@@ -25,6 +25,7 @@ const PROTOCOLS = new Map([
   ['hostlink', 'Host Link'],
   ['mewtocol', 'MEWTOCOL'],
   ['http', 'HTTP'],
+  ['file', 'File'],
 ]);
 
 /** Name of a connector. An unknown one is shown itself. */

@@ -336,11 +336,11 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov --no-report --locked \
-            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7 -p heptgon-connector-slmp -p heptgon-connector-mbus -p heptgon-connector-mtconnect -p heptgon-connector-dnp3 -p heptgon-connector-snmp -p heptgon-connector-bacnet -p heptgon-connector-iec104 -p heptgon-connector-ads -p heptgon-connector-eip -p heptgon-connector-fins -p heptgon-connector-hostlink -p heptgon-connector-mewtocol -p heptgon-connector-http
+            -p heptgon-connector-modbus -p heptgon-connector-mqtt -p heptgon-connector-opcua -p heptgon-connector-s7 -p heptgon-connector-slmp -p heptgon-connector-mbus -p heptgon-connector-mtconnect -p heptgon-connector-dnp3 -p heptgon-connector-snmp -p heptgon-connector-bacnet -p heptgon-connector-iec104 -p heptgon-connector-ads -p heptgon-connector-eip -p heptgon-connector-fins -p heptgon-connector-hostlink -p heptgon-connector-mewtocol -p heptgon-connector-http -p heptgon-connector-file
       # One gate per connector: everything outside that connector's directory is ignored.
       - name: Gate - each connector line coverage >= 80% (FR-C06, FR-C09)
         run: |
-          for c in modbus mqtt opcua s7 slmp fins eip ads iec104 bacnet snmp dnp3 mtconnect mbus hostlink mewtocol http; do
+          for c in modbus mqtt opcua s7 slmp fins eip ads iec104 bacnet snmp dnp3 mtconnect mbus hostlink mewtocol http file; do
             others=$(ls crates/connectors | grep -vx "$c" | paste -sd'|')
             echo "== $c"
             cargo llvm-cov report --fail-under-lines 80 \

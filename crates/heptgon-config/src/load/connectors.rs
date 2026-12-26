@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
@@ -13,6 +14,7 @@ use crate::model::{
     OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
 };
 use crate::model::{HttpCredentials, HttpSettings};
+use crate::raw::RawFile;
 use crate::raw::RawHttp;
 use crate::raw::{
     RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawMbus,
@@ -42,6 +44,7 @@ pub(super) struct Blocks {
     pub(super) hostlink: Option<HostlinkSettings>,
     pub(super) mewtocol: Option<MewtocolSettings>,
     pub(super) http: Option<HttpSettings>,
+    pub(super) file: Option<FileSettings>,
 }
 
 fn add(problems: &mut Problems, path: String, message: impl Into<String>) {
@@ -75,6 +78,7 @@ pub(super) fn validate(
         (ConnectorKind::Hostlink, raw.hostlink.is_some()),
         (ConnectorKind::Mewtocol, raw.mewtocol.is_some()),
         (ConnectorKind::Http, raw.http.is_some()),
+        (ConnectorKind::File, raw.file.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -112,6 +116,7 @@ pub(super) fn validate(
         ConnectorKind::Hostlink => out.hostlink = hostlink(base, raw.hostlink.as_ref(), problems),
         ConnectorKind::Mewtocol => out.mewtocol = mewtocol(base, raw.mewtocol.as_ref(), problems),
         ConnectorKind::Http => out.http = http(base, raw.http.as_ref(), problems),
+        ConnectorKind::File => out.file = file(base, raw.file.as_ref(), problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
@@ -132,6 +137,7 @@ pub(super) fn validate(
         ConnectorKind::Hostlink => out.hostlink.is_some(),
         ConnectorKind::Mewtocol => out.mewtocol.is_some(),
         ConnectorKind::Http => out.http.is_some(),
+        ConnectorKind::File => out.file.is_some(),
     };
     (ok && have).then_some(out)
 }
@@ -1261,6 +1267,28 @@ fn http(base: &str, raw: Option<&RawHttp>, problems: &mut Problems) -> Option<Ht
         url: url.to_owned(),
         ca_file: raw.ca_file.clone().map(PathBuf::from),
         auth,
+    })
+}
+
+fn file(base: &str, raw: Option<&RawFile>, problems: &mut Problems) -> Option<FileSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "file", problems);
+        return None;
+    };
+    let path = format!("{base}.file.name");
+    let name = required(raw.name.as_ref(), path.clone(), "name", problems)?;
+    let relative =
+        !name.starts_with('/') && name.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    if !relative || !(name.ends_with(".csv") || name.ends_with(".json")) {
+        add(
+            problems,
+            path,
+            "a relative path without '..' that ends in .csv or .json",
+        );
+        return None;
+    }
+    Some(FileSettings {
+        name: name.to_owned(),
     })
 }
 

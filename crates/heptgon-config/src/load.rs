@@ -1160,12 +1160,13 @@ fn validate_connection(
         "hostlink" => Some(ConnectorKind::Hostlink),
         "mewtocol" => Some(ConnectorKind::Mewtocol),
         "http" => Some(ConnectorKind::Http),
+        "file" => Some(ConnectorKind::File),
         other => {
             problems.add(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol or http"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http or file"
                 ),
             );
             None
@@ -1270,6 +1271,7 @@ fn validate_connection(
         hostlink: blocks.as_ref().and_then(|b| b.hostlink.clone()),
         mewtocol: blocks.as_ref().and_then(|b| b.mewtocol.clone()),
         http: blocks.as_ref().and_then(|b| b.http.clone()),
+        file: blocks.as_ref().and_then(|b| b.file.clone()),
         points,
     })
 }

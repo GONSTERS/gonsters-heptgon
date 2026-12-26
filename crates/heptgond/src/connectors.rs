@@ -8,6 +8,7 @@ use heptgon_connector_ads::AdsConnector;
 use heptgon_connector_bacnet::BacnetConnector;
 use heptgon_connector_dnp3::Dnp3Connector;
 use heptgon_connector_eip::EipConnector;
+use heptgon_connector_file::FileConnector;
 use heptgon_connector_fins::FinsConnector;
 use heptgon_connector_hostlink::HostlinkConnector;
 use heptgon_connector_http::HttpConnector;
@@ -46,6 +47,7 @@ pub(crate) enum AnyConnector {
     Hostlink(HostlinkConnector),
     Mewtocol(MewtocolConnector),
     Http(HttpConnector),
+    File(FileConnector),
     S7(S7Connector),
     Slmp(SlmpConnector),
 }
@@ -70,6 +72,7 @@ macro_rules! delegate {
             AnyConnector::Hostlink($c) => $call,
             AnyConnector::Mewtocol($c) => $call,
             AnyConnector::Http($c) => $call,
+            AnyConnector::File($c) => $call,
             AnyConnector::S7($c) => $call,
             AnyConnector::Slmp($c) => $call,
         }

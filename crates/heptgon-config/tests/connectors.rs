@@ -99,6 +99,7 @@ fn connector_without_its_block_is_rejected() {
         "hostlink",
         "mewtocol",
         "http",
+        "file",
         "mtconnect",
         "dnp3",
         "snmp",
