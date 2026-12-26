@@ -475,13 +475,9 @@ fn serve_refuses_tls_files_it_cannot_use() {
     refused(&cert, "certificate");
 }
 
-/// Settings with a port that is free now, because `health` reads it from there.
-fn with_port(env: &Env, tls: bool) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+/// Settings that listen on `port`, which `health` reads from there. With port 0 the service takes a
+/// free one, so that no other test can get there first.
+fn with_port(env: &Env, tls: bool, port: u16) {
     let state = env.state.display();
     let mut text = format!("state_dir: {state}\nlisten: 0.0.0.0:{port}\nhosts: [gw]\n");
     if tls {
@@ -496,7 +492,8 @@ fn with_port(env: &Env, tls: bool) {
 fn health_asks_the_running_service() {
     for tls in [false, true] {
         let env = Env::new("");
-        with_port(&env, tls);
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        with_port(&env, tls, free.local_addr().unwrap().port());
         assert_eq!(code(&env.add("ana", PASSWORD)), 0);
         let create = ["cert", "create", "--host", "gw"];
         assert_eq!(code(&env.run(&create, "")), 0);
@@ -504,7 +501,11 @@ fn health_asks_the_running_service() {
         let o = env.run(&["health"], "");
         assert_eq!(code(&o), 1, "nothing runs: {}", stderr(&o));
 
+        drop(free);
+        with_port(&env, tls, 0);
         let served = Served::start(&env);
+        let port = served.address.rsplit(':').next().unwrap().parse().unwrap();
+        with_port(&env, tls, port);
         let o = env.run(&["health"], "");
         assert_eq!(code(&o), 0, "tls {tls}: {}", stderr(&o));
 
