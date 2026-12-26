@@ -511,6 +511,7 @@ async fn what_the_daemon_would_refuse_is_not_written() {
     let ui = Ui::new().await;
     let mut check = unchanged();
     check["refused"] = json!("node.site cannot change");
+    check["restart_only"] = json!(false);
     *ui.daemon.check.lock().unwrap() = Some(check.clone());
     let page = ui.check(NEW).await;
     assert_eq!((page.status, &page.body), (200, &check));
@@ -529,6 +530,22 @@ async fn what_the_daemon_would_refuse_is_not_written() {
         json!({"state": "differs", "check": check})
     );
     assert!(log().contains("differs from the running one"), "{}", log());
+}
+
+#[tokio::test]
+async fn a_change_that_waits_for_a_restart_is_written_and_not_reloaded() {
+    let ui = Ui::new().await;
+    let mut check = unchanged();
+    check["refused"] = json!("node.site cannot change");
+    check["restart_only"] = json!(true);
+    *ui.daemon.check.lock().unwrap() = Some(check);
+    let page = ui.apply(NEW).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.body["restart_needed"], true);
+    assert_eq!(page.body["result"], json!(null));
+    assert_eq!(ui.daemon.requests(), ["/v1/config/check"]);
+    assert_eq!(ui.on_disk(), NEW);
+    ui.audited("config-apply", "ok").await;
 }
 
 #[tokio::test]

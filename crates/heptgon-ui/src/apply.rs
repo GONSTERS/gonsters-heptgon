@@ -472,7 +472,10 @@ pub(crate) async fn file(store: &Arc<Store>, daemon: &DaemonClient) -> Result<Co
 #[derive(Debug, Serialize)]
 pub(crate) struct Applied {
     version: Version,
-    result: ReloadResult,
+    /// `None` when the file was written and waits for a restart.
+    result: Option<ReloadResult>,
+    /// The file is written; the daemon takes it when an administrator restarts it.
+    restart_needed: bool,
 }
 
 /// What the daemon answers to a reload that it does not do.
@@ -560,15 +563,28 @@ pub(crate) async fn apply(
         return Err(Refused::Changed);
     }
     let check = checked(daemon, &old, &text).await?;
-    if !check.diagnostics.is_empty() || check.refused.is_some() {
+    let restart_needed = check.refused.is_some() && check.restart_only;
+    if !check.diagnostics.is_empty() || check.refused.is_some() && !restart_needed {
         return Err(Refused::Invalid(Box::new(check)));
     }
     let author = user.clone();
     let written = blocking(store, move |s| s.write(&base, &text, &author, &note));
     let version = written.await??;
+    // The daemon refuses to reload it, and this service may not restart it.
+    if restart_needed {
+        return Ok(Applied {
+            version,
+            result: None,
+            restart_needed,
+        });
+    }
     let failed = match reload(daemon).await {
         Ok(result) if read_it(&result, &version.sha256) => {
-            return Ok(Applied { version, result });
+            return Ok(Applied {
+                version,
+                result: Some(result),
+                restart_needed: false,
+            });
         }
         // Edited by hand just before, or the daemon has another config file. Not reloaded again:
         // what it read is not ours to replace.

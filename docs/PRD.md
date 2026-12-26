@@ -134,6 +134,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-U07 P1:** Create the first config on a new installation.
 - **FR-U08 P1:** English and Indonesian; light and dark; WCAG 2.2 AA; usable offline without external resources.
 - **FR-U09 P1:** Audit entry with the user name for logins, tests, changes and secret updates.
+- **FR-U10 P2:** A change of `node.enterprise`, `site` or `hierarchy` can be saved from the UI. It takes effect when an administrator restarts `heptgond`; the UI says so and shows the command.
 
 ### 5.8 AI agent access (MCP, part of `heptgon-ui`)
 - **FR-A01 P1:** MCP server, off by default, with read-only tools for status, values, events, config and diagnosis.

@@ -27,7 +27,7 @@
   let loadError = $state.raw<ApiError>();
   let chosen = $state.raw<Chosen>();
   let failed = $state.raw<ApiError>();
-  let done = $state<'applied' | 'rejected'>();
+  let done = $state<'applied' | 'rejected' | 'restart'>();
   let busy = $state<'applied' | 'rejected'>();
   let heading = $state<HTMLElement>();
 
@@ -73,8 +73,8 @@
     busy = how;
     failed = done = undefined;
     try {
-      await request();
-      done = how;
+      const answer = (await request()) as { restart_needed?: boolean } | undefined;
+      done = answer?.restart_needed ? 'restart' : how;
       chosen = undefined;
     } catch (e) {
       failed = e as ApiError;
@@ -141,7 +141,8 @@
   {#if engineer}<button class="b" type="button" disabled={!!busy} onclick={reload}>{t('prop_reload')}</button>{/if}
 </div>
 
-{#if done}<p role="status"><Mark state="ok" />{t(`prop_done_${done}`)}</p>{/if}
+{#if done === 'restart'}<p role="status"><Mark state="warn" />{t('yaml_saved_restart')}</p>
+{:else if done}<p role="status"><Mark state="ok" />{t(`prop_done_${done}`)}</p>{/if}
 {#if busy === 'applied'}<p role="status">{t('yaml_applying')}</p>{/if}
 {#if failed}
   <!-- Without an answer the change may have been made. -->

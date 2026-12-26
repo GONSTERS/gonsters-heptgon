@@ -425,3 +425,17 @@ sudo userdel heptgon-ui
 ```
 
 Without `apt purge` first, a later installation counts as an upgrade: it prints no next steps and does not close `/etc/heptgon-ui` to others.
+
+## Changing enterprise, site or hierarchy
+
+Edit the `node:` block on the **Config** screen and apply it. `heptgond` cannot reload these three
+keys, and `heptgon-ui` may not restart it: the file is saved, the screen says so, and an
+administrator runs:
+
+```
+sudo systemctl restart heptgond
+```
+
+Every topic moves with these names, and the retained messages of the old topics stay on the broker.
+A change of `hierarchy` also needs every `asset` to have the new number of levels, in the same edit.
+`node.id` and `node.api` are still refused.
