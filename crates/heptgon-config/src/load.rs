@@ -1166,6 +1166,7 @@ fn validate_connection(
         "modbus" => Some(ConnectorKind::Modbus),
         "mqtt" => Some(ConnectorKind::Mqtt),
         "sparkplug" => Some(ConnectorKind::Sparkplug),
+        "plugin" => Some(ConnectorKind::Plugin),
         "opcua" => Some(ConnectorKind::OpcUa),
         "s7" => Some(ConnectorKind::S7),
         "slmp" => Some(ConnectorKind::Slmp),
@@ -1187,7 +1188,7 @@ fn validate_connection(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file or sparkplug"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file, sparkplug or plugin"
                 ),
             );
             None
@@ -1278,6 +1279,7 @@ fn validate_connection(
         modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
         mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
         sparkplug: blocks.as_ref().and_then(|b| b.sparkplug.clone()),
+        plugin: blocks.as_ref().and_then(|b| b.plugin.clone()),
         opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
         s7: blocks.as_ref().and_then(|b| b.s7.clone()),
         slmp: blocks.as_ref().and_then(|b| b.slmp.clone()),

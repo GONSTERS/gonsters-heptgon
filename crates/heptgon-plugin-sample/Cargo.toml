@@ -1,0 +1,23 @@
+[package]
+name = "heptgon-plugin-sample"
+description = "Sample plugin: the simulator behind the plugin protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-connector-sim.workspace = true
+heptgon-core.workspace = true
+heptgon-plugin-proto.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+heptgon-plugin-host.workspace = true

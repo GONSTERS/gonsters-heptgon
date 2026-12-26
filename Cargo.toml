@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/heptgon-plugin-proto",
+    "crates/heptgon-plugin-host",
+    "crates/heptgon-plugin-sample",
     "crates/heptgon-core",
     "crates/heptgon-config",
     "crates/heptgon-connector-sdk",
@@ -49,6 +52,16 @@ repository = "https://github.com/GONSTERS/gonsters-heptgon"
 publish = false
 
 [workspace.dependencies]
+heptgon-connector-sim = { path = "crates/connectors/sim" }
+heptgon-plugin-proto = { path = "crates/heptgon-plugin-proto" }
+heptgon-plugin-host = { path = "crates/heptgon-plugin-host" }
+# Plugin protocol (ADR-0041). The .proto is compiled by protox, so no protoc is needed.
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "server", "router"] }
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+protox = "0.10"
+tower = { version = "0.5", default-features = false }
+tokio-stream = { version = "0.1", default-features = false }
 # Internal crates
 heptgon-core = { path = "crates/heptgon-core" }
 heptgon-config = { path = "crates/heptgon-config" }

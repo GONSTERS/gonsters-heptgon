@@ -172,6 +172,9 @@ pub(crate) struct RawConnection {
     /// `sparkplug` connections only (ingest).
     #[serde(default)]
     pub(crate) sparkplug: Option<RawSparkplugIngest>,
+    /// `plugin` connections only.
+    #[serde(default)]
+    pub(crate) plugin: Option<RawPlugin>,
     /// `opcua` connections only.
     #[serde(default)]
     pub(crate) opcua: Option<RawOpcUa>,
@@ -301,6 +304,24 @@ pub(crate) struct RawSparkplugIngest {
     pub(crate) group_id: Option<String>,
     /// Edge node id to read.
     pub(crate) edge_node_id: Option<String>,
+}
+
+/// An out-of-process plugin (experimental). Point addresses are those of the plugin.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawPlugin {
+    /// Absolute path of the program, inside the plugin directory.
+    pub(crate) path: Option<String>,
+    /// SHA-256 of the program, 64 hex characters.
+    #[serde(default)]
+    pub(crate) sha256: Option<String>,
+    /// Passed to the plugin as it is.
+    #[serde(default)]
+    pub(crate) settings: Option<BTreeMap<String, String>>,
+    /// Name to `${env:NAME}` or `${file:/path}`.
+    #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
+    pub(crate) secrets: Option<BTreeMap<String, String>>,
 }
 
 /// MQTT ingest. The topics to subscribe to come from the point addresses.

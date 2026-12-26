@@ -369,6 +369,17 @@
           },
           "default": {}
         },
+        "plugin": {
+          "description": "`plugin` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawPlugin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "points": {
           "type": "array",
           "items": {
@@ -1203,6 +1214,51 @@
           "default": null
         },
         "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawPlugin": {
+      "description": "An out-of-process plugin (experimental). Point addresses are those of the plugin.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Absolute path of the program, inside the plugin directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secrets": {
+          "description": "Name to `${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null,
+          "x-secret": true
+        },
+        "settings": {
+          "description": "Passed to the plugin as it is.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "sha256": {
+          "description": "SHA-256 of the program, 64 hex characters.",
           "type": [
             "string",
             "null"

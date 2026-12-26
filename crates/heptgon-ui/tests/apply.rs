@@ -888,6 +888,13 @@ fn sparkplug(host: &str) -> String {
     )
 }
 
+fn plugin(host: &str) -> String {
+    format!(
+        "plugin: {{ path: /usr/lib/heptgon/plugins/p, settings: {{ host: {host} }}, \
+         secrets: {{ key: '${{env:KEPT_SECRET}}' }} }}, "
+    )
+}
+
 const DRAFT_PATHS: [&str; 2] = ["/api/config/test-read", "/api/config/browse"];
 
 #[tokio::test]
@@ -900,6 +907,7 @@ async fn a_kept_reference_stays_with_its_server_in_a_test() {
         ("snmp", snmp("plc"), snmp("elsewhere")),
         ("http", http("plc"), http("elsewhere")),
         ("sparkplug", sparkplug("plc"), sparkplug("elsewhere")),
+        ("plugin", plugin("plc"), plugin("elsewhere")),
     ] {
         let address = if connector == "snmp" {
             "1.3.6.1"

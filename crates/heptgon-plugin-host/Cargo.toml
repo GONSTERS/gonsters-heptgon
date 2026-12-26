@@ -1,0 +1,23 @@
+[package]
+name = "heptgon-plugin-host"
+description = "Runs a plugin and presents it as a connector."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-connector-sdk.workspace = true
+heptgon-core.workspace = true
+heptgon-plugin-proto.workspace = true
+hyper-util.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net", "process", "rt", "sync", "time"] }
+tonic.workspace = true
+tower.workspace = true

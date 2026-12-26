@@ -11,8 +11,8 @@ use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
     ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
-    OpcUaPolicy, OpcUaSettings, Parity, S7Settings, SlmpSettings, SnmpSecurity, SnmpSettings,
-    SparkplugIngestSettings,
+    OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings, SnmpSecurity,
+    SnmpSettings, SparkplugIngestSettings,
 };
 use crate::model::{HttpCredentials, HttpSettings};
 use crate::raw::RawFile;
@@ -31,6 +31,7 @@ pub(super) struct Blocks {
     pub(super) modbus: Option<ModbusSettings>,
     pub(super) mqtt: Option<MqttIngestSettings>,
     pub(super) sparkplug: Option<SparkplugIngestSettings>,
+    pub(super) plugin: Option<PluginSettings>,
     pub(super) opcua: Option<OpcUaSettings>,
     pub(super) s7: Option<S7Settings>,
     pub(super) slmp: Option<SlmpSettings>,
@@ -82,6 +83,7 @@ pub(super) fn validate(
         (ConnectorKind::Http, raw.http.is_some()),
         (ConnectorKind::File, raw.file.is_some()),
         (ConnectorKind::Sparkplug, raw.sparkplug.is_some()),
+        (ConnectorKind::Plugin, raw.plugin.is_some()),
     ];
     for (k, here) in present {
         if here && k != kind {
@@ -121,12 +123,14 @@ pub(super) fn validate(
         ConnectorKind::Http => out.http = http(base, raw.http.as_ref(), problems),
         ConnectorKind::File => out.file = file(base, raw.file.as_ref(), problems),
         ConnectorKind::Sparkplug => out.sparkplug = sparkplug(base, raw, problems),
+        ConnectorKind::Plugin => out.plugin = plugin(base, raw, problems),
     }
     let have = match kind {
         ConnectorKind::Sim => true,
         ConnectorKind::Modbus => out.modbus.is_some(),
         ConnectorKind::Mqtt => out.mqtt.is_some(),
         ConnectorKind::Sparkplug => out.sparkplug.is_some(),
+        ConnectorKind::Plugin => out.plugin.is_some(),
         ConnectorKind::OpcUa => out.opcua.is_some(),
         ConnectorKind::S7 => out.s7.is_some(),
         ConnectorKind::Slmp => out.slmp.is_some(),
@@ -638,6 +642,46 @@ fn sparkplug(
         edge_node_id: edge_node_id?,
     };
     ok.then_some(settings)
+}
+
+fn plugin(base: &str, raw: &RawConnection, problems: &mut Problems) -> Option<PluginSettings> {
+    let Some(p) = raw.plugin.as_ref() else {
+        missing_block(base, "plugin", problems);
+        return None;
+    };
+    let b = format!("{base}.plugin");
+    let mut ok = true;
+    let path = required(p.path.as_ref(), format!("{b}.path"), "path", problems).map(PathBuf::from);
+    if path.as_ref().is_some_and(|p| !p.is_absolute()) {
+        add(problems, format!("{b}.path"), "must be an absolute path");
+        ok = false;
+    }
+    if p.sha256
+        .as_ref()
+        .is_some_and(|h| h.len() != 64 || !h.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        add(
+            problems,
+            format!("{b}.sha256"),
+            "expected 64 hex characters",
+        );
+        ok = false;
+    }
+    let mut secrets = std::collections::BTreeMap::new();
+    for (name, value) in p.secrets.iter().flatten() {
+        match secret(Some(value), format!("{b}.secrets.{name}"), problems) {
+            Some(Some(reference)) => {
+                secrets.insert(name.clone(), reference);
+            }
+            _ => ok = false,
+        }
+    }
+    ok.then_some(PluginSettings {
+        path: path?,
+        sha256: p.sha256.as_ref().map(|h| h.to_ascii_lowercase()),
+        settings: p.settings.clone().unwrap_or_default(),
+        secrets,
+    })
 }
 
 fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<OpcUaSettings> {
