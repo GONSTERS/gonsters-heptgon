@@ -292,8 +292,10 @@ connections:
 fn cleanup(dir: &PathBuf, group: &str) {
     let _ = std::fs::remove_dir_all(dir);
     // Nothing is retained for Sparkplug; the JSON status topics are retained: remove them.
-    let _ = Command::new("mosquitto_sub")
+    let _ = Command::new("timeout")
         .args([
+            "20",
+            "mosquitto_sub",
             "-h",
             &host(),
             "-p",

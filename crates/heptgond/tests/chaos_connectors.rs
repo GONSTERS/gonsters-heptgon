@@ -273,8 +273,10 @@ connections:
             let _ = r.wait();
         }
         assert!(!self.log().contains("panicked"), "{}", self.log());
-        let _ = Command::new("mosquitto_sub")
+        let _ = Command::new("timeout")
             .args([
+                "20",
+                "mosquitto_sub",
                 "-h",
                 &host(),
                 "-p",
@@ -372,8 +374,10 @@ fn broker_outage(case: &Case) {
     h.stop();
     assert_no_gap(&h, case);
     // The broker side: a message that was delivered as a retained message is never a replay.
-    let retained = Command::new("mosquitto_sub")
+    let retained = Command::new("timeout")
         .args([
+            "20",
+            "mosquitto_sub",
             "-h",
             &host(),
             "-p",

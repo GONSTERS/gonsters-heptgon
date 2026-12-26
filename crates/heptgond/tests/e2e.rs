@@ -214,7 +214,11 @@ sinks:
     fn retained(&self) -> Vec<(String, String)> {
         let mut args = self.sub_args();
         args.extend(["--retained-only".into(), "-W".into(), "6".into()]);
-        let out = Command::new("mosquitto_sub").args(args).output().unwrap();
+        let out = Command::new("timeout")
+            .args(["20", "mosquitto_sub"])
+            .args(args)
+            .output()
+            .unwrap();
         parse(&String::from_utf8_lossy(&out.stdout))
     }
 
@@ -226,7 +230,10 @@ sinks:
             "-W".into(),
             "6".into(),
         ]);
-        let _ = Command::new("mosquitto_sub").args(args).output();
+        let _ = Command::new("timeout")
+            .args(["20", "mosquitto_sub"])
+            .args(args)
+            .output();
     }
 }
 
