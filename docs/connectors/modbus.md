@@ -13,6 +13,9 @@ default, because a wrong guess gives wrong numbers that look right:
   of the registers of a 32 or 64 bit value.
 - `address_base` (`0` or `1`): whether the device manual counts addresses from 0 or from 1.
 
+With the packaged service, RTU needs access to the serial port first:
+[operations.md](../operations.md#serial-ports-modbus-rtu).
+
 ## Addresses
 
 `<area>:<n>[.<bit>][/<registers>]`, with `n` as the manual writes it (the connector subtracts
