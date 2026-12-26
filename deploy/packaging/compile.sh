@@ -10,5 +10,7 @@ docker run --rm -v "$root:/src" -w /src -e HEPTGON_UI_REQUIRE_WEB=1 rust:1.100.1
   cargo build --release --locked -p heptgond -p heptgonctl
   # on its own: in one build, cargo would give heptgond the features that only heptgon-ui needs
   cargo build --release --locked -p heptgon-ui
+  # on its own too, for the same reason
+  cargo build --release --locked -p heptgon-plugin-sql
   chown -R '"$(id -u):$(id -g)"' target
 '

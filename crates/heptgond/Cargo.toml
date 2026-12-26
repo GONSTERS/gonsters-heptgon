@@ -66,6 +66,7 @@ depends = "$auto, ca-certificates, adduser"
 assets = [
     ["target/release/heptgond", "usr/bin/", "755"],
     ["target/release/heptgonctl", "usr/bin/", "755"],
+    ["target/release/heptgon-plugin-sql", "usr/lib/heptgon/plugins/", "755"],
     ["../../deploy/systemd/heptgond.service", "usr/lib/systemd/system/", "644"],
     ["../../deploy/systemd/heptgon.sysusers", "usr/lib/sysusers.d/heptgon.conf", "644"],
     ["../../deploy/systemd/heptgon.tmpfiles", "usr/lib/tmpfiles.d/heptgon.conf", "644"],
@@ -86,6 +87,7 @@ post_uninstall_script = "../../deploy/packaging/postrm"
 assets = [
     { source = "../../target/release/heptgond", dest = "/usr/bin/heptgond", mode = "755" },
     { source = "../../target/release/heptgonctl", dest = "/usr/bin/heptgonctl", mode = "755" },
+    { source = "../../target/release/heptgon-plugin-sql", dest = "/usr/lib/heptgon/plugins/heptgon-plugin-sql", mode = "755" },
     { source = "../../deploy/systemd/heptgond.service", dest = "/usr/lib/systemd/system/heptgond.service", mode = "644" },
     { source = "../../deploy/systemd/heptgon.sysusers", dest = "/usr/lib/sysusers.d/heptgon.conf", mode = "644" },
     { source = "../../deploy/systemd/heptgon.tmpfiles", dest = "/usr/lib/tmpfiles.d/heptgon.conf", mode = "644" },
