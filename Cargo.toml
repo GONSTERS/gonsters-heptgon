@@ -6,6 +6,7 @@ members = [
     "crates/heptgon-connector-sdk",
     "crates/heptgon-buffer",
     "crates/heptgon-mqtt",
+    "crates/heptgon-sparkplug-proto",
     "crates/heptgon-obs",
     "crates/heptgon-sink-json",
     "crates/heptgon-sink-sparkplug",
@@ -33,6 +34,7 @@ members = [
     "crates/connectors/slmp",
     "crates/connectors/modbus",
     "crates/connectors/mqtt",
+    "crates/connectors/sparkplug",
 ]
 # Vendored third-party crates are built as dependencies only (not linted as our code).
 exclude = ["third_party"]
@@ -54,6 +56,7 @@ heptgon-connector-words = { path = "crates/connectors/words" }
 heptgon-connector-sdk = { path = "crates/heptgon-connector-sdk" }
 heptgon-buffer = { path = "crates/heptgon-buffer" }
 heptgon-mqtt = { path = "crates/heptgon-mqtt" }
+heptgon-sparkplug-proto = { path = "crates/heptgon-sparkplug-proto" }
 heptgon-obs = { path = "crates/heptgon-obs" }
 heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }

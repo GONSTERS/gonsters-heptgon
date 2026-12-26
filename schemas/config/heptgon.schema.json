@@ -418,6 +418,17 @@
             }
           ]
         },
+        "sparkplug": {
+          "description": "`sparkplug` connections only (ingest).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSparkplugIngest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "start_jitter_ms": {
           "type": [
             "integer",
@@ -1819,6 +1830,72 @@
         },
         "version": {
           "description": "`v3` (default) or `v2c`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawSparkplugIngest": {
+      "description": "Sparkplug B ingest of one edge node. Point addresses are `metric` or `device|metric`.",
+      "type": "object",
+      "properties": {
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "edge_node_id": {
+          "description": "Edge node id to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_id": {
+          "description": "Group id of the edge node to read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mqtt_version": {
+          "description": "`3.1.1` or `5` (default `3.1.1`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "`${env:NAME}` or `${file:/path}`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "x-secret": true
+        },
+        "url": {
+          "description": "`mqtt://host:1883` or `mqtts://host:8883`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
           "type": [
             "string",
             "null"

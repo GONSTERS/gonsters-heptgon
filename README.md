@@ -9,7 +9,7 @@ ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as 
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 
 > **Status: v1.1.1.** Modbus TCP/RTU, MQTT ingest, OPC UA, Siemens S7, Mitsubishi SLMP, Omron FINS,
-> EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP, DNP3 (experimental), MTConnect and M-Bus read
+> EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP, DNP3 (experimental), MTConnect, M-Bus and Sparkplug B ingest read
 > into both sinks (JSON UNS and Sparkplug B), each with its own durable queue, replay after outages, hot
 > reload, a local REST API and `heptgonctl` (with CSV point import). Config files support asset templates.
 > All connectors are read-only and have been tested against **simulators only**, never against real PLCs
@@ -53,7 +53,7 @@ is claimed until hardware testing has been done and documented.
 | Path | Contents |
 |---|---|
 | `crates/` | Rust workspace crates (`heptgon-*`), the daemon `heptgond` and the CLI `heptgonctl` |
-| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `hostlink`, `mewtocol`, `mbus`, `http`, `file`, `mtconnect`, `dnp3`, `snmp`, `bacnet`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt` |
+| `crates/connectors/` | Southbound connectors: `sim`, `opcua`, `s7`, `slmp`, `hostlink`, `mewtocol`, `mbus`, `http`, `file`, `mtconnect`, `dnp3`, `snmp`, `bacnet`, `iec104`, `ads`, `eip`, `fins`, `modbus`, `mqtt`, `sparkplug` |
 | `schemas/` | JSON UNS and configuration schemas, and the Sparkplug field numbers the encoder is checked against |
 | `testenv/` | Docker Compose test environment (Mosquitto, simulators) |
 | `deploy/` | systemd and container packaging |

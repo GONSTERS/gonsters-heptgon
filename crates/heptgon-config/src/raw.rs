@@ -169,6 +169,9 @@ pub(crate) struct RawConnection {
     /// `mqtt` connections only.
     #[serde(default)]
     pub(crate) mqtt: Option<RawMqttIngest>,
+    /// `sparkplug` connections only (ingest).
+    #[serde(default)]
+    pub(crate) sparkplug: Option<RawSparkplugIngest>,
     /// `opcua` connections only.
     #[serde(default)]
     pub(crate) opcua: Option<RawOpcUa>,
@@ -273,6 +276,31 @@ pub(crate) struct RawModbus {
     /// Registers between two points that are still read in one request (default 0).
     #[serde(default)]
     pub(crate) max_gap: Option<u16>,
+}
+
+/// Sparkplug B ingest of one edge node. Point addresses are `metric` or `device|metric`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSparkplugIngest {
+    /// `mqtt://host:1883` or `mqtts://host:8883`.
+    pub(crate) url: Option<String>,
+    /// `3.1.1` or `5` (default `3.1.1`).
+    #[serde(default)]
+    pub(crate) mqtt_version: Option<String>,
+    #[serde(default)]
+    pub(crate) client_id: Option<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    /// `${env:NAME}` or `${file:/path}`.
+    #[serde(default)]
+    #[schemars(extend("x-secret" = true))]
+    pub(crate) password: Option<String>,
+    #[serde(default)]
+    pub(crate) ca_file: Option<String>,
+    /// Group id of the edge node to read.
+    pub(crate) group_id: Option<String>,
+    /// Edge node id to read.
+    pub(crate) edge_node_id: Option<String>,
 }
 
 /// MQTT ingest. The topics to subscribe to come from the point addresses.

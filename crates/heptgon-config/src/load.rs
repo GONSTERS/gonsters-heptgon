@@ -280,6 +280,26 @@ fn check_sparkplug_identities(
             }
         }
     }
+    // Reading back what a sink publishes would loop (PRD section 13).
+    for (i, c) in connections.iter().enumerate() {
+        let Some(sp) = c.as_ref().and_then(|c| c.sparkplug.as_ref()) else {
+            continue;
+        };
+        let own = sparkplug
+            .iter()
+            .filter_map(|s| s.sparkplug.as_ref())
+            .any(|o| o.group_id == sp.group_id && o.edge_node_id == sp.edge_node_id);
+        if own {
+            problems.add::<()>(
+                format!("connections[{i}].sparkplug.edge_node_id"),
+                None,
+                format!(
+                    "group_id '{}' and edge_node_id '{}' are what Heptgon's own Sparkplug sink publishes; this would loop",
+                    sp.group_id, sp.edge_node_id
+                ),
+            );
+        }
+    }
     let mut nodes: HashSet<(String, u16, String, String)> = HashSet::new();
     for s in &sparkplug {
         let Some(sp) = &s.sparkplug else { continue };
@@ -1145,6 +1165,7 @@ fn validate_connection(
         "sim" => Some(ConnectorKind::Sim),
         "modbus" => Some(ConnectorKind::Modbus),
         "mqtt" => Some(ConnectorKind::Mqtt),
+        "sparkplug" => Some(ConnectorKind::Sparkplug),
         "opcua" => Some(ConnectorKind::OpcUa),
         "s7" => Some(ConnectorKind::S7),
         "slmp" => Some(ConnectorKind::Slmp),
@@ -1166,7 +1187,7 @@ fn validate_connection(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http or file"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file or sparkplug"
                 ),
             );
             None
@@ -1256,6 +1277,7 @@ fn validate_connection(
         sim: sim?,
         modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
         mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
+        sparkplug: blocks.as_ref().and_then(|b| b.sparkplug.clone()),
         opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
         s7: blocks.as_ref().and_then(|b| b.s7.clone()),
         slmp: blocks.as_ref().and_then(|b| b.slmp.clone()),

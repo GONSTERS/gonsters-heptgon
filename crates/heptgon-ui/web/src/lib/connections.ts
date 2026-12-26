@@ -26,6 +26,7 @@ const PROTOCOLS = new Map([
   ['mewtocol', 'MEWTOCOL'],
   ['http', 'HTTP'],
   ['file', 'File'],
+  ['sparkplug', 'Sparkplug B'],
 ]);
 
 /** Name of a connector. An unknown one is shown itself. */

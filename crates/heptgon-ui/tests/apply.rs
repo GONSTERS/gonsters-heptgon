@@ -881,6 +881,13 @@ fn http(host: &str) -> String {
     format!("http: {{ url: 'https://{host}/x', username: u, password: '${{env:KEPT_SECRET}}' }}, ")
 }
 
+fn sparkplug(host: &str) -> String {
+    format!(
+        "sparkplug: {{ url: 'mqtt://{host}', username: u, password: '${{env:KEPT_SECRET}}', \
+         group_id: g, edge_node_id: x }}, "
+    )
+}
+
 const DRAFT_PATHS: [&str; 2] = ["/api/config/test-read", "/api/config/browse"];
 
 #[tokio::test]
@@ -892,6 +899,7 @@ async fn a_kept_reference_stays_with_its_server_in_a_test() {
         ("opcua", opcua("plc"), opcua("elsewhere")),
         ("snmp", snmp("plc"), snmp("elsewhere")),
         ("http", http("plc"), http("elsewhere")),
+        ("sparkplug", sparkplug("plc"), sparkplug("elsewhere")),
     ] {
         let address = if connector == "snmp" {
             "1.3.6.1"
