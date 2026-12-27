@@ -1,6 +1,6 @@
 # ADR-0043: S7CommPlus is not added now
 
-- **Status:** Proposed
+- **Status:** Accepted (maintainer, 2026-12-27)
 - **Date:** 2026-12-27
 - **Deciders:** maintainer (open)
 - **Requirements:** FR-C06, FR-M07
