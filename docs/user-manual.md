@@ -201,6 +201,12 @@ In **Points**, select **Add a point** and give `path`, `address` and `type`. **D
 row, **Delete** removes it. Data types: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float32`,
 `float64`, `string`, `bytes`, `datetime`, `json`.
 
+### In a dataset
+
+1. Below the table enter **Dataset name**, then select **Add a dataset**.
+2. Select the button beside the dataset to add a point to it.
+3. A dataset without a point is not saved.
+
 ### From a spreadsheet or CSV
 
 1. Make columns with the headings `path`, `address`, `type`. Optional: `unit`, `description`,

@@ -204,6 +204,12 @@ Di **Titik**, pilih **Tambah titik** lalu isi `path`, `address`, dan `type`. **G
 baris, **Hapus** membuangnya. Tipe data: `bool`, `int8` sampai `int64`, `uint8` sampai `uint64`,
 `float32`, `float64`, `string`, `bytes`, `datetime`, `json`.
 
+### Di dalam dataset
+
+1. Di bawah tabel isi **Nama dataset**, lalu pilih **Tambah dataset**.
+2. Pilih tombol di samping dataset untuk menambah titik ke dalamnya.
+3. Dataset tanpa titik tidak disimpan.
+
 ### Dari spreadsheet atau CSV
 
 1. Buat kolom dengan judul `path`, `address`, `type`. Opsional: `unit`, `description`,

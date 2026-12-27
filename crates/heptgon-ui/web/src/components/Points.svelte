@@ -46,23 +46,43 @@
   /** What a changed point was when it was loaded. */
   const origins = new WeakMap<object, unknown>();
 
+  const datasetOf = (p: unknown) => String(block(p).dataset ?? '');
+  /** Named here and, so far, without a point: the config cannot hold such a dataset. */
+  let made = $state.raw<string[]>([]);
+  let datasetName = $state('');
+  const names = $derived([...new Set([...own.map(datasetOf).filter(Boolean), ...made])]);
+  const empty = $derived(names.filter((name) => !own.some((p) => datasetOf(p) === name)));
+
   let query = $state('');
   let page = $state(0);
   /** Goes up when rows are added, removed or replaced. */
   let revision = $state(0);
   const count = $derived(own.length);
   // Not per edit of a cell: a row does not vanish while its path is being changed.
-  const matches = $derived.by(() => {
+  const listed = $derived.by(() => {
     void [revision, count];
     const needle = query.toLowerCase();
     return untrack(() => {
+      const groups = new Map<number, string>();
       const out: number[] = [];
       own.forEach((p, i) => {
-        if (!needle || pathOf(p).toLowerCase().includes(needle)) out.push(i);
+        if (needle && !pathOf(p).toLowerCase().includes(needle)) return;
+        groups.set(i, datasetOf(p));
+        out.push(i);
       });
-      return out;
+      // Points without a dataset first, then one block for each dataset.
+      const order = ['', ...names];
+      out.sort((a, b) => order.indexOf(groups.get(a)!) - order.indexOf(groups.get(b)!));
+      return { out, groups };
     });
   });
+  const matches = $derived(listed.out);
+  /** The heading above the row at `r`, when a new block starts there. */
+  const heading = (r: number) => {
+    if (!names.length) return undefined;
+    const group = listed.groups.get(rows[r]!)!;
+    return r === 0 || group !== listed.groups.get(rows[r - 1]!) ? group : undefined;
+  };
   const pages = $derived(Math.max(1, Math.ceil(matches.length / ROWS)));
   const current = $derived(Math.min(page, pages - 1));
   const rows = $derived(matches.slice(current * ROWS, (current + 1) * ROWS));
@@ -89,6 +109,8 @@
     const kept = keep(origin, next) as Values;
     if (kept !== origin) origins.set(kept, origin);
     put(own.with(i, kept));
+    // The row moves to the block of its new dataset.
+    if (f.key === 'dataset') revision++;
   }
 
   /** Shows the row and gives its control the focus. */
@@ -112,13 +134,29 @@
     insert(own.length, { path: '', address: '', type: '' });
   }
 
+  function addTo(dataset: string) {
+    query = '';
+    const last = own.findLastIndex((p) => datasetOf(p) === dataset);
+    insert(last < 0 ? own.length : last + 1, { dataset, path: '', address: '', type: '' });
+  }
+
+  function addDataset() {
+    const name = datasetName.trim();
+    said = undefined;
+    if (!name || /[/+#]/.test(name)) return void fault(() => t('points_dataset_bad'));
+    if (names.includes(name)) return void fault(() => t('points_dataset_taken'));
+    made = [...made, name];
+    datasetName = '';
+    revision++;
+  }
+
   function duplicate(i: number) {
     // The copy has to be seen.
     query = '';
     const paths = new Set(own.map(pathOf));
     const base = `${String(block(own[i]).path ?? '')}_copy`;
     let path = base;
-    for (let n = 2; paths.has(path); n++) path = base + n;
+    for (let n = 2; paths.has(pathOf({ ...block(own[i]), path })); n++) path = base + n;
     insert(i + 1, { ...block(own[i]), path });
   }
 
@@ -265,7 +303,7 @@
   };
 </script>
 
-{#if own.length}
+{#if own.length || made.length}
   <div class="bar" oninput={quiet} onchange={quiet}>
     <div class="field">
       <label for="points-filter">{t('points_filter')}</label>
@@ -338,6 +376,19 @@
       <tbody>
         {#each rows as i, r (i)}
           {const point = $derived(block(own[i]))}
+          {const group = $derived(heading(r))}
+          {#if group !== undefined}
+            <tr class="group">
+              <th scope="rowgroup" colspan={columns.length + 2}>
+                {group || t('points_dataset_none')}
+                {#if group}
+                  <button type="button" class="l" onclick={() => addTo(group)}>
+                    {t('points_dataset_add_point', { name: group })}
+                  </button>
+                {/if}
+              </th>
+            </tr>
+          {/if}
           <tr data-row={i}>
             <th scope="row" class="n">{i + 1}</th>
             {#each columns as c, k (c.name)}
@@ -379,6 +430,19 @@
             </td>
           </tr>
         {/each}
+        {#if !query && current === pages - 1}
+          {#each empty as name (name)}
+            <tr class="group">
+              <th scope="rowgroup" colspan={columns.length + 2}>
+                {name}
+                <button type="button" class="l" onclick={() => addTo(name)}>
+                  {t('points_dataset_add_point', { name })}
+                </button>
+                <span class="soft">{t('points_dataset_empty')}</span>
+              </th>
+            </tr>
+          {/each}
+        {/if}
       </tbody>
     </table>
   </div>
@@ -388,6 +452,24 @@
 
 <div class="acts">
   <button class="b" type="button" bind:this={adder} onclick={add}>{t('points_add')}</button>
+</div>
+
+<div class="dataset" oninput={quiet} onchange={quiet}>
+  <div class="field">
+    <label for="points-dataset">{t('points_dataset_name')}</label>
+    <input
+      id="points-dataset"
+      class="m"
+      autocomplete="off"
+      spellcheck="false"
+      bind:value={datasetName}
+      onkeydown={(e) => {
+        noSend(e);
+        if (e.key === 'Enter') addDataset();
+      }}
+    />
+  </div>
+  <button class="b" type="button" onclick={addDataset}>{t('points_dataset_add')}</button>
 </div>
 
 <div class="import" oninput={quiet} onchange={quiet}>
@@ -446,6 +528,23 @@
   }
   td.do button {
     margin-inline-end: 12px;
+  }
+  .dataset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 10px;
+  }
+  tr.group th {
+    text-align: left;
+    padding-top: 14px;
+  }
+  tr.group button {
+    margin-inline-start: 12px;
+  }
+  tr.group span {
+    margin-inline-start: 12px;
+    font-weight: 400;
   }
   .import {
     display: grid;
