@@ -91,6 +91,9 @@ pub(super) fn expand(raw: &mut RawConfig, problems: &mut Problems) {
                 *text = fill(text, &connection.params, &mut used, &mut missing);
             };
             set(&mut p.path.value);
+            if let Some(d) = &mut p.dataset {
+                set(&mut d.value);
+            }
             for v in [&mut p.address, &mut p.expression].into_iter().flatten() {
                 set(&mut v.value);
             }

@@ -141,6 +141,22 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Datasets
+
+`dataset` groups signals under one name. It is one level, and it is put before `path`:
+
+```yaml
+points:
+  - { dataset: motor, path: speed,   address: 'DT100', type: int16 }
+  - { dataset: motor, path: current, address: 'DT101', type: float32 }
+  - { dataset: tank,  path: level,   address: 'DT200', type: int16 }
+```
+
+The points are `motor/speed`, `motor/current` and `tank/level`, so their topics end in
+`data/motor/speed` and so on, and **Assets** shows them as groups. Adding a dataset to a point moves its topic; the retained message of the old
+topic stays on the broker. The names after the dataset are part of the point: an `expression` or
+`aggregate` names it as `[motor/speed]`, and Sparkplug B uses `motor/speed` as the metric name.
+
 ### Derived points (FR-D07)
 
 A point can be computed from other points instead of being read
