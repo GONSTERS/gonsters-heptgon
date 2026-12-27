@@ -158,6 +158,12 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/alarms",
+        session: true,
+        handler: || get(alarms),
+    },
+    Route {
+        method: "GET",
         path: "/api/config",
         session: true,
         handler: || get(config),
@@ -876,6 +882,10 @@ pub(crate) fn values_path(id: &str, query: &ValuesQuery) -> Option<String> {
     Some(format!(
         "/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}"
     ))
+}
+
+async fn alarms(State(state): State<AppState>) -> Result<Response, Failure> {
+    state.forward("/v1/alarms").await
 }
 
 async fn events(

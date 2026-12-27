@@ -180,3 +180,15 @@ export type ProposalDetail = Proposal & {
   after: string | null;
   problem: string | null;
 };
+
+export interface Alarm {
+  connection: string;
+  source: string;
+  condition: string | null;
+  message: string;
+  severity: number;
+  active: boolean | null;
+  acked: boolean | null;
+  ts: string | null;
+  ets: string;
+}

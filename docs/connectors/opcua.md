@@ -65,6 +65,9 @@ acknowledging an alarm and asking for the currently active ones (ConditionRefres
 calls, which Heptgon never makes (FR-M07). A server that refuses the event item is logged and the
 values are still read.
 
+The web UI lists the latest state of each alarm under **Alarms** (`GET /v1/alarms`, in memory, at
+most 500, lost when the daemon restarts).
+
 ## Simulator gaps
 
 Tested against `asyncua` only (a Python OPC UA server, LGPL, in a container). Not shown:

@@ -10,6 +10,7 @@
   import { session } from './lib/session.svelte';
   import Activity from './screens/Activity.svelte';
   import Agents from './screens/Agents.svelte';
+  import Alarms from './screens/Alarms.svelte';
   import Assets from './screens/Assets.svelte';
   import Changes from './screens/Changes.svelte';
   import Connection from './screens/Connection.svelte';
@@ -197,6 +198,8 @@
         <Yaml />
       {:else if route.name === 'changes'}
         <Changes />
+      {:else if route.name === 'alarms'}
+        <Alarms />
       {:else if route.name === 'agents'}
         <Agents />
       {:else if route.name === 'proposals'}

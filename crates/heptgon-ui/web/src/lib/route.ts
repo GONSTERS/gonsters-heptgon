@@ -1,4 +1,4 @@
-export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'yaml', 'changes', 'agents', 'proposals'] as const;
+export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'alarms', 'activity', 'yaml', 'changes', 'agents', 'proposals'] as const;
 /** What only an Engineer has in the navigation: the config file and what agents may do with it. */
 export const FOR_ENGINEERS: readonly Screen[] = ['yaml', 'changes', 'agents', 'proposals'];
 export type Screen = (typeof SCREENS)[number];

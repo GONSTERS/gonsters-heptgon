@@ -166,6 +166,8 @@ pub(crate) struct DaemonStatus {
     /// NTP offset and whether it is too large; `None` before the first answer.
     clock_offset: Mutex<Option<(f64, bool)>>,
     ntp_lost: AtomicBool,
+    /// The latest state of the alarms (FR-C10).
+    alarm_list: Mutex<crate::alarms::Alarms>,
     /// Per connection: source time offset and whether it is too large.
     source_offsets: Mutex<BTreeMap<String, (f64, bool)>>,
 }
@@ -190,6 +192,7 @@ impl DaemonStatus {
             clock_offset: Mutex::new(None),
             ntp_lost: AtomicBool::new(false),
             source_offsets: Mutex::new(BTreeMap::new()),
+            alarm_list: Mutex::new(crate::alarms::Alarms::default()),
         }
     }
 
@@ -230,8 +233,24 @@ impl DaemonStatus {
         }
     }
 
+    pub(crate) fn alarm(&self, report: &heptgon_connector_sdk::AlarmReport) {
+        if let Ok(mut alarms) = self.alarm_list.lock() {
+            alarms.put(report);
+        }
+    }
+
+    pub(crate) fn alarms(&self) -> Vec<heptgon_api::AlarmEntry> {
+        self.alarm_list.lock().map(|a| a.list()).unwrap_or_default()
+    }
+
     /// Forgets a removed connection.
     pub(crate) fn unregister_connection(&self, id: &str) {
+        if let Ok(mut alarms) = self.alarm_list.lock() {
+            alarms.forget(id);
+        }
+        if let Ok(mut offsets) = self.source_offsets.lock() {
+            offsets.remove(id);
+        }
         if let Ok(mut m) = self.connections.lock()
             && m.remove(id).is_some()
         {

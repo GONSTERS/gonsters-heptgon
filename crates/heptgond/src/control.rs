@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues, DiagnosticReport,
-    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, SecretList,
-    StatusSource, TestReadResult, TestReading, ValuesQuery,
+    AlarmPage, ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues,
+    DiagnosticReport, EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report,
+    SecretList, StatusSource, TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{
@@ -586,6 +586,12 @@ impl StatusSource for Backend {
             }
         }
         report
+    }
+
+    fn alarms(&self) -> AlarmPage {
+        AlarmPage {
+            alarms: self.status.alarms(),
+        }
     }
 
     fn events(&self, after: u64) -> EventPage {

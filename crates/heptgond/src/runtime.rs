@@ -342,7 +342,10 @@ where
                         }
                         Input::Connection(change)
                     }
-                    Event::Alarm(report) => Input::Alarm(report),
+                    Event::Alarm(report) => {
+                        status.alarm(&report);
+                        Input::Alarm(report)
+                    }
                     Event::Reading(r) => {
                         let Some(&slot) = slots.get(r.index) else {
                             continue;

@@ -428,6 +428,36 @@ pub struct EventPage {
     pub events: Vec<EventRecord>,
 }
 
+/// The latest state of one alarm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlarmEntry {
+    /// The connection that reported it.
+    pub connection: String,
+    /// What raised it.
+    pub source: String,
+    /// Name of the condition, if it is one.
+    pub condition: Option<String>,
+    /// Text of the device.
+    pub message: String,
+    /// 1 to 1000.
+    pub severity: u16,
+    /// Whether it is active, if the source says so.
+    pub active: Option<bool>,
+    /// Whether it is acknowledged, if the source says so.
+    pub acked: Option<bool>,
+    /// Time of the source (RFC 3339).
+    pub ts: Option<String>,
+    /// Time of the gateway (RFC 3339).
+    pub ets: String,
+}
+
+/// The answer of `GET /v1/alarms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlarmPage {
+    /// Active first, then the newest first.
+    pub alarms: Vec<AlarmEntry>,
+}
+
 /// The query of `GET /v1/events`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -510,6 +540,8 @@ pub trait StatusSource: Send + Sync + 'static {
     fn report(&self) -> Report;
     /// The recent events with an id larger than `after`.
     fn events(&self, after: u64) -> EventPage;
+    /// The latest state of the alarms the sources reported since the daemon started.
+    fn alarms(&self) -> AlarmPage;
     /// The Prometheus text page for `GET /metrics`.
     fn metrics(&self) -> String;
     /// Readiness checks.
@@ -569,6 +601,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/sinks"),
     ("get", "/v1/sinks/{id}"),
     ("get", "/v1/events"),
+    ("get", "/v1/alarms"),
     ("get", "/v1/config"),
     ("post", "/v1/config/check"),
     ("post", "/v1/config/test-read"),
@@ -760,6 +793,14 @@ async fn values<S: StatusSource>(
             Err(e) => e.into_response(),
         }
     })
+}
+
+async fn alarms<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.alarms()).into_response()
+    )
 }
 
 async fn events<S: StatusSource>(
@@ -1117,6 +1158,7 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
         .route("/v1/sinks", get(sinks::<S>))
         .route("/v1/sinks/{id}", get(sink::<S>))
         .route("/v1/events", get(events::<S>))
+        .route("/v1/alarms", get(alarms::<S>))
         .route("/v1/config", get(config::<S>))
         .route(
             "/v1/config/check",
@@ -1203,6 +1245,9 @@ mod tests {
                 oldest: 0,
                 events: vec![],
             }
+        }
+        fn alarms(&self) -> AlarmPage {
+            AlarmPage { alarms: vec![] }
         }
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()
