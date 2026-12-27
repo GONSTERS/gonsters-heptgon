@@ -125,6 +125,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-M06 P0:** Structured logs, Prometheus metrics, liveness/readiness, per-connection error/latency, queue utilization and dropped samples.
 - **FR-M07 P0:** No PLC writes in v1.0; all connectors operate read-only by default.
 - **FR-M08 P1:** Write-back is not authorized for development until explicitly reprioritized. The web UI was authorized by the maintainer on 2026-12-23 as an optional, separate component (sections 5.7 and 5.8).
+- **FR-M09 P1:** `heptgonctl support-bundle` writes the state of a gateway to one file without secrets or point values. The operations guide says what to back up.
 
 ### 5.7 Web UI (optional component `heptgon-ui`)
 - **FR-U01 P1:** Separate, optional service and package. A fault or crash of it never interrupts acquisition or delivery. The daemon needs no write access to its config.

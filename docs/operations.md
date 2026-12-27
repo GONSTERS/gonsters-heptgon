@@ -121,6 +121,18 @@ NTP or PTP on the host. `heptgond` reports, as events and metrics:
 It does not read whether the clock is synchronised. `node_exporter` reports that as
 `node_timex_sync_status`.
 
+## Support bundle and backup
+
+`heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml` writes one JSON file: versions, status,
+running config, events, metrics, config problems and the last 1000 log lines. It asks for no point
+value, and the API gives secrets as references only. It does hold device addresses and names, so read
+it before you send it. Run it as a user who can read the API token.
+
+Back up `/etc/heptgon/` (config and certificates) and, with the web UI, `/etc/heptgon-ui/` and
+`/var/lib/heptgon-ui/`. These can hold secrets and keys: keep the copy as safe as the gateway. The
+queue in `/var/lib/heptgon/` is data in transit and is not backed up. To restore, install the same
+version, put the files back with their owners and modes, and check with `heptgonctl validate`.
+
 ## Reloading the config
 
 `kill -HUP <pid>`, `heptgonctl reload` or `POST /v1/reload` re-read

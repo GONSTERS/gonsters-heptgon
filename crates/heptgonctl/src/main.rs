@@ -3,6 +3,8 @@
 //! `validate`, `schema` and `import` work offline (FR-M01). The other commands call the daemon's local
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -75,6 +77,17 @@ enum Command {
     },
     /// Make the running daemon re-read its config file. Exit 2 if the file is invalid, 1 if refused.
     Reload {
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Write the state of the gateway to one file for support. No secrets, no point values.
+    SupportBundle {
+        /// File to write. It must not exist. Default: heptgon-support-<time>.json.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Leave the log of heptgond out.
+        #[arg(long)]
+        no_logs: bool,
         #[command(flatten)]
         api: Api,
     },
@@ -542,6 +555,11 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::Browse { id, api } => browse(api, id, out, err),
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
+        Command::SupportBundle {
+            out: file,
+            no_logs,
+            api,
+        } => support::bundle(api, file.as_deref(), !no_logs, out, err),
         Command::Schema => {
             let _ = out.write_all(heptgon_config::json_schema().as_bytes());
             0
