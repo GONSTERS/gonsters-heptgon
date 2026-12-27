@@ -141,8 +141,8 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 ### Derived points (FR-D07)
 
 A point can be computed from other points of the same connection instead of being read
-([ADR-0037](adr/0037-derived-points.md)). It has `expression` or `aggregate` instead of `address`,
-and its type is a number or `bool`.
+([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate` or `sample` instead of
+`address`. An expression or aggregate is a number or `bool`.
 
 ```yaml
 points:
@@ -165,7 +165,20 @@ result. Division by zero and other results that are not finite are bad. A window
 value is bad; a window with some values that were not good is uncertain over the good ones. An open
 window is lost when the daemon stops or reloads the connection.
 
-`deadband` and `heartbeat_s` work on a derived point; `scale`, `bit` and `stale_after_s` do not.
+**`sample`** (FR-D10): the value of one point at the moment another one says so, for example the
+press force when the cycle is done.
+
+```yaml
+  - { path: cycle/force, type: float32, sample: { of: force, on: cycle_done, edge: rising } }
+```
+
+`of` has the same type, any type. `on` is a bool or a number. `edge` is `rising` (default), `falling`
+or `change` (for a counter). The first reading of the trigger, and the first after a bad one, is no
+edge. The sample is published up to 0.5 s after the edge was read; a point polled faster than that can
+give a later value. A pulse shorter than the poll interval of the trigger is not seen, so hold it in
+the PLC or use a cycle counter. `deadband` and `heartbeat_s` are refused.
+
+`deadband` and `heartbeat_s` work on an expression or aggregate; `scale`, `bit` and `stale_after_s` do not.
 An input must be a point that is read, not another derived point.
 
 ### Asset templates

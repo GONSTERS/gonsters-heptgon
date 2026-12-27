@@ -1356,6 +1356,17 @@
             }
           ]
         },
+        "sample": {
+          "description": "Takes the value of another point of the connection when a trigger changes (FR-D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "scale": {
           "anyOf": [
             {
@@ -1540,6 +1551,32 @@
         }
       },
       "additionalProperties": false
+    },
+    "RawSample": {
+      "type": "object",
+      "properties": {
+        "edge": {
+          "description": "`rising` (default), `falling` or `change`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "of": {
+          "description": "Path of the point whose value is taken.",
+          "type": "string"
+        },
+        "on": {
+          "description": "Path of the trigger point, a bool or a number.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "on"
+      ]
     },
     "RawScale": {
       "type": "object",

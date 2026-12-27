@@ -690,6 +690,24 @@ pub(crate) struct RawPoint {
     /// Computes the point over time windows of another point of the connection (FR-D07).
     #[serde(default)]
     pub(crate) aggregate: Option<RawAggregate>,
+    /// Takes the value of another point of the connection when a trigger changes (FR-D10).
+    #[serde(default)]
+    pub(crate) sample: Option<RawSample>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSample {
+    /// Path of the point whose value is taken.
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// Path of the trigger point, a bool or a number.
+    #[schemars(with = "String")]
+    pub(crate) on: Spanned<String>,
+    /// `rising` (default), `falling` or `change`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) edge: Option<Spanned<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

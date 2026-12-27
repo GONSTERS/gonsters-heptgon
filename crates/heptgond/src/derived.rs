@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use heptgon_config::model::{AggregateFunction, Derived, PointConfig};
+use heptgon_config::model::{AggregateFunction, Derived, Edge, PointConfig};
 use heptgon_connector_sdk::Reading;
 use heptgon_core::hierarchy::{AssetPath, PointId};
 use heptgon_core::quality::{Quality, QualityReason};
@@ -38,6 +38,22 @@ enum Rule {
         function: AggregateFunction,
         window: Window,
     },
+    Sample {
+        of: PointId,
+        on: PointId,
+        edge: Edge,
+        /// The trigger as read last, `None` before the first good reading.
+        trigger: Option<f64>,
+        fired: Fired,
+    },
+}
+
+/// An edge waits one tick before its sample, so that the rest of the poll is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fired {
+    No,
+    Now,
+    Waited,
 }
 
 /// The state of one derived point.
@@ -74,6 +90,16 @@ impl DerivedPoint {
                 },
                 *window,
             ),
+            Derived::Sample { of, on, edge } => (
+                Rule::Sample {
+                    of: id(of),
+                    on: id(on),
+                    edge: *edge,
+                    trigger: None,
+                    fired: Fired::No,
+                },
+                point.interval,
+            ),
         };
         Some(Self {
             rule,
@@ -87,6 +113,7 @@ impl DerivedPoint {
     pub(crate) fn collects(&self) -> Option<&PointId> {
         match &self.rule {
             Rule::Aggregate { of, .. } => Some(of),
+            Rule::Sample { on, .. } => Some(on),
             Rule::Expression { .. } => None,
         }
     }
@@ -98,8 +125,31 @@ impl DerivedPoint {
         quality: Quality,
         reason: Option<QualityReason>,
     ) {
-        let Rule::Aggregate { window: w, .. } = &mut self.rule else {
-            return;
+        let w = match &mut self.rule {
+            Rule::Aggregate { window, .. } => window,
+            Rule::Sample {
+                edge,
+                trigger,
+                fired,
+                ..
+            } => {
+                // A reading that is not good forgets the trigger: what comes back is no edge.
+                let now = value.and_then(number).filter(|_| quality == Quality::Good);
+                let edged = match (*trigger, now) {
+                    (Some(a), Some(b)) => match edge {
+                        Edge::Rising => b > a,
+                        Edge::Falling => b < a,
+                        Edge::Change => (b - a).abs() > 0.0,
+                    },
+                    _ => false,
+                };
+                *trigger = now;
+                if edged {
+                    *fired = Fired::Now;
+                }
+                return;
+            }
+            Rule::Expression { .. } => return,
         };
         match value.and_then(number).filter(|_| quality == Quality::Good) {
             Some(x) => {
@@ -121,6 +171,24 @@ impl DerivedPoint {
         now: Instant,
         last: impl Fn(&PointId) -> Option<&'a LastReading>,
     ) -> Option<Reading> {
+        if let Rule::Sample { of, fired, .. } = &mut self.rule {
+            return match fired {
+                Fired::No => None,
+                Fired::Now => {
+                    *fired = Fired::Waited;
+                    None
+                }
+                Fired::Waited => {
+                    *fired = Fired::No;
+                    last(of).map(|l| Reading {
+                        value: l.value.clone().filter(|_| l.quality != Quality::Bad),
+                        quality: l.quality,
+                        reason: l.reason,
+                        source_ts: l.source_ts,
+                    })
+                }
+            };
+        }
         let due = *self.due.get_or_insert(now + self.every);
         if now < due {
             return None;
@@ -144,6 +212,8 @@ impl DerivedPoint {
                 }
                 (expr.eval(&values), worst.0, worst.1)
             }
+            // Answered above.
+            Rule::Sample { .. } => return None,
             Rule::Aggregate {
                 of,
                 function,
@@ -316,6 +386,64 @@ connections:
         );
         let due = tick(&mut m, at(121));
         assert_eq!(of(&due, "mean"), (&None, Quality::Bad));
+    }
+
+    const TRIGGERED: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: force, address: 'counter', type: int16 }
+      - { path: done, address: 'counter', type: int16 }
+      - { path: cycle, type: int16, sample: { of: force, on: done } }
+";
+
+    #[test]
+    fn a_sample_is_taken_one_tick_after_each_rising_edge() {
+        let config = Config::parse(TRIGGERED).unwrap();
+        let mut m = Mapper::new(&build_plan(&config).unwrap()).unwrap();
+        let now = Instant::now();
+        let step = |m: &mut Mapper, force: i64, done: i64, quality: Quality| {
+            put(m, 0, force, Quality::Good, now);
+            put(m, 1, done, quality, now);
+            let first = tick(m, now).len();
+            let due = tick(m, now);
+            assert_eq!(first, 0, "it waits one tick");
+            due.first().map(|d| d.1.clone())
+        };
+        assert_eq!(step(&mut m, 10, 1, Quality::Good), None, "first reading");
+        assert_eq!(step(&mut m, 11, 0, Quality::Good), None, "falling");
+        assert_eq!(
+            step(&mut m, 12, 1, Quality::Good),
+            Some(Some(Value::I16(12)))
+        );
+        assert_eq!(step(&mut m, 13, 1, Quality::Good), None, "no change");
+        assert_eq!(step(&mut m, 14, 0, Quality::Bad), None);
+        assert_eq!(step(&mut m, 15, 1, Quality::Good), None, "back from bad");
+        assert_eq!(step(&mut m, 16, 0, Quality::Good), None);
+        assert_eq!(
+            step(&mut m, 12, 1, Quality::Good),
+            Some(Some(Value::I16(12)))
+        );
+    }
+
+    #[test]
+    fn a_sample_that_cannot_work_is_refused() {
+        for (from, to) in [
+            ("on: done }", "on: nothing }"),
+            ("on: done }", "on: done, edge: up }"),
+            ("of: force,", "of: cycle,"),
+            ("path: cycle, type: int16", "path: cycle, type: int32"),
+            ("on: done } }", "on: done }, deadband: { abs: 1 } }"),
+            ("on: done } }", "on: done }, heartbeat_s: 5 }"),
+        ] {
+            let yaml = TRIGGERED.replacen(from, to, 1);
+            assert_ne!(yaml, TRIGGERED, "{from}");
+            assert!(Config::parse(&yaml).is_err(), "{to}");
+        }
     }
 
     #[test]

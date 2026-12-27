@@ -863,6 +863,24 @@ pub enum Derived {
         /// Length of a window.
         window: Duration,
     },
+    /// The value of one point each time another one changes.
+    Sample {
+        /// Path of the point whose value is taken.
+        of: PointPath,
+        /// Path of the trigger.
+        on: PointPath,
+        /// Which change of the trigger counts.
+        edge: Edge,
+    },
+}
+
+/// Which change of a trigger takes a sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Edge {
+    Rising,
+    Falling,
+    Change,
 }
 
 /// What an aggregate computes over the good values of a window.

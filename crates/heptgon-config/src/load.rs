@@ -14,7 +14,7 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
-use crate::model::{AggregateFunction, Derived};
+use crate::model::{AggregateFunction, Derived, Edge};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -25,7 +25,7 @@ use crate::model::{
     SparkplugSettings, TransformSettings,
 };
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -1379,7 +1379,7 @@ fn validate_source(
     raw: &RawPoint,
     problems: &mut Problems,
 ) -> Option<(String, Option<Derived>)> {
-    let derived = raw.expression.is_some() || raw.aggregate.is_some();
+    let derived = raw.expression.is_some() || raw.aggregate.is_some() || raw.sample.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -1396,12 +1396,13 @@ fn validate_source(
     let mut ok = true;
     let sources = usize::from(raw.address.is_some())
         + usize::from(raw.expression.is_some())
-        + usize::from(raw.aggregate.is_some());
+        + usize::from(raw.aggregate.is_some())
+        + usize::from(raw.sample.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression and aggregate",
+            "a point has one of address, expression, aggregate and sample",
         );
         ok = false;
     }
@@ -1413,10 +1414,20 @@ fn validate_source(
         );
         ok = false;
     }
-    let source = match (&raw.expression, &raw.aggregate) {
-        (Some(e), _) => validate_expression(base, e, problems),
-        (None, Some(a)) => validate_aggregate(base, a, problems),
-        (None, None) => None,
+    // Both would hide a cycle, or make one up.
+    if raw.sample.is_some() && (raw.deadband.is_some() || raw.heartbeat_s.is_some()) {
+        problems.add::<()>(
+            base.to_owned(),
+            None,
+            "a sample point cannot have deadband or heartbeat_s",
+        );
+        ok = false;
+    }
+    let source = match (&raw.expression, &raw.aggregate, &raw.sample) {
+        (Some(e), ..) => validate_expression(base, e, problems),
+        (None, Some(a), _) => validate_aggregate(base, a, problems),
+        (None, None, Some(t)) => validate_sample(base, t, problems),
+        (None, None, None) => None,
     };
     source
         .filter(|_| ok)
@@ -1500,8 +1511,40 @@ fn validate_aggregate(
     ))
 }
 
+fn validate_sample(
+    base: &str,
+    raw: &RawSample,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.sample");
+    let of = input_path(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let on = input_path(&format!("{base}.on"), &raw.on.value, &raw.on, problems);
+    let edge = match raw.edge.as_ref().map(|e| (e, e.value.as_str())) {
+        None | Some((_, "rising")) => Some(Edge::Rising),
+        Some((_, "falling")) => Some(Edge::Falling),
+        Some((_, "change")) => Some(Edge::Change),
+        Some((at, other)) => {
+            problems.add(
+                format!("{base}.edge"),
+                Some(at),
+                format!("unknown edge '{other}'; expected rising, falling or change"),
+            );
+            None
+        }
+    };
+    let text = format!("sample({} on {})", raw.of.value, raw.on.value);
+    Some((
+        text,
+        Derived::Sample {
+            of: of?,
+            on: on?,
+            edge: edge?,
+        },
+    ))
+}
+
 /// Every input of a derived point must be a point of the connection that is read and has a number
-/// or a bool.
+/// or a bool. A sample takes any type, unchanged.
 fn check_inputs(base: &str, points: &[PointConfig], problems: &mut Problems) -> bool {
     let mut ok = true;
     for p in points {
@@ -1509,13 +1552,25 @@ fn check_inputs(base: &str, points: &[PointConfig], problems: &mut Problems) -> 
             None => continue,
             Some(Derived::Expression { inputs, .. }) => inputs.as_slice(),
             Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
+            Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
         };
         let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
         let mut wrong = |message: String| {
             problems.add::<()>(format!("{base}.points"), None, message);
             ok = false;
         };
-        if !fits(&p.data_type) {
+        if let Some(Derived::Sample { of, .. }) = &p.derived {
+            let same = points
+                .iter()
+                .any(|q| q.path == *of && q.derived.is_none() && q.data_type == p.data_type);
+            if !same {
+                wrong(format!(
+                    "sample point '{}': '{of}' is not a point of the same type that this \
+                     connection reads",
+                    p.path
+                ));
+            }
+        } else if !fits(&p.data_type) {
             wrong(format!(
                 "derived point '{}' must be a number or a bool",
                 p.path
