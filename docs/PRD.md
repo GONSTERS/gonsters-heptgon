@@ -142,6 +142,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-U07 P1:** Create the first config on a new installation.
 - **FR-U08 P1:** English and Indonesian; light and dark; WCAG 2.2 AA; usable offline without external resources.
 - **FR-U09 P1:** Audit entry with the user name for logins, tests, changes and secret updates.
+- **FR-U10 P2:** A change of `node.enterprise`, `site` or `hierarchy` can be saved from the UI. It takes effect when an administrator restarts `heptgond`; the UI says so and shows the command.
 - **FR-U11 P2:** The UI can check for a newer release and tell. It is off by default, sends nothing about the gateway, and installs nothing.
 - **FR-U12 P2:** One screen shows many gateways from their retained status topics on a broker: state, version and connections. It is off by default and only subscribes.
 

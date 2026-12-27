@@ -469,3 +469,17 @@ The UI only subscribes. It publishes nothing and calls no other gateway. Give it
 may only subscribe to `{enterprise}/{site}/_heptgon/#`. Anyone who may publish there can make the
 screen show what they like. At most 200 gateways are kept. A node with only a Sparkplug sink is
 not listed.
+
+## Changing enterprise, site or hierarchy
+
+Edit the `node:` block on the **Config** screen and apply it. `heptgond` cannot reload these three
+keys, and `heptgon-ui` may not restart it: the file is saved, the screen says so, and an
+administrator runs:
+
+```
+sudo systemctl restart heptgond
+```
+
+Every topic moves with these names, and the retained messages of the old topics stay on the broker.
+A change of `hierarchy` also needs every `asset` to have the new number of levels, in the same edit.
+`node.id` and `node.api` are still refused.

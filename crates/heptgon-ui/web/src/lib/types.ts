@@ -139,6 +139,8 @@ export type Diagnostic = { path: string; line: number | null; column: number | n
 export type ConfigCheck = {
   diagnostics: Diagnostic[];
   refused: string | null;
+  /** Refused only until heptgond restarts: it can be written now. */
+  restart_only?: boolean;
   added: string[];
   removed: string[];
   restarted: string[];

@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::connectors::AnyConnector;
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
-use crate::reload::{Lists, ReloadRequest, prepare_reload};
+use crate::reload::{Lists, ReloadRequest, prepare_reload, restart_only};
 use crate::secrets::Store;
 use crate::status::DaemonStatus;
 
@@ -706,6 +706,7 @@ impl StatusSource for Backend {
             }
             Err(e) if e.code == "reload_refused" => ConfigCheck {
                 refused: Some(e.message),
+                restart_only: restart_only(&running, yaml, &self.state_dir, epoch, started),
                 ..ConfigCheck::default()
             },
             Err(e) => invalid_check(e),

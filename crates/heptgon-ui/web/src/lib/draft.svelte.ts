@@ -49,7 +49,7 @@ export type Draft = {
   /** The last check, of this text against this file. */
   checked: { text: string; sha256: string; result: ConfigCheck } | null;
   problem: { action: 'check' | 'apply'; error: ApiError } | null;
-  done: ReloadResult['result'] | null;
+  done: ReloadResult['result'] | 'restart' | null;
   /** Grows when the file has to be read again. */
   round: number;
 };
@@ -232,13 +232,13 @@ export async function applyDraft(draft: Draft) {
   draft.busy = 'apply';
   draft.problem = draft.done = null;
   try {
-    const answer = await post<{ version: { sha256: string }; result: ReloadResult }>(
+    const answer = await post<{ version: { sha256: string }; result: ReloadResult | null; restart_needed?: boolean }>(
       '/api/config/apply',
       { base_sha256: base.sha256, text, note },
       APPLY_LIMIT,
     );
     draft.base = { text, sha256: answer.version.sha256 };
-    draft.done = answer.result.result;
+    draft.done = answer.result?.result ?? 'restart';
     draft.unsure = draft.stale = false;
     draft.note = '';
     draft.checked = null;

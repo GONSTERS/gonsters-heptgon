@@ -291,6 +291,10 @@ pub struct ConfigCheck {
     pub diagnostics: Vec<DiagnosticReport>,
     /// Why a reload would be refused (`reload_refused`).
     pub refused: Option<String>,
+    /// Refused only for `node.enterprise`, `node.site` or `node.hierarchy`: the file is good
+    /// for a restart of the daemon.
+    #[serde(default)]
+    pub restart_only: bool,
     /// Ids a reload would add. All four lists are empty if the file is invalid or refused.
     pub added: Vec<String>,
     /// Ids it would remove.
