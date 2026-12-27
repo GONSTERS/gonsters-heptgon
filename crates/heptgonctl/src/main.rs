@@ -34,11 +34,13 @@ enum Command {
     },
     /// Print the JSON Schema of the config file.
     Schema,
-    /// Turn a CSV point list into the `points:` block of a connection, on standard output.
+    /// Turn a point list into the `points:` block of a connection, on standard output.
     Import {
-        /// CSV file with a header row: path, address, type and optional columns (docs/config.md).
-        #[arg(long, value_name = "FILE")]
-        csv: PathBuf,
+        #[command(flatten)]
+        source: ImportSource,
+        /// Number of the data block, with --tia-db.
+        #[arg(long, value_name = "N", requires = "tia_db")]
+        db_number: Option<u16>,
     },
     /// Ask the running daemon for its status. Exit 0 if ok, 3 if degraded, 1 if unreachable.
     Status {
@@ -96,6 +98,61 @@ enum Command {
         #[command(flatten)]
         api: Api,
     },
+}
+
+/// Where `import` reads from.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+struct ImportSource {
+    /// CSV file with a header row: path, address, type and optional columns (docs/config.md).
+    #[arg(long, value_name = "FILE")]
+    csv: Option<PathBuf>,
+    /// PLC tag table exported from TIA Portal as .sdf (S7).
+    #[arg(long, value_name = "FILE")]
+    tia_tags: Option<PathBuf>,
+    /// Source of a data block with standard access, from TIA Portal (S7). Needs --db-number.
+    #[arg(long, value_name = "FILE", requires = "db_number")]
+    tia_db: Option<PathBuf>,
+}
+
+/// The `points:` block of an import. What was left out goes to `err`.
+fn import(
+    source: &ImportSource,
+    db_number: Option<u16>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let Some(path) = [&source.csv, &source.tia_tags, &source.tia_db]
+        .into_iter()
+        .find_map(Option::as_ref)
+    else {
+        return EXIT_CONFIG;
+    };
+    let block = std::fs::read_to_string(path)
+        .map_err(|e| e.kind().to_string())
+        .and_then(|text| {
+            let found = if source.tia_tags.is_some() {
+                heptgon_config::tia::tags(&text)?
+            } else if source.tia_db.is_some() {
+                heptgon_config::tia::data_block(&text, db_number.unwrap_or_default())?
+            } else {
+                return heptgon_config::csv::points_yaml(&text);
+            };
+            for skipped in &found.skipped {
+                let _ = writeln!(err, "skipped: {skipped}");
+            }
+            heptgon_config::csv::points_yaml(&found.csv)
+        });
+    match block {
+        Ok(block) => {
+            let _ = out.write_all(block.as_bytes());
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "{}: {e}", path.display());
+            EXIT_CONFIG
+        }
+    }
 }
 
 /// How to reach the daemon's API.
@@ -564,19 +621,7 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             let _ = out.write_all(heptgon_config::json_schema().as_bytes());
             0
         }
-        Command::Import { csv } => match std::fs::read_to_string(csv)
-            .map_err(|e| e.kind().to_string())
-            .and_then(|text| heptgon_config::csv::points_yaml(&text))
-        {
-            Ok(block) => {
-                let _ = out.write_all(block.as_bytes());
-                0
-            }
-            Err(e) => {
-                let _ = writeln!(err, "{}: {e}", csv.display());
-                EXIT_CONFIG
-            }
-        },
+        Command::Import { source, db_number } => import(source, *db_number, out, err),
         Command::Validate {
             file,
             check_secrets,

@@ -12,6 +12,7 @@ pub mod model;
 mod raw;
 mod refs;
 pub mod secret;
+pub mod tia;
 
 pub use edit::{Change, EditError, Item, ItemKind, change, items};
 pub use error::{ConfigError, Diagnostic};
