@@ -3,6 +3,7 @@
 //! `validate`, `schema` and `import` work offline (FR-M01). The other commands call the daemon's local
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
+mod backup;
 mod support;
 
 use std::io::{Read, Write};
@@ -92,6 +93,15 @@ enum Command {
         no_logs: bool,
         #[command(flatten)]
         api: Api,
+    },
+    /// Write the config and the web UI files to one tar archive, keys and passwords included.
+    Backup {
+        /// Archive to write. It must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// Directory to take, instead of /etc/heptgon, /etc/heptgon-ui and /var/lib/heptgon-ui.
+        #[arg(long = "dir", value_name = "DIR")]
+        dirs: Vec<PathBuf>,
     },
     /// Show the config the daemon runs with. Secrets appear as references, never as values.
     Config {
@@ -612,6 +622,7 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::Browse { id, api } => browse(api, id, out, err),
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
+        Command::Backup { out: file, dirs } => backup::backup(file, dirs, out, err),
         Command::SupportBundle {
             out: file,
             no_logs,
