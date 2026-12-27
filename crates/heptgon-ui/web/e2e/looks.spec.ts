@@ -30,7 +30,7 @@ ${Array.from({ length: 12 }, (_, i) => `      - { path: c${i}, address: 'counter
       - { path: temperature, address: 'hr:1', type: uint16 }`;
 test.use({ connections: CONNECTIONS });
 
-const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'activity', 'fleet', 'yaml', 'changes', 'agents', 'proposals', 'manual', 'about'];
+const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'alarms', 'activity', 'fleet', 'yaml', 'changes', 'agents', 'proposals', 'manual', 'about'];
 /** With a point whose details are opened. */
 const POINTS = [
   ['connection/press-01', 'spindle/speed'],
@@ -105,7 +105,9 @@ async function open(page: Page, gateway: Gateway, screen: string) {
   await page.goto(`${gateway.url}#${screen}`);
   const [name, id, entry] = screen.split('/');
   const section = name === 'edit' ? (id === 'sink' ? 'outputs' : 'connections') : id ? 'connections' : name;
-  await expect(page.locator('nav [aria-current]')).toHaveAttribute('href', `#${section}`);
+  // The manual and About are in the menu of the user, not in the navigation.
+  if (name === 'manual' || name === 'about') await expect(page.locator('h1')).toBeVisible();
+  else await expect(page.locator('nav [aria-current]')).toHaveAttribute('href', `#${section}`);
   if (name === 'edit') {
     await expect(page.locator('main form .fields').first()).toBeVisible();
     if (entry) await expect(page.locator('h1')).toContainText(entry);

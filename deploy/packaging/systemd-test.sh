@@ -63,6 +63,7 @@ modes
 
 echo "-- a hung daemon is restarted (FR-R07)"
 [ "$(show heptgond Type)" = notify ] || fail "not Type=notify"
+mkdir -p /etc/systemd/system/heptgond.service.d
 printf '[Service]\nWatchdogSec=5s\nTimeoutAbortSec=5s\n' >/etc/systemd/system/heptgond.service.d/zz-watchdog-test.conf
 systemctl daemon-reload
 systemctl restart heptgond
