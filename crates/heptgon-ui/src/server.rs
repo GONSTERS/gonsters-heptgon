@@ -19,6 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use heptgon_api::{
     DiagnosticReport, EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name,
 };
@@ -213,6 +215,12 @@ pub const ROUTES: &[Route] = &[
         path: "/api/config/csv",
         session: true,
         handler: || post(config_csv).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/tia",
+        session: true,
+        handler: || post(config_tia).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
     },
     Route {
         method: "POST",
@@ -921,6 +929,7 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/items" => "config-items",
             "/api/config/change" => "config-change",
             "/api/config/csv" => "config-csv",
+            "/api/config/tia" => "config-tia",
             "/api/config/test-read" => "config-test-read",
             "/api/config/browse" => "config-browse",
             "/api/secrets" => "secret-list",
@@ -1217,6 +1226,58 @@ async fn config_csv(
     from_text(&state, csv, |csv| {
         let points = heptgon_config::csv::points(csv).map_err(Unusable::csv)?;
         Ok(serde_json::json!({ "points": points }))
+    })
+    .await
+}
+
+/// A file of TIA Portal, as the browser read it.
+#[derive(Deserialize)]
+struct Tia {
+    kind: TiaKind,
+    /// The bytes of the file in base64.
+    data: String,
+    /// Number of the data block, for `db`.
+    db_number: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TiaKind {
+    Sdf,
+    Xlsx,
+    Db,
+}
+
+/// Turns the file into the CSV of [`config_csv`], which the person sees before using it.
+async fn config_tia(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Tia {
+        kind,
+        data,
+        db_number,
+    }): Body<Tia>,
+) -> Result<Response, Failure> {
+    let bytes = BASE64
+        .decode(data)
+        .map_err(|_| Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    in_turn(&state, move || {
+        let found = match kind {
+            TiaKind::Xlsx => heptgon_config::tia::workbook(&bytes),
+            TiaKind::Sdf | TiaKind::Db => match std::str::from_utf8(&bytes) {
+                Err(_) => Err("not a UTF-8 text".to_owned()),
+                Ok(text) if matches!(kind, TiaKind::Sdf) => heptgon_config::tia::tags(text),
+                Ok(text) => db_number
+                    .ok_or_else(|| "the number of the data block is missing".to_owned())
+                    .and_then(|n| heptgon_config::tia::data_block(text, n)),
+            },
+        };
+        Ok(found
+            .map(|found| serde_json::json!({ "csv": found.csv, "skipped": found.skipped }))
+            .map_err(Unusable::csv))
     })
     .await
 }

@@ -2,7 +2,10 @@
 //! of a data block with standard (not optimized) access. An offset is never guessed: anything whose
 //! size is not known refuses the whole block.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Cursor;
+
+use calamine::{DataRef, Reader, Xlsx};
 
 /// What an import found.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -90,6 +93,23 @@ impl Points {
         Ok(())
     }
 
+    /// One line of a tag table.
+    fn tag(&mut self, name: &str, addr: &str, ty: &str, comment: &str) -> Result<(), String> {
+        // A constant has no address.
+        if addr.eq_ignore_ascii_case("constant") {
+            return Ok(());
+        }
+        match tag_address(addr, ty) {
+            Ok((address, ty)) => self.add(&[name.to_owned()], &address, ty, comment),
+            Err(why) => {
+                self.out
+                    .skipped
+                    .push(format!("{name} ({addr} {ty}): {why}"));
+                Ok(())
+            }
+        }
+    }
+
     fn done(self) -> Result<Import, String> {
         if self.used.is_empty() {
             let why = self.out.skipped.first().map_or("nothing to read", |s| s);
@@ -148,19 +168,84 @@ pub fn tags(sdf: &str) -> Result<Import, String> {
                 i + 1
             ));
         };
-        // A constant has no address.
-        if addr.eq_ignore_ascii_case("constant") {
-            continue;
-        }
         let comment = fields.get(6).map_or("", String::as_str);
-        match tag_address(addr, ty) {
-            Ok((address, ty)) => {
-                points.add(std::slice::from_ref(name), &address, ty, comment)?;
+        points.tag(name, addr, ty, comment)?;
+    }
+    points.done()
+}
+
+/// Most bytes a workbook may unpack to.
+const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
+/// Most rows that are looked at.
+const MAX_ROWS: u32 = 100_000;
+
+/// The headings of the four columns that are read, in English and German.
+const HEADINGS: [&[&str]; 4] = [
+    &["name"],
+    &["logical address", "address", "logische adresse", "adresse"],
+    &["data type", "datentyp"],
+    &["comment", "kommentar"],
+];
+
+/// The points of a PLC tag table exported as `.xlsx`. The columns are found by their headings in
+/// the first row of the sheet `PLC Tags`, or of the first sheet.
+///
+/// # Errors
+/// The bytes are not such a workbook, the headings are not there, or nothing in it can be read.
+pub fn workbook(xlsx: &[u8]) -> Result<Import, String> {
+    let bad = |e: &dyn std::fmt::Display| format!("not a readable .xlsx file: {e}");
+    let mut archive = zip::ZipArchive::new(Cursor::new(xlsx)).map_err(|e| bad(&e))?;
+    let mut unpacked = 0_u64;
+    for i in 0..archive.len() {
+        let size = archive.by_index_raw(i).map_err(|e| bad(&e))?.size();
+        unpacked = unpacked.saturating_add(size);
+    }
+    if unpacked > MAX_UNPACKED {
+        return Err("the workbook is too large".into());
+    }
+    let mut book: Xlsx<_> = Xlsx::new(Cursor::new(xlsx)).map_err(|e| bad(&e))?;
+    let sheets = book.sheet_names();
+    let sheet = sheets
+        .iter()
+        .find(|s| s.eq_ignore_ascii_case("PLC Tags"))
+        .or_else(|| sheets.first())
+        .ok_or("the workbook has no sheet")?
+        .clone();
+    // Cell by cell: a full grid would be as large as the farthest cell says.
+    let mut cells = book.worksheet_cells_reader(&sheet).map_err(|e| bad(&e))?;
+    let mut columns: [Option<u32>; 4] = [None; 4];
+    let mut rows: BTreeMap<u32, [String; 4]> = BTreeMap::new();
+    let mut header = None;
+    while let Some(cell) = cells.next_cell().map_err(|e| bad(&e))? {
+        let (row, column) = cell.get_position();
+        let text = match cell.get_value() {
+            DataRef::String(s) => s.trim(),
+            DataRef::SharedString(s) => s.trim(),
+            _ => continue,
+        };
+        if row >= *header.get_or_insert(row) + MAX_ROWS {
+            return Err(format!("more than {MAX_ROWS} rows"));
+        }
+        if header == Some(row) {
+            let heading = text.to_lowercase();
+            for (slot, names) in columns.iter_mut().zip(HEADINGS) {
+                if names.contains(&heading.as_str()) {
+                    *slot = Some(column);
+                }
             }
-            Err(why) => points
-                .out
-                .skipped
-                .push(format!("{name} ({addr} {ty}): {why}")),
+        } else if let Some(at) = columns.iter().position(|c| *c == Some(column)) {
+            rows.entry(row).or_default()[at] = text.to_owned();
+        }
+    }
+    if columns[..3].iter().any(Option::is_none) {
+        return Err(format!(
+            "the sheet '{sheet}' needs the headings Name, Logical Address and Data Type in its first row"
+        ));
+    }
+    let mut points = Points::default();
+    for [name, addr, ty, comment] in rows.into_values() {
+        if !name.is_empty() && !addr.is_empty() {
+            points.tag(&name, &addr, &ty, &comment)?;
         }
     }
     points.done()
@@ -776,5 +861,69 @@ END_DATA_BLOCK
             rows(&tags(sdf).unwrap()),
             ["a_b M0.0 bool", "a_b_2 M0.1 bool"]
         );
+    }
+
+    /// A workbook as small as the format allows, with inline strings.
+    fn book(rows: &[&[&str]]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut part = |name: &str, xml: String| {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        };
+        part(
+            "_rels/.rels",
+            r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.into(),
+        );
+        part(
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="PLC Tags" sheetId="1" r:id="rId1"/></sheets></workbook>"#.into(),
+        );
+        part(
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.into(),
+        );
+        let mut sheet = String::from("<worksheet><sheetData>");
+        for (r, row) in rows.iter().enumerate() {
+            sheet.push_str(&format!("<row r=\"{}\">", r + 1));
+            for (c, cell) in row.iter().enumerate() {
+                let column = char::from(b'A' + u8::try_from(c).unwrap());
+                sheet.push_str(&format!(
+                    "<c r=\"{column}{}\" t=\"inlineStr\"><is><t>{cell}</t></is></c>",
+                    r + 1
+                ));
+            }
+            sheet.push_str("</row>");
+        }
+        sheet.push_str("</sheetData></worksheet>");
+        part("xl/worksheets/sheet1.xml", sheet);
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_workbook_is_read_by_its_headings() {
+        let found = workbook(&book(&[
+            &["Name", "Path", "Data Type", "Logical Address", "Comment"],
+            &[
+                "Oil temp",
+                "Default tag table",
+                "Real",
+                "%MD4",
+                "in degrees",
+            ],
+            &["Odd", "Default tag table", "DTL", "%MD8", ""],
+        ]))
+        .unwrap();
+        assert_eq!(
+            found.csv,
+            "path,address,type,description\nOil_temp,MD4,float32,\"Oil temp: in degrees\"\n"
+        );
+        assert_eq!(found.skipped.len(), 1);
+        let german = book(&[&["Name", "Datentyp", "Adresse"], &["A", "Bool", "%E0.0"]]);
+        assert!(workbook(&german).unwrap().csv.contains("A,I0.0,bool"));
+        let none = workbook(&book(&[&["a", "b"]])).unwrap_err();
+        assert!(none.contains("headings"), "{none}");
+        assert!(workbook(b"not a zip").is_err());
     }
 }

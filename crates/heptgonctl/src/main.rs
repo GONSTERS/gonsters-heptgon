@@ -117,7 +117,7 @@ struct ImportSource {
     /// CSV file with a header row: path, address, type and optional columns (docs/config.md).
     #[arg(long, value_name = "FILE")]
     csv: Option<PathBuf>,
-    /// PLC tag table exported from TIA Portal as .sdf (S7).
+    /// PLC tag table exported from TIA Portal as .sdf or .xlsx (S7).
     #[arg(long, value_name = "FILE")]
     tia_tags: Option<PathBuf>,
     /// Source of a data block with standard access, from TIA Portal (S7). Needs --db-number.
@@ -138,10 +138,21 @@ fn import(
     else {
         return EXIT_CONFIG;
     };
-    let block = std::fs::read_to_string(path)
+    let excel = source.tia_tags.is_some()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    let block = std::fs::read(path)
         .map_err(|e| e.kind().to_string())
-        .and_then(|text| {
-            let found = if source.tia_tags.is_some() {
+        .and_then(|bytes| {
+            let text = if excel {
+                String::new()
+            } else {
+                String::from_utf8(bytes.clone()).map_err(|_| "not a UTF-8 text".to_owned())?
+            };
+            let found = if excel {
+                heptgon_config::tia::workbook(&bytes)?
+            } else if source.tia_tags.is_some() {
                 heptgon_config::tia::tags(&text)?
             } else if source.tia_db.is_some() {
                 heptgon_config::tia::data_block(&text, db_number.unwrap_or_default())?

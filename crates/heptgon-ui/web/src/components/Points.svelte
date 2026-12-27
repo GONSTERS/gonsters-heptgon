@@ -170,6 +170,8 @@
     said = undefined;
     try {
       if (file.size > LIMIT) return void fault(() => formMessage('too_large'));
+      const kind = /\.(sdf|xlsx|db)$/i.exec(file.name)?.[1]?.toLowerCase();
+      if (kind) return await takeTia(kind, file);
       text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
     } catch {
       fault(() => t('points_not_text'));
@@ -177,6 +179,45 @@
       // The same file can be chosen again.
       input.value = '';
     }
+  }
+
+  let dbNumber = $state('');
+
+  /** A file of TIA Portal is turned into CSV, which is then added like any other. */
+  async function takeTia(kind: string, file: File) {
+    const db_number = Number(dbNumber);
+    if (kind === 'db' && !(Number.isInteger(db_number) && db_number > 0 && db_number < 65536))
+      return void fault(() => t('points_db_number_missing'));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    try {
+      const answer = await post<{ csv: string; skipped: string[] }>('/api/config/tia', {
+        kind,
+        data: btoa(binary),
+        ...(kind === 'db' ? { db_number } : {}),
+      });
+      if (gone) return;
+      text = answer.csv;
+      const n = String(answer.skipped.length);
+      const first = plain(answer.skipped[0] ?? '');
+      said = {
+        text: () =>
+          t('points_tia_read') + (answer.skipped.length ? ` ${t('points_tia_skipped', { n, first })}` : ''),
+        fault: false,
+        warn: answer.skipped.length > 0,
+      };
+    } catch (e) {
+      fault(refusal(e));
+    }
+  }
+
+  /** What the server said against a list of points. */
+  function refusal(e: unknown): () => string {
+    const { code, body } = e as ApiError;
+    const message = (body as { message?: string } | undefined)?.message;
+    return () =>
+      code === 'csv' ? t('points_csv_error', { message: plain(message ?? '') }) : formMessage(code);
   }
 
   async function take(replace: boolean) {
@@ -209,12 +250,8 @@
         warn: same > 0,
       };
     } catch (e) {
-      const { code, body } = e as ApiError;
-      const message = (body as { message?: string } | undefined)?.message;
       busy = false;
-      fault(() =>
-        code === 'csv' ? t('points_csv_error', { message: plain(message ?? '') }) : formMessage(code),
-      );
+      fault(refusal(e));
     } finally {
       busy = false;
     }
@@ -360,7 +397,16 @@
   </div>
   <div class="field">
     <label for="points-file">{t('points_file')}</label>
-    <input id="points-file" type="file" accept=".csv,text/csv" onchange={(e) => choose(e.currentTarget)} />
+    <input
+      id="points-file"
+      type="file"
+      accept=".csv,text/csv,.sdf,.xlsx,.db"
+      onchange={(e) => choose(e.currentTarget)}
+    />
+  </div>
+  <div class="field">
+    <label for="points-db">{t('points_db_number')}</label>
+    <input id="points-db" class="m" inputmode="numeric" autocomplete="off" onkeydown={noSend} bind:value={dbNumber} />
   </div>
   <div class="acts">
     <button class="b" type="button" aria-disabled={busy} onclick={() => take(false)}>{t('points_append')}</button>

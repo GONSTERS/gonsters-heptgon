@@ -195,7 +195,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-fn routes() -> [(&'static str, Option<String>); 4] {
+fn routes() -> [(&'static str, Option<String>); 5] {
     let change = json!({"text": TEXT, "change": {"op": "remove", "kind": "sink", "id": "j"}});
     [
         ("/api/config/schema", None),
@@ -204,6 +204,10 @@ fn routes() -> [(&'static str, Option<String>); 4] {
         (
             "/api/config/csv",
             Some(json!({"csv": "path,address,type\na,b,bool\n"}).to_string()),
+        ),
+        (
+            "/api/config/tia",
+            Some(json!({"kind": "sdf", "data": "Ik1vdG9yIiwiJU0wLjAiLCJCb29sIg=="}).to_string()),
         ),
     ]
 }
@@ -386,4 +390,21 @@ fn assert_not_logged() {
     let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
     assert!(log.contains("audit"), "nothing captured");
     assert!(!log.contains("PLAINSECRET") && !log.contains("KEEPMARKER"));
+}
+
+#[tokio::test]
+async fn a_tia_tag_table_becomes_csv() {
+    let ui = Ui::new(true).await;
+    // `"Motor","%M0.0","Bool"` in base64.
+    let body = json!({"kind": "sdf", "data": "Ik1vdG9yIiwiJU0wLjAiLCJCb29sIg=="});
+    let (status, answer) = ui.post("/api/config/tia", &body).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        answer["csv"],
+        "path,address,type,description\nMotor,M0.0,bool,\"\"\n"
+    );
+    let (status, _) = ui
+        .post("/api/config/tia", &json!({"kind": "db", "data": ""}))
+        .await;
+    assert_eq!(status, 422);
 }
