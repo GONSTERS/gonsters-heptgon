@@ -166,3 +166,27 @@ test('names are only text', async () => {
   expect(document.body.textContent).not.toContain('\u202e');
   expect(words($('li li li a bdi'))).toBe('<b>x</b>�');
 });
+
+test('a search keeps the matching assets and points and opens them', async () => {
+  await open(config(connection('press-01', 'line1/press01', 3), connection('oven-02', 'line2/oven02', 2)));
+  const find = async (text: string) => {
+    const input = $<HTMLInputElement>('input[type=search]')!;
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+  };
+  const links = () => $$('li.point a').map(words);
+  await find('OVEN');
+  expect($$('button[aria-expanded]').map(words)).toEqual(['line2 2 points', 'oven02 2 points']);
+  expect(links()).toEqual(['g/p1', 'g/p2']);
+  await find('g/p3');
+  expect(links()).toEqual(['g/p3']);
+  expect(words($('[role=status]'))).toBe('1 point');
+  await press(branch('press01'));
+  expect(links()).toEqual([]);
+  await find('nothing-here');
+  expect(words($('[role=status]'))).toBe('Nothing found');
+  await find('');
+  expect(links()).toEqual([]);
+  expect(branch('line1').getAttribute('aria-expanded')).toBe('true');
+});

@@ -147,6 +147,9 @@ belakangan ini. Nilai lama tidak pernah ditampilkan sebagai nilai sekarang.
 
 Semua titik dalam bentuk pohon aset dan dataset, beserta topic masing-masing.
 
+Untuk mencari, ketik di **Cari aset atau titik**. Pohon hanya menyisakan yang cocok dan
+membukanya. Cukup sebagian nama, juga lintas tingkat, misalnya `press01/temp`.
+
 ### Tujuan
 
 Tiap broker: tersambung atau tidak, nilai yang menunggu, ruang terpakai, umur nilai tertua, dan

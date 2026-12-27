@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import Notice from '../components/Notice.svelte';
   import Topic from '../components/Topic.svelte';
@@ -10,7 +10,7 @@
   import { count, t } from '../lib/i18n';
   import { prefs } from '../lib/prefs.svelte';
   import { connectionHash } from '../lib/route';
-  import { tree, type Branch } from '../lib/tree';
+  import { search, tree, type Branch } from '../lib/tree';
 
   /** Children of a branch that are shown at first, and added with each step. */
   const STEP = 200;
@@ -30,13 +30,36 @@
     if (below <= SMALL) for (const b of top) open.set(b.key, STEP);
   });
 
+  let typed = $state('');
+  const needle = $derived(typed.trim());
+  const found = $derived(top && needle ? search(top, needle) : undefined);
+  const total = $derived((found ?? []).reduce((sum, b) => sum + b.total, 0));
+
+  /** What is open while searching: the found branches, as far as `STEP` rows go. */
+  const unfolded = $derived.by(() => {
+    void needle;
+    const map = new SvelteMap<string, number>();
+    let rows = STEP;
+    const unfold = (branches: Branch[]) => {
+      for (const branch of branches.slice(0, STEP)) {
+        if (rows <= 0) return;
+        map.set(branch.key, STEP);
+        rows -= branch.branches.length ? 1 : Math.min(branch.points.length, STEP) + 1;
+        unfold(branch.branches);
+      }
+    };
+    untrack(() => unfold(found ?? []));
+    return map;
+  });
+  const view = $derived(needle ? unfolded : open);
+
   function toggle({ key }: Branch) {
-    if (!open.delete(key)) open.set(key, STEP);
+    if (!view.delete(key)) view.set(key, STEP);
   }
 
   async function more(key: string, list: Element) {
-    const shown = open.get(key) ?? STEP;
-    open.set(key, shown + STEP);
+    const shown = view.get(key) ?? STEP;
+    view.set(key, shown + STEP);
     await tick();
     // The button moves away or is gone.
     list.children[shown]?.querySelector<HTMLElement>('a, button')?.focus();
@@ -58,7 +81,7 @@
 
 {#snippet level(branches: Branch[], key: string, shown: number)}
   {#each branches.slice(0, shown) as branch (branch.key)}
-    {const isOpen = $derived(open.get(branch.key))}
+    {const isOpen = $derived(view.get(branch.key))}
     <li>
       <button class="branch" type="button" aria-expanded={!!isOpen} onclick={() => toggle(branch)}>
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 1.5 8.5 6 4 10.5" /></svg>
@@ -104,7 +127,11 @@
     {/if}
     {#if top.length}
       {#if !topics}<p class="none">{t('no_topics')}</p>{/if}
-      <ul class="tree">{@render level(top, '', open.get('') ?? STEP)}</ul>
+      <div class="find">
+        <label class="field">{t('find_asset')}<input type="search" maxlength="256" bind:value={typed} /></label>
+        <p role="status">{needle ? (total ? count(prefs.lang, 'n_points', total) : t('find_nothing')) : ''}</p>
+      </div>
+      <ul class="tree">{@render level(found ?? top, '', view.get('') ?? STEP)}</ul>
     {:else}
       <p>{t('title_no_connections')}. {t('add_to_config')}</p>
     {/if}
@@ -117,6 +144,13 @@
   }
   .seen {
     margin-top: 18px;
+  }
+  .find {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 10px 24px;
+    margin-bottom: 18px;
   }
   .none {
     margin-bottom: 18px;

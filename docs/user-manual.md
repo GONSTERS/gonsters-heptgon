@@ -145,6 +145,9 @@ never shown as current.
 
 All points as a tree of assets and datasets, with the topic of each.
 
+To find one, type in **Search by asset or point**. The tree keeps what matches and opens it. Part
+of a name is enough, also over levels, such as `press01/temp`.
+
 ### Outputs
 
 Each broker: connected or not, waiting values, space used, age of the oldest value and lost values
