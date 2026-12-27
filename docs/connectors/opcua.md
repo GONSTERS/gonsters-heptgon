@@ -3,7 +3,7 @@
 An OPC UA client that reads, browses and subscribes. It never writes and never calls a method:
 the library is used through Read, Browse, CreateSubscription, CreateMonitoredItems, Publish and
 session setup only, and a test greps the source for Write and Call (FR-M07).
-Requirements: FR-C06, FR-C04, FR-C05. Library: `async-opcua` ([ADR-0017](../adr/0017-opc-ua-library.md),
+Requirements: FR-C06, FR-C04, FR-C05. Library: `async-opcua` ([ADR-0017](../adr/0017-opcua-client-library.md),
 MPL-2.0, client feature only).
 
 ## Options
