@@ -118,6 +118,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-R03 P0:** Bound memory and control replay rate; preserve per-point ordering and detect gaps via sequence.
 - **FR-R04 P0:** Surface disk full, overflow, corrupt queue and broker outages as metrics/events.
 - **FR-R05 P0:** Configurable fsync/durability trade-off, documented loss window.
+- **FR-R06 P2:** Warm standby: a gateway reads the devices only while the named active gateway's status on the broker is offline or silent, and stops when it is back. A split network may make both publish; the guide says so.
 - **FR-R07 P1:** Under systemd the daemon reports when it is ready, and is restarted when its data path stops moving.
 - **FR-R08 P1:** A step of the gateway clock and a clock that was never set are reported as events and metrics. Optionally the clock is compared with an NTP server, and source time stamps that differ from the gateway time are reported. No clock is ever set.
 

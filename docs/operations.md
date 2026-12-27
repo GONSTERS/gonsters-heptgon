@@ -221,6 +221,40 @@ heptgonctl config                    # secrets are shown as references
 All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
 `--json`. They only talk to loopback addresses.
 
+## Active and standby
+
+A second gateway can stand by for one that reads the same devices (FR-R06). Give it the same
+`enterprise`, `site`, `sinks` and `connections`, its own `node.id`, and:
+
+```yaml
+node:
+  id: edge-02
+  standby:
+    of: edge-01            # node id of the active gateway
+    takeover_after_s: 30   # 10 to 3600, default 30
+```
+
+The standby connects to the broker of its first `mqtt-json` sink, subscribes to
+`{enterprise}/{site}/_heptgon/edge-01/status`, and reads no device. It starts its connections when
+that status has been offline, or silent, for `takeover_after_s` (never less than three heartbeats
+of the active one), and stops them when the active one publishes a new status. Data goes to the
+same topics, with another `seq` and epoch, which consumers must expect as after a restart. The
+standby publishes its own node status all the time.
+
+Know before relying on it:
+
+- There is a gap: from the failure to the takeover, plus the time to connect to the devices.
+- The queue of the failed gateway stays on its disk. It is sent, marked as replayed, when that
+  gateway runs again.
+- If the active gateway loses only the broker, it goes on reading while the standby reads too.
+  Both collect; the devices carry the load of both; consumers get the values twice, the older
+  ones marked as replayed.
+- A standby that cannot reach the broker changes nothing: it does not take over.
+- The clocks of the two gateways are not compared.
+- With a Sparkplug sink, a host sees two edge nodes, the standby one without values.
+- Both configs have to be kept the same by hand. A change of `node.standby` needs a restart.
+- Its broker user needs to subscribe to the status topic of the active one.
+
 ## The web UI
 
 `heptgon-ui` ([ui.md](ui.md)) shows status, last values, queues and events in a browser, and after `heptgon-ui setup` an Engineer can

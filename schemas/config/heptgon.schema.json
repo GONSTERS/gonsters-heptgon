@@ -1117,6 +1117,17 @@
         "site": {
           "type": "string"
         },
+        "standby": {
+          "description": "Warm standby: read the devices only while another gateway is away.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawStandby"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "time": {
           "description": "Clock checks (FR-R08).",
           "anyOf": [
@@ -2100,6 +2111,29 @@
         }
       },
       "additionalProperties": false
+    },
+    "RawStandby": {
+      "type": "object",
+      "properties": {
+        "of": {
+          "description": "Node id of the active gateway, with the same enterprise and site.",
+          "type": "string"
+        },
+        "takeover_after_s": {
+          "description": "Seconds without the active gateway before this one takes over: 10 to 3600, default 30.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of"
+      ]
     },
     "RawTemplate": {
       "type": "object",

@@ -288,6 +288,9 @@ pub(crate) fn diff(old: &Config, new: &Config) -> Result<Diff, String> {
     if old.node.hierarchy != new.node.hierarchy {
         fixed.push("node.hierarchy");
     }
+    if old.node.standby != new.node.standby {
+        fixed.push("node.standby");
+    }
     if old.node.api != new.node.api {
         fixed.push("node.api");
     }

@@ -17,6 +17,7 @@ mod runtime;
 mod secrets;
 mod settings;
 mod sparkplug_feed;
+mod standby;
 mod status;
 mod transform;
 

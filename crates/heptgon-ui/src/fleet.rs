@@ -195,6 +195,7 @@ fn link(settings: &FleetSettings) -> Result<LinkSettings, String> {
     };
     let tls = if settings.tls {
         Some(TlsSettings {
+            identity: None,
             ca_pem: settings.ca_file.as_ref().map(read).transpose()?,
         })
     } else {

@@ -43,6 +43,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `time.ntp_server` | no | `host` or `host:port` (default port 123). Compare the clock with it; unset, no request is made. See [Clock](operations.md#clock). |
 | `time.max_offset_ms`, `time.interval_s`, `time.max_source_offset_s` | no | 500, 300, 60 |
 | `api.token_file` | no | Token file. Default `$STATE_DIRECTORY/api-token`, else `./heptgon-api-token`. Written with mode `0600`. If the environment variable `HEPTGON_SHARED_TOKEN_FILE` holds an absolute path, the daemon also writes a `0640` copy there; every member of that file's group can then manage the daemon. Only the daemon's user and root may have write permission for its directory: whoever can write there can replace the copy. The daemon does not start if the path is relative, if it is the main token file, or if the copy cannot be written. |
+| `standby` | no | `{ of: <node id>, takeover_after_s: 30 }`: read the devices only while that gateway is away ([operations.md](operations.md#active-and-standby)). |
 
 ## `sinks[]`
 
@@ -458,7 +459,7 @@ What happens to each part, matched by `id`:
 | Removed connection or sink | Stopped. A removed connection publishes a final `stopped` state. Retained messages of removed points stay on the broker. |
 | Unchanged | Not touched. |
 
-`node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
+`node.id`, `node.enterprise`, `node.site`, `node.hierarchy`, `node.standby` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
 
 If a new or changed sink cannot be set up, the whole reload is undone and fails with `reload_undone` (500): the old config runs. If an old sink then does not start again, the code is `internal` (500) and `heptgond` needs a restart.
 

@@ -57,6 +57,8 @@ pub struct NodeConfig {
     pub api: ApiConfig,
     /// Clock checks (FR-R08).
     pub time: TimeConfig,
+    /// Warm standby of another gateway. `None`: this one always reads.
+    pub standby: Option<StandbyConfig>,
 }
 
 /// What the gateway and source clocks are compared with (FR-R08).
@@ -70,6 +72,15 @@ pub struct TimeConfig {
     pub interval_s: u64,
     /// Difference of source time and gateway time that is warned about.
     pub max_source_offset_s: u64,
+}
+
+/// The gateway that this one stands by for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandbyConfig {
+    /// Its node id.
+    pub of: Segment,
+    /// How long it has to be away before this one takes over.
+    pub takeover_after: Duration,
 }
 
 /// Management API settings (FR-M04). The API only listens on a loopback address.
