@@ -7,6 +7,7 @@ mod connectors;
 mod control;
 mod derived;
 mod events;
+mod notify;
 mod pipeline;
 mod reload;
 mod runtime;

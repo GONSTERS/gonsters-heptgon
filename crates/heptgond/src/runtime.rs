@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::control::sha256_hex;
+use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
@@ -669,6 +671,14 @@ async fn stopped(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
+/// Waits until every sink can take one more input. A sink that stops draining holds this for
+/// good; a stopped one does not.
+async fn make_room(targets: &[mpsc::Sender<Input>]) {
+    for tx in targets {
+        let _ = tx.reserve().await;
+    }
+}
+
 /// Runs the daemon until `shutdown` turns `true`.
 ///
 /// `connect` creates the MQTT client for a sink. The real one is
@@ -727,10 +737,13 @@ where
     }
 
     // Heartbeat and stale samples come from a timer, not from a reading.
+    // Each round of it that gets through is one beat for the watchdog (FR-R07).
+    let beats = Arc::new(AtomicU64::new(0));
     let (tick_stop, mut tick_stop_rx) = watch::channel(false);
     let ticker = {
         let mapper = Arc::clone(&daemon.mapper);
         let mut sinks_rx = daemon.fanout.subscribe();
+        let beats = Arc::clone(&beats);
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(TICK);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -754,6 +767,9 @@ where
                     }
                     Err(e) => tracing::error!(error = %e, "dropping a heartbeat"),
                 }
+                let targets = sinks_rx.borrow_and_update().clone();
+                make_room(&targets).await;
+                beats.fetch_add(1, Ordering::Relaxed);
             }
         })
     };
@@ -765,6 +781,14 @@ where
         sinks = config.sinks.len(),
         "heptgond running"
     );
+    let notifier = Arc::new(Notifier::from_env());
+    notifier.send("READY=1");
+    let pings = watchdog_interval(
+        std::env::var_os("WATCHDOG_USEC").as_deref(),
+        std::env::var_os("WATCHDOG_PID").as_deref(),
+        std::process::id(),
+    )
+    .map(|every| tokio::spawn(watchdog(Arc::clone(&notifier), every, beats)));
 
     // Wait for a stop request, a sink failure, or reload requests.
     let mut stop = shutdown;
@@ -819,6 +843,10 @@ where
     }
 
     tracing::info!("stopping");
+    notifier.send("STOPPING=1");
+    if let Some(pings) = pings {
+        pings.abort();
+    }
     // Connections first, so the sinks still flush the final states.
     let ids: Vec<String> = daemon.conns.keys().cloned().collect();
     for id in ids {
@@ -1023,6 +1051,20 @@ connections:
 
     fn doc(m: &Message) -> Json {
         serde_json::from_slice(&m.payload).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_sink_channel_holds_the_beat_until_there_is_room() {
+        let (tx, mut rx) = mpsc::channel::<Input>(1);
+        let targets = [tx.clone()];
+        make_room(&targets).await;
+        let permit = tx.reserve_owned().await.unwrap();
+        let waits = tokio::time::timeout(Duration::from_secs(1), make_room(&targets)).await;
+        assert!(waits.is_err(), "the channel is full");
+        drop(permit);
+        make_room(&targets).await;
+        rx.close();
+        make_room(&targets).await;
     }
 
     #[tokio::test(start_paused = true)]
