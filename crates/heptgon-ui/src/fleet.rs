@@ -363,7 +363,7 @@ mod tests {
         };
         let settings = FleetSettings {
             host,
-            port: 1883,
+            port: std::env::var("HEPTGON_TEST_MQTT_PORT").map_or(11883, |p| p.parse().unwrap()),
             tls: false,
             ca_file: None,
             username: None,
