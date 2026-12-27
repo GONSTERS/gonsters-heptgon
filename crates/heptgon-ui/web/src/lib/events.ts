@@ -17,6 +17,8 @@ const TEXTS = new Map<string, Key>([
   ['sink removed', 'event_sink_removed'],
   ['reload applied', 'event_reloaded'],
   ['reload failed', 'event_not_reloaded'],
+  ['clock stepped', 'event_clock_step'],
+  ['clock not_set', 'event_clock_unset'],
 ]);
 
 /** What begins with an event, so that it has the same mark here as there. */
@@ -136,6 +138,9 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
   return what.name ? { ...what, after: what.after + from } : { ...what, before: what.before + from };
 }
 
+/** Events without a fault of their own that still ask for a look. */
+const WARNED = new Set(['reload failed', 'login denied', 'clock stepped', 'clock not_set']);
+
 /** How bad an event was, for its mark. */
 export function eventState(event: EventRecord): State {
   const name = nameOf(event);
@@ -143,5 +148,5 @@ export function eventState(event: EventRecord): State {
   if (name === 'connection stopped' && !event.code) return 'ok';
   const kind = BEGINS.get(name);
   if (kind) return stateOf(kind);
-  return name === 'reload failed' || name === 'login denied' ? 'warn' : 'ok';
+  return WARNED.has(name) ? 'warn' : 'ok';
 }

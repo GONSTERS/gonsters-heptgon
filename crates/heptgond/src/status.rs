@@ -159,6 +159,9 @@ pub(crate) struct DaemonStatus {
     pub(crate) reload_ok: Counter,
     /// Configuration reloads that were refused or failed.
     pub(crate) reload_failed: Counter,
+    /// Steps of the gateway clock, and the size of the last one (FR-R08).
+    clock_steps: Counter,
+    clock_last_step: Mutex<f64>,
 }
 
 impl DaemonStatus {
@@ -176,6 +179,8 @@ impl DaemonStatus {
             sink_latency: Mutex::new(BTreeMap::new()),
             reload_ok: Counter::default(),
             reload_failed: Counter::default(),
+            clock_steps: Counter::default(),
+            clock_last_step: Mutex::new(0.0),
         }
     }
 
@@ -281,6 +286,22 @@ impl DaemonStatus {
         if let Ok(mut log) = self.events.lock() {
             log.push(kind, target, state, code);
         }
+    }
+
+    /// The wall clock was stepped by `seconds` (FR-R08).
+    pub(crate) fn clock_step(&self, seconds: f64) {
+        tracing::warn!(seconds, "the clock of the gateway was stepped");
+        self.clock_steps.inc();
+        if let Ok(mut last) = self.clock_last_step.lock() {
+            *last = seconds;
+        }
+        self.event("clock", &self.node, Some("stepped"), None);
+    }
+
+    /// The wall clock shows a time before this software existed (FR-R08).
+    pub(crate) fn clock_unset(&self) {
+        tracing::warn!("the clock of the gateway is not set: sample times are wrong");
+        self.event("clock", &self.node, Some("not_set"), None);
     }
 
     /// The recent events with an id larger than `after`.
@@ -714,6 +735,25 @@ impl DaemonStatus {
                 (vec![("result", "ok")], self.reload_ok.get()),
                 (vec![("result", "failed")], self.reload_failed.get()),
             ],
+        );
+        page.counter(
+            "heptgon_clock_steps_total",
+            "Steps of the gateway clock of more than 2 seconds.",
+            &[(vec![], self.clock_steps.get())],
+        );
+        page.gauge(
+            "heptgon_clock_last_step_seconds",
+            "Size of the last step, 0 if there was none.",
+            &[(
+                vec![],
+                self.clock_last_step.lock().map(|s| *s).unwrap_or_default(),
+            )],
+        );
+        let plausible = crate::clock::plausible(UtcTime::now().unix_nanos());
+        page.gauge(
+            "heptgon_clock_plausible",
+            "0 if the clock shows a time before 2026.",
+            &[(vec![], f64::from(u8::from(plausible)))],
         );
         if let Some(rss) = heptgon_obs::resident_bytes() {
             page.gauge(
@@ -1238,6 +1278,9 @@ mod tests {
             "heptgon_sink_publish_duration_seconds_count{sink=\"json\"} 1",
             "heptgon_config_reloads_total{result=\"failed\"} 1",
             "heptgon_uptime_seconds",
+            "heptgon_clock_steps_total 0",
+            "heptgon_clock_last_step_seconds 0",
+            "heptgon_clock_plausible 1",
             "heptgon_build_info{version=",
         ] {
             assert!(page.contains(needle), "missing {needle}\n{page}");

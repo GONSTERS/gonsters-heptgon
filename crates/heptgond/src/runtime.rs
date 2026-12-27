@@ -28,6 +28,7 @@ use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::clock::{ClockWatch, plausible};
 use crate::control::sha256_hex;
 use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
@@ -744,6 +745,12 @@ where
         let mapper = Arc::clone(&daemon.mapper);
         let mut sinks_rx = daemon.fanout.subscribe();
         let beats = Arc::clone(&beats);
+        let status = Arc::clone(&daemon.status);
+        let now = UtcTime::now().unix_nanos();
+        if !plausible(now) {
+            status.clock_unset();
+        }
+        let mut clock = ClockWatch::new(now, Instant::now());
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(TICK);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -751,6 +758,9 @@ where
                 tokio::select! {
                     () = stopped(&mut tick_stop_rx) => return,
                     _ = timer.tick() => {}
+                }
+                if let Some(step) = clock.observe(UtcTime::now().unix_nanos(), Instant::now()) {
+                    status.clock_step(step);
                 }
                 let due = match mapper.lock() {
                     Ok(mut m) => m.tick(Instant::now(), UtcTime::now()),

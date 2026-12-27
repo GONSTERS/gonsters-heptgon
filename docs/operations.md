@@ -109,6 +109,18 @@ add a drop-in with `[Service]` and `WatchdogSec=`; `0` turns the watchdog off.
 Not detected: a reload that never ends, and one connection that hangs (its own timeouts handle that).
 Without systemd, for example in a container, there is no watchdog; check `/healthz`.
 
+## Clock
+
+Every `ets`, and every `ts` of a source without time stamps, comes from the clock of the gateway. Run
+NTP or PTP on the host. `heptgond` reports, as events and metrics:
+
+- a step of more than 2 s (`heptgon_clock_steps_total`, `heptgon_clock_last_step_seconds`). Alert on
+  an increase.
+- a clock before 2026, for example after a dead RTC battery (`heptgon_clock_plausible` is 0).
+
+It does not read whether the clock is synchronised. `node_exporter` reports that as
+`node_timex_sync_status`.
+
 ## Reloading the config
 
 `kill -HUP <pid>`, `heptgonctl reload` or `POST /v1/reload` re-read

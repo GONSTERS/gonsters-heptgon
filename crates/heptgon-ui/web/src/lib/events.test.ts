@@ -43,6 +43,10 @@ test('each state says what happened', () => {
   expect(says('reload', 'failed', 'reload_refused')).toBe(
     'The new config was not loaded. It changes a setting that needs a restart of the gateway service.',
   );
+  expect(says('clock', 'stepped')).toBe(
+    'The clock of the gateway jumped. Sample times around this moment can be wrong',
+  );
+  expect(says('clock', 'not_set')).toBe('The clock of the gateway is not set. Sample times are wrong');
   // `internal` of the daemon is not that of the web service.
   expect(says('reload', 'failed', 'internal')).toBe(
     'The new config was not loaded. The log of the gateway service says why.',
@@ -82,6 +86,7 @@ test('an event has the mark of the fault that begins with it', () => {
   expect(state('connection', 'stopped')).toBe('ok');
   expect(state('sink', 'disconnected')).toBe('fault');
   expect(state('reload', 'failed', 'reload_invalid')).toBe('warn');
+  expect(state('clock', 'stepped')).toBe('warn');
   expect(state('login', 'denied', '10.0.0.7')).toBe('warn');
   for (const [kind, name] of [['connection', 'online'], ['connection', 'removed'], ['sink', 'connected'], ['started', null], ['reload', 'applied'], ['login', 'ok'], ['disk', 'full']] as const) {
     expect(state(kind, name), `${kind} ${name}`).toBe('ok');

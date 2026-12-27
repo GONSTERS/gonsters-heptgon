@@ -3,6 +3,7 @@
 //! Exit codes: 0 clean stop, 2 configuration or connector error, 1 any other failure, for example an
 //! API address in use.
 
+mod clock;
 mod connectors;
 mod control;
 mod derived;

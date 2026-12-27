@@ -203,6 +203,8 @@ const en = {
   event_sink_removed: 'Output {id} was removed from the config',
   event_reloaded: 'New config loaded',
   event_not_reloaded: 'The new config was not loaded',
+  event_clock_step: 'The clock of the gateway jumped. Sample times around this moment can be wrong',
+  event_clock_unset: 'The clock of the gateway is not set. Sample times are wrong',
   event_see_log: 'The log of the gateway service says why.',
 
   time: 'Time',
@@ -977,6 +979,8 @@ const id: Record<Key, string> = {
   event_sink_removed: 'Tujuan {id} dihapus dari config',
   event_reloaded: 'Config baru dimuat',
   event_not_reloaded: 'Config baru tidak dimuat',
+  event_clock_step: 'Jam gateway melompat. Waktu sample di sekitar saat ini bisa salah',
+  event_clock_unset: 'Jam gateway belum diatur. Waktu sample salah',
   event_see_log: 'Sebabnya ada di log layanan gateway.',
 
   time: 'Waktu',
