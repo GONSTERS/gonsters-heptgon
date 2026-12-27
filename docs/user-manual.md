@@ -454,6 +454,25 @@ If the file changed meanwhile, select **Open the new file** and copy your change
 
 Every topic moves. Old retained messages stay on the broker.
 
+## How much is kept
+
+No list grows without end. When a list is full, the oldest entry goes.
+
+- Activity: the last 500 events of the gateway and the last 500 audit entries of the web service. Both are empty again after a restart. For older ones use `journalctl`, as long as the system keeps its journal.
+- Config versions: the last 50.
+- Proposals: at most 100 open ones, 20 for each agent. A new one is refused when that is reached. Of the applied and rejected ones the newest 100 stay; older ones are deleted and not archived.
+- Alarms: 500. A cleared alarm goes first. The list is empty again after a restart.
+- Agents: 50. A new one is refused until you revoke one.
+- Gateways on the screen of many gateways: 200.
+
+Long lists are shown in parts:
+
+- Points and browse results: 200 on a page.
+- Activity: 100 first, then more when you ask.
+- Assets: 200 in each branch, then more when you ask.
+
+Config versions, proposals, alarms, agents, connections and gateways have no pages.
+
 ## When the broker is away
 
 Values wait in a queue on disk and are sent when the broker is back, marked `replay`. Nothing is

@@ -455,6 +455,25 @@ Kalau file berubah sementara itu, pilih **Buka file baru** lalu salin perubahanm
 
 Semua topic pindah. Pesan retained lama tetap ada di broker.
 
+## Berapa banyak yang disimpan
+
+Tidak ada daftar yang tumbuh tanpa batas. Saat daftar penuh, yang paling lama dibuang.
+
+- Aktivitas: 500 kejadian terakhir dari gateway dan 500 catatan audit terakhir dari layanan web. Keduanya kosong lagi setelah restart. Untuk yang lebih lama pakai `journalctl`, selama sistem menyimpan journal-nya.
+- Versi konfigurasi: 50 terakhir.
+- Usulan: maksimal 100 yang terbuka, 20 per agen. Usulan baru ditolak kalau batas tercapai. Dari yang sudah diterapkan dan ditolak, 100 terbaru disimpan; yang lebih lama dihapus dan tidak diarsipkan.
+- Alarm: 500. Alarm yang sudah selesai dibuang lebih dulu. Daftar kosong lagi setelah restart.
+- Agen: 50. Agen baru ditolak sampai salah satu dicabut.
+- Gateway di layar banyak gateway: 200.
+
+Daftar panjang ditampilkan bertahap:
+
+- Titik dan hasil browse: 200 per halaman.
+- Aktivitas: 100 dulu, lalu tambah kalau diminta.
+- Aset: 200 per cabang, lalu tambah kalau diminta.
+
+Versi konfigurasi, usulan, alarm, agen, koneksi, dan gateway tidak punya halaman.
+
 ## Saat broker tidak terjangkau
 
 Nilai menunggu di antrean di disk dan dikirim saat broker kembali, diberi tanda `replay`. Tidak ada
