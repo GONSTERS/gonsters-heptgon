@@ -14,6 +14,14 @@ describe('the manual', () => {
     expect(spans('see [ui.md](ui.md), **Check** and `x`').map((s) => s.kind)).toEqual(['plain', 'bold', 'plain', 'code']);
   });
 
+  it('keeps a fenced block as it is', () => {
+    expect(blocks('a\n\n```sh\n# one\n\ntwo\n```\n\n### b')).toEqual([
+      { kind: 'p', spans: [{ text: 'a', kind: 'plain' }] },
+      { kind: 'code', text: '# one\n\ntwo' },
+      { kind: 'h3', spans: [{ text: 'b', kind: 'plain' }] },
+    ]);
+  });
+
   it('has the same parts in both languages', () => {
     const shape = (text: string) => blocks(text).map((b) => (b.kind === 'ul' || b.kind === 'ol' ? `${b.kind}${b.items.length}` : b.kind));
     expect(shape(id)).toEqual(shape(en));
@@ -25,10 +33,8 @@ describe('the manual', () => {
   ] as const)('names only what the pages call it (%s)', (lang, text) => {
     const labels = new Set<string>(Object.values(tables[lang]));
     const bold = blocks(text)
-      .flatMap((b) => ('items' in b ? b.items.flat() : b.spans))
+      .flatMap((b) => (b.kind === 'code' ? [] : 'items' in b ? b.items.flat() : b.spans))
       .filter((s) => s.kind === 'bold');
-    // The three headings of trouble are no labels.
-    const problems = ['No link', 'A point is bad', 'Nothing arrives at the broker', 'Tidak tersambung', 'Point berstatus bad', 'Tidak ada data di broker'];
-    expect(bold.map((s) => s.text).filter((name) => !labels.has(name) && !problems.includes(name))).toEqual([]);
+    expect(bold.map((s) => s.text).filter((name) => !labels.has(name))).toEqual([]);
   });
 });
