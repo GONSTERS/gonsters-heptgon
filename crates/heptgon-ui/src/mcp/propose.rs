@@ -259,6 +259,7 @@ mod tests {
             config_file: dir.path().join("heptgon.yaml"),
             mcp_enabled: true,
             update_url: None,
+            fleet: None,
         };
         let users = UserStore::open(dir.path()).unwrap();
         let state = AppState::new(&settings, users).unwrap();

@@ -217,7 +217,7 @@ test('the frame shows the gateway, the user and where one is', async () => {
   expect(text('header')).toContain('edge-01');
   expect(text('summary')).toBe('ana, Viewer');
   const entries = [...document.querySelectorAll('nav a')].map((a) => a.textContent);
-  expect(entries).toEqual(['Overview', 'Connections', 'Assets', 'Outputs', 'Alarms', 'Activity']);
+  expect(entries).toEqual(['Overview', 'Connections', 'Assets', 'Outputs', 'Alarms', 'Activity', 'Gateways']);
   expect(text('nav [aria-current]')).toBe('Overview');
   // Nobody moved yet, so the focus stays at the top.
   expect(document.activeElement).toBe(document.body);

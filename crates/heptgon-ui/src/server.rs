@@ -45,6 +45,7 @@ use crate::apply::{self, Refused};
 use crate::assets;
 use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::first_run::{self, FirstRun};
+use crate::fleet::{Fleet, View as FleetView};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::mcp;
 use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
@@ -144,6 +145,12 @@ pub const ROUTES: &[Route] = &[
         path: "/api/status",
         session: true,
         handler: || get(status),
+    },
+    Route {
+        method: "GET",
+        path: "/api/fleet",
+        session: true,
+        handler: || get(fleet),
     },
     Route {
         method: "GET",
@@ -327,6 +334,7 @@ struct Shared {
     proposals: Arc<ProposalStore>,
     mcp: bool,
     updates: Checker,
+    fleet: Fleet,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
@@ -451,6 +459,7 @@ impl AppState {
             hosts: settings.hosts.clone(),
             tls: settings.tls.is_some(),
             updates: Checker::new(settings.update_url.clone()),
+            fleet: Fleet::new(settings.fleet.clone()),
             users,
             agents: AgentStore::new(&settings.state_dir),
             proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
@@ -514,6 +523,11 @@ impl AppState {
     ) -> Option<T> {
         let store = Arc::clone(&self.0.proposals);
         task::spawn_blocking(move || work(&store)).await.ok()
+    }
+
+    /// Reads the status of other gateways from the broker, if `fleet:` names one.
+    pub async fn watch_fleet(&self) {
+        self.0.fleet.run().await;
     }
 
     /// Logs a config file that differs from what the daemon runs, as after a death between
@@ -851,6 +865,10 @@ async fn logout(
 
 async fn session(signed_in: SignedIn) -> Json<SignedIn> {
     Json(signed_in)
+}
+
+async fn fleet(State(state): State<AppState>, _: SignedIn) -> Json<FleetView> {
+    Json(state.0.fleet.view())
 }
 
 async fn update(State(state): State<AppState>, _: SignedIn) -> Json<Update> {
@@ -1993,6 +2011,7 @@ mod tests {
             proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,
             updates: Checker::new(None),
+            fleet: Fleet::new(None),
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),

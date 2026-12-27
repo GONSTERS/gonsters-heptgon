@@ -204,6 +204,7 @@ impl Ui {
             config_file: path.join("heptgon.yaml"),
             mcp_enabled: false,
             update_url: None,
+            fleet: None,
         };
         let state = AppState::new(&settings, users).unwrap();
         let mut ui = Self {

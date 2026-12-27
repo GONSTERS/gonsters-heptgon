@@ -88,6 +88,7 @@ impl Ui {
             config_file: "/etc/heptgon/heptgon.yaml".into(),
             mcp_enabled: false,
             update_url: None,
+            fleet: None,
         };
         if with_tls {
             let created = tls::create(&settings, &["gw.example".into()]).unwrap();
