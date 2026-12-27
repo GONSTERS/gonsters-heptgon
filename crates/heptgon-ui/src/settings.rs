@@ -35,6 +35,8 @@ pub struct Settings {
     pub config_file: PathBuf,
     /// `mcp.enabled`: AI agents may use `/mcp`. Off unless the file says so.
     pub mcp_enabled: bool,
+    /// Where `update.check` asks for the latest release. `None`, the default: nothing is asked.
+    pub update_url: Option<String>,
 }
 
 /// Paths of the certificate and its key, both PEM.
@@ -66,6 +68,15 @@ struct Raw {
     state_dir: Option<PathBuf>,
     config_file: Option<PathBuf>,
     mcp: Option<Mcp>,
+    update: Option<Update>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    #[serde(default)]
+    check: bool,
+    url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +204,18 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
     let config_file = raw
         .config_file
         .unwrap_or_else(|| "/etc/heptgon/heptgon.yaml".into());
+    let update_url = match raw.update {
+        Some(update) if update.check => {
+            let url = update
+                .url
+                .unwrap_or_else(|| crate::update::DEFAULT_URL.into());
+            if !crate::update::usable(&url) {
+                return Err("`update.url`: an `https` address is required".into());
+            }
+            Some(url)
+        }
+        _ => None,
+    };
     Ok(Settings {
         listen,
         hosts,
@@ -203,6 +226,7 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         state_dir_from_env,
         config_file: absolute("config_file", config_file)?,
         mcp_enabled: raw.mcp.is_some_and(|mcp| mcp.enabled),
+        update_url,
     })
 }
 
@@ -235,6 +259,19 @@ mod tests {
         }
         assert_eq!(enabled("mcp: { enabled: true }\n"), Ok(true));
         assert!(enabled("mcp: { enable: true }\n").is_err());
+    }
+
+    #[test]
+    fn the_update_check_is_off_unless_it_is_turned_on() {
+        let url = |more: &str| {
+            let text = format!("state_dir: /s\n{more}");
+            parse(&text, None).map(|s| s.update_url)
+        };
+        for off in ["", "update: {}\n", "update: { url: 'https://h/x' }\n"] {
+            assert_eq!(url(off), Ok(None), "{off}");
+        }
+        assert!(url("update: { check: true }\n").is_ok_and(|u| u.is_some()));
+        assert!(url("update: { check: true, url: 'http://h/x' }\n").is_err());
     }
 
     #[test]

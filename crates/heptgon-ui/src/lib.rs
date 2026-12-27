@@ -16,6 +16,7 @@ pub mod setup;
 pub mod store;
 mod stream;
 pub mod tls;
+mod update;
 pub mod users;
 
 /// How long the shutdown waits for an apply that runs: its worst case, which is a check, the

@@ -123,6 +123,7 @@ impl Ui {
             state_dir_from_env: false,
             config_file: dir.path().join("heptgon.yaml"),
             mcp_enabled: enabled,
+            update_url: None,
         };
         let users = UserStore::open(dir.path()).unwrap();
         users.add("eng", Role::Engineer, PASSWORD).unwrap();

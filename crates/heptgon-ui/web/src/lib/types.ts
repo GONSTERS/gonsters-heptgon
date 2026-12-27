@@ -192,3 +192,6 @@ export interface Alarm {
   ts: string | null;
   ets: string;
 }
+
+/** The answer of `GET /api/update`. */
+export type Update = { enabled: boolean; current: string; latest: string | null; newer: boolean; failed: boolean };
