@@ -259,6 +259,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `client_certificate`, `private_key`, `trust_store` | none | required for a secure mode or certificate login. Certificates may be PEM or DER; the key is an unencrypted PEM file (restrict its permissions). `trust_store` is a directory (or one file) of the server certificates you trust; a server certificate not in it is refused |
 | `application_uri` | `urn:heptgon:client` | must be in the client certificate's subject alternative names |
 | `sampling_ms`, `publishing_ms`, `queue_size` | 1000, 1000, 1 | 10 to 3600000; 1 to 1000 |
+| `alarms` | off | `{ node, min_severity }`: publish the server's [alarms and events](connectors/opcua.md#alarms-and-events). `node` defaults to `i=2253`, `min_severity` (1 to 1000) to 1 |
 
 **`s7`** (reads only)
 

@@ -11,6 +11,7 @@
 //! **Fidelity:** tested against one test server (`asyncua`). Interoperability with other vendors'
 //! servers is not shown (`docs/connectors/opcua.md`).
 
+mod alarms;
 mod convert;
 mod trust;
 
@@ -24,7 +25,7 @@ use heptgon_connector_sdk::{
 };
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
-use opcua::client::{ClientBuilder, DataChangeCallback, IdentityToken, Session};
+use opcua::client::{ClientBuilder, DataChangeCallback, EventCallback, IdentityToken, Session};
 use opcua::crypto::{PrivateKey, SecurityPolicy, X509};
 use opcua::types::{
     AttributeId, BrowseDescription, BrowseDirection, MessageSecurityMode,
@@ -61,6 +62,15 @@ pub enum Mode {
     Sign,
     /// Signed and encrypted.
     SignAndEncrypt,
+}
+
+/// Which alarms and events are taken from the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alarms {
+    /// The object whose events are taken, usually the server (`i=2253`).
+    pub node: String,
+    /// Events below this severity are left out.
+    pub min_severity: u16,
 }
 
 /// How the session logs in.
@@ -106,6 +116,8 @@ pub struct OpcUaOptions {
     pub publishing_ms: u32,
     /// Queue size of a monitored item.
     pub queue_size: u32,
+    /// Events taken from the server, `None` for none.
+    pub alarms: Option<Alarms>,
 }
 
 struct Live {
@@ -221,11 +233,79 @@ impl OpcUaConnector {
             let id = node_id(&p.address).map_err(|m| cfg(format!("point '{}': {m}", p.id)))?;
             nodes.push((p.address.clone(), id));
         }
+        if let Some(alarms) = &options.alarms {
+            node_id(&alarms.node).map_err(|m| cfg(format!("alarms.node: {m}")))?;
+        }
         Ok(Self {
             options,
             nodes,
             live: None,
         })
+    }
+
+    /// A second subscription, for the events of one object. A server that refuses it is logged;
+    /// the values are still read.
+    async fn subscribe_alarms(
+        &self,
+        session: &Session,
+        wanted: &Alarms,
+        tx: push::PushSender,
+    ) -> Result<(), ConnectorError> {
+        let o = &self.options;
+        let node = node_id(&wanted.node).map_err(ConnectorError::Config)?;
+        let min_severity = wanted.min_severity;
+        let id = tokio::time::timeout(
+            o.timeout,
+            session.create_subscription(
+                Duration::from_millis(u64::from(o.publishing_ms)),
+                60,
+                10,
+                0,
+                0,
+                true,
+                EventCallback::new(move |fields, _| {
+                    let event = fields.and_then(|f| alarms::alarm(&f, min_severity));
+                    if let Some(event) = event
+                        && !tx.alarm(event)
+                    {
+                        tracing::warn!("too many events at once: the oldest one is dropped");
+                    }
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| ConnectorError::Timeout("create event subscription".into()))?
+        .map_err(|e| convert::error(e.status(), "create event subscription"))?;
+        let item = MonitoredItemCreateRequest {
+            item_to_monitor: ReadValueId {
+                node_id: node,
+                attribute_id: AttributeId::EventNotifier as u32,
+                ..ReadValueId::default()
+            },
+            monitoring_mode: MonitoringMode::Reporting,
+            requested_parameters: MonitoringParameters {
+                client_handle: 1,
+                sampling_interval: 0.0,
+                filter: opcua::types::ExtensionObject::from_message(alarms::filter()),
+                queue_size: 1000,
+                discard_oldest: true,
+            },
+        };
+        let created = tokio::time::timeout(
+            o.timeout,
+            session.create_monitored_items(id, TimestampsToReturn::Neither, vec![item]),
+        )
+        .await
+        .map_err(|_| ConnectorError::Timeout("create event item".into()))?
+        .map_err(|e| convert::error(e.status(), "create event item"))?;
+        if let Some(refused) = created.iter().find(|c| c.result.status_code.is_bad()) {
+            tracing::error!(
+                node = %wanted.node,
+                status = %refused.result.status_code,
+                "the server refuses to report events of this object"
+            );
+        }
+        Ok(())
     }
 
     fn lookup(&self, address: &str) -> Option<NodeId> {
@@ -536,6 +616,9 @@ impl Connector for OpcUaConnector {
                     tx.send(i, Reading::bad(QualityReason::SourceReported));
                 }
             }
+        }
+        if let Some(wanted) = &o.alarms {
+            self.subscribe_alarms(&session, wanted, tx.clone()).await?;
         }
         // When the session ends the supervisor learns it from the subscription and reconnects.
         tokio::spawn(async move {

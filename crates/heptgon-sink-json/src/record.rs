@@ -9,14 +9,18 @@
 //! ```text
 //! version u8 | ep u64 | seq u64 | topic_len u16 | topic | payload
 //! ```
+//!
+//! Version 2 is an event, such as an alarm: the same layout with `seq` 0, never retained.
 //! all big-endian. The payload is the compact JSON of ADR-0005 ending in `"replay":false}`.
 
 use heptgon_core::sample::Sample;
 use heptgon_core::topic::Namespace;
 
 use crate::encode::{EncodeError, Options, data_message};
+use crate::message::Message;
 
 const VERSION: u8 = 1;
+const VERSION_EVENT: u8 = 2;
 const LIVE_TAIL: &[u8] = br#","replay":false}"#;
 const REPLAY_TAIL: &[u8] = br#","replay":true}"#;
 
@@ -31,6 +35,8 @@ pub struct Record<'a> {
     pub ep: u64,
     /// The per-point sequence number.
     pub seq: u64,
+    /// An event: never retained, and no state of a point.
+    pub event: bool,
 }
 
 /// Encode a sample for the queue.
@@ -39,21 +45,36 @@ pub struct Record<'a> {
 /// Returns an error if the topic cannot be built.
 pub fn encode(ns: &Namespace, sample: &Sample, options: &Options) -> Result<Vec<u8>, EncodeError> {
     let m = data_message(ns, sample, false, options)?;
+    Ok(layout(
+        VERSION,
+        sample.epoch().as_u64(),
+        sample.seq().get(),
+        &m,
+    ))
+}
+
+/// Encode an event message for the queue. Its payload ends like that of a sample.
+#[must_use]
+pub fn encode_event(m: &Message, ep: u64) -> Vec<u8> {
+    layout(VERSION_EVENT, ep, 0, m)
+}
+
+fn layout(version: u8, ep: u64, seq: u64, m: &Message) -> Vec<u8> {
     let topic = m.topic.as_bytes();
     let mut out = Vec::with_capacity(19 + topic.len() + m.payload.len());
-    out.push(VERSION);
-    out.extend_from_slice(&sample.epoch().as_u64().to_be_bytes());
-    out.extend_from_slice(&sample.seq().get().to_be_bytes());
+    out.push(version);
+    out.extend_from_slice(&ep.to_be_bytes());
+    out.extend_from_slice(&seq.to_be_bytes());
     out.extend_from_slice(&u16::try_from(topic.len()).unwrap_or(u16::MAX).to_be_bytes());
     out.extend_from_slice(topic);
     out.extend_from_slice(&m.payload);
-    Ok(out)
+    out
 }
 
-/// Decode a record. `None` for anything that is not a version 1 record.
+/// Decode a record. `None` for anything that is not a version 1 or 2 record.
 #[must_use]
 pub fn decode(bytes: &[u8]) -> Option<Record<'_>> {
-    if bytes.len() < 19 || bytes[0] != VERSION {
+    if bytes.len() < 19 || !matches!(bytes[0], VERSION | VERSION_EVENT) {
         return None;
     }
     let ep = u64::from_be_bytes(bytes[1..9].try_into().ok()?);
@@ -66,6 +87,7 @@ pub fn decode(bytes: &[u8]) -> Option<Record<'_>> {
         live_payload,
         ep,
         seq,
+        event: bytes[0] == VERSION_EVENT,
     })
 }
 
@@ -110,9 +132,24 @@ mod tests {
     }
 
     #[test]
+    fn an_event_is_marked_and_replays_like_a_sample() {
+        let m = Message {
+            topic: "e/s/a/event/alarm".into(),
+            payload: br#"{"type":"alarm","replay":false}"#.to_vec(),
+            retain: false,
+            qos: 1,
+        };
+        let bytes = encode_event(&m, 7);
+        let record = decode(&bytes).unwrap();
+        assert!(record.event);
+        assert_eq!(payload(&record, false), m.payload);
+        assert_eq!(payload(&record, true), br#"{"type":"alarm","replay":true}"#);
+    }
+
+    #[test]
     fn rejects_anything_else() {
         assert!(decode(&[]).is_none());
-        assert!(decode(&[2; 40]).is_none(), "unknown version");
+        assert!(decode(&[3; 40]).is_none(), "unknown version");
         assert!(decode(&rec("not json")).is_none(), "no replay tail");
         let mut cut = rec(r#"{"replay":false}"#);
         cut.truncate(21);

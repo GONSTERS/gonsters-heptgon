@@ -481,6 +481,17 @@ pub struct OpcUaSettings {
     pub publishing_ms: u32,
     /// Queue size of a monitored item.
     pub queue_size: u32,
+    /// Events taken from the server (FR-C10).
+    pub alarms: Option<OpcUaAlarms>,
+}
+
+/// Which alarms and events of an OPC UA server are published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcUaAlarms {
+    /// The object whose events are taken.
+    pub node: String,
+    /// Events below this severity are left out.
+    pub min_severity: u16,
 }
 
 /// Settings of an S7 connection.

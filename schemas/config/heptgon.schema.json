@@ -1113,6 +1113,17 @@
       "description": "OPC UA client.",
       "type": "object",
       "properties": {
+        "alarms": {
+          "description": "Publish alarms and events of the server (FR-C10). Off without this block.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawOpcUaAlarms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "application_uri": {
           "description": "URI of this client; the client certificate must contain it (default `urn:heptgon:client`).",
           "type": [
@@ -1214,6 +1225,31 @@
           "default": null
         },
         "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawOpcUaAlarms": {
+      "type": "object",
+      "properties": {
+        "min_severity": {
+          "description": "1 to 1000; events below are left out (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "node": {
+          "description": "Node id of the object whose events are taken (default `i=2253`, the server).",
           "type": [
             "string",
             "null"

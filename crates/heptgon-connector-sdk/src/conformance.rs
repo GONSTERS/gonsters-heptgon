@@ -69,6 +69,7 @@ pub async fn check_basic<C: Connector + Sync>(
                         None => return Err(format!("reading for unknown point {}", r.index)),
                     }
                 }
+                Some(Event::Alarm(_)) => {}
                 None => return Err("supervisor ended before every point was read".into()),
             }
         }
@@ -409,6 +410,7 @@ mod tests {
     /// Short description of an event, for ordered assertions.
     fn tag(e: &Event) -> String {
         match e {
+            Event::Alarm(a) => format!("alarm:{}", a.alarm.id),
             Event::State(s) => match s.error_code {
                 Some(c) => format!("{}:{c}", s.state),
                 None => s.state.to_string(),
@@ -647,7 +649,7 @@ mod tests {
             match run.rx.recv().await.unwrap() {
                 Event::Reading(r) if r.index == 0 => fast_n += 1,
                 Event::Reading(_) => slow_n += 1,
-                Event::State(_) => {}
+                Event::State(_) | Event::Alarm(_) => {}
             }
         }
         assert!((20..=22).contains(&fast_n), "fast read {fast_n} times");

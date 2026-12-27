@@ -1400,6 +1400,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

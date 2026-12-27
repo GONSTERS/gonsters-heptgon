@@ -129,6 +129,7 @@ async fn collect(
             match sub.recv().await {
                 Update::Change { index, reading } => got[index] = Some(reading),
                 Update::Closed(e) => unreachable!("stream closed: {e}"),
+                Update::Alarm(a) => unreachable!("unexpected event: {}", a.id),
             }
         }
     })

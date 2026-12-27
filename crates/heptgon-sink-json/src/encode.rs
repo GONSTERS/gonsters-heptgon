@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use heptgon_connector_sdk::AlarmReport;
 use heptgon_connector_sdk::ConnectionState;
 use heptgon_core::epoch::Epoch;
 use heptgon_core::hierarchy::{AssetPath, PointId};
@@ -391,6 +392,48 @@ pub fn connection_event_message(
     Ok(Message {
         topic: ns.event_topic(asset, &event_type)?,
         payload: payload.into_bytes(),
+        retain: false,
+        qos: options.qos,
+    })
+}
+
+/// The longest text of a source that is passed on, in characters.
+const MAX_ALARM_TEXT: usize = 1024;
+
+/// The (non-retained) `alarm` event message. `replay` comes last, as the queue needs it.
+///
+/// # Errors
+/// Returns an error if the topic is invalid.
+pub fn alarm_message(
+    ns: &Namespace,
+    asset: &AssetPath,
+    report: &AlarmReport,
+    options: &Options,
+) -> Result<Message, EncodeError> {
+    let event_type = Segment::new("alarm").map_err(|e| EncodeError::Name(e.to_string()))?;
+    let cut = |text: &str| text.chars().take(MAX_ALARM_TEXT).collect::<String>();
+    let alarm = &report.alarm;
+    let flag = |b: Option<bool>| match b {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "null",
+    };
+    let mut o = Obj::new();
+    o.str("type", "alarm");
+    o.str("connection", report.connection.as_str());
+    o.str("id", &cut(&alarm.id));
+    o.str("source", &cut(&alarm.source));
+    o.opt_str("condition", alarm.condition.as_deref().map(cut).as_deref());
+    o.str("message", &cut(&alarm.message));
+    o.raw("severity", &alarm.severity.to_string());
+    o.raw("active", flag(alarm.active));
+    o.raw("acked", flag(alarm.acked));
+    o.opt_str("ts", alarm.ts.map(|t| t.to_rfc3339_millis()).as_deref());
+    o.str("ets", &report.edge_ts.to_rfc3339_millis());
+    o.raw("replay", "false");
+    Ok(Message {
+        topic: ns.event_topic(asset, &event_type)?,
+        payload: o.finish().into_bytes(),
         retain: false,
         qos: options.qos,
     })

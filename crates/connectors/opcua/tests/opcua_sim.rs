@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use heptgon_connector_opcua::{Auth, Mode, OpcUaConnector, OpcUaOptions, Policy, Secret};
+use heptgon_connector_opcua::{Alarms, Auth, Mode, OpcUaConnector, OpcUaOptions, Policy, Secret};
 use heptgon_connector_sdk::conformance::{check_basic, check_outage_cycle};
 use heptgon_connector_sdk::push::{Subscription, Update};
 use heptgon_connector_sdk::{Connector, ConnectorError, PointSpec, Settings};
@@ -65,6 +65,7 @@ fn plain(host: &str, port: u16) -> OpcUaOptions {
         sampling_ms: 100,
         publishing_ms: 100,
         queue_size: 4,
+        alarms: None,
     }
 }
 
@@ -85,6 +86,7 @@ fn secure(host: &str, mode: Mode, client: &str, trusted: &str, uri: &str) -> Opc
         sampling_ms: 100,
         publishing_ms: 100,
         queue_size: 4,
+        alarms: None,
     }
 }
 
@@ -440,6 +442,34 @@ async fn monitored_items_push_the_first_value_and_every_change() {
 }
 
 #[tokio::test]
+async fn events_of_the_server_arrive_as_alarms() {
+    let Some(h) = host() else { return };
+    let pts = vec![spec("counter", "ns=2;s=Counter", DataType::Int32)];
+    let mut options = plain(&h, 14840);
+    options.alarms = Some(Alarms {
+        node: "i=2253".into(),
+        min_severity: 1,
+    });
+    let mut c = OpcUaConnector::new(options, &pts).unwrap();
+    c.connect().await.unwrap();
+    let mut sub = c.subscribe(&pts).await.unwrap();
+    let mut alarms = Vec::new();
+    while alarms.len() < 2 {
+        if let Update::Alarm(a) = next(&mut sub, Duration::from_secs(10)).await {
+            alarms.push(a);
+        }
+    }
+    let first = &alarms[0];
+    assert_eq!(first.source, "Plant");
+    assert_eq!(first.message, "Temperature high");
+    assert_eq!(first.severity, 600);
+    assert_eq!(first.condition.as_deref(), Some("TempHigh"));
+    assert!(first.active.is_some() && first.ts.is_some());
+    assert_ne!(first.id, alarms[1].id);
+    c.disconnect().await;
+}
+
+#[tokio::test]
 async fn losing_the_session_ends_the_subscription_and_a_new_connect_resumes() {
     let Some(h) = host() else { return };
     let mut proxy = Proxy::start((h.clone(), 14840));
@@ -455,7 +485,7 @@ async fn losing_the_session_ends_the_subscription_and_a_new_connect_resumes() {
     let closed = loop {
         match next(&mut sub, Duration::from_secs(30)).await {
             Update::Closed(e) => break e,
-            Update::Change { .. } => {}
+            Update::Change { .. } | Update::Alarm(_) => {}
         }
     };
     assert!(matches!(closed, ConnectorError::Connect(_)), "{closed:?}");

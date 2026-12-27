@@ -391,6 +391,20 @@ pub(crate) struct RawOpcUa {
     /// Queue size of each monitored item (default 1).
     #[serde(default)]
     pub(crate) queue_size: Option<u32>,
+    /// Publish alarms and events of the server (FR-C10). Off without this block.
+    #[serde(default)]
+    pub(crate) alarms: Option<RawOpcUaAlarms>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOpcUaAlarms {
+    /// Node id of the object whose events are taken (default `i=2253`, the server).
+    #[serde(default)]
+    pub(crate) node: Option<String>,
+    /// 1 to 1000; events below are left out (default 1).
+    #[serde(default)]
+    pub(crate) min_severity: Option<u16>,
 }
 
 /// Mitsubishi MELSEC over SLMP (MC protocol 3E, binary).

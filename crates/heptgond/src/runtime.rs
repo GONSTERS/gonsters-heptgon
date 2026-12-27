@@ -339,6 +339,7 @@ where
                         }
                         Input::Connection(change)
                     }
+                    Event::Alarm(report) => Input::Alarm(report),
                     Event::Reading(r) => {
                         let Some(&slot) = slots.get(r.index) else {
                             continue;
@@ -970,6 +971,8 @@ connections:
             "data"
         } else if topic.contains("/meta/") {
             "meta"
+        } else if topic.ends_with("/event/alarm") {
+            "alarm-event"
         } else {
             "event"
         }

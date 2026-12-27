@@ -10,6 +10,7 @@
 //!
 //! This crate has no I/O. It is the only crate every other Heptgon crate may depend on.
 
+pub mod alarm;
 pub mod epoch;
 pub mod hierarchy;
 pub mod names;

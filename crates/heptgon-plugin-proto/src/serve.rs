@@ -156,6 +156,8 @@ where
                         }),
                         None => continue,
                     },
+                    // The plugin protocol has no message for events (experimental, ADR-0041).
+                    Update::Alarm(_) => continue,
                     Update::Closed(e) => Err(status(&e)),
                 };
                 let last = item.is_err();

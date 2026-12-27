@@ -10,9 +10,9 @@ use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
-    ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
-    OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings, SnmpSecurity,
-    SnmpSettings, SparkplugIngestSettings,
+    ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAlarms, OpcUaAuth,
+    OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings,
+    SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
 };
 use crate::model::{HttpCredentials, HttpSettings};
 use crate::raw::RawFile;
@@ -852,6 +852,20 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         );
         ok = false;
     }
+    let alarms = raw.alarms.as_ref().map(|a| OpcUaAlarms {
+        node: a.node.clone().unwrap_or_else(|| "i=2253".to_owned()),
+        min_severity: a.min_severity.unwrap_or(1),
+    });
+    if let Some(a) = &alarms
+        && !(1..=1000).contains(&a.min_severity)
+    {
+        add(
+            problems,
+            format!("{b}.alarms.min_severity"),
+            format!("{} is out of range 1 to 1000", a.min_severity),
+        );
+        ok = false;
+    }
     let settings = OpcUaSettings {
         endpoint: endpoint?.to_owned(),
         security_policy: policy?,
@@ -864,6 +878,7 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         sampling_ms: raw.sampling_ms.unwrap_or(1000),
         publishing_ms: raw.publishing_ms.unwrap_or(1000),
         queue_size,
+        alarms,
     };
     ok.then_some(settings)
 }

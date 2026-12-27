@@ -28,7 +28,7 @@ use heptgon_connector_mqtt::{
 };
 use heptgon_connector_mtconnect::{MtconnectConnector, MtconnectOptions};
 use heptgon_connector_opcua::{
-    Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
+    Alarms, Auth as UaAuth, Mode as UaMode, OpcUaConnector, OpcUaOptions, Policy as UaPolicy,
     Secret as UaSecret,
 };
 use heptgon_connector_s7::{S7Connector, S7Options};
@@ -656,6 +656,10 @@ fn build_opcua(
         sampling_ms: u.sampling_ms,
         publishing_ms: u.publishing_ms,
         queue_size: u.queue_size,
+        alarms: u.alarms.as_ref().map(|a| Alarms {
+            node: a.node.clone(),
+            min_severity: a.min_severity,
+        }),
     };
     OpcUaConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {

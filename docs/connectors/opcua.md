@@ -10,7 +10,7 @@ MPL-2.0, client feature only).
 
 See [config.md](../config.md#connection-options) (`opcua:` block): `endpoint`, `security_policy`,
 `security_mode`, `auth`, `username`/`password`, `client_certificate`, `private_key`,
-`trust_store`, `application_uri`, `sampling_ms`, `publishing_ms`, `queue_size`.
+`trust_store`, `application_uri`, `sampling_ms`, `publishing_ms`, `queue_size`, `alarms`.
 
 ## Security
 
@@ -50,11 +50,27 @@ With a subscription, each point is a monitored item (`sampling_ms`, `queue_size`
 `publishing_ms`) and only changes produce samples. If the session ends the stream closes and the
 supervisor reconnects and subscribes again; the server's first value after that is a new sample.
 
+## Alarms and events
+
+```yaml
+opcua:
+  endpoint: opc.tcp://press.local:4840
+  alarms: { node: 'i=2253', min_severity: 200 }
+```
+
+With this block the connector also subscribes to the events of `node` (default `i=2253`, the
+server object) and publishes those at or above `min_severity` (default 1) as
+[alarm events](../json-uns.md#alarms-and-events) under the connection's asset. It only listens:
+acknowledging an alarm and asking for the currently active ones (ConditionRefresh) are both method
+calls, which Heptgon never makes (FR-M07). A server that refuses the event item is logged and the
+values are still read.
+
 ## Simulator gaps
 
 Tested against `asyncua` only (a Python OPC UA server, LGPL, in a container). Not shown:
 other vendors' stacks, certificate chains and revocation, user token policies other than
-anonymous, large address spaces and long browses, method calls (deliberately absent), history and
-events (out of scope). The test server does not enforce access-level bits, so a refused point is
+anonymous, large address spaces and long browses, method calls (deliberately absent) and history
+(out of scope). Alarms are tested with one `asyncua` event type only: no real condition state
+machine, no severity changes, no source hierarchy. The test server does not enforce access-level bits, so a refused point is
 tested as a missing node id. Behaviour against real PLC-embedded servers (limited sessions, short
 session timeouts) is not covered.

@@ -2,7 +2,8 @@
 //! `schemas/json-uns/v1`, and golden examples pin the exact bytes (ADR-0005, FR-J01..J06).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use heptgon_connector_sdk::ConnectionState;
+use heptgon_connector_sdk::{AlarmReport, ConnectionState};
+use heptgon_core::alarm::Alarm;
 use heptgon_core::epoch::{Epoch, Seq};
 use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
 use heptgon_core::names::Segment;
@@ -484,4 +485,43 @@ mod model_broker {
             prop_assert_eq!(retained.get(topic).cloned(), last_live);
         }
     }
+}
+
+#[test]
+fn an_alarm_is_an_event_that_is_never_retained() {
+    let o = Options {
+        qos: 1,
+        retain_data: true,
+        include_source: false,
+    };
+    let asset = point("x").asset().clone();
+    let mut report = AlarmReport {
+        connection: Segment::new("cnc01").unwrap(),
+        alarm: Alarm {
+            id: "ab01".into(),
+            source: "Press1".into(),
+            condition: Some("OilTemp".into()),
+            message: "Oil \"hot\"".into(),
+            severity: 600,
+            active: Some(true),
+            acked: None,
+            ts: Some(t(1)),
+        },
+        edge_ts: t(2),
+    };
+    let m = alarm_message(&ns(), &asset, &report, &o).unwrap();
+    assert_eq!(m.topic, "example/duisburg/line1/cnc01/event/alarm");
+    assert!(!m.retain, "events are never retained");
+    let text = std::str::from_utf8(&m.payload).unwrap();
+    assert_eq!(
+        text,
+        r#"{"type":"alarm","connection":"cnc01","id":"ab01","source":"Press1","condition":"OilTemp","message":"Oil \"hot\"","severity":600,"active":true,"acked":null,"ts":"2025-12-12T08:00:01.124Z","ets":"2025-12-12T08:00:01.125Z","replay":false}"#
+    );
+    assert_valid("alarm-event", text);
+    report.alarm.condition = None;
+    report.alarm.ts = None;
+    report.alarm.message = "x".repeat(5000);
+    let m = alarm_message(&ns(), &asset, &report, &o).unwrap();
+    assert!(m.payload.len() < 2000, "long texts are cut");
+    assert_valid("alarm-event", std::str::from_utf8(&m.payload).unwrap());
 }
