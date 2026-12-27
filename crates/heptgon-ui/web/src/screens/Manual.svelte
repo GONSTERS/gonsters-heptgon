@@ -29,7 +29,7 @@
       </ul>
     {:else if b.kind === 'h2'}<h2 id="manual-{i}" tabindex="-1">{@render line(b.spans)}</h2>
     {:else if b.kind === 'h3'}<h3>{@render line(b.spans)}</h3>
-    {:else if b.kind === 'code'}<!-- svelte-ignore a11y_no_noninteractive_tabindex --><pre class="m" tabindex="0">{b.text}</pre>
+    {:else if b.kind === 'code'}<pre class="m">{b.text}</pre>
     {:else if b.kind === 'p'}<p>{@render line(b.spans)}</p>
     {:else if b.kind === 'ul'}<ul>{#each b.items as item, j (j)}<li>{@render line(item)}</li>{/each}</ul>
     {:else if b.kind === 'ol'}<ol>{#each b.items as item, j (j)}<li>{@render line(item)}</li>{/each}</ol>
@@ -50,8 +50,10 @@
   code {
     overflow-wrap: anywhere;
   }
+  /* Long lines wrap: nothing has to be pushed aside, also on a phone. */
   pre {
-    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .toc {
     columns: 2 28ch;

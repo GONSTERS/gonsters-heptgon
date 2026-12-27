@@ -6,7 +6,7 @@
   import Topic from '../components/Topic.svelte';
   import { get } from '../lib/api';
   import { hasTopics } from '../lib/connections';
-  import { age, formatNumber, formatValue, moment, plain, shortAge } from '../lib/format';
+  import { age, formatNumber, formatValue, isNumber, moment, plain, shortAge } from '../lib/format';
   import { gateway } from '../lib/gateway.svelte';
   import { explain } from '../lib/health';
   import { isGood, remember, type History } from '../lib/history';
@@ -189,7 +189,7 @@
                       onclick={() => (selected = selected === keyOf(p) ? '' : keyOf(p))}><bdi>{plain(p.path)}</bdi></button
                     >
                   </td>
-                  <td class="num m value">{r ? formatValue(r.value, prefs.lang) : '–'}</td>
+                  <td class={['num m', r && isNumber(r.value.data_type) ? 'number' : 'text']}>{r ? formatValue(r.value, prefs.lang) : '–'}</td>
                   <td class="unit">{plain(r?.value.unit ?? '')}</td>
                   <td class={['quality', r && !isNow(p, r) && r.value.quality && r.value.quality !== 'good' && 'w']}>
                     {r ? qualityText(r.value, isNow(p, r), prefs.lang) : ''}
@@ -258,8 +258,25 @@
     color: var(--ink);
     background: var(--field);
   }
-  .value {
+  td.number {
     white-space: nowrap;
+  }
+  /* `td.num` does not wrap, and a text has to. */
+  td.num.text {
+    max-width: 32ch;
+    white-space: normal;
+  }
+  @media (max-width: 760px) {
+    /* The point and its value on one line, unit and quality below. */
+    tr.point {
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: 12px;
+    }
+    td.num.text {
+      grid-column: 1/-1;
+      text-align: start;
+      max-width: none;
+    }
   }
   .big {
     font-size: 24px;

@@ -88,8 +88,8 @@
               <tr>
                 <th>{t('name')}</th>
                 <th>{t('status')}</th>
-                <th>{t('protocol')}</th>
-                <th>{t('asset')}</th>
+                <th class="protocol">{t('protocol')}</th>
+                <th class="asset">{t('asset')}</th>
                 <th>{t('points')}</th>
                 <th class="num">{t('values_per_second')}</th>
               </tr>
@@ -225,6 +225,15 @@
   }
   .label {
     display: none;
+  }
+  /* Beside the details there is no room for what they say too. */
+  @media (min-width: 1100px) {
+    .split.open th.protocol,
+    .split.open td.protocol,
+    .split.open th.asset,
+    .split.open td.asset {
+      display: none;
+    }
   }
   @media (max-width: 760px) {
     tr {

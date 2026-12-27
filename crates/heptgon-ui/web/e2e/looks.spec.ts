@@ -131,6 +131,15 @@ async function checkAll(page: Page, gateway: Gateway) {
     await page.getByRole('button', { name: point }).click();
     await check(page, `${screen} with details`);
   }
+  await open(page, gateway, 'connections');
+  await page.locator('tbody button.more').first().click();
+  await check(page, 'connections with details');
+  await open(page, gateway, 'assets');
+  await page.locator('tr.point button').first().click();
+  await check(page, 'assets with details');
+  await page.keyboard.press('Control+k');
+  await check(page, 'search');
+  await page.keyboard.press('Escape');
   await check(page, 'menu', async (width) => {
     // At 960 px another menu takes its place, a closed one.
     await expect(page.locator(width > 960 ? 'nav + details' : 'details + nav')).toBeVisible();

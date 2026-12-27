@@ -82,4 +82,15 @@
     border: 1px solid var(--rule);
     border-radius: 3px;
   }
+  /* On a narrow screen it takes its own room, so it does not lie over half a link of the navigation. */
+  @media (max-width: 960px) {
+    details[open] {
+      flex-basis: 100%;
+    }
+    div {
+      position: static;
+      width: auto;
+      margin-bottom: 8px;
+    }
+  }
 </style>
