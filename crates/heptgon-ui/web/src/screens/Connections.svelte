@@ -194,7 +194,7 @@
     accent-color: var(--act);
   }
   .name {
-    min-width: 9rem;
+    min-width: 11rem;
   }
   /* A chevron without text, so the cell stays the name of the connection. */
   .more {

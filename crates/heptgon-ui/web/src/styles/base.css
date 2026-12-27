@@ -226,12 +226,13 @@ nav {
   flex: 1 1 auto;
   gap: 0 4px;
 }
-.group {
+/* Not `.group` alone: tables have rows of that name. */
+nav .group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
 }
-.group > span {
+nav .group > span {
   color: var(--soft);
   font-size: 13px;
   font-weight: 600;

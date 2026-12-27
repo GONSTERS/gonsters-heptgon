@@ -261,6 +261,9 @@
   td.number {
     white-space: nowrap;
   }
+  td.unit {
+    overflow-wrap: normal;
+  }
   /* `td.num` does not wrap, and a text has to. */
   td.num.text {
     max-width: 32ch;
