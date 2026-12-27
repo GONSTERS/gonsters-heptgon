@@ -15,6 +15,7 @@ check='
   test "$(stat -c %a /var/lib/heptgon)" = 700 && echo "state dir: 0700"
   test -x /usr/bin/heptgond && test -x /usr/bin/heptgonctl && echo "binaries: ok"
   heptgond --version && heptgonctl --version
+  test "$(stat -c "%U %a" /usr/lib/heptgon/plugins/heptgon-plugin-sql)" = "root 755" && echo "sql plugin: installed"
   heptgonctl validate /etc/heptgon/heptgon.yaml.example
   test -f /usr/lib/systemd/system/heptgond.service && echo "unit: installed"
   test -f /etc/heptgon/heptgon.yaml && { echo "FAIL: package must not create the real config"; exit 1; } || echo "real config not created: ok"

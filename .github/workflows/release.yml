@@ -50,7 +50,7 @@ jobs:
           out="dist/${{ matrix.arch }}"; mkdir -p "$out"
           st="heptgon-${v}-linux-${{ matrix.arch }}"
           mkdir -p "$st"
-          cp target/release/heptgond target/release/heptgonctl LICENSE NOTICE README.md "$st/"
+          cp target/release/heptgond target/release/heptgonctl target/release/heptgon-plugin-sql LICENSE NOTICE README.md "$st/"
           cp -r deploy/systemd "$st/systemd"; rm "$st"/systemd/{*-ui*,*-first-run*,check.sh}  # no heptgon-ui in the tarball
           cp examples/sim-demo.yaml "$st/heptgon.yaml.example"
           tar -C . -czf "$out/$st.tar.gz" "$st"
