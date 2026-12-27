@@ -45,6 +45,7 @@ test('forms add a connection with points from CSV, change an output and remove a
   await field(page, 'connector').selectOption('sim');
   await field(page, 'asset').fill('line3/mixer03');
   await field(page, 'interval_ms').fill('500');
+  await page.getByText('Import from a file or paste').click();
   await page.getByLabel('Or choose a CSV file').setInputFiles({ name: 'mixer.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV) });
   await expect(page.getByLabel('Paste cells with a header row, or CSV')).toHaveValue(CSV);
   await button(page, 'Add to the points').click();
@@ -126,6 +127,7 @@ test('pasted spreadsheet cells become points', async ({ page, gateway }) => {
   await gateway.signIn(page);
   await page.goto(`${gateway.url}#edit/connection/press-01`);
   await page.evaluate(() => navigator.clipboard.writeText('path\taddress\ttype\r\nextra/one\tconstant:value=1\tint32\r\n'));
+  await page.getByText('Import from a file or paste').click();
   await page.getByLabel('Paste cells with a header row, or CSV').focus();
   await page.keyboard.press('ControlOrMeta+v');
   await button(page, 'Add to the points').click();

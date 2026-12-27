@@ -32,6 +32,11 @@ let app: object | undefined;
 let role: string;
 
 beforeEach(() => {
+  // The tests write into columns that are otherwise hidden until a point has them.
+  localStorage.setItem(
+    'heptgon.point-columns',
+    JSON.stringify(Object.fromEntries(['dataset', 'unit', 'scale', 'deadband', 'bit', 'interval_ms', 'description'].map((k) => [k, true]))),
+  );
   requests = [];
   role = 'engineer';
   connections = [
@@ -79,6 +84,7 @@ afterEach(async () => {
   for (const name of Object.keys(drafts)) delete drafts[name];
   gateway.reset();
   setLang('en');
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -1017,4 +1023,15 @@ test('Back between two equal addresses keeps the history position', async () => 
   await arrive({ at: 0 }, '#overview');
   expect(back).toHaveBeenLastCalledWith(1);
   back.mockRestore();
+});
+
+test('a connection is edited one step at a time, or all on one page', async () => {
+  await open('#edit/connection/sim-1');
+  const shown = () => [...document.querySelectorAll<HTMLElement>('.step')].map((s) => !s.hidden);
+  expect(shown()).toEqual([true, false, false, false]);
+  await click('Next');
+  expect(shown()).toEqual([false, true, false, false]);
+  await click('Show all fields on one page');
+  expect(shown()).toEqual([true, true, true, true]);
+  expect(localStorage.getItem('heptgon.form-all')).toBe('1');
 });

@@ -71,3 +71,24 @@ test('a name that cannot be a dataset is refused', () => {
   expect(document.querySelector('[role=alert]')!.textContent).toContain('already');
   expect(headings()).toHaveLength(1);
 });
+
+test('a column is shown when a point has it, and when it is chosen', () => {
+  const app_ = () => [...document.querySelectorAll('thead th')].map((th) => th.textContent!.trim());
+  const fields = ['path', 'address', 'type', 'unit', 'bit'].map(text);
+  const props = $state({
+    fields,
+    points: [{ path: 'a', address: 'x', type: 'bool', unit: 'C' }] as unknown,
+    onchange: () => {},
+  });
+  app = mount(Points, { target: document.body, props });
+  flushSync();
+  expect(app_()).toContain('unit');
+  expect(app_()).not.toContain('bit');
+  button('bit').click();
+  button('unit').click();
+  flushSync();
+  expect(app_()).toContain('bit');
+  expect(app_()).not.toContain('unit');
+  expect(JSON.parse(localStorage.getItem('heptgon.point-columns')!)).toEqual({ bit: true, unit: false });
+  localStorage.clear();
+});

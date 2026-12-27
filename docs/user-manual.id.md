@@ -148,7 +148,7 @@ sebagai nilai sekarang.
 ### Aset
 
 Pohon: enterprise, site, tingkat aset, dataset, dan titik, beserta nilai, satuan, mutu, dan tren.
-Pilih satu tingkat untuk membuka atau menutupnya, atau pakai **Buka semua** dan **Tutup semua**.
+Pilih satu tingkat untuk membuka atau menutupnya, atau pakai **Expand** dan **Collapse** di samping kotak pencarian.
 
 Untuk mencari, ketik di **Cari aset atau titik**. Cukup sebagian nama, juga lintas tingkat, misalnya
 `press01/temp`. Pilih satu titik untuk melihat umur, alamat, dan topic di samping tabel.
@@ -185,6 +185,9 @@ Versi terpasang, dan apakah ada rilis baru kalau pengecekan itu dinyalakan.
 
 ## Menambah koneksi
 
+Form terdiri dari empat langkah: **Identitas**, **Perangkat**, **Titik**, dan **Uji dan simpan**. Pilih
+langkahnya atau **Lanjut**; **Tampilkan semua isian di satu halaman** menampilkan semuanya sekaligus.
+
 1. Buka **Koneksi** dan pilih **Tambah koneksi**.
 2. Pilih `connector` (protokol mesin).
 3. Isi `id` (nama pendek tanpa spasi atau `/`) dan `asset` dengan jumlah bagian sama seperti
@@ -206,6 +209,9 @@ lalu periksa dan terapkan. Nilai terakhir koneksi yang dihapus tetap ada di brok
 
 ## Menambah titik
 
+Tiap titik punya `path`, `address`, dan `type`. Pilih **Kolom** untuk menambah yang dibutuhkan titik,
+misalnya `scale`, `deadband`, atau `unit`. Kolom yang disembunyikan tetap menyimpan nilainya.
+
 ### Satu per satu
 
 Di **Titik**, pilih **Tambah titik** lalu isi `path`, `address`, dan `type`. **Gandakan** menyalin
@@ -219,6 +225,8 @@ baris, **Hapus** membuangnya. Tipe data: `bool`, `int8` sampai `int64`, `uint8` 
 3. Dataset tanpa titik tidak disimpan.
 
 ### Dari spreadsheet atau CSV
+
+Buka **Impor dari file atau tempel**.
 
 1. Buat kolom dengan judul `path`, `address`, `type`. Opsional: `unit`, `description`,
    `interval_ms`, `heartbeat_s`, `stale_after_s`, `bit`, `scale_factor`, `scale_offset`,
@@ -566,13 +574,24 @@ Untuk menghentikan agen, cabut tokennya di **Agen**.
 
 ## Pengguna
 
+Seorang **Engineer** membuka **Pengguna** untuk melihat siapa yang boleh masuk.
+
+1. Untuk menambah orang, isi nama, peran, dan kata sandi minimal 12 karakter, lalu pilih
+   **Tambah pengguna**.
+2. Ubah peran di daftar. **Atur kata sandi** memberi kata sandi baru. **Hapus pengguna** mencabut akses.
+3. Setiap orang mengganti kata sandinya sendiri lewat **Ganti kata sandi**, di menu di bawah namanya.
+
+Kata sandi baru mengakhiri sesi lain orang itu dan token agen buatannya. **Engineer** terakhir tidak
+bisa dihapus. Hal yang sama bisa dilakukan di gateway:
+
 ```
 sudo heptgon-ui user add maria --role viewer
 sudo heptgon-ui user list
 sudo heptgon-ui user remove maria
 ```
 
-Lupa kata sandi: hapus pengguna lalu tambahkan lagi. Token agen buatannya ikut berakhir.
+Lupa kata sandi: **Engineer** lain memilih **Atur kata sandi**. Kalau tidak ada **Engineer** yang bisa
+masuk, hapus pengguna di gateway lalu tambahkan lagi.
 
 ## Cadangan, pembaruan, penghapusan
 

@@ -196,8 +196,7 @@
   .chapters ul {
     list-style: none;
     margin: 0 0 0 12px;
-    padding: 0 0 0 6px;
-    border-inline-start: 1px solid var(--line2);
+    padding: 0;
   }
   .chapters li button {
     width: 100%;
@@ -346,7 +345,6 @@
       max-height: calc(100vh - 32px);
       overflow-y: auto;
       padding-inline-end: 8px;
-      border-inline-end: 1px solid var(--rule);
     }
     .chapters summary {
       display: none;
@@ -366,7 +364,6 @@
       margin-bottom: 8px;
     }
     .here button {
-      border-inline-start: 2px solid var(--rule);
       color: var(--soft);
     }
   }

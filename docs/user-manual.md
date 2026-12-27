@@ -146,7 +146,7 @@ topic**), times, reason and recent values. Old values are never shown as current
 ### Assets
 
 A tree: enterprise, site, the levels of the asset, datasets and points, with value, unit, quality and
-trend. Select a level to open or close it, or use **Open all** and **Close all**.
+trend. Select a level to open or close it, or use **Expand** and **Collapse** beside the search box.
 
 To find one, type in **Search by asset or point**. Part of a name is enough, also over levels, such
 as `press01/temp`. Select a point to see its age, address and topic beside the table.
@@ -182,6 +182,9 @@ The versions, and whether a newer release exists if that check is on.
 
 ## Add a connection
 
+The form has four steps: **Identity**, **Device**, **Points** and **Test and save**. Select a step or
+**Next** to move; **Show all fields on one page** puts them all below each other.
+
 1. Open **Connections** and select **Add a connection**.
 2. Choose the `connector` (the protocol of the machine).
 3. Give an `id` (short name without spaces or `/`) and an `asset` with as many parts as the
@@ -203,6 +206,9 @@ check and apply. The last values of a removed connection stay on the broker.
 
 ## Add points
 
+Every point has `path`, `address` and `type`. Select **Columns** to add what a point needs, such as
+`scale`, `deadband` or `unit`. A column that is hidden keeps its values.
+
 ### One by one
 
 In **Points**, select **Add a point** and give `path`, `address` and `type`. **Duplicate** copies a
@@ -216,6 +222,8 @@ row, **Delete** removes it. Data types: `bool`, `int8` to `int64`, `uint8` to `u
 3. A dataset without a point is not saved.
 
 ### From a spreadsheet or CSV
+
+Open **Import from a file or paste**.
 
 1. Make columns with the headings `path`, `address`, `type`. Optional: `unit`, `description`,
    `interval_ms`, `heartbeat_s`, `stale_after_s`, `bit`, `scale_factor`, `scale_offset`,
@@ -564,13 +572,24 @@ To stop an agent, revoke its token on **Agents**.
 
 ## Users
 
+An **Engineer** opens **Users** to see who may sign in.
+
+1. To add a person, give a name, a role and a password of at least 12 characters, then select
+   **Add a user**.
+2. Change a role in the list. **Set password** gives a new password. **Remove user** ends the access.
+3. Everyone changes their own password with **Change password**, in the menu under their name.
+
+A new password ends that person's other sessions and the agent tokens they made. The last
+**Engineer** cannot be removed. The same can be done on the gateway:
+
 ```
 sudo heptgon-ui user add maria --role viewer
 sudo heptgon-ui user list
 sudo heptgon-ui user remove maria
 ```
 
-Forgotten password: remove the user and add them again. That also ends the agent tokens they made.
+Forgotten password: another **Engineer** selects **Set password**. With no **Engineer** left who can
+sign in, remove the user on the gateway and add them again.
 
 ## Backup, upgrade, remove
 

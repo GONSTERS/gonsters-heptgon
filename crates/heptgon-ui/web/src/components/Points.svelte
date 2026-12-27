@@ -31,13 +31,42 @@
   /** The schema has them in the order of the alphabet. */
   const FIRST = ['path', 'address', 'type', 'dataset'];
   const rank = (f: Field) => FIRST.indexOf(f.key) + 1 || FIRST.length + 1;
-  const columns = untrack(() => fields)
+  const every = untrack(() => fields)
     .toSorted((a, b) => rank(a) - rank(b))
     .flatMap((f) =>
       f.fields
         ? f.fields.map((sub) => ({ name: `${f.key}.${sub.key}`, group: f.key, f: sub }))
         : [{ name: f.key, group: '', f }],
     );
+  /** Every point has these. The others are chosen. */
+  const CORE = ['path', 'address', 'type'];
+  /** Change a value on its way, before it is published. */
+  const PROCESS = ['bit', 'scale', 'deadband', 'range', 'sample', 'aggregate', 'expression'];
+  const optional = untrack(() => fields)
+    .map((f) => f.key)
+    .filter((key) => !CORE.includes(key));
+  const groups = [
+    { label: 'columns_process' as const, keys: optional.filter((k) => PROCESS.includes(k)) },
+    { label: 'columns_other' as const, keys: optional.filter((k) => !PROCESS.includes(k)) },
+  ].filter((g) => g.keys.length);
+  const COLUMNS = 'heptgon.point-columns';
+  let picked = $state.raw<Record<string, boolean>>(remembered());
+  function remembered(): Record<string, boolean> {
+    try {
+      const kept: unknown = JSON.parse(localStorage.getItem(COLUMNS) ?? '{}');
+      return typeof kept === 'object' && kept !== null ? (kept as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  }
+  function pick(key: string, on: boolean) {
+    picked = { ...picked, [key]: on };
+    try {
+      localStorage.setItem(COLUMNS, JSON.stringify(picked));
+    } catch {
+      // Only for this visit.
+    }
+  }
   const block = (v: unknown): Values => (object(v) ? v : {});
   /** As the gateway names the point: its dataset is the first level. */
   const pathOf = (p: unknown) => [block(p).dataset, block(p).path ?? ''].filter((part) => part !== undefined).join('/');
@@ -58,6 +87,16 @@
   /** Goes up when rows are added, removed or replaced. */
   let revision = $state(0);
   const count = $derived(own.length);
+  /** Keys that a point has, and so are shown unless they were hidden. Not per edit of a cell. */
+  const filled = $derived.by(() => {
+    void [revision, count];
+    return untrack(
+      () =>
+        new Set([...own.flatMap((p) => Object.keys(block(p))), ...(made.length ? ['dataset'] : [])]),
+    );
+  });
+  const chosen = (key: string) => CORE.includes(key) || (picked[key] ?? filled.has(key));
+  const columns = $derived(every.filter((c) => chosen(c.group || c.f.key)));
   // Not per edit of a cell: a row does not vanish while its path is being changed.
   const listed = $derived.by(() => {
     void [revision, count];
@@ -303,6 +342,19 @@
   };
 </script>
 
+<details class="choose" oninput={quiet} onchange={quiet}>
+  <summary>{t('columns')}</summary>
+  <p class="soft">{t('columns_hint')}</p>
+  {#each groups as g (g.label)}
+    <fieldset>
+      <legend>{t(g.label)}</legend>
+      {#each g.keys as key (key)}
+        <button type="button" class="b m" aria-pressed={chosen(key)} onclick={() => pick(key, !chosen(key))}>{key}</button>
+      {/each}
+    </fieldset>
+  {/each}
+</details>
+
 {#if own.length || made.length}
   <div class="bar" oninput={quiet} onchange={quiet}>
     <div class="field">
@@ -472,7 +524,8 @@
   <button class="b" type="button" onclick={addDataset}>{t('points_dataset_add')}</button>
 </div>
 
-<div class="import" oninput={quiet} onchange={quiet}>
+<details class="import" oninput={quiet} onchange={quiet}>
+  <summary>{t('import_points')}</summary>
   <div class="field">
     <label for="points-paste">{t('points_paste')}</label>
     <textarea id="points-paste" class="m" rows="4" wrap="off" spellcheck="false" bind:value={text}
@@ -499,7 +552,7 @@
     <p class="f" role="alert" tabindex="-1" bind:this={alert}><Mark state="fault" />{said.text()}</p>
   {/if}
   <p role="status" class={{ w: said?.warn }}>{said && !said.fault ? said.text() : ''}</p>
-</div>
+</details>
 
 <style>
   .bar {
@@ -547,9 +600,34 @@
     font-weight: 400;
   }
   .import {
-    display: grid;
-    gap: 12px;
     max-width: 66ch;
+  }
+  .import > * + * {
+    margin-top: 12px;
+  }
+  summary {
+    cursor: pointer;
+  }
+  .choose fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    margin: 8px 0 0;
+    padding: 0;
+    border: 0;
+  }
+  .choose button[aria-pressed='true'] {
+    border-color: var(--act);
+    background: var(--plate);
+    font-weight: 600;
+  }
+  .choose button[aria-pressed='true']::before {
+    content: '✓';
+    margin-inline-end: 6px;
+    color: var(--act);
+  }
+  .choose p {
+    margin-top: 6px;
   }
   textarea {
     font-weight: 400;

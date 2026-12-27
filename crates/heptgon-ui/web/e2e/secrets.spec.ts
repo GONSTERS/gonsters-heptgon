@@ -40,6 +40,7 @@ test('a password set in the browser is used by an output and is in no file but t
   await field('connector').selectOption('sim');
   await field('asset').fill('line3/mixer03');
   await field('interval_ms').fill('500');
+  await page.getByText('Import from a file or paste').click();
   await page.getByLabel('Paste cells with a header row, or CSV').fill('path,address,type\nmotor/speed,constant:value=7,int32\n');
   await button('Add to the points').click();
   await button('Read values').click();

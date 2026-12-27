@@ -412,14 +412,12 @@ tr[aria-selected='true']:hover {
     height: 100vh;
     overflow-y: auto;
     padding: 0;
-    border-bottom: 0;
-    border-inline-end: 1px solid var(--rule);
+    border: 0;
   }
   .app .brand {
     flex: none;
     height: 52px;
     padding: 0 16px;
-    border-bottom: 1px solid var(--rule);
   }
   .app .brand .m {
     margin-inline-start: auto;
@@ -458,12 +456,10 @@ tr[aria-selected='true']:hover {
   nav .parent[aria-expanded='false']::after {
     rotate: -45deg;
   }
-  /* The children stand in from their parent, along a guide line. */
+  /* The children stand in from their parent. */
   .app nav ul {
     display: block;
-    margin: 2px 0 10px 15px;
-    padding-inline-start: 8px;
-    border-inline-start: 1px solid var(--line2);
+    margin: 2px 0 10px 16px;
   }
   .app nav ul[hidden] {
     display: none;
@@ -472,13 +468,6 @@ tr[aria-selected='true']:hover {
     position: relative;
     padding: 5px 10px;
     white-space: normal;
-  }
-  .app nav a[aria-current]::before {
-    content: '';
-    position: absolute;
-    inset: 4px auto 4px -9px;
-    width: 2px;
-    background: var(--act);
   }
   .b,
   input,
@@ -505,10 +494,6 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-}
-.language {
-  max-width: 340px;
-  margin-top: 36px;
 }
 @media (max-width: 960px) {
   /* The menu stays in the first row; the navigation gets its own. */

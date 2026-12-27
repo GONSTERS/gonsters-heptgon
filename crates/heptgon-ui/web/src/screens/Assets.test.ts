@@ -94,15 +94,15 @@ test('a branch hides what is below it, and all can be closed and opened', async 
   await press(branch);
   expect(points()).toEqual([]);
   expect(branches()).toEqual(['e', 's', 'line1', 'press01']);
-  await press(button('Close all')!);
+  await press(button('Collapse')!);
   expect(branches()).toEqual(['e']);
-  await press(button('Open all')!);
+  await press(button('Expand')!);
   expect(points()).toEqual(['p1', 'p2']);
 });
 
 test('a search keeps the matching points and what is above them', async () => {
   await open(config(connection('press-01', 'line1/press01', 3), connection('oven-02', 'line2/oven02', 2)));
-  await press(button('Close all')!);
+  await press(button('Collapse')!);
   await find('OVEN');
   expect(branches()).toEqual(['e', 's', 'line2', 'oven02', 'g']);
   expect(points()).toEqual(['p1', 'p2']);
@@ -115,7 +115,7 @@ test('a search keeps the matching points and what is above them', async () => {
 
 test('many points are shown 200 at a time and only their values are asked for', async () => {
   await open(config(connection('press-01', 'line1/press01', 450)));
-  await press(button('Open all')!);
+  await press(button('Expand')!);
   expect(points()).toHaveLength(200);
   asked = [];
   await press(button('Next page')!);

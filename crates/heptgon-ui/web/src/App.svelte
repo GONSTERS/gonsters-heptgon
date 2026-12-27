@@ -1,6 +1,5 @@
 <script lang="ts">
   import { MediaQuery } from 'svelte/reactivity';
-  import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
   import Palette from './components/Palette.svelte';
   import { ApiError, checkUser, get, resume } from './lib/api';
@@ -13,6 +12,7 @@
   import { session } from './lib/session.svelte';
   import type { Alarm } from './lib/types';
   import About from './screens/About.svelte';
+  import Account from './screens/Account.svelte';
   import Activity from './screens/Activity.svelte';
   import Agents from './screens/Agents.svelte';
   import Alarms from './screens/Alarms.svelte';
@@ -28,6 +28,7 @@
   import Proposals from './screens/Proposals.svelte';
   import Fleet from './screens/Fleet.svelte';
   import Start from './screens/Start.svelte';
+  import Users from './screens/Users.svelte';
   import Yaml from './screens/Yaml.svelte';
 
   let starting = $state(true);
@@ -52,6 +53,7 @@
   function title(): string {
     if (!session.user) return t('sign_in');
     if (route.name === 'start') return t('start_title');
+    if (route.name === 'account') return t('account_title');
     if (route.name === 'edit') {
       if (route.id === undefined) return t(`edit_add_${route.kind}`);
       return t(`edit_${route.kind}`, { id: route.id });
@@ -276,7 +278,6 @@
           draft={session.ended && unsaved(drafts[lastUser])}
           error={startError}
         />
-        <div class="language"><Language /></div>
       {:else if route.name === 'overview'}
         <Overview />
       {:else if route.name === 'start'}
@@ -297,6 +298,10 @@
         <Changes />
       {:else if route.name === 'alarms'}
         <Alarms />
+      {:else if route.name === 'users'}
+        <Users />
+      {:else if route.name === 'account'}
+        <Account />
       {:else if route.name === 'agents'}
         <Agents />
       {:else if route.name === 'proposals'}

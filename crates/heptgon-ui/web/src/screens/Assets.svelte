@@ -154,12 +154,6 @@
     <h1>{t('nav_assets')}</h1>
     <p class="soft">{t('assets_about')}</p>
   </div>
-  {#if top?.length}
-    <div class="acts">
-      <button class="b" type="button" onclick={() => keys(top!).forEach((k) => open.add(k))}>{t('open_all')}</button>
-      <button class="b" type="button" onclick={() => open.clear()}>{t('close_all')}</button>
-    </div>
-  {/if}
 </div>
 {#if gateway.down}<Notice finding={gateway.down} />{/if}
 {#if gateway.configError && !gateway.down}
@@ -189,6 +183,10 @@
           }}
         /></label
       >
+      <div class="acts">
+        <button class="b" type="button" onclick={() => keys(top!).forEach((k) => open.add(k))}>{t('open_all')}</button>
+        <button class="b" type="button" onclick={() => open.clear()}>{t('close_all')}</button>
+      </div>
       <p class="n soft count" role="status">
         {found ? t('n_points', { n: formatNumber(found, prefs.lang) }) : t('find_nothing')}
       </p>
