@@ -9,6 +9,7 @@ mod connectors;
 mod control;
 mod derived;
 mod events;
+mod log_noise;
 mod notify;
 mod pipeline;
 mod reload;
@@ -50,13 +51,15 @@ enum LogFormat {
 
 fn init_logging(format: LogFormat) {
     use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr);
     match format {
-        LogFormat::Pretty => builder.init(),
-        LogFormat::Json => builder.json().init(),
+        LogFormat::Pretty => builder.finish().with(log_noise::LibraryNoise).init(),
+        LogFormat::Json => builder.json().finish().with(log_noise::LibraryNoise).init(),
     }
 }
 

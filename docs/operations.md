@@ -18,6 +18,16 @@ into the queue first and leave it only after the broker acknowledged them (MQTT 
 - A `kill -9` loses nothing that was appended: the data is in the operating system before the
   daemon moves on. A power cut can lose the records of the last `fsync_interval_ms` (see below).
 
+### What the queue does not cover
+
+The queue sits between `heptgond` and the broker. It holds only what was already read.
+
+- While `heptgond` or its host is down, nothing is read, and those values are gone.
+- While a source is unreachable its points are published `bad`; the values of that time are gone.
+- Nothing is backfilled: `heptgond` reads current values and does not ask a device for its history.
+  The `mqtt` ingest subscribes with a clean session, so it gets retained messages after a
+  reconnect, not the ones it missed.
+
 ## Sizing the queue
 
 Two limits apply, whichever is hit first: `max_bytes` and `max_age_s`. Defaults are 256 MiB and
@@ -52,6 +62,23 @@ and about 34,000 samples/s at an offered 50,000: the QoS 1 window is the limit, 
 oldest records. With `inflight: 256` it delivered 50,000 samples/s with a p95 latency of 19 ms. If `heptgon_queue_depth` keeps growing
 while the broker is healthy, raise `inflight` (check the broker's own limits).
 
+### How long a backlog takes
+
+The queue is one, in order: live records wait behind the backlog.
+
+```
+seconds to drain  =  records queued  /  (delivery rate  -  records added per second)
+```
+
+The delivery rate is at most `queue.replay_max_msgs_per_s` (default 10,000, `0` for no limit). With
+QoS 1 it is also roughly at most `queue.inflight` divided by the round trip time to the broker:
+at 20 ms, about 1,600/s with `inflight: 32` and 12,800/s with `inflight: 256`.
+
+Example: 500 records/s and a 4 hour outage queue 7.2 million records. At 10,000/s they drain in
+about 13 minutes. These figures are arithmetic, not a measurement: watch `heptgon_queue_depth`
+on your network. The broker and the consumers must take the burst too; if they cannot, lower the
+limit, but keep it above the rate at which records are added.
+
 ## Durability (`fsync`)
 
 | `fsync` | Power cut loses | Cost |
@@ -75,6 +102,28 @@ A process crash or `kill -9` loses nothing in any mode. On flash storage keep `i
   `heptgon_queue_corrupt_records_total`. The first one of a run is logged with the segment name.
   A damaged record in the open segment also costs the records after it in that segment.
 - **Missing queue directory.** It is created again, empty. Records that were in it are gone.
+
+## Availability and many assets
+
+`heptgond` has no high availability of its own: no cluster, no standby instance, no failover
+between brokers.
+
+With many assets, run one gateway per area or line:
+
+```
+devices of area A  --  gateway A  --\
+devices of area B  --  gateway B  ---+--  broker  --  historian, SCADA, MES
+devices of area C  --  gateway C  --/
+```
+
+- One gateway that fails then affects its own area only.
+- Give every gateway its own `node.id`, and do not let two of them publish the same assets.
+- Availability of the broker is the broker's job (for example a broker cluster behind one address).
+- A spare gateway stays stopped, with the configuration and the secrets already on it. Two that
+  read the same devices at once publish everything twice and take two of the device's connection
+  slots. Switching over is manual, and the queue of the failed gateway stays on its disk.
+- Start with the areas you have, measure CPU, memory and `heptgon_queue_depth`, and add a gateway
+  when one is not enough. The limit is often how fast the devices answer.
 
 ## Metrics
 
@@ -282,6 +331,24 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on. `M
   names it restarts.
 - **Read-only.** There is no write path. If you need to be sure on the wire, point the connector at
   a test server that logs requests (`testenv/check-no-writes.sh`).
+
+### Serial ports (Modbus RTU)
+
+Modbus RTU is the only connector that opens a serial device. The packaged `heptgond.service` sets
+`PrivateDevices=true`, so the service does not see the host's serial ports. The package ships a
+drop-in that opens them ([packaging.md](packaging.md)):
+
+```
+sudo install -D -m 644 /usr/share/doc/heptgon/modbus-rtu.conf.example \
+  /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudoedit /etc/systemd/system/heptgond.service.d/modbus-rtu.conf   # name your device
+sudo systemctl daemon-reload && sudo systemctl restart heptgond
+```
+
+This loosens the sandbox: the service gets the devices the drop-in lists, and the `dialout` group.
+Prefer a stable name such as `/dev/serial/by-id/...` for `device`. The drop-in has not been tested
+on hardware, and RTU itself only against a pseudo-terminal
+([modbus.md](connectors/modbus.md#simulator-gaps)).
 
 ### Connector chaos tests
 
