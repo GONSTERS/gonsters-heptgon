@@ -60,6 +60,23 @@ show heptgond DropInPaths | grep 'heptgond.service.d/ui-token.conf' || fail "no 
 [ "$(show heptgond RuntimeDirectory) $(show heptgond RuntimeDirectoryMode)" = "heptgon 0750" ] || fail "runtime directory"
 show heptgond Environment | grep 'HEPTGON_SHARED_TOKEN_FILE=/run/heptgon/ui-token' || fail "no variable"
 modes
+
+echo "-- a hung daemon is restarted (FR-R07)"
+[ "$(show heptgond Type)" = notify ] || fail "not Type=notify"
+printf '[Service]\nWatchdogSec=5s\nTimeoutAbortSec=5s\n' >/etc/systemd/system/heptgond.service.d/zz-watchdog-test.conf
+systemctl daemon-reload
+systemctl restart heptgond
+sleep 15
+[ "$(show heptgond NRestarts)" = 0 ] || fail "a healthy daemon was restarted"
+kill -STOP "$(show heptgond MainPID)"
+for _ in $(seq 60); do [ "$(show heptgond NRestarts)" = 0 ] || break; sleep 1; done
+[ "$(show heptgond NRestarts)" != 0 ] || fail "no restart"
+wait_for daemon_answers || fail "heptgond does not answer after the watchdog restart"
+rm /etc/systemd/system/heptgond.service.d/zz-watchdog-test.conf
+systemctl daemon-reload
+systemctl restart heptgond
+wait_for daemon_answers || fail "heptgond does not answer"
+daemon="$(show heptgond MainPID)"
 systemctl enable --now heptgon-ui
 wait_for heptgon-ui health || fail "heptgon-ui does not answer"
 

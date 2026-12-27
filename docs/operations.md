@@ -97,6 +97,18 @@ What to alert on:
 `GET /readyz` is true when the config loaded, the queues work and the sinks run. It stays true
 during a broker outage: use the metrics above for that.
 
+## Watchdog
+
+Under systemd, `heptgond` reports when it is ready and then pings the watchdog only while its data path
+moves: the 250 ms timer gets the point state and every output has room for one more sample. After
+60 s without a ping systemd restarts it (`Restart=on-failure`). Samples already in the queue are kept.
+
+A broker outage does not cause a restart: the queue still takes the samples. To change the time,
+add a drop-in with `[Service]` and `WatchdogSec=`; `0` turns the watchdog off.
+
+Not detected: a reload that never ends, and one connection that hangs (its own timeouts handle that).
+Without systemd, for example in a container, there is no watchdog; check `/healthz`.
+
 ## Reloading the config
 
 `kill -HUP <pid>`, `heptgonctl reload` or `POST /v1/reload` re-read
