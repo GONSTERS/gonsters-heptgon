@@ -239,6 +239,11 @@ Read [what this gives an Engineer](security.md#changing-the-config) before you g
 On **Agents** an Engineer creates and revokes the tokens of AI agents; on **Proposals** they apply or reject what agents propose. Both
 need TLS. See [mcp.md](mcp.md), and read its [risks](mcp.md#risks) first.
 
+## Manual and About
+
+The menu under your name has **Manual**, the short [user manual](user-manual.md) ([Indonesian](user-manual.id.md)) in the language of the
+pages, and **About**, with the versions of `heptgond` and of the pages. Both work offline.
+
 ## Users and roles
 
 | Role | May |

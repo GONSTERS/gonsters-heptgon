@@ -49,6 +49,10 @@
         <option value="dark">{t('theme_dark')}</option>
       </select>
     </label>
+    <p class="help">
+      <a href="#manual" onclick={() => (open = false)}>{t('nav_manual')}</a>
+      <a href="#about" onclick={() => (open = false)}>{t('nav_about')}</a>
+    </p>
     <button class="b" type="button" onclick={out}>{t('sign_out')}</button>
     {#if failed}<p class="f" role="alert">{t('sign_out_failed')}</p>{/if}
   </div>
@@ -81,5 +85,14 @@
     background: var(--plate);
     border: 1px solid var(--rule);
     border-radius: 3px;
+  }
+  .help {
+    display: flex;
+    gap: 16px;
+    margin: 0;
+  }
+  .help a {
+    display: inline-block;
+    padding: 10px 0;
   }
 </style>
