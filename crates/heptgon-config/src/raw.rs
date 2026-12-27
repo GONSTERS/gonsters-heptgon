@@ -98,6 +98,13 @@ pub(crate) struct RawSink {
     pub(crate) password: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// PEM certificate (with any intermediates) that the client shows the broker. Needs
+    /// `client_key_file` and an `mqtts://` URL.
+    #[serde(default)]
+    pub(crate) client_cert_file: Option<String>,
+    /// PEM private key of that certificate, not encrypted.
+    #[serde(default)]
+    pub(crate) client_key_file: Option<String>,
     #[serde(default)]
     pub(crate) retain: Option<bool>,
     #[serde(default)]
@@ -320,6 +327,13 @@ pub(crate) struct RawSparkplugIngest {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// PEM certificate (with any intermediates) that the client shows the broker. Needs
+    /// `client_key_file` and an `mqtts://` URL.
+    #[serde(default)]
+    pub(crate) client_cert_file: Option<String>,
+    /// PEM private key of that certificate, not encrypted.
+    #[serde(default)]
+    pub(crate) client_key_file: Option<String>,
     /// Group id of the edge node to read.
     pub(crate) group_id: Option<String>,
     /// Edge node id to read.
@@ -366,6 +380,13 @@ pub(crate) struct RawMqttIngest {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// PEM certificate (with any intermediates) that the client shows the broker. Needs
+    /// `client_key_file` and an `mqtts://` URL.
+    #[serde(default)]
+    pub(crate) client_cert_file: Option<String>,
+    /// PEM private key of that certificate, not encrypted.
+    #[serde(default)]
+    pub(crate) client_key_file: Option<String>,
     /// Allow topics in the namespace of Heptgon's own sinks (loop risk). Default false.
     #[serde(default)]
     pub(crate) allow_own_namespace: Option<bool>,

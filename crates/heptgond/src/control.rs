@@ -141,6 +141,8 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "username": s.username,
                 "password": s.password.as_ref().map(|p| format!("{p:?}")),
                 "ca_file": s.ca_file.as_ref().map(|p| p.display().to_string()),
+                "client_cert_file": s.client_cert_file.as_ref().map(|p| p.display().to_string()),
+                "client_key_file": s.client_key_file.as_ref().map(|p| p.display().to_string()),
                 "retain": s.retain,
                 "heartbeat_s": s.heartbeat_s,
                 "include_source_mapping": s.include_source_mapping,

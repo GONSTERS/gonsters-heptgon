@@ -150,6 +150,10 @@ pub struct SinkConfig {
     pub password: Option<SecretRef>,
     /// PEM file with the CA certificates that verify the broker.
     pub ca_file: Option<PathBuf>,
+    /// PEM client certificate for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key of the client certificate.
+    pub client_key_file: Option<PathBuf>,
     /// Publish `data` messages retained (default `true`). `meta` and status are always retained.
     pub retain: bool,
     /// Seconds between node status heartbeats (default 30).
@@ -391,6 +395,10 @@ pub struct MqttIngestSettings {
     pub password: Option<SecretRef>,
     /// CA file for `mqtts`.
     pub ca_file: Option<PathBuf>,
+    /// PEM client certificate for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key of the client certificate.
+    pub client_key_file: Option<PathBuf>,
     /// Topic filters taken from the point addresses, without duplicates, in file order.
     pub topics: Vec<String>,
     /// Topics in the namespace of Heptgon's own sinks are allowed.
@@ -412,6 +420,10 @@ pub struct SparkplugIngestSettings {
     pub password: Option<SecretRef>,
     /// CA file for `mqtts`.
     pub ca_file: Option<PathBuf>,
+    /// PEM client certificate for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key of the client certificate.
+    pub client_key_file: Option<PathBuf>,
     /// Group id of the edge node to read.
     pub group_id: String,
     /// Edge node id to read.

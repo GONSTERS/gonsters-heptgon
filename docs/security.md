@@ -205,7 +205,7 @@ Ship the journal to your log system for retention: Heptgon does not rotate or si
 
 ## What Heptgon does not do
 
-- No authentication of the broker beyond TLS and username/password (client certificates for MQTT are not supported in v1.0).
+- The broker is verified by TLS; the gateway proves itself by user name and password, a client certificate (`client_cert_file`), or both. A key file is read by `heptgond` and never logged or returned by the API; keep it `0640`, owned by `root:heptgon`. An agent can propose another address for an entry with a client certificate, as for OPC UA certificates: read the change before you apply it.
 - No encryption of stored secrets or the queue files on disk. Protect the state directory (`0700`, owned by `heptgon`) and use disk encryption if the device can be stolen.
 - Modbus TCP, S7, SLMP and plain MQTT carry no security of their own. Put them on an isolated network segment. OPC UA security is only as good as the policy you configure.
 - No remote management API and no write-back to devices; both need a separate decision. The web UI changes only the config file.

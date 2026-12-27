@@ -586,6 +586,15 @@ fn validate_sink(
         ok = false;
     }
 
+    if let Some(problem) = client_identity_problem(
+        raw.client_cert_file.as_ref(),
+        raw.client_key_file.as_ref(),
+        url.as_ref().is_some_and(|u| !u.tls),
+    ) {
+        problems.add(format!("{base}.client_cert_file"), Some(&raw.url), problem);
+        ok = false;
+    }
+
     if let Some(c) = &raw.client_id
         && (c.value.is_empty() || c.value.len() > 128 || c.value.contains(['\0', '/']))
     {
@@ -688,6 +697,8 @@ fn validate_sink(
         username: raw.username.clone(),
         password,
         ca_file: raw.ca_file.as_ref().map(PathBuf::from),
+        client_cert_file: raw.client_cert_file.as_ref().map(PathBuf::from),
+        client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
         retain: raw.retain.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
@@ -1749,4 +1760,16 @@ fn validate_sim(base: &str, raw: &RawSim, problems: &mut Problems) -> Option<Sim
         disconnect: disconnect.ok()?,
         read_timeout: read_timeout.ok()?,
     })
+}
+/// Why `client_cert_file` and `client_key_file` cannot be used, if they cannot.
+pub(crate) fn client_identity_problem(
+    cert: Option<&String>,
+    key: Option<&String>,
+    plain: bool,
+) -> Option<&'static str> {
+    match (cert, key) {
+        (None, None) => None,
+        (Some(_), Some(_)) => plain.then_some("a client certificate needs an mqtts:// URL"),
+        _ => Some("client_cert_file and client_key_file go together"),
+    }
 }

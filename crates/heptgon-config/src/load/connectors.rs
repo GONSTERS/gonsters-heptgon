@@ -506,6 +506,14 @@ fn mqtt_block(
         );
         ok = false;
     }
+    if let Some(problem) = super::client_identity_problem(
+        m.client_cert_file.as_ref(),
+        m.client_key_file.as_ref(),
+        url.as_ref().is_some_and(|u| !u.tls),
+    ) {
+        add(problems, format!("{b}.client_cert_file"), problem);
+        ok = false;
+    }
     if m.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
         add(
             problems,
@@ -548,6 +556,8 @@ fn mqtt_block(
         username: m.username.clone(),
         password: password?,
         ca_file: m.ca_file.as_ref().map(PathBuf::from),
+        client_cert_file: m.client_cert_file.as_ref().map(PathBuf::from),
+        client_key_file: m.client_key_file.as_ref().map(PathBuf::from),
         topics,
         allow_own_namespace: m.allow_own_namespace.unwrap_or(false),
     };
@@ -589,6 +599,14 @@ fn sparkplug(
             format!("{b}.username"),
             "password is set but username is missing",
         );
+        ok = false;
+    }
+    if let Some(problem) = super::client_identity_problem(
+        s.client_cert_file.as_ref(),
+        s.client_key_file.as_ref(),
+        url.as_ref().is_some_and(|u| !u.tls),
+    ) {
+        add(problems, format!("{b}.client_cert_file"), problem);
         ok = false;
     }
     if s.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
@@ -638,6 +656,8 @@ fn sparkplug(
         username: s.username.clone(),
         password: password?,
         ca_file: s.ca_file.as_ref().map(PathBuf::from),
+        client_cert_file: s.client_cert_file.as_ref().map(PathBuf::from),
+        client_key_file: s.client_key_file.as_ref().map(PathBuf::from),
         group_id: group_id?,
         edge_node_id: edge_node_id?,
     };

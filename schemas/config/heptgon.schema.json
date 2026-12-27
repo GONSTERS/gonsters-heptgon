@@ -986,7 +986,23 @@
           ],
           "default": null
         },
+        "client_cert_file": {
+          "description": "PEM certificate (with any intermediates) that the client shows the broker. Needs\n`client_key_file` and an `mqtts://` URL.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_key_file": {
+          "description": "PEM private key of that certificate, not encrypted.",
           "type": [
             "string",
             "null"
@@ -1715,7 +1731,23 @@
           ],
           "default": null
         },
+        "client_cert_file": {
+          "description": "PEM certificate (with any intermediates) that the client shows the broker. Needs\n`client_key_file` and an `mqtts://` URL.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_key_file": {
+          "description": "PEM private key of that certificate, not encrypted.",
           "type": [
             "string",
             "null"
@@ -1990,7 +2022,23 @@
           ],
           "default": null
         },
+        "client_cert_file": {
+          "description": "PEM certificate (with any intermediates) that the client shows the broker. Needs\n`client_key_file` and an `mqtts://` URL.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_key_file": {
+          "description": "PEM private key of that certificate, not encrypted.",
           "type": [
             "string",
             "null"

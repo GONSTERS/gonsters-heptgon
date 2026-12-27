@@ -387,6 +387,23 @@ fn sink_and_point_options_for_the_contract() {
 }
 
 #[test]
+fn a_client_certificate_needs_its_key_and_tls() {
+    let both = "    qos: 1\n    client_cert_file: /etc/c.pem\n    client_key_file: /etc/k.pem\n";
+    let c = Config::parse(&with("    qos: 1\n", both)).unwrap();
+    assert!(c.sinks[0].client_cert_file.is_some() && c.sinks[0].client_key_file.is_some());
+    for one in [
+        "client_cert_file: /etc/c.pem",
+        "client_key_file: /etc/k.pem",
+    ] {
+        let e = err(&with("    qos: 1\n", &format!("    qos: 1\n    {one}\n")));
+        assert!(e.contains("go together"), "{e}");
+    }
+    let plain = with("    qos: 1\n", both).replace("mqtts://broker.local:8883", "mqtt://b:1883");
+    let e = err(&plain);
+    assert!(e.contains("needs an mqtts:// URL"), "{e}");
+}
+
+#[test]
 fn ca_file_needs_tls() {
     let e = err(&with(
         "mqtts://broker.local:8883",
