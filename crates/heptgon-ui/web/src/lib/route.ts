@@ -1,6 +1,12 @@
 export const SCREENS = ['overview', 'connections', 'assets', 'outputs', 'alarms', 'activity', 'fleet', 'yaml', 'changes', 'agents', 'proposals'] as const;
-/** Reached from the menu of the user, not from the navigation. */
+/** Below the screens in the navigation. */
 export const HELP = ['manual', 'about'] as const;
+/** The navigation, in groups. */
+export const GROUPS = [
+  ['monitor', ['overview', 'connections', 'assets', 'outputs', 'alarms', 'activity', 'fleet']],
+  ['configure', ['yaml', 'changes', 'agents', 'proposals']],
+  ['help', HELP],
+] as const;
 /** What only an Engineer has in the navigation: the config file and what agents may do with it. */
 export const FOR_ENGINEERS: readonly Screen[] = ['yaml', 'changes', 'agents', 'proposals'];
 export type Screen = (typeof SCREENS)[number] | (typeof HELP)[number];

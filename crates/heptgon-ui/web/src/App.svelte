@@ -2,11 +2,12 @@
   import { MediaQuery } from 'svelte/reactivity';
   import Language from './components/Language.svelte';
   import Menu from './components/Menu.svelte';
+  import Palette from './components/Palette.svelte';
   import { ApiError, checkUser, resume } from './lib/api';
   import { drafts, mayLeave, openForm, unsaved } from './lib/draft.svelte';
   import { gateway, watchGateway } from './lib/gateway.svelte';
   import { t } from './lib/i18n';
-  import { FOR_ENGINEERS, parse, SCREENS, type Route } from './lib/route';
+  import { FOR_ENGINEERS, GROUPS, parse, type Route } from './lib/route';
   import { session } from './lib/session.svelte';
   import About from './screens/About.svelte';
   import Activity from './screens/Activity.svelte';
@@ -124,6 +125,17 @@
     checkUser().catch(() => {});
   }
 
+  const allowed = (screen: (typeof GROUPS)[number][1][number]) =>
+    !FOR_ENGINEERS.includes(screen) || session.user?.role === 'engineer';
+  const groups = $derived(
+    GROUPS.map(([name, screens]) => [name, screens.filter(allowed)] as const).filter(([, screens]) => screens.length),
+  );
+  /** Connections with something wrong. */
+  const wrong = $derived(
+    new Set(gateway.found.filter((f) => f.kind.startsWith('connection_')).map((f) => f.target)).size,
+  );
+  let palette = $state<ReturnType<typeof Palette>>();
+
   function skip(event: MouseEvent) {
     // The address names the screen, so the link must not change it.
     event.preventDefault();
@@ -151,27 +163,43 @@
 
 {#if !starting}
   <a class="skip" href="#main" onclick={skip}>{t('skip')}</a>
+  <div class={{ app: !!session.user }}>
   <header>
     <b>Heptgon</b>
     {#if session.user}
       {#if session.node}<span class="m">{session.node}</span>{/if}
       {#if narrow.current}{@render menu()}{/if}
       <nav aria-label={t('nav')}>
-        {#each SCREENS.filter((s) => !FOR_ENGINEERS.includes(s) || session.user?.role === 'engineer') as screen (screen)}
-          <a
-            href="#{screen}"
-            aria-current={route.name === screen
-              ? 'page'
-              : (route.name === 'connection' && screen === 'connections') ||
-                  (route.name === 'edit' && screen === (route.kind === 'sink' ? 'outputs' : 'connections'))
-                ? 'true'
-                : undefined}>{t(`nav_${screen}`)}</a
-          >
+        {#each groups as [group, screens] (group)}
+          <div class="group">
+            <span id="nav-{group}">{t(`nav_group_${group}`)}</span>
+            {#each screens as screen (screen)}
+              <a
+                href="#{screen}"
+                data-n={screen === 'connections' && wrong ? wrong : undefined}
+                aria-current={route.name === screen
+                  ? 'page'
+                  : (route.name === 'connection' && screen === 'connections') ||
+                      (route.name === 'edit' && screen === (route.kind === 'sink' ? 'outputs' : 'connections'))
+                    ? 'true'
+                    : undefined}>{t(`nav_${screen}`)}</a
+              >
+            {/each}
+          </div>
         {/each}
       </nav>
       {#if !narrow.current}{@render menu()}{/if}
     {/if}
   </header>
+  <div class="column">
+  {#if session.user}
+    <div class="search">
+      <button type="button" aria-keyshortcuts="Control+K Meta+K" onclick={() => palette!.show()}>
+        <span>{t('search_all')}</span><kbd aria-hidden="true">Ctrl K</kbd>
+      </button>
+    </div>
+    {#key session.user}<Palette bind:this={palette} screens={groups.flatMap(([, screens]) => screens)} />{/key}
+  {/if}
   <p class="unseen" role="status">{said}</p>
   <main id="main" tabindex="-1" bind:this={main}>
     <!-- Another user begins with new screens. -->
@@ -218,4 +246,6 @@
       {/if}
     {/key}
   </main>
+  </div>
+  </div>
 {/if}
