@@ -140,7 +140,7 @@ The scheduler and transform fields take effect. Order: `scale` or `bit` on the r
 
 ### Derived points (FR-D07)
 
-A point can be computed from other points of the same connection instead of being read
+A point can be computed from other points instead of being read
 ([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate` or `sample` instead of
 `address`. An expression or aggregate is a number or `bool`.
 
@@ -180,6 +180,11 @@ the PLC or use a cycle counter. `deadband` and `heartbeat_s` are refused.
 
 `deadband` and `heartbeat_s` work on an expression or aggregate; `scale`, `bit` and `stale_after_s` do not.
 An input must be a point that is read, not another derived point.
+
+**Another connection** (FR-D11): an input is a path on the same connection, or
+`<connection>:<path>` on another one, for example `expression: '[meter:power] / parts'` or
+`aggregate: { of: 'meter:power', function: mean, window_s: 60 }`. The two are polled on their own, so
+their values are not from the same instant.
 
 ### Asset templates
 

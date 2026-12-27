@@ -17,3 +17,10 @@ dependency between connections. A derived point cannot use another one, so there
 ## Consequences
 
 Integers beyond 2^53 lose precision. Combining points of two connections needs a later decision.
+
+## Update (2026-12-27, FR-D11)
+
+Inputs may name another connection as `<connection>:<path>`. The daemon looks them up by connection
+and path and relinks after each change of the running points, so a reload of one connection needs no
+restart of another. There are still no cycles, because a derived point cannot use a derived point.
+

@@ -851,13 +851,13 @@ pub enum Derived {
     Expression {
         /// The expression.
         expr: crate::expression::Expr,
-        /// Paths of the inputs, in the numbering of the expression.
-        inputs: Vec<PointPath>,
+        /// The inputs, in the numbering of the expression.
+        inputs: Vec<InputRef>,
     },
     /// Over consecutive time windows of one point.
     Aggregate {
-        /// Path of the input.
-        of: PointPath,
+        /// The input.
+        of: InputRef,
         /// What is computed.
         function: AggregateFunction,
         /// Length of a window.
@@ -865,13 +865,31 @@ pub enum Derived {
     },
     /// The value of one point each time another one changes.
     Sample {
-        /// Path of the point whose value is taken.
-        of: PointPath,
-        /// Path of the trigger.
-        on: PointPath,
+        /// The point whose value is taken.
+        of: InputRef,
+        /// The trigger.
+        on: InputRef,
         /// Which change of the trigger counts.
         edge: Edge,
     },
+}
+
+/// A point that a derived point uses (FR-D11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputRef {
+    /// Another connection, or `None` for the one of the derived point.
+    pub connection: Option<Segment>,
+    /// Path of the point there.
+    pub path: PointPath,
+}
+
+impl std::fmt::Display for InputRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(connection) = &self.connection {
+            write!(f, "{connection}:")?;
+        }
+        write!(f, "{}", self.path)
+    }
 }
 
 /// Which change of a trigger takes a sample.

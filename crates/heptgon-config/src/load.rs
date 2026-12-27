@@ -14,7 +14,7 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
-use crate::model::{AggregateFunction, Derived, Edge};
+use crate::model::{AggregateFunction, Derived, Edge, InputRef};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -191,6 +191,7 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
         })
         .collect();
 
+    check_inputs(&raw.connections, &connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
@@ -1263,7 +1264,6 @@ fn validate_connection(
         }
     }
 
-    ok &= check_inputs(&base, &points, problems);
     if !ok {
         return None;
     }
@@ -1434,16 +1434,31 @@ fn validate_source(
         .map(|(text, derived)| (text, Some(derived)))
 }
 
-fn input_path(
+/// `<path>` or `<connection>:<path>`.
+fn input_ref(
     here: &str,
     name: &str,
     at: &Spanned<String>,
     problems: &mut Problems,
-) -> Option<PointPath> {
-    match PointPath::parse(name) {
-        Ok(p) => Some(p),
+) -> Option<InputRef> {
+    let (connection, path) = match name.split_once(':') {
+        Some((id, path)) => (Some(id), path),
+        None => (None, name),
+    };
+    let mut wrong = |why: String| {
+        problems.add(here.to_owned(), Some(at), format!("'{name}': {why}"));
+    };
+    let connection = match connection.map(Segment::new).transpose() {
+        Ok(c) => c,
         Err(e) => {
-            problems.add(here.to_owned(), Some(at), format!("'{name}': {e}"));
+            wrong(e.to_string());
+            return None;
+        }
+    };
+    match PointPath::parse(path) {
+        Ok(path) => Some(InputRef { connection, path }),
+        Err(e) => {
+            wrong(e.to_string());
             None
         }
     }
@@ -1464,7 +1479,7 @@ fn validate_expression(
     };
     let inputs = names
         .iter()
-        .map(|n| input_path(&here, n, raw, problems))
+        .map(|n| input_ref(&here, n, raw, problems))
         .collect::<Vec<_>>();
     let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
     Some((raw.value.clone(), Derived::Expression { expr, inputs }))
@@ -1476,7 +1491,7 @@ fn validate_aggregate(
     problems: &mut Problems,
 ) -> Option<(String, Derived)> {
     let base = format!("{base}.aggregate");
-    let of = input_path(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let of = input_ref(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
     let function = match raw.function.value.as_str() {
         "min" => Some(AggregateFunction::Min),
         "max" => Some(AggregateFunction::Max),
@@ -1517,8 +1532,8 @@ fn validate_sample(
     problems: &mut Problems,
 ) -> Option<(String, Derived)> {
     let base = format!("{base}.sample");
-    let of = input_path(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
-    let on = input_path(&format!("{base}.on"), &raw.on.value, &raw.on, problems);
+    let of = input_ref(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let on = input_ref(&format!("{base}.on"), &raw.on.value, &raw.on, problems);
     let edge = match raw.edge.as_ref().map(|e| (e, e.value.as_str())) {
         None | Some((_, "rising")) => Some(Edge::Rising),
         Some((_, "falling")) => Some(Edge::Falling),
@@ -1543,51 +1558,74 @@ fn validate_sample(
     ))
 }
 
-/// Every input of a derived point must be a point of the connection that is read and has a number
-/// or a bool. A sample takes any type, unchanged.
-fn check_inputs(base: &str, points: &[PointConfig], problems: &mut Problems) -> bool {
-    let mut ok = true;
-    for p in points {
-        let inputs = match &p.derived {
-            None => continue,
-            Some(Derived::Expression { inputs, .. }) => inputs.as_slice(),
-            Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
-            Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
+/// Every input of a derived point must be a point that is read, here or on another connection,
+/// with a number or a bool. A sample takes any type, unchanged.
+fn check_inputs(
+    raw: &[RawConnection],
+    connections: &[Option<ConnectionConfig>],
+    problems: &mut Problems,
+) {
+    for (i, connection) in connections.iter().enumerate() {
+        let Some(connection) = connection else {
+            continue;
         };
-        let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
-        let mut wrong = |message: String| {
-            problems.add::<()>(format!("{base}.points"), None, message);
-            ok = false;
-        };
-        if let Some(Derived::Sample { of, .. }) = &p.derived {
-            let same = points
-                .iter()
-                .any(|q| q.path == *of && q.derived.is_none() && q.data_type == p.data_type);
-            if !same {
+        for p in &connection.points {
+            let inputs: &[InputRef] = match &p.derived {
+                None => continue,
+                Some(Derived::Expression { inputs, .. }) => inputs,
+                Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
+                Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
+            };
+            let mut wrong = |message: String| {
+                problems.add::<()>(format!("connections[{i}].points"), None, message);
+            };
+            // `Err` when the connection is in the file but has problems of its own.
+            let find = |input: &InputRef| -> Result<Option<&PointConfig>, ()> {
+                let at = match &input.connection {
+                    None => Some(connection),
+                    Some(id) => connections.iter().flatten().find(|c| c.id == *id),
+                };
+                let Some(at) = at else {
+                    let listed = raw.iter().any(|r| {
+                        Some(r.id.value.as_str()) == input.connection.as_ref().map(Segment::as_str)
+                    });
+                    return if listed { Err(()) } else { Ok(None) };
+                };
+                Ok(at
+                    .points
+                    .iter()
+                    .find(|q| q.path == input.path && q.derived.is_none()))
+            };
+            let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
+            let here = |input: &InputRef| match input.connection {
+                None => "this connection reads",
+                Some(_) => "that connection reads",
+            };
+            if let Some(Derived::Sample { of, .. }) = &p.derived {
+                if find(of).is_ok_and(|q| q.is_none_or(|q| q.data_type != p.data_type)) {
+                    wrong(format!(
+                        "sample point '{}': '{of}' is not a point of the same type that {}",
+                        p.path,
+                        here(of)
+                    ));
+                }
+            } else if !fits(&p.data_type) {
                 wrong(format!(
-                    "sample point '{}': '{of}' is not a point of the same type that this \
-                     connection reads",
+                    "derived point '{}' must be a number or a bool",
                     p.path
                 ));
             }
-        } else if !fits(&p.data_type) {
-            wrong(format!(
-                "derived point '{}' must be a number or a bool",
-                p.path
-            ));
-        }
-        for input in inputs {
-            let found = points.iter().find(|q| q.path == *input);
-            if !found.is_some_and(|q| q.derived.is_none() && fits(&q.data_type)) {
-                wrong(format!(
-                    "derived point '{}': '{input}' is not a number or bool point that this \
-                     connection reads",
-                    p.path
-                ));
+            for input in inputs {
+                if find(input).is_ok_and(|q| q.is_none_or(|q| !fits(&q.data_type))) {
+                    wrong(format!(
+                        "derived point '{}': '{input}' is not a number or bool point that {}",
+                        p.path,
+                        here(input)
+                    ));
+                }
             }
         }
     }
-    ok
 }
 
 fn window(

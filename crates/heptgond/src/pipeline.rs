@@ -50,7 +50,7 @@ use heptgon_plugin_host::{PluginConnector, PluginOptions};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
-use crate::derived::DerivedPoint;
+use crate::derived::{DerivedPoint, Source};
 use crate::transform::PointTransform;
 
 /// A connection ready to be supervised.
@@ -891,7 +891,7 @@ pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, Connect
                 .points
                 .iter()
                 .filter_map(|p| {
-                    let state = DerivedPoint::new(&conn.asset, p)?;
+                    let state = DerivedPoint::new(&conn.id, p)?;
                     Some((spec(conn, p), p.transform, state))
                 })
                 .collect(),
@@ -977,6 +977,8 @@ fn recount(
 pub(crate) struct Mapper {
     points: Vec<PointInfo>,
     slots: HashMap<PointId, usize>,
+    /// The points that run, as derived points name their inputs.
+    names: HashMap<Source, usize>,
     sequencer: Sequencer,
     /// Connections whose source is up, for heartbeat and stale handling.
     online: HashMap<Segment, bool>,
@@ -989,6 +991,7 @@ impl Mapper {
         let mut mapper = Self {
             points: Vec::new(),
             slots: HashMap::new(),
+            names: HashMap::new(),
             sequencer: Sequencer::new(0)?,
             online: HashMap::new(),
             points_now: HashMap::new(),
@@ -1018,14 +1021,38 @@ impl Mapper {
             .map(|(s, t)| self.place(&plan.id, s, *t, None))
             .collect();
         for (s, t, state) in &plan.derived {
-            let slot = self.place(&plan.id, s, *t, Some(state.clone()));
-            if let Some(input) = state.collects().and_then(|id| self.slots.get(id))
-                && let Some(input) = self.points.get_mut(*input)
-            {
+            self.place(&plan.id, s, *t, Some(state.clone()));
+        }
+        self.relink();
+        slots
+    }
+
+    /// Finds the inputs of the derived points again. Needed after every change of the points that
+    /// run: an input may be on another connection than the point that uses it (FR-D11).
+    fn relink(&mut self) {
+        self.names.clear();
+        for (slot, p) in self.points.iter_mut().enumerate() {
+            p.feeds.clear();
+            if p.configured {
+                let name = (p.connection.clone(), p.id.point().clone());
+                self.names.insert(name, slot);
+            }
+        }
+        let links: Vec<(usize, usize)> = self
+            .points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.configured)
+            .filter_map(|(slot, p)| {
+                let input = p.derived.as_ref()?.collects()?;
+                Some((*self.names.get(input)?, slot))
+            })
+            .collect();
+        for (input, slot) in links {
+            if let Some(input) = self.points.get_mut(input) {
                 input.feeds.push(slot);
             }
         }
-        slots
     }
 
     fn place(
@@ -1117,7 +1144,10 @@ impl Mapper {
             else {
                 continue;
             };
-            let reading = state.due(now, |id| self.last(id));
+            let reading = state.due(now, |input| {
+                let slot = *self.names.get(input)?;
+                self.points.get(slot)?.last.as_ref()
+            });
             if let Some(p) = self.points.get_mut(index) {
                 p.derived = Some(state);
             }
