@@ -131,6 +131,24 @@ services:
     ports:
       - "127.0.0.1:18080:8080"
 
+  postgres-sim:
+    profiles: ["sims"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: plant
+      POSTGRES_PASSWORD: admin-password # test server only
+    volumes:
+      - ../simulators/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ../simulators/postgres/tls.sql:/docker-entrypoint-initdb.d/tls.sql:ro
+      - ./certs:/certs:ro
+    ports:
+      - "127.0.0.1:15433:5432"
+    healthcheck:
+      # Over TCP: the server that runs the init script listens on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "plant"]
+      interval: 2s
+      retries: 30
+
   mbus-sim:
     profiles: ["sims"]
     build: ../simulators/mbus
