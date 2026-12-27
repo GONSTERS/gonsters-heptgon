@@ -22,7 +22,7 @@ use crate::model::{
     DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, MAX_INTERVAL_MS,
     MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy, PointConfig,
     QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
-    SparkplugSettings, TransformSettings,
+    SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
     RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
@@ -371,12 +371,74 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
     };
 
     let api = validate_api(raw, problems);
+    let time = validate_time(raw, problems);
     Some(NodeConfig {
         id: id?,
         enterprise: enterprise?,
         site: site?,
         hierarchy: hierarchy?,
         api: api?,
+        time: time?,
+    })
+}
+
+fn validate_time(raw: &RawNode, problems: &mut Problems) -> Option<TimeConfig> {
+    let t = raw.time.as_ref();
+    let mut ok = true;
+    let mut ranged = |name: &str, value: Option<u64>, default: u64, min: u64, max: u64| {
+        let v = value.unwrap_or(default);
+        if !(min..=max).contains(&v) {
+            ok = false;
+            problems.add::<()>(
+                format!("node.time.{name}"),
+                None,
+                format!("{v} is out of range {min} to {max}"),
+            );
+        }
+        v
+    };
+    let max_offset_ms = ranged(
+        "max_offset_ms",
+        t.and_then(|t| t.max_offset_ms),
+        500,
+        10,
+        3_600_000,
+    );
+    let interval_s = ranged("interval_s", t.and_then(|t| t.interval_s), 300, 60, 86_400);
+    let max_source_offset_s = ranged(
+        "max_source_offset_s",
+        t.and_then(|t| t.max_source_offset_s),
+        60,
+        5,
+        86_400,
+    );
+    let ntp_server = match t.and_then(|t| t.ntp_server.as_deref()) {
+        None => None,
+        Some(s) => {
+            let bad = s.is_empty() || s.len() > 255 || s.contains(['/', '@', ' ']);
+            let (host, port) = match s.rsplit_once(':') {
+                Some((h, p)) => (h, p.parse::<u16>().ok().filter(|p| *p != 0)),
+                None => (s, Some(123)),
+            };
+            match port {
+                Some(port) if !bad && !host.is_empty() => Some(format!("{host}:{port}")),
+                _ => {
+                    ok = false;
+                    problems.add::<()>(
+                        "node.time.ntp_server".into(),
+                        None,
+                        "expected host or host:port",
+                    );
+                    None
+                }
+            }
+        }
+    };
+    ok.then_some(TimeConfig {
+        ntp_server,
+        max_offset_ms,
+        interval_s,
+        max_source_offset_s,
     })
 }
 

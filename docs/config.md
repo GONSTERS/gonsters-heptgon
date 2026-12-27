@@ -40,6 +40,8 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `enterprise`, `site` | yes | First two topic levels. |
 | `hierarchy` | no | Names of the levels below `site`, in order, ending with `asset` (for example `[line, asset]`). Allowed: `area`, `line`, `cell`, `asset`. |
 | `api.bind` | no | Loopback `host:port` for the status API. Non-loopback is rejected. |
+| `time.ntp_server` | no | `host` or `host:port` (default port 123). Compare the clock with it; unset, no request is made. See [Clock](operations.md#clock). |
+| `time.max_offset_ms`, `time.interval_s`, `time.max_source_offset_s` | no | 500, 300, 60 |
 | `api.token_file` | no | Token file. Default `$STATE_DIRECTORY/api-token`, else `./heptgon-api-token`. Written with mode `0600`. If the environment variable `HEPTGON_SHARED_TOKEN_FILE` holds an absolute path, the daemon also writes a `0640` copy there; every member of that file's group can then manage the daemon. Only the daemon's user and root may have write permission for its directory: whoever can write there can replace the copy. The daemon does not start if the path is relative, if it is the main token file, or if the copy cannot be written. |
 
 ## `sinks[]`

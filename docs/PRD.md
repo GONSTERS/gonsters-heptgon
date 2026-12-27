@@ -118,7 +118,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-R04 P0:** Surface disk full, overflow, corrupt queue and broker outages as metrics/events.
 - **FR-R05 P0:** Configurable fsync/durability trade-off, documented loss window.
 - **FR-R07 P1:** Under systemd the daemon reports when it is ready, and is restarted when its data path stops moving.
-- **FR-R08 P1:** A step of the gateway clock and a clock that was never set are reported as events and metrics.
+- **FR-R08 P1:** A step of the gateway clock and a clock that was never set are reported as events and metrics. Optionally the clock is compared with an NTP server, and source time stamps that differ from the gateway time are reported. No clock is ever set.
 
 ### 5.6 Configuration, API and security
 - **FR-M01 P0:** YAML files for node, connections, mappings and sinks; generated JSON Schema; `heptgonctl validate`.

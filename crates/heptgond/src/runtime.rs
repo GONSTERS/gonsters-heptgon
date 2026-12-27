@@ -28,7 +28,7 @@ use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::clock::{ClockWatch, plausible};
+use crate::clock::{ClockWatch, SourceClock, ntp_offset, plausible};
 use crate::control::sha256_hex;
 use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
@@ -319,7 +319,10 @@ where
         let mapper = Arc::clone(&self.mapper);
         let mut sinks_rx = self.fanout.subscribe();
         let status = Arc::clone(&self.status);
+        let status_id = id.clone();
+        let max_source_offset = self.config.node.time.max_source_offset_s as f64;
         let forwarder = tokio::spawn(async move {
+            let mut source_clock = SourceClock::default();
             while let Some(event) = rx.recv().await {
                 let input = match event {
                     Event::State(change) => {
@@ -344,6 +347,16 @@ where
                         let Some(&slot) = slots.get(r.index) else {
                             continue;
                         };
+                        if let Some(source) = r.reading.source_ts
+                            && r.reading.quality == Quality::Good
+                            && let Some(offset) = source_clock.observe(
+                                r.index,
+                                source.unix_nanos(),
+                                r.edge_ts.unix_nanos(),
+                            )
+                        {
+                            status.source_offset(status_id.as_str(), offset, max_source_offset);
+                        }
                         let mapped = match mapper.lock() {
                             Ok(mut m) => m.map(slot, r.reading, r.edge_ts, Instant::now()),
                             Err(_) => return,
@@ -784,6 +797,27 @@ where
             }
         })
     };
+
+    if let Some(server) = config.node.time.ntp_server.clone() {
+        let status = Arc::clone(&daemon.status);
+        let max = config.node.time.max_offset_ms as f64 / 1000.0;
+        let every = Duration::from_secs(config.node.time.interval_s);
+        let mut stop = tick_stop.subscribe();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(every);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = stopped(&mut stop) => return,
+                    _ = timer.tick() => {}
+                }
+                match ntp_offset(&server).await {
+                    Ok(seconds) => status.ntp_answered(seconds, max),
+                    Err(e) => status.ntp_failed(&e),
+                }
+            }
+        });
+    }
 
     tracing::info!(
         node = %config.node.id,

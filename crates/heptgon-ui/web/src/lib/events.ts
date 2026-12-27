@@ -19,6 +19,11 @@ const TEXTS = new Map<string, Key>([
   ['reload failed', 'event_not_reloaded'],
   ['clock stepped', 'event_clock_step'],
   ['clock not_set', 'event_clock_unset'],
+  ['clock offset', 'event_clock_offset'],
+  ['clock in_sync', 'event_clock_in_sync'],
+  ['clock ntp_unreachable', 'event_ntp_unreachable'],
+  ['source_clock offset', 'event_source_offset'],
+  ['source_clock in_sync', 'event_source_in_sync'],
 ]);
 
 /** What begins with an event, so that it has the same mark here as there. */
@@ -139,7 +144,7 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
 }
 
 /** Events without a fault of their own that still ask for a look. */
-const WARNED = new Set(['reload failed', 'login denied', 'clock stepped', 'clock not_set']);
+const WARNED = new Set(['reload failed', 'login denied', 'clock stepped', 'clock not_set', 'clock offset', 'clock ntp_unreachable', 'source_clock offset']);
 
 /** How bad an event was, for its mark. */
 export function eventState(event: EventRecord): State {

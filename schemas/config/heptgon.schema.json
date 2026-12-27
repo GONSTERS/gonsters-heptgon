@@ -1100,6 +1100,17 @@
         },
         "site": {
           "type": "string"
+        },
+        "time": {
+          "description": "Clock checks (FR-R08).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -2049,6 +2060,50 @@
       "required": [
         "points"
       ]
+    },
+    "RawTime": {
+      "type": "object",
+      "properties": {
+        "interval_s": {
+          "description": "Time between two questions to the server, in seconds (default 300).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "max_offset_ms": {
+          "description": "Difference to the NTP server that is warned about, in milliseconds (default 500).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "max_source_offset_s": {
+          "description": "Difference of source time and gateway time that is warned about, in seconds (default 60).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "ntp_server": {
+          "description": "NTP server to compare the clock with, `host` or `host:port`. Not set: no request is made.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

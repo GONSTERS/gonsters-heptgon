@@ -39,6 +39,26 @@ pub(crate) struct RawNode {
     pub(crate) hierarchy: Option<Spanned<Vec<String>>>,
     #[serde(default)]
     pub(crate) api: Option<RawApi>,
+    /// Clock checks (FR-R08).
+    #[serde(default)]
+    pub(crate) time: Option<RawTime>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTime {
+    /// NTP server to compare the clock with, `host` or `host:port`. Not set: no request is made.
+    #[serde(default)]
+    pub(crate) ntp_server: Option<String>,
+    /// Difference to the NTP server that is warned about, in milliseconds (default 500).
+    #[serde(default)]
+    pub(crate) max_offset_ms: Option<u64>,
+    /// Time between two questions to the server, in seconds (default 300).
+    #[serde(default)]
+    pub(crate) interval_s: Option<u64>,
+    /// Difference of source time and gateway time that is warned about, in seconds (default 60).
+    #[serde(default)]
+    pub(crate) max_source_offset_s: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -205,6 +205,11 @@ const en = {
   event_not_reloaded: 'The new config was not loaded',
   event_clock_step: 'The clock of the gateway jumped. Sample times around this moment can be wrong',
   event_clock_unset: 'The clock of the gateway is not set. Sample times are wrong',
+  event_clock_offset: 'The clock of the gateway differs from the time server',
+  event_clock_in_sync: 'The clock of the gateway agrees with the time server again',
+  event_ntp_unreachable: 'The time server does not answer. The clock of the gateway is not checked',
+  event_source_offset: 'The time of {id} differs from the gateway. Check the clock of the device',
+  event_source_in_sync: 'The time of {id} agrees with the gateway again',
   event_see_log: 'The log of the gateway service says why.',
 
   time: 'Time',
@@ -981,6 +986,11 @@ const id: Record<Key, string> = {
   event_not_reloaded: 'Config baru tidak dimuat',
   event_clock_step: 'Jam gateway melompat. Waktu sample di sekitar saat ini bisa salah',
   event_clock_unset: 'Jam gateway belum diatur. Waktu sample salah',
+  event_clock_offset: 'Jam gateway berbeda dengan server waktu',
+  event_clock_in_sync: 'Jam gateway sudah sama lagi dengan server waktu',
+  event_ntp_unreachable: 'Server waktu tidak menjawab. Jam gateway tidak diperiksa',
+  event_source_offset: 'Waktu {id} berbeda dengan gateway. Periksa jam perangkatnya',
+  event_source_in_sync: 'Waktu {id} sudah sama lagi dengan gateway',
   event_see_log: 'Sebabnya ada di log layanan gateway.',
 
   time: 'Waktu',

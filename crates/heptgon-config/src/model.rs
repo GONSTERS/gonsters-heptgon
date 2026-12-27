@@ -55,6 +55,21 @@ pub struct NodeConfig {
     pub hierarchy: Hierarchy,
     /// Management API settings.
     pub api: ApiConfig,
+    /// Clock checks (FR-R08).
+    pub time: TimeConfig,
+}
+
+/// What the gateway and source clocks are compared with (FR-R08).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeConfig {
+    /// NTP server as `host:port`; `None` makes no request.
+    pub ntp_server: Option<String>,
+    /// Difference to the NTP server that is warned about.
+    pub max_offset_ms: u64,
+    /// Time between two questions to the server.
+    pub interval_s: u64,
+    /// Difference of source time and gateway time that is warned about.
+    pub max_source_offset_s: u64,
 }
 
 /// Management API settings (FR-M04). The API only listens on a loopback address.

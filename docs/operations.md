@@ -118,8 +118,20 @@ NTP or PTP on the host. `heptgond` reports, as events and metrics:
   an increase.
 - a clock before 2026, for example after a dead RTC battery (`heptgon_clock_plausible` is 0).
 
-It does not read whether the clock is synchronised. `node_exporter` reports that as
-`node_timex_sync_status`.
+With `node.time.ntp_server` set, `heptgond` also asks that server every `interval_s` (300 s) and
+reports a difference of more than `max_offset_ms` (500 ms) as `clock offset`, with
+`heptgon_clock_offset_seconds`. A server that does not answer is reported once. Use the server your
+host synchronises with; the request is plain SNTP (UDP 123), is not authenticated and is off unless
+configured.
+
+It also watches the clocks of the devices: when a source time stamp moves, it should be close to the
+gateway time. A difference of more than `node.time.max_source_offset_s` (60 s) is reported as
+`source_clock offset` for the connection, with `heptgon_source_clock_offset_seconds{connection}`.
+Only sources that send time stamps can be checked (for example OPC UA; not S7 or Modbus). A source
+that replays old data, such as file ingestion, is reported too.
+
+`heptgond` never sets a clock. Keep the gateway and the devices on the same time server with the
+tools of the host and of the PLC.
 
 ## Support bundle and backup
 
