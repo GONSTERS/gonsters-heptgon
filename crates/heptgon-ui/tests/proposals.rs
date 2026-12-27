@@ -574,6 +574,70 @@ async fn an_engineer_sees_applies_once_and_the_version_names_the_agent() {
     assert!(logged.is_empty(), "{logged:#?}");
 }
 
+/// Several changes are one proposal: checked as one file, applied with one action.
+#[tokio::test]
+async fn a_list_of_changes_is_one_proposal_and_one_apply() {
+    let ui = Ui::new().await;
+    let other = add(
+        "connection",
+        json!({"id": "second", "connector": "sim", "asset": "s",
+               "points": [{"path": "p", "address": "counter", "type": "int32"}]}),
+    );
+    let list = json!([harmless(), other]);
+
+    let checked = ui
+        .tool(&ui.token, "check_change", json!({ "changes": list }))
+        .await["structuredContent"]
+        .clone();
+    assert_eq!(checked["ok"], true, "{checked}");
+    let after = &checked["untrusted"]["after"];
+    assert_eq!(after[0]["asset"], "z", "{checked}");
+    assert_eq!(after[1]["id"], "second", "{checked}");
+
+    let answer = ui
+        .tool(
+            &ui.token,
+            "propose_change",
+            json!({"changes": list, "reason": "two"}),
+        )
+        .await["structuredContent"]
+        .clone();
+    assert_eq!(answer, json!({"id": 1, "state": "open"}));
+    let (status, body) = ui.apply(1).await;
+    assert_eq!(status, 200, "{body}");
+    let text = ui.on_disk();
+    assert_eq!(entry_of(&text, "plain")["asset"], "z");
+    assert_eq!(entry_of(&text, "second")["asset"], "s");
+}
+
+/// A list can do nothing that its changes cannot do one by one, and is bounded.
+#[tokio::test]
+async fn a_list_of_changes_is_held_to_the_rules_of_one() {
+    let ui = Ui::new().await;
+    // Take away the output with a secret, and bring back one that sends it elsewhere.
+    let mut moved = entry("j");
+    *moved.pointer_mut("/url").unwrap() = json!("mqtt://elsewhere");
+    let list = json!([remove("sink", "j"), add("sink", moved)]);
+    let many: Vec<Value> = (0..51).map(|_| harmless()).collect();
+    for (arguments, code) in [
+        (json!({"changes": list, "reason": "r"}), "secret_rule"),
+        (json!({"changes": [], "reason": "r"}), "bad_arguments"),
+        (json!({"changes": many, "reason": "r"}), "bad_arguments"),
+        (
+            json!({"changes": [harmless()], "change": harmless(), "reason": "r"}),
+            "bad_arguments",
+        ),
+        (
+            json!({"changes": harmless(), "reason": "r"}),
+            "bad_arguments",
+        ),
+        (json!({"reason": "r"}), "bad_arguments"),
+    ] {
+        let result = ui.tool(&ui.token, "propose_change", arguments).await;
+        assert_eq!(result["structuredContent"]["code"], code, "{result}");
+    }
+}
+
 #[tokio::test]
 async fn a_rejected_or_outdated_proposal_is_not_applied() {
     let ui = Ui::new().await;

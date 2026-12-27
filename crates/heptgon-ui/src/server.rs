@@ -1705,8 +1705,8 @@ async fn proposal_detail(
     if let (true, Some(old)) = (open, before) {
         let change = detail.change.clone();
         let done = state.in_a_turn(move || {
-            let change = proposals::change(&change).ok_or("bad_arguments");
-            let edited = change.and_then(|c| proposals::edited(&old, &c));
+            let changes = proposals::changes(&change).ok_or("bad_arguments");
+            let edited = changes.and_then(|c| proposals::edited(&old, &c));
             (old, edited)
         });
         let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
@@ -1740,9 +1740,9 @@ async fn apply_proposal(
     if seen != proposal.base_sha256 || sha256 != proposal.base_sha256 {
         return Err(Refused::Changed);
     }
-    let change = proposals::change(&proposal.change).ok_or(Refused::Proposal("bad_arguments"))?;
+    let changes = proposals::changes(&proposal.change).ok_or(Refused::Proposal("bad_arguments"))?;
     let edited = state
-        .in_a_turn(move || proposals::edited(&old, &change))
+        .in_a_turn(move || proposals::edited(&old, &changes))
         .await
         .ok_or(Refused::Proposal("busy"))?
         .map_err(Refused::Proposal)?;
