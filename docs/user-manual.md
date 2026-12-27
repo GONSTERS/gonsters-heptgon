@@ -41,8 +41,8 @@ machine against the machine itself.
 - A **Viewer** sees status and values.
 - An **Engineer** can also change the configuration, test connections, set passwords, make agent
   tokens and apply proposals.
-- **Language** (English or Indonesian), **Theme** and **Sign out** are in the menu under your name,
-  as are **Manual** and **About**.
+- **Language** (English or Indonesian), **Theme** and **Sign out** are in the menu under your name.
+  **Manual** and **About** are at the foot of the list of pages.
 - A session ends after 30 minutes without use, after 12 hours, and when the web service restarts.
 - After 5 wrong passwords, sign-in waits 1 minute, then longer, up to 15 minutes.
 
@@ -143,10 +143,12 @@ never shown as current.
 
 ### Assets
 
-All points as a tree of assets and datasets, with the topic of each.
+All points in one table, those of one asset together, with value, unit and quality.
 
-To find one, type in **Search by asset or point**. The tree keeps what matches and opens it. Part
-of a name is enough, also over levels, such as `press01/temp`.
+To find one, type in **Search by asset or point**. Part of a name is enough, also over levels, such
+as `press01/temp`. Select a point to see its age, address and topic beside the table.
+
+Press Ctrl+K (Cmd+K on a Mac) on any page to search connections, points and pages.
 
 ### Outputs
 
@@ -472,7 +474,7 @@ Long lists are shown in parts:
 
 - Points and browse results: 200 on a page.
 - Activity: 100 first, then more when you ask.
-- Assets: 200 in each branch, then more when you ask.
+- Assets: 200 points on a page, from at most 10 connections.
 
 Config versions, proposals, alarms, agents, connections and gateways have no pages.
 

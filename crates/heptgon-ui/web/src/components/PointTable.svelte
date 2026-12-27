@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { reasonText } from '../lib/connections';
+  import { qualityText } from '../lib/quality';
   import { age, clock, formatValue, isNumber, plain, shortAge } from '../lib/format';
   import { isGood, type History } from '../lib/history';
   import { t } from '../lib/i18n';
@@ -60,13 +60,7 @@
     return shortAge(ageOf(p), prefs.lang);
   }
 
-  function quality(p: PointValue): string {
-    if (!p.quality) return t('not_read');
-    if (p.quality === 'good') return t(isNow(p) ? 'quality_good' : 'quality_past');
-    const known = p.quality === 'bad' || p.quality === 'uncertain';
-    const word = known ? t(`quality_${p.quality as 'bad' | 'uncertain'}`) : plain(p.quality);
-    return p.reason ? `${word}, ${reasonText(p.reason, prefs.lang)}` : word;
-  }
+  const quality = (p: PointValue) => qualityText(p, isNow(p), prefs.lang);
 </script>
 
 {#snippet details(p: PointValue)}

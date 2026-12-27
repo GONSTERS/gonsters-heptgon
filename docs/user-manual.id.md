@@ -41,8 +41,8 @@ dengan mesinnya.
 - **Viewer** melihat status dan nilai.
 - **Engineer** juga bisa mengubah konfigurasi, menguji koneksi, mengisi kata sandi, membuat token
   agen, dan menerapkan usulan.
-- **Bahasa** (Inggris atau Indonesia), **Tema**, dan **Keluar** ada di menu di bawah namamu, begitu
-  juga **Manual** dan **Tentang**.
+- **Bahasa** (Inggris atau Indonesia), **Tema**, dan **Keluar** ada di menu di bawah namamu.
+  **Manual** dan **Tentang** ada di bagian bawah daftar halaman.
 - Sesi berakhir setelah 30 menit tidak dipakai, setelah 12 jam, dan saat layanan web dinyalakan ulang.
 - Setelah 5 kali salah kata sandi, masuk ditahan 1 menit, lalu makin lama sampai 15 menit.
 
@@ -145,10 +145,12 @@ belakangan ini. Nilai lama tidak pernah ditampilkan sebagai nilai sekarang.
 
 ### Aset
 
-Semua titik dalam bentuk pohon aset dan dataset, beserta topic masing-masing.
+Semua titik dalam satu tabel, dikelompokkan per aset, beserta nilai, satuan, dan mutu.
 
-Untuk mencari, ketik di **Cari aset atau titik**. Pohon hanya menyisakan yang cocok dan
-membukanya. Cukup sebagian nama, juga lintas tingkat, misalnya `press01/temp`.
+Untuk mencari, ketik di **Cari aset atau titik**. Cukup sebagian nama, juga lintas tingkat, misalnya
+`press01/temp`. Pilih satu titik untuk melihat umur, alamat, dan topic di samping tabel.
+
+Tekan Ctrl+K (Cmd+K di Mac) di halaman mana pun untuk mencari koneksi, titik, dan halaman.
 
 ### Tujuan
 
@@ -473,7 +475,7 @@ Daftar panjang ditampilkan bertahap:
 
 - Titik dan hasil browse: 200 per halaman.
 - Aktivitas: 100 dulu, lalu tambah kalau diminta.
-- Aset: 200 per cabang, lalu tambah kalau diminta.
+- Aset: 200 titik per halaman, dari maksimal 10 koneksi.
 
 Versi konfigurasi, usulan, alarm, agen, koneksi, dan gateway tidak punya halaman.
 

@@ -15,6 +15,8 @@
   const FEW = 20;
 
   let problems = $state(false);
+  /** The connection whose details stand beside the list. */
+  let selected = $state('');
   let typed = $state('');
 
   const number = (n: number) => formatNumber(n, prefs.lang);
@@ -34,6 +36,14 @@
   const wanted = $derived(searched ? typed.trim().toLowerCase() : '');
   const named = $derived(all.filter((s) => s.connection.id.toLowerCase().includes(wanted)));
   const shown = $derived(problems ? named.filter(hasProblem) : named);
+
+  const chosen = $derived(shown.find((s) => s.connection.id === selected));
+  const engineer = $derived(session.user?.role === 'engineer');
+
+  /** A click on a row, but not on what has its own use there. */
+  function pick(event: MouseEvent, id: string) {
+    if (!(event.target as Element).closest('a, button')) selected = id;
+  }
 
   function notGood({ connection: { points_now: now } }: Source): string {
     if (!now) return '';
@@ -71,6 +81,7 @@
         >
       </div>
       {#if shown.length}
+        <div class={['split', chosen && 'open']}>
         <div class="scroll">
           <table class="stack">
             <thead>
@@ -86,9 +97,18 @@
             <tbody>
               {#each shown as source (source.connection.id)}
                 {const { connection, state, config } = $derived(source)}
-                <tr>
+                <!-- The button in the row does the same from the keyboard. -->
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+                <tr aria-selected={chosen ? selected === connection.id : undefined} onclick={(e) => pick(e, connection.id)}>
                   <td class="name">
                     <a class="l m" href={connectionHash(connection.id)}><bdi>{plain(connection.id)}</bdi></a>
+                    <button
+                      class="more"
+                      type="button"
+                      aria-pressed={selected === connection.id}
+                      aria-label={t('details_of', { name: plain(connection.id) })}
+                      onclick={() => (selected = selected === connection.id ? '' : connection.id)}
+                    ></button>
                   </td>
                   <td class="state">
                     <span class={{ f: state === 'fault', w: state === 'warn' }}
@@ -107,6 +127,31 @@
               {/each}
             </tbody>
           </table>
+        </div>
+        {#if chosen}
+          {const { connection, state, config } = $derived(chosen)}
+          <section class="panel-side" aria-labelledby="chosen">
+            <h2 id="chosen" class="m"><bdi>{plain(connection.id)}</bdi></h2>
+            <p class={{ f: state === 'fault', w: state === 'warn' }}>
+              <Mark {state} />{stateText(chosen, gateway.rates, prefs.lang)}
+            </p>
+            <dl>
+              <dt>{t('protocol')}</dt>
+              <dd>{config ? protocol(config.connector) : ''}</dd>
+              <dt>{t('asset')}</dt>
+              <dd class="m"><bdi>{plain(config?.asset ?? '')}</bdi></dd>
+              <dt>{t('points')}</dt>
+              <dd class="n">{number(connection.points)} <span class="soft">{notGood(chosen)}</span></dd>
+              <dt>{t('values_per_second')}</dt>
+              <dd class="n">{rateText(connection.id, gateway.rates, prefs.lang) || '–'}</dd>
+            </dl>
+            <div class="acts">
+              <a class="b p" href={connectionHash(connection.id)}>{t('open_connection', { id: plain(connection.id) })}</a>
+              {#if engineer}<a class="b" href={editHash('connection', connection.id)}>{t('edit_connection', { id: plain(connection.id) })}</a>{/if}
+              <button class="l" type="button" onclick={() => (selected = '')}>{t('close')}</button>
+            </div>
+          </section>
+        {/if}
         </div>
       {:else}
         <p>{t(!named.length ? 'no_such_connection' : wanted ? 'no_problems_found' : 'no_problems')}</p>
@@ -150,6 +195,26 @@
   }
   .name {
     min-width: 9rem;
+  }
+  /* A chevron without text, so the cell stays the name of the connection. */
+  .more {
+    width: 28px;
+    height: 28px;
+    margin-inline-start: 6px;
+    border: 0;
+    background: none;
+    color: var(--act);
+    vertical-align: middle;
+    cursor: pointer;
+  }
+  .more::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-top: 2px solid;
+    border-right: 2px solid;
+    rotate: 45deg;
   }
   .state,
   .points {

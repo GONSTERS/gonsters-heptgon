@@ -399,7 +399,7 @@ test('each screen shows its own content', async () => {
   await open('#connections');
   expect(document.querySelectorAll('tbody tr')).toHaveLength(3);
   await go('#assets');
-  expect(text('main button[aria-expanded]')).toContain('line1');
+  expect(text('main tr.group')).toContain('line1');
   await go('#connection/press-01');
   await settle();
   expect(document.querySelectorAll('tbody tr')).toHaveLength(15);

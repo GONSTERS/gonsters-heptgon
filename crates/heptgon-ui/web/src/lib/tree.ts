@@ -34,19 +34,3 @@ export function tree(config: Config): Branch[] {
   }
   return top;
 }
-
-/**
- * What of the tree has `needle` in the name of its asset or point: `line1/press01/temp` is matched
- * as one text, so a name of a level keeps all below it.
- */
-export function search(branches: Branch[], needle: string): Branch[] {
-  const wanted = needle.toLowerCase();
-  const has = (text: string) => text.toLowerCase().includes(wanted);
-  return branches.flatMap((branch) => {
-    const below = search(branch.branches, needle);
-    const points = branch.points.filter((p) => has(`${branch.key}/${p.path}`));
-    if (!below.length && !points.length && !has(branch.key)) return [];
-    const total = below.reduce((sum, b) => sum + b.total, points.length);
-    return [{ ...branch, branches: below, points, total }];
-  });
-}
