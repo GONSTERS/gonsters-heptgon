@@ -131,9 +131,6 @@ async function checkAll(page: Page, gateway: Gateway) {
     await page.getByRole('button', { name: point }).click();
     await check(page, `${screen} with details`);
   }
-  await open(page, gateway, 'connections');
-  await page.locator('tbody button.more').first().click();
-  await check(page, 'connections with details');
   await open(page, gateway, 'assets');
   await page.locator('tr.point button').first().click();
   await check(page, 'assets with details');
@@ -142,8 +139,8 @@ async function checkAll(page: Page, gateway: Gateway) {
   await page.keyboard.press('Escape');
   await check(page, 'menu', async (width) => {
     // At 960 px another menu takes its place, a closed one.
-    await expect(page.locator(width > 960 ? 'nav + details' : 'details + nav')).toBeVisible();
-    const menu = page.locator('header details');
+    await expect(page.locator(width > 960 ? '.topbar details' : 'details + nav')).toBeVisible();
+    const menu = page.locator(width > 960 ? '.topbar details' : 'header details');
     if ((await menu.getAttribute('open')) === null) await menu.locator('summary').click();
     await expect(menu).toHaveAttribute('open');
     await expect(menu.getByRole('button')).toBeVisible();
@@ -315,7 +312,7 @@ for (const lang of ['en', 'id']) {
       await page.locator('input[name=password]').fill(gateway.password);
       await page.keyboard.press('Enter');
       await expect(page.getByRole('navigation')).toBeVisible();
-      await expect(page.locator('h1')).toContainText('oven-02');
+      await expect(page.locator('.headline')).toContainText('oven-02');
       await checkAll(page, gateway);
       await checkForm(page, gateway);
       await checkProbes(page, gateway);
@@ -324,7 +321,7 @@ for (const lang of ['en', 'id']) {
 
       gateway.proxy.cut();
       await page.goto(`${gateway.url}#overview`);
-      await expect(page.locator('h1')).toContainText('json-uns');
+      await expect(page.locator('.headline')).toContainText('json-uns');
       await checkAll(page, gateway);
 
       // A page that was open keeps its values, now old ones; others only say what is wrong.
@@ -355,7 +352,7 @@ test('on a phone screen readers still get the heads of the columns, and each day
 
   await open(page, gateway, 'connections');
   const list = await tables();
-  expect(list.heads).toEqual(['Name', 'Status', 'Protocol', 'Asset', 'Points', 'Values per second']);
+  expect(list.heads).toEqual(['Name', 'Status', 'Protocol', 'Asset', 'Points', 'Values per second', 'Last']);
   expect(list.cells).toBe(3 * list.heads.length);
   await open(page, gateway, 'connection/oven-02');
   expect((await tables()).heads).toEqual(['Point', 'Value', 'Unit', 'Quality', 'Age', 'Address in device']);

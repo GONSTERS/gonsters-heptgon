@@ -38,7 +38,7 @@
 <svelte:window onpointerdown={leave} onfocusin={leave} onkeydown={key} />
 
 <details bind:this={menu} bind:open>
-  <summary>{user.user}, {t(`role_${user.role}`)}</summary>
+  <summary data-initial={user.user.slice(0, 1).toUpperCase()}>{user.user}, {t(`role_${user.role}`)}</summary>
   <div>
     <Language />
     <label class="field">
@@ -59,12 +59,28 @@
     position: relative;
   }
   summary {
-    display: list-item;
+    display: flex;
+    align-items: center;
     padding: 10px 0;
     min-height: 44px;
     color: var(--soft);
     cursor: pointer;
     overflow-wrap: anywhere;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary::before {
+    content: attr(data-initial) / '';
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin-inline: 4px 8px;
+    border-radius: 50%;
+    background: var(--act);
+    color: var(--onact);
+    font-weight: 700;
   }
   summary:hover {
     text-decoration: underline;
@@ -78,9 +94,9 @@
     display: grid;
     gap: 16px;
     padding: 16px;
-    background: var(--plate);
-    border: 1px solid var(--rule);
-    border-radius: 3px;
+    background: var(--field);
+    border: 1px solid var(--line2);
+    border-radius: 8px;
   }
   /* On a narrow screen it takes its own room, so it does not lie over half a link of the navigation. */
   @media (max-width: 960px) {

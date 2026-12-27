@@ -2,7 +2,7 @@ import { expect, PRESS, test } from './gateway';
 
 test('a broker outage is found, and its end is seen', async ({ page, gateway }) => {
   await gateway.signIn(page);
-  const title = page.getByRole('heading', { level: 1 });
+  const title = page.locator('.headline');
   await expect(title).toHaveText('All values are reaching both outputs');
 
   gateway.proxy.cut();

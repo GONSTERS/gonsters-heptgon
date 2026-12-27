@@ -1,18 +1,20 @@
 :root {
   color-scheme: light dark;
-  --field: light-dark(#cfd4d3, #23292b); /* panel grey: the ground */
-  --plate: light-dark(#e6e9e7, #2f3739); /* raised working surface */
-  --well: light-dark(#f6f7f5, #1b2022); /* inputs, code */
-  --ink: light-dark(#182124, #e8ecea);
-  --soft: light-dark(#475357, #aeb9ba);
-  --rule: light-dark(#a9b2b2, #4b5659);
-  --pipe: light-dark(#66767a, #83959a);
-  --act: light-dark(#0b4f66, #8fd0e6); /* anything you can press */
-  --onact: light-dark(#ffffff, #0f2129);
-  --fault: light-dark(#a3122e, #ff93a0);
-  --warn: light-dark(#7a4600, #f3bd62);
-  --add: light-dark(#d3e4ea, #21414c);
-  --del: light-dark(#efd3d5, #51292f);
+  --field: light-dark(#fbfcfc, #171c1e); /* the ground */
+  --plate: light-dark(#f2f5f5, #1d2325); /* sidebar, table heads, panels */
+  --well: light-dark(#ffffff, #12171a); /* inputs */
+  --ink: light-dark(#10191c, #e7edee);
+  --soft: light-dark(#4d5c62, #a5b3b7);
+  --rule: light-dark(#dce3e4, #2f393c);
+  --line2: light-dark(#c3cdd0, #455256); /* borders of buttons, guide lines */
+  --pipe: light-dark(#6f8086, #7d9095);
+  --act: light-dark(#0b5a74, #86cde4); /* anything you can press */
+  --onact: light-dark(#ffffff, #0c2028);
+  --ok: light-dark(#1d7a4c, #6fd3a0);
+  --fault: light-dark(#b01030, #ff93a0);
+  --warn: light-dark(#8a5200, #f0bd66);
+  --add: light-dark(#e2eff3, #1d3a44);
+  --del: light-dark(#fbe9ec, #3a2126);
   --text: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
   --mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
 }

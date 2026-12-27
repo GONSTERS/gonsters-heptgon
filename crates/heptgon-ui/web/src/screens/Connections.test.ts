@@ -70,9 +70,9 @@ test('one row for each connection, in the order of the config', async () => {
   });
   expect(words($('h1'))).toBe('Connections');
   expect(cells()).toEqual([
-    ['press-01', 'No answer', 'Modbus', 'line1/press01', 'Points 20 20 not valid', '0/s'],
-    ['filler-01', 'Connected', 'OPC UA', 'line1/filler01', 'Points 15', '20/s'],
-    ['oven-02', '3 of 12 points not valid', 'new�kind', 'line1/oven02', 'Points 12 3 not valid, 1 uncertain, 2 not read yet', '20/s'],
+    ['press-01', 'No answer', 'Modbus', 'line1/press01', 'Points 20 20 not valid', '0/s', expect.stringMatching(/ago$/)],
+    ['filler-01', 'Connected', 'OPC UA', 'line1/filler01', 'Points 15', '20/s', 'just now'],
+    ['oven-02', '3 of 12 points not valid', 'new�kind', 'line1/oven02', 'Points 12 3 not valid, 1 uncertain, 2 not read yet', '20/s', 'just now'],
   ]);
   expect([...document.querySelectorAll('tbody a')].map((a) => a.getAttribute('href'))).toEqual([
     '#connection/press-01',
@@ -83,7 +83,7 @@ test('one row for each connection, in the order of the config', async () => {
   expect([...document.querySelectorAll('tbody tr')].map((tr) => tr.querySelectorAll('svg.mark').length)).toEqual([1, 0, 1]);
   setLang('id');
   await settle();
-  expect(cells()[0]!.slice(1)).toEqual(['Tidak menjawab', 'Modbus', 'line1/press01', 'Point 20 20 tidak valid', '0/dtk']);
+  expect(cells()[0]!.slice(1, 6)).toEqual(['Tidak menjawab', 'Modbus', 'line1/press01', 'Point 20 20 tidak valid', '0/dtk']);
 });
 
 test('only with problems: also uncertain points are one', async () => {
@@ -122,9 +122,13 @@ test('no problem among the connections found is not said of all', async () => {
   expect(names()).toEqual(['press-01']);
 });
 
-test('a filter by name only when there are many', async () => {
+test('a search by name, protocol or asset', async () => {
   await open('allFine');
-  expect($('input[type=search]')).toBeNull();
+  await type('input[type=search]', 'opc ua');
+  expect(names()).toEqual(['filler-01']);
+  await type('input[type=search]', 'line1/oven');
+  expect(names()).toEqual(['oven-02']);
+  await type('input[type=search]', '');
   const many = status('allFine');
   for (let n = 1; n <= 20; n++) many.connections.push({ ...many.connections[0]!, id: `meter-${n}` });
   gateway.take(many);

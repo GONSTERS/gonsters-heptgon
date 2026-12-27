@@ -16,8 +16,8 @@ mesin  ->  koneksi  ->  titik  ->  antrean di disk  ->  broker  ->  SCADA, histo
 Heptgon tidak menyimpan riwayat dan bukan dashboard. Yang ditampilkan nilai terakhir tiap titik.
 Untuk tren, pakai sistem yang membaca dari broker.
 
-Heptgon baru diuji dengan simulator, belum dengan PLC asli. Cocokkan nilai pertama setiap mesin baru
-dengan mesinnya.
+> Heptgon baru diuji dengan simulator, belum dengan PLC asli. Cocokkan nilai pertama setiap mesin baru
+> dengan mesinnya.
 
 ## Istilah
 
@@ -41,8 +41,9 @@ dengan mesinnya.
 - **Viewer** melihat status dan nilai.
 - **Engineer** juga bisa mengubah konfigurasi, menguji koneksi, mengisi kata sandi, membuat token
   agen, dan menerapkan usulan.
-- **Bahasa** (Inggris atau Indonesia), **Tema**, dan **Keluar** ada di menu di bawah namamu.
-  **Manual** dan **Tentang** ada di bagian bawah daftar halaman.
+- Bilah atas mengganti tema dan bahasa. Namamu, di pojok kanan atas, membuka menu berisi
+  **Bahasa**, **Tema**, dan **Keluar**. **Manual** dan **Tentang** ada di bawah **Bantuan** pada
+  daftar halaman.
 - Sesi berakhir setelah 30 menit tidak dipakai, setelah 12 jam, dan saat layanan web dinyalakan ulang.
 - Setelah 5 kali salah kata sandi, masuk ditahan 1 menit, lalu makin lama sampai 15 menit.
 
@@ -132,20 +133,22 @@ sudo systemctl restart heptgon-ui
 
 ### Ringkasan
 
-Baris pertama menyatakan apakah semua nilai sampai ke tujuan. Di bawahnya: apa yang perlu
-diperhatikan, sebabnya, dan yang harus dilakukan. **Kejadian terakhir** berisi perubahan terbaru.
-Mulai setiap pemeriksaan dari sini.
+Baris pertama menyatakan apakah semua nilai sampai ke tujuan, dan yang harus dilakukan. Tiga kotak
+menampilkan perangkat, gateway, dan broker. Lalu **Perlu perhatian** dan **Kejadian terakhir**, dan
+**Jalur data** membuka gambar seluruh jalur. Mulai setiap pemeriksaan dari sini.
 
 ### Koneksi
 
-Satu baris per koneksi dengan status, titik, dan nilai per detik. Pakai **Cari nama** atau
-**Hanya yang bermasalah** untuk daftar panjang. Pilih koneksi untuk melihat titiknya: nilai,
-kualitas, dan umur. Pilih titik untuk melihat topic (**Salin topic**), waktu, sebab, dan nilai
-belakangan ini. Nilai lama tidak pernah ditampilkan sebagai nilai sekarang.
+Satu baris per koneksi dengan status, protokol, aset, titik, nilai per detik, dan kapan terakhir
+menjawab. Pakai **Cari nama, protokol, atau aset** atau **Hanya yang bermasalah** untuk daftar
+panjang. Pilih koneksi untuk melihat titiknya: nilai, kualitas, dan umur. Pilih titik untuk melihat
+topic (**Salin topic**), waktu, sebab, dan nilai belakangan ini. Nilai lama tidak pernah ditampilkan
+sebagai nilai sekarang.
 
 ### Aset
 
-Semua titik dalam satu tabel, dikelompokkan per aset, beserta nilai, satuan, dan mutu.
+Pohon: enterprise, site, tingkat aset, dataset, dan titik, beserta nilai, satuan, mutu, dan tren.
+Pilih satu tingkat untuk membuka atau menutupnya, atau pakai **Buka semua** dan **Tutup semua**.
 
 Untuk mencari, ketik di **Cari aset atau titik**. Cukup sebagian nama, juga lintas tingkat, misalnya
 `press01/temp`. Pilih satu titik untuk melihat umur, alamat, dan topic di samping tabel.
@@ -198,8 +201,8 @@ Versi terpasang, dan apakah ada rilis baru kalau pengecekan itu dinyalakan.
 Untuk mengubah, buka koneksinya dan pakai tombol ubah; untuk menghapus, pilih **Hapus** di form,
 lalu periksa dan terapkan. Nilai terakhir koneksi yang dihapus tetap ada di broker.
 
-Uji baca adalah sesi kedua ke perangkat. Perangkat yang hanya menerima satu (IEC 104, DNP3, sebagian
-PLC) bisa memutus koneksi yang sedang berjalan.
+> Uji baca adalah sesi kedua ke perangkat. Perangkat yang hanya menerima satu (IEC 104, DNP3, sebagian
+> PLC) bisa memutus koneksi yang sedang berjalan.
 
 ## Menambah titik
 

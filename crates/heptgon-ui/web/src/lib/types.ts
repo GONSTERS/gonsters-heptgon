@@ -77,6 +77,7 @@ export type SparkplugReport = {
 
 /** `GET /api/config`: only what the pages use of it. */
 export type Config = {
+  node?: { enterprise: string; site: string };
   sinks: {
     id: string;
     /** The `kind` of the status. */

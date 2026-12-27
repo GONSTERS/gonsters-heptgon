@@ -48,7 +48,7 @@
 
 {#if alarms?.length}
   <div class="scroll">
-    <table aria-label={t('nav_alarms')}>
+    <table class="stack" aria-label={t('nav_alarms')}>
       <thead>
         <tr>
           <th>{t('alarms_state')}</th>

@@ -20,7 +20,7 @@ const $ = <T extends Element>(selector: string) => document.querySelector<T>(sel
 const $$ = <T extends Element>(selector: string) => [...document.querySelectorAll<T>(selector)];
 const words = (e?: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim();
 const button = (name: string) => $$<HTMLButtonElement>('button').find((b) => words(b) === name);
-const assets = () => $$('tr.group').map(words);
+const branches = () => $$('tr.branch .twist').map(words);
 const points = () => $$('tr.point button').map(words);
 
 async function settle() {
@@ -44,7 +44,11 @@ const connection = (id: string, asset: string, count: number) => ({
   asset,
   points: Array.from({ length: count }, (_, i) => ({ path: `g/p${i + 1}`, topic: `e/s/${asset}/data/g/p${i + 1}` })),
 });
-const config = (...connections: Config['connections']): Config => ({ sinks: [], connections });
+const config = (...connections: Config['connections']): Config => ({
+  node: { enterprise: 'e', site: 's' },
+  sinks: [],
+  connections,
+});
 
 let asked: string[] = [];
 
@@ -67,32 +71,43 @@ async function open(c?: Config) {
   await settle();
 }
 
-test('points stand under their asset, with their values, and one opens beside the list', async () => {
+test('points stand under their hierarchy and datasets, with their values and details', async () => {
   await open(config(connection('press-01', 'line1/press01', 2), connection('oven-02', 'line2/oven02', 1)));
-  expect(assets()).toEqual(['line1/press01', 'line2/oven02']);
-  expect(points()).toEqual(['g/p1', 'g/p2', 'g/p1']);
+  expect(branches()).toEqual(['e', 's', 'line1', 'press01', 'g', 'line2', 'oven02', 'g']);
+  expect(points()).toEqual(['p1', 'p2', 'p1']);
+  await vi.waitFor(() => expect(asked).toHaveLength(2));
   expect(asked).toEqual([
     '/api/connections/press-01/values?q=&offset=0&limit=2',
     '/api/connections/oven-02/values?q=&offset=0&limit=1',
   ]);
   expect(words($('tr.point'))).toContain('12.5');
   expect(words($('tr.point'))).toContain('rpm');
-  await press($<HTMLElement>('tr.point button')!);
   const panel = $('.panel-side')!;
   expect(words(panel)).toContain('line1/press01');
   expect(words(panel)).toContain('sine');
   expect(panel.querySelector('a')!.getAttribute('href')).toBe('#connection/press-01?q=g%2Fp1');
-  await press(button('Close')!);
-  expect($('.panel-side')).toBeNull();
 });
 
-test('a search keeps the matching points', async () => {
+test('a branch hides what is below it, and all can be closed and opened', async () => {
+  await open(config(connection('press-01', 'line1/press01', 2)));
+  const branch = $$<HTMLButtonElement>('.twist').find((b) => words(b) === 'press01')!;
+  await press(branch);
+  expect(points()).toEqual([]);
+  expect(branches()).toEqual(['e', 's', 'line1', 'press01']);
+  await press(button('Close all')!);
+  expect(branches()).toEqual(['e']);
+  await press(button('Open all')!);
+  expect(points()).toEqual(['p1', 'p2']);
+});
+
+test('a search keeps the matching points and what is above them', async () => {
   await open(config(connection('press-01', 'line1/press01', 3), connection('oven-02', 'line2/oven02', 2)));
+  await press(button('Close all')!);
   await find('OVEN');
-  expect(assets()).toEqual(['line2/oven02']);
-  expect(points()).toEqual(['g/p1', 'g/p2']);
+  expect(branches()).toEqual(['e', 's', 'line2', 'oven02', 'g']);
+  expect(points()).toEqual(['p1', 'p2']);
   await find('press01/g/p3');
-  expect(points()).toEqual(['g/p3']);
+  expect(points()).toEqual(['p3']);
   await find('nothing-here');
   expect(words($('[role=status]'))).toBe('Nothing found');
   expect($('table')).toBeNull();
@@ -100,12 +115,12 @@ test('a search keeps the matching points', async () => {
 
 test('many points are shown 200 at a time and only their values are asked for', async () => {
   await open(config(connection('press-01', 'line1/press01', 450)));
+  await press(button('Open all')!);
   expect(points()).toHaveLength(200);
-  expect(words($('[role=status]'))).toBe('Points 1 to 200 of 450');
-  expect(asked).toEqual(['/api/connections/press-01/values?q=&offset=0&limit=200']);
   asked = [];
   await press(button('Next page')!);
-  expect(points()[0]).toBe('g/p201');
+  expect(points()[0]).toBe('p201');
+  expect(branches()).toEqual(['e', 's', 'line1', 'press01', 'g']);
   await vi.waitFor(() => expect(asked).not.toEqual([]));
   expect(asked).toEqual(['/api/connections/press-01/values?q=&offset=200&limit=200']);
 });
@@ -116,14 +131,13 @@ test('without a JSON output there are no topics, and it says why', async () => {
   s.sinks.shift();
   gateway.take(s);
   await settle();
-  await press($<HTMLElement>('tr.point button')!);
   expect($('.topic')).toBeNull();
   expect(words(document.body)).toContain('No JSON output is set up, so points have no topic.');
 });
 
 test('loading and an empty config', async () => {
   await open();
-  expect(words(document.body)).toBe('Assets Loading …');
+  expect(words(document.body)).toBe('Assets The hierarchy with live values. Loading …');
   gateway.take(status('allFine'));
   gateway.config = config();
   await settle();

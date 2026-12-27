@@ -16,8 +16,8 @@ machines  ->  connections  ->  points  ->  queue on disk  ->  broker  ->  SCADA,
 It does not keep history and it is no dashboard. It shows the last value of each point. For trends,
 use a system that reads from the broker.
 
-Heptgon was tested with simulators only, not with real PLCs. Check the first values of every new
-machine against the machine itself.
+> Heptgon was tested with simulators only, not with real PLCs. Check the first values of every new
+> machine against the machine itself.
 
 ## Words used here
 
@@ -41,8 +41,9 @@ machine against the machine itself.
 - A **Viewer** sees status and values.
 - An **Engineer** can also change the configuration, test connections, set passwords, make agent
   tokens and apply proposals.
-- **Language** (English or Indonesian), **Theme** and **Sign out** are in the menu under your name.
-  **Manual** and **About** are at the foot of the list of pages.
+- The top bar switches the theme and the language. Your name, in the upper right corner, opens the
+  menu with **Language**, **Theme** and **Sign out**. **Manual** and **About** are under **Help** in
+  the list of pages.
 - A session ends after 30 minutes without use, after 12 hours, and when the web service restarts.
 - After 5 wrong passwords, sign-in waits 1 minute, then longer, up to 15 minutes.
 
@@ -131,19 +132,21 @@ sudo systemctl restart heptgon-ui
 
 ### Overview
 
-The first line says whether all values reach the outputs. Below it: what needs attention, why, and
-what to do. **Recent events** lists the latest changes. Start every check here.
+The first line says whether all values reach the outputs, and what to do. Three boxes show the
+devices, the gateway and the broker. **Needs attention** and **Recent events** follow, and **Data
+path** opens the drawing of the whole path. Start every check here.
 
 ### Connections
 
-One row per connection with its state, points and values per second. Use **Search by name** or
-**Only with problems** in long lists. Select a connection to see its points: value, quality and age.
-Select a point to see its topic (**Copy topic**), times, reason and recent values. Old values are
-never shown as current.
+One row per connection with its state, protocol, asset, points, values per second and when it last
+answered. Use **Search by name, protocol or asset** or **Only with problems** in long lists. Select a
+connection to see its points: value, quality and age. Select a point to see its topic (**Copy
+topic**), times, reason and recent values. Old values are never shown as current.
 
 ### Assets
 
-All points in one table, those of one asset together, with value, unit and quality.
+A tree: enterprise, site, the levels of the asset, datasets and points, with value, unit, quality and
+trend. Select a level to open or close it, or use **Open all** and **Close all**.
 
 To find one, type in **Search by asset or point**. Part of a name is enough, also over levels, such
 as `press01/temp`. Select a point to see its age, address and topic beside the table.
@@ -195,8 +198,8 @@ The versions, and whether a newer release exists if that check is on.
 To change one, open it and use the edit button; to delete it, select **Remove** in the form, then
 check and apply. The last values of a removed connection stay on the broker.
 
-A test is a second session to the device. A device that allows only one (IEC 104, DNP3, some PLCs)
-may drop the running connection.
+> A test is a second session to the device. A device that allows only one (IEC 104, DNP3, some PLCs)
+> may drop the running connection.
 
 ## Add points
 

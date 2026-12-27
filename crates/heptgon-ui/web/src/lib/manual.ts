@@ -2,8 +2,9 @@
 
 export type Span = { text: string; kind: 'plain' | 'bold' | 'code' };
 export type Block =
-  | { kind: 'h1' | 'h2' | 'h3' | 'p'; spans: Span[] }
-  | { kind: 'ul' | 'ol'; items: Span[][] }
+  | { kind: 'h1' | 'h2' | 'h3' | 'p' | 'note'; spans: Span[] }
+  /** `start`: of a numbered list that goes on after something else, such as code. */
+  | { kind: 'ul' | 'ol'; items: Span[][]; start?: number }
   | { kind: 'code'; text: string };
 
 export function spans(text: string): Span[] {
@@ -35,6 +36,7 @@ function prose(markdown: string): Block[] {
       if (!first) return [];
       const heading = /^(#{1,3}) (.*)$/.exec(first);
       if (heading) return [{ kind: `h${heading[1]!.length}` as 'h1' | 'h2' | 'h3', spans: spans(heading[2]!) }];
+      if (first.startsWith('> ')) return [{ kind: 'note', spans: spans(lines.map((l) => l.replace(/^> ?/, '')).join(' ')) }];
       const marker = /^(- |\d+\. )/.exec(first)?.[1];
       if (!marker) return [{ kind: 'p', spans: spans(lines.join(' ')) }];
       // An indented line goes on with the item above it.
@@ -43,6 +45,7 @@ function prose(markdown: string): Block[] {
         if (/^(- |\d+\. )/.test(line)) items.push(line.replace(/^(- |\d+\. )/, ''));
         else items[items.length - 1] += ` ${line.trim()}`;
       }
-      return [{ kind: marker === '- ' ? 'ul' : 'ol', items: items.map(spans) }];
+      const start = parseInt(marker, 10);
+      return [{ kind: marker === '- ' ? 'ul' : 'ol', items: items.map(spans), ...(start > 1 && { start }) }];
     });
 }
