@@ -1,6 +1,6 @@
 # ADR-0044: Alarms and events are a buffered, opt-in event type
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-27)
 - Date: 2026-12-27
 - Requirements: FR-C10, FR-M07, FR-J01
 
