@@ -1,7 +1,7 @@
 //! A broker that keeps the connection but never acknowledges a publish, as AWS IoT Core does
 //! for a retained message over its rate. Without a limit the queue of an output stands still.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ fn message(topic: &str) -> Message {
 fn settings(version: Version, port: u16) -> LinkSettings {
     LinkSettings {
         host: "127.0.0.1".into(),
-        port: port,
+        port,
         client_id: "no-ack".into(),
         version,
         username: None,
