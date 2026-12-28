@@ -22,4 +22,4 @@ fixed release is out.
 
 | Date | Record | Result |
 |---|---|---|
-| 2026-12-28 | [Checks of the phase 9 work](2026-12-28-phase-9-checks.md) | no findings; `cargo audit` not run |
+| 2026-12-28 | [Checks of the phase 9 work](2026-12-28-phase-9-checks.md) | no vulnerabilities; one unmaintained-crate advisory, handled |
