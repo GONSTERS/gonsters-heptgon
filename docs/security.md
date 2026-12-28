@@ -1,5 +1,7 @@
 # Security
 
+Reporting and handling of vulnerabilities, and the records of security checks: [SECURITY.md](../SECURITY.md).
+
 What Heptgon protects, how, and what it does not do. For the reporting process see [SECURITY.md](../SECURITY.md).
 
 ## Model

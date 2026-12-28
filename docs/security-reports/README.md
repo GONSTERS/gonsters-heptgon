@@ -1,7 +1,7 @@
 # Security records
 
 Every security audit, review, scan or fuzzing run is written down here, also when nothing was found,
-and so is every vulnerability once it is fixed. How to report one: [SECURITY.md](../../SECURITY.md).
+and so is every vulnerability once it is fixed. The policy is [SECURITY.md](../../SECURITY.md).
 
 **The repository is public: a vulnerability that is not fixed yet does not belong here.** Keep it in
 `docs/security-private/` (not tracked) and in a draft GitHub Security Advisory, and add it here when a
