@@ -91,6 +91,8 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-D09 P1:** `heptgonctl import` makes S7 points from a TIA Portal PLC tag export (`.sdf`) and from the source of a data block with standard access. It never guesses an offset.
 - **FR-D10 P1:** A derived point publishes the value of a point each time a trigger point of the same connection changes as configured.
 - **FR-D11 P1:** An input of a derived point can name a point of another connection.
+- **FR-D12 P1:** Aggregates also give standard deviation, RMS, range and change; a filter point gives a low-pass, moving mean, moving median or rate of one point, with bounded state.
+- **FR-D13 P1:** A derived point can use a derived point; cycles are refused.
 
 ### 5.3 JSON UNS publication
 - **FR-J01 P0:** MQTT 3.1.1/5 client; QoS 0/1 configurable (default 1); TLS, authentication, reconnect.

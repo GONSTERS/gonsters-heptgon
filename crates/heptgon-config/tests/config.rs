@@ -769,7 +769,9 @@ connections:
 "
         )
     };
-    for function in ["min", "max", "mean", "count", "stddev", "rms", "range", "delta"] {
+    for function in [
+        "min", "max", "mean", "count", "stddev", "rms", "range", "delta",
+    ] {
         Config::parse(&yaml(function)).unwrap();
     }
     let message = Config::parse(&yaml("median")).unwrap_err().to_string();
@@ -817,5 +819,45 @@ connections:
         "address: counter, filter: { of: x, function: rate }",
     ] {
         assert!(Config::parse(&yaml(point)).is_err(), "{point}");
+    }
+}
+
+#[test]
+fn derived_points_build_on_each_other_but_never_in_a_circle() {
+    let yaml = |first: &str, second: &str| {
+        format!(
+            "node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c1
+    connector: sim
+    asset: a
+    points:
+      - {{ path: x, address: counter, type: int16 }}
+      - {{ path: a, type: float64, {first} }}
+  - id: c2
+    connector: sim
+    asset: b
+    points:
+      - {{ path: b, type: float64, {second} }}
+"
+        )
+    };
+    Config::parse(&yaml("expression: 'x + 1'", "expression: '[c1:a] + 1'")).unwrap();
+    Config::parse(&yaml(
+        "expression: '[c2:b] + 1'",
+        "expression: '[c1:x] + 1'",
+    ))
+    .unwrap();
+    for (first, second) in [
+        ("expression: 'a + 1'", "expression: '[c1:x]'"),
+        ("expression: '[c2:b] + x'", "expression: '[c1:a]'"),
+        (
+            "filter: { of: 'c2:b', function: rate }",
+            "aggregate: { of: 'c1:a', function: mean, window_s: 5 }",
+        ),
+    ] {
+        let message = Config::parse(&yaml(first, second)).unwrap_err().to_string();
+        assert!(message.contains("cycle"), "{first} / {second}: {message}");
     }
 }

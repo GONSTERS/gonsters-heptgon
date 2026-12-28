@@ -26,7 +26,8 @@ use crate::model::{
     SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawQueue, RawSample,
+    RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -199,6 +200,7 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
         .collect();
 
     check_inputs(&raw.connections, &connections, &mut problems);
+    check_cycles(&connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
@@ -1736,8 +1738,8 @@ fn validate_sample(
     ))
 }
 
-/// Every input of a derived point must be a point that is read, here or on another connection,
-/// with a number or a bool. A sample takes any type, unchanged.
+/// Every input of a derived point must be a point, here or on another connection, with a number or
+/// a bool; a sample takes any type, unchanged. Derived points must not use each other in a circle.
 fn check_inputs(
     raw: &[RawConnection],
     connections: &[Option<ConnectionConfig>],
@@ -1771,15 +1773,12 @@ fn check_inputs(
                     });
                     return if listed { Err(()) } else { Ok(None) };
                 };
-                Ok(at
-                    .points
-                    .iter()
-                    .find(|q| q.path == input.path && q.derived.is_none()))
+                Ok(at.points.iter().find(|q| q.path == input.path))
             };
             let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
             let here = |input: &InputRef| match input.connection {
-                None => "this connection reads",
-                Some(_) => "that connection reads",
+                None => "this connection has",
+                Some(_) => "that connection has",
             };
             if let Some(Derived::Sample { of, .. }) = &p.derived {
                 if find(of).is_ok_and(|q| q.is_none_or(|q| q.data_type != p.data_type)) {
@@ -1803,6 +1802,70 @@ fn check_inputs(
                         here(input)
                     ));
                 }
+            }
+        }
+    }
+}
+
+/// A point by its connection and path.
+type Name<'a> = (&'a Segment, &'a PointPath);
+
+/// Refuses derived points that use each other in a circle, over all connections (FR-D13).
+fn check_cycles(connections: &[Option<ConnectionConfig>], problems: &mut Problems) {
+    let mut uses: HashMap<Name<'_>, Vec<Name<'_>>> = HashMap::new();
+    let mut listed: Vec<Name<'_>> = Vec::new();
+    for c in connections.iter().flatten() {
+        for p in &c.points {
+            let inputs: Vec<&InputRef> = match &p.derived {
+                None => continue,
+                Some(Derived::Expression { inputs, .. }) => inputs.iter().collect(),
+                Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => vec![of],
+                Some(Derived::Sample { of, on, .. }) => vec![of, on],
+            };
+            let named = inputs
+                .into_iter()
+                .map(|i| (i.connection.as_ref().unwrap_or(&c.id), &i.path))
+                .collect();
+            listed.push((&c.id, &p.path));
+            uses.insert((&c.id, &p.path), named);
+        }
+    }
+    // Without recursion: a chain can be as long as there are points.
+    let mut done: HashSet<Name<'_>> = HashSet::new();
+    for &start in &listed {
+        if done.contains(&start) {
+            continue;
+        }
+        let mut path = vec![(start, 0_usize)];
+        let mut on_path = HashSet::from([start]);
+        while let Some(&(point, next)) = path.last() {
+            let Some(&input) = uses.get(&point).and_then(|u| u.get(next)) else {
+                path.pop();
+                on_path.remove(&point);
+                done.insert(point);
+                continue;
+            };
+            if let Some(last) = path.last_mut() {
+                last.1 += 1;
+            }
+            if on_path.contains(&input) {
+                let circle: Vec<String> = path
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .skip_while(|name| *name != input)
+                    .chain([input])
+                    .map(|(c, p)| format!("{c}:{p}"))
+                    .collect();
+                problems.add::<()>(
+                    "connections".to_owned(),
+                    None,
+                    format!("derived points form a cycle: {}", circle.join(" -> ")),
+                );
+                return;
+            }
+            if uses.contains_key(&input) && !done.contains(&input) {
+                on_path.insert(input);
+                path.push((input, 0));
             }
         }
     }

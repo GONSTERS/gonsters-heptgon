@@ -1004,6 +1004,8 @@ pub(crate) struct Mapper {
     /// The points that run, as derived points name their inputs.
     names: HashMap<Source, usize>,
     sequencer: Sequencer,
+    /// Slots of the derived points, each after the ones it uses (FR-D13).
+    order: Vec<usize>,
     /// Connections whose source is up, for heartbeat and stale handling.
     online: HashMap<Segment, bool>,
     /// Counted along by connection, so that the status does not walk all points.
@@ -1016,6 +1018,7 @@ impl Mapper {
             points: Vec::new(),
             slots: HashMap::new(),
             names: HashMap::new(),
+            order: Vec::new(),
             sequencer: Sequencer::new(0)?,
             online: HashMap::new(),
             points_now: HashMap::new(),
@@ -1077,6 +1080,43 @@ impl Mapper {
                 input.feeds.push(slot);
             }
         }
+        self.order = self.computing_order();
+    }
+
+    /// Depth first over the inputs. The configuration has no cycles; `seen` ends one anyway.
+    fn computing_order(&self) -> Vec<usize> {
+        let uses = |slot: usize| -> Vec<usize> {
+            let derived = self.points.get(slot).and_then(|p| p.derived.as_ref());
+            derived
+                .map(|d| d.sources())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|source| self.names.get(source).copied())
+                .collect()
+        };
+        let mut order = Vec::new();
+        let mut seen = vec![false; self.points.len()];
+        // `true` once the inputs of the slot are on the stack above it.
+        let mut stack: Vec<(usize, bool)> = self
+            .points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.configured && p.derived.is_some())
+            .map(|(slot, _)| (slot, false))
+            .rev()
+            .collect();
+        while let Some((slot, ready)) = stack.pop() {
+            if ready {
+                if self.points.get(slot).is_some_and(|p| p.derived.is_some()) {
+                    order.push(slot);
+                }
+            } else if seen.get(slot) == Some(&false) {
+                seen[slot] = true;
+                stack.push((slot, true));
+                stack.extend(uses(slot).into_iter().map(|input| (input, false)));
+            }
+        }
+        order
     }
 
     fn place(
@@ -1170,7 +1210,7 @@ impl Mapper {
             .into_iter()
             .map(|(index, s)| self.build(index, s.value, s.quality, s.reason, None, edge_ts))
             .collect::<Result<Vec<_>, _>>()?;
-        for index in 0..self.points.len() {
+        for index in self.order.clone() {
             let Some(mut state) = self
                 .points
                 .get_mut(index)

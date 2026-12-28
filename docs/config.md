@@ -161,8 +161,8 @@ topic stays on the broker. The names after the dataset are part of the point: an
 ### Derived points (FR-D07)
 
 A point can be computed from other points instead of being read
-([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate` or `sample` instead of
-`address`. An expression or aggregate is a number or `bool`.
+([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate`, `filter` or `sample` instead of
+`address`. An expression, aggregate or filter is a number or `bool`.
 
 ```yaml
 points:
@@ -177,8 +177,29 @@ path with `/`, `-` or a digit first), `+ - * / %`, `== != < <= > >=`, `&& || !`,
 interval of the derived point, from the last values of its inputs. An integer type needs a whole
 result (use `round`), a `bool` needs 0 or 1; otherwise the sample is bad.
 
-**`aggregate`:** `function` is `min`, `max`, `mean` or `count` (of good values), `window_s` is 1 to
-86400. One sample at the end of each window.
+**`aggregate`** (over the good values of a window): `function` is `min`, `max`, `mean`, `count`,
+`stddev` (of the whole window), `rms`, `range` (highest minus lowest) or `delta` (last minus first).
+`window_s` is 1 to 86400. One sample at the end of each window.
+
+**`filter`** (FR-D12): follows every reading of one point and publishes once every interval of the
+derived point.
+
+```yaml
+  - { path: temp_smooth, type: float64, filter: { of: temp_c, function: lowpass, tau_s: 10 } }
+  - { path: temp_med, type: float64, filter: { of: temp_c, function: median, samples: 5 } }
+```
+
+| `function` | Parameter | Result |
+|---|---|---|
+| `lowpass` | `tau_s`, 1 to 86400 | first-order low-pass with this time constant |
+| `mean` | `samples`, 2 to 1000 | mean of the last readings |
+| `median` | `samples`, 2 to 1000 | median of the last readings |
+| `rate` | none | change per second between the last two readings |
+
+A bad reading empties the filter, and the result is bad until the next reading that is not. `mean`
+and `median` use what they have while fewer than `samples` readings are in. `rate` needs two.
+An uncertain reading is used, and the result is uncertain while it takes part (`lowpass`: while it
+is the newest one). The state is lost when the daemon stops or reloads the connection.
 
 **Quality:** a bad input gives a bad result without a value. An uncertain input gives an uncertain
 result. Division by zero and other results that are not finite are bad. A window without a good
@@ -198,8 +219,11 @@ edge. The sample is published up to 0.5 s after the edge was read; a point polle
 give a later value. A pulse shorter than the poll interval of the trigger is not seen, so hold it in
 the PLC or use a cycle counter. `deadband` and `heartbeat_s` are refused.
 
-`deadband` and `heartbeat_s` work on an expression or aggregate; `scale`, `bit` and `stale_after_s` do not.
-An input must be a point that is read, not another derived point.
+`deadband` and `heartbeat_s` work on an expression, aggregate or filter; `scale`, `bit` and
+`stale_after_s` do not.
+
+**Derived from derived** (FR-D13): an input can be another derived point, in any order in the file.
+They are computed inputs first. Points that use each other in a circle are refused.
 
 **Another connection** (FR-D11): an input is a path on the same connection, or
 `<connection>:<path>` on another one, for example `expression: '[meter:power] / parts'` or

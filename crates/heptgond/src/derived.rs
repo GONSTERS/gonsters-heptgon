@@ -106,7 +106,7 @@ impl Filtered {
                 sorted.sort_by(f64::total_cmp);
                 let middle = sorted.len() / 2;
                 let high = *sorted.get(middle)?;
-                let low = if sorted.len() % 2 == 0 {
+                let low = if sorted.len().is_multiple_of(2) {
                     *sorted.get(middle.checked_sub(1)?)?
                 } else {
                     high
@@ -213,6 +213,15 @@ impl DerivedPoint {
             every,
             due: None,
         })
+    }
+
+    /// Every input of the point, which has to be computed before it.
+    pub(crate) fn sources(&self) -> Vec<&Source> {
+        match &self.rule {
+            Rule::Expression { inputs, .. } => inputs.iter().collect(),
+            Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => vec![of],
+            Rule::Sample { of, on, .. } => vec![of, on],
+        }
     }
 
     /// The input whose readings this point collects.
@@ -350,8 +359,11 @@ impl DerivedPoint {
             // Answered above.
             Rule::Sample { .. } => return None,
             Rule::Filter {
-                function, state, ..
+                of,
+                function,
+                state,
             } => {
+                last(of)?;
                 if let Some(why) = state.bad {
                     return Some(Reading::bad(why));
                 }
@@ -614,7 +626,10 @@ connections:
         assert!(tick(&mut m, at(0)).is_empty(), "nothing was read yet");
         put(&mut m, 0, 0, Quality::Good, at(0));
         let due = tick(&mut m, at(2));
-        assert!(!due.iter().any(|d| d.0 == "rate"), "one reading has no rate");
+        assert!(
+            !due.iter().any(|d| d.0 == "rate"),
+            "one reading has no rate"
+        );
         close(&due, "avg", 0.0);
 
         put(&mut m, 0, 100, Quality::Good, at(10));
@@ -651,14 +666,73 @@ connections:
         }
         put(&mut m, 0, 4, Quality::Uncertain, at(3));
         let due = tick(&mut m, at(4));
-        assert_eq!(of(&due, "avg"), (&Some(Value::F64(4.0)), Quality::Uncertain));
-        assert_eq!(of(&due, "low"), (&Some(Value::F64(4.0)), Quality::Uncertain));
+        assert_eq!(
+            of(&due, "avg"),
+            (&Some(Value::F64(4.0)), Quality::Uncertain)
+        );
+        assert_eq!(
+            of(&due, "low"),
+            (&Some(Value::F64(4.0)), Quality::Uncertain)
+        );
         for (x, s) in [(8, 5), (8, 6), (8, 7)] {
             put(&mut m, 0, x, Quality::Good, at(s));
         }
         let due = tick(&mut m, at(8));
         assert_eq!(of(&due, "avg"), (&Some(Value::F64(8.0)), Quality::Good));
         assert_eq!(of(&due, "rate"), (&Some(Value::F64(0.0)), Quality::Good));
+    }
+
+    const CHAIN: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: f, type: float64, expression: 'e * 9 / 5 + 32' }
+      - { path: e, type: float64, expression: '[meter:raw] / 10' }
+      - { path: smooth, type: float64, filter: { of: e, function: mean, samples: 5 } }
+  - id: meter
+    connector: sim
+    asset: m
+    points:
+      - { path: raw, address: 'counter', type: int16 }
+";
+
+    #[test]
+    fn a_derived_point_of_a_derived_point_is_computed_in_the_same_tick() {
+        let plan = build_plan(&Config::parse(CHAIN).unwrap()).unwrap();
+        let mut m = Mapper::new(&plan).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 3, 100, Quality::Good, at(0));
+        let due = tick(&mut m, at(2));
+        assert_eq!(of(&due, "e"), (&Some(Value::F64(10.0)), Quality::Good));
+        assert_eq!(of(&due, "f"), (&Some(Value::F64(50.0)), Quality::Good));
+        assert_eq!(of(&due, "smooth"), (&Some(Value::F64(10.0)), Quality::Good));
+
+        // The connection that reads the input goes away: nothing is said from old values.
+        m.unregister(&plan[1].id);
+        assert!(!tick(&mut m, at(4)).iter().any(|d| d.0 == "e"));
+
+        m.unregister(&plan[0].id);
+        assert!(tick(&mut m, at(6)).is_empty());
+    }
+
+    #[test]
+    fn a_filter_is_silent_when_its_input_is_gone() {
+        let yaml = CHAIN.replace("of: e, function", "of: 'meter:raw', function");
+        let plan = build_plan(&Config::parse(&yaml).unwrap()).unwrap();
+        let mut m = Mapper::new(&plan).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 3, 100, Quality::Good, at(0));
+        assert!(tick(&mut m, at(2)).iter().any(|d| d.0 == "smooth"));
+        m.unregister(&plan[1].id);
+        assert!(!tick(&mut m, at(4)).iter().any(|d| d.0 == "smooth"));
     }
 
     const TRIGGERED: &str = "
@@ -785,7 +859,7 @@ connections:
         let plan = build_plan(&Config::parse(YAML).unwrap()).unwrap();
         assert_eq!((plan[0].specs.len(), plan[0].derived.len()), (2, 4));
         for (from, to) in [
-            ("'[temp/c] > 50'", "'ratio > 50'"),
+            ("'[temp/c] > 50'", "'hot > 50'"),
             ("'[temp/c] > 50'", "'nothing > 50'"),
             ("'[temp/c] > 50'", "'1 +'"),
             ("function: mean", "function: median"),
