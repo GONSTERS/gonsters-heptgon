@@ -15,7 +15,7 @@ use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
 use crate::model::StandbyConfig;
-use crate::model::{AggregateFunction, Derived, Edge, InputRef};
+use crate::model::{AggregateFunction, Derived, Edge, FilterFunction, InputRef};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -26,7 +26,7 @@ use crate::model::{
     SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -40,6 +40,8 @@ pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Longest window of an aggregate: one day.
 const MAX_WINDOW_S: u32 = 86_400;
+/// Most readings a filter keeps.
+const MAX_SAMPLES: u32 = 1000;
 
 const DEFAULT_API_BIND: &str = "127.0.0.1:8080";
 
@@ -1491,7 +1493,10 @@ fn validate_source(
     raw: &RawPoint,
     problems: &mut Problems,
 ) -> Option<(String, Option<Derived>)> {
-    let derived = raw.expression.is_some() || raw.aggregate.is_some() || raw.sample.is_some();
+    let derived = raw.expression.is_some()
+        || raw.aggregate.is_some()
+        || raw.filter.is_some()
+        || raw.sample.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -1509,12 +1514,13 @@ fn validate_source(
     let sources = usize::from(raw.address.is_some())
         + usize::from(raw.expression.is_some())
         + usize::from(raw.aggregate.is_some())
+        + usize::from(raw.filter.is_some())
         + usize::from(raw.sample.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression, aggregate and sample",
+            "a point has one of address, expression, aggregate, filter and sample",
         );
         ok = false;
     }
@@ -1535,11 +1541,12 @@ fn validate_source(
         );
         ok = false;
     }
-    let source = match (&raw.expression, &raw.aggregate, &raw.sample) {
+    let source = match (&raw.expression, &raw.aggregate, &raw.filter, &raw.sample) {
         (Some(e), ..) => validate_expression(base, e, problems),
-        (None, Some(a), _) => validate_aggregate(base, a, problems),
-        (None, None, Some(t)) => validate_sample(base, t, problems),
-        (None, None, None) => None,
+        (None, Some(a), ..) => validate_aggregate(base, a, problems),
+        (None, None, Some(f), _) => validate_filter(base, f, problems),
+        (None, None, None, Some(t)) => validate_sample(base, t, problems),
+        (None, None, None, None) => None,
     };
     source
         .filter(|_| ok)
@@ -1642,6 +1649,61 @@ fn validate_aggregate(
     ))
 }
 
+fn validate_filter(
+    base: &str,
+    raw: &RawFilter,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.filter");
+    let of = input_ref(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let name = raw.function.value.as_str();
+    let (samples, tau) = match name {
+        "mean" | "median" => (true, false),
+        "lowpass" => (false, true),
+        "rate" => (false, false),
+        other => {
+            problems.add(
+                format!("{base}.function"),
+                Some(&raw.function),
+                format!("unknown function '{other}'; expected lowpass, mean, median or rate"),
+            );
+            return None;
+        }
+    };
+    let mut parameter = |key: &str, given: Option<&Spanned<u32>>, wanted: bool, min, max| {
+        let message = match given {
+            Some(n) if wanted && (min..=max).contains(&n.value) => return Some(n.value),
+            None if !wanted => return Some(0),
+            _ if wanted => format!("{name} needs {key} from {min} to {max}"),
+            _ => format!("{name} has no {key}"),
+        };
+        problems.add(format!("{base}.{key}"), given, message);
+        None
+    };
+    let count = parameter("samples", raw.samples.as_ref(), samples, 2, MAX_SAMPLES);
+    let seconds = parameter("tau_s", raw.tau_s.as_ref(), tau, 1, MAX_WINDOW_S);
+    let (count, seconds) = (u16::try_from(count?).ok()?, seconds?);
+    let (function, detail) = match name {
+        "mean" => (
+            FilterFunction::Mean { samples: count },
+            format!(", {count} samples"),
+        ),
+        "median" => (
+            FilterFunction::Median { samples: count },
+            format!(", {count} samples"),
+        ),
+        "lowpass" => (
+            FilterFunction::LowPass {
+                tau: Duration::from_secs(u64::from(seconds)),
+            },
+            format!(", {seconds}s"),
+        ),
+        _ => (FilterFunction::Rate, String::new()),
+    };
+    let text = format!("{name}({}{detail})", raw.of.value);
+    Some((text, Derived::Filter { of: of?, function }))
+}
+
 fn validate_sample(
     base: &str,
     raw: &RawSample,
@@ -1689,7 +1751,9 @@ fn check_inputs(
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
                 Some(Derived::Expression { inputs, .. }) => inputs,
-                Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
+                Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => {
+                    std::slice::from_ref(of)
+                }
                 Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
             };
             let mut wrong = |message: String| {

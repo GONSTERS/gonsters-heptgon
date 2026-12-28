@@ -763,6 +763,9 @@ pub(crate) struct RawPoint {
     /// Computes the point over time windows of another point of the connection (FR-D07).
     #[serde(default)]
     pub(crate) aggregate: Option<RawAggregate>,
+    /// Smooths a point of the connection, or gives how fast it changes (FR-D12).
+    #[serde(default)]
+    pub(crate) filter: Option<RawFilter>,
     /// Takes the value of another point of the connection when a trigger changes (FR-D10).
     #[serde(default)]
     pub(crate) sample: Option<RawSample>,
@@ -793,6 +796,24 @@ pub(crate) struct RawAggregate {
     pub(crate) function: Spanned<String>,
     #[schemars(with = "u32")]
     pub(crate) window_s: Spanned<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFilter {
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// `lowpass`, `mean`, `median` or `rate`.
+    #[schemars(with = "String")]
+    pub(crate) function: Spanned<String>,
+    /// Readings that `mean` and `median` use.
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) samples: Option<Spanned<u32>>,
+    /// Time constant of `lowpass` in seconds.
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) tau_s: Option<Spanned<u32>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

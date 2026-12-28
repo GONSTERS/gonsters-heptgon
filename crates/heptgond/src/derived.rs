@@ -1,13 +1,16 @@
-//! Points that are computed from other points (FR-D07): expressions over the last values and
-//! aggregates over time windows.
+//! Points that are computed from other points (FR-D07): expressions over the last values,
+//! aggregates over time windows and filters over the last readings (FR-D12).
 //!
 //! The rules (FR-C05): a bad input never gives a value; an uncertain input gives an uncertain
 //! result; a result that is not finite is bad. A window without a good value is bad, and a window
 //! with some values that were not good is uncertain over the good ones.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use heptgon_config::model::{AggregateFunction, Derived, Edge, InputRef, PointConfig};
+use heptgon_config::model::{
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, PointConfig,
+};
 use heptgon_connector_sdk::Reading;
 use heptgon_core::hierarchy::PointPath;
 use heptgon_core::names::Segment;
@@ -37,6 +40,84 @@ struct Window {
     squares: f64,
 }
 
+/// A value and, if it is uncertain, why.
+type Marked = (f64, Option<QualityReason>);
+
+/// What a filter remembers. Bounded by the `samples` of the function; a bad reading clears it.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Filtered {
+    /// The last readings, for `mean` and `median`.
+    values: VecDeque<Marked>,
+    /// The reading before, for `lowpass` and `rate`.
+    previous: Option<(Marked, Instant)>,
+    /// The result of `lowpass` and `rate`.
+    out: Option<Marked>,
+    /// Set from a bad reading until the next one that is not.
+    bad: Option<QualityReason>,
+}
+
+impl Filtered {
+    fn add(&mut self, function: FilterFunction, x: Marked, now: Instant) {
+        self.bad = None;
+        match function {
+            FilterFunction::Mean { samples } | FilterFunction::Median { samples } => {
+                if self.values.len() >= usize::from(samples) {
+                    self.values.pop_front();
+                }
+                self.values.push_back(x);
+            }
+            FilterFunction::LowPass { tau } => {
+                let y = match (self.out, self.previous) {
+                    (Some((y, _)), Some((_, then))) => {
+                        let dt = now.saturating_duration_since(then).as_secs_f64();
+                        y + (1.0 - (-dt / tau.as_secs_f64()).exp()) * (x.0 - y)
+                    }
+                    _ => x.0,
+                };
+                self.out = Some((y, x.1));
+                self.previous = Some((x, now));
+            }
+            FilterFunction::Rate => {
+                if let Some(((before, why), then)) = self.previous {
+                    let dt = now.saturating_duration_since(then).as_secs_f64();
+                    // Two readings of the same instant say nothing about speed.
+                    if dt <= 0.0 {
+                        return;
+                    }
+                    self.out = Some(((x.0 - before) / dt, x.1.or(why)));
+                }
+                self.previous = Some((x, now));
+            }
+        }
+    }
+
+    /// The result now, `None` while there is not enough to say.
+    fn result(&self, function: FilterFunction) -> Option<Marked> {
+        let why = || self.values.iter().find_map(|v| v.1);
+        match function {
+            FilterFunction::Mean { .. } => {
+                #[allow(clippy::cast_precision_loss)]
+                let count = self.values.len() as f64;
+                let sum: f64 = self.values.iter().map(|v| v.0).sum();
+                (!self.values.is_empty()).then(|| (sum / count, why()))
+            }
+            FilterFunction::Median { .. } => {
+                let mut sorted: Vec<f64> = self.values.iter().map(|v| v.0).collect();
+                sorted.sort_by(f64::total_cmp);
+                let middle = sorted.len() / 2;
+                let high = *sorted.get(middle)?;
+                let low = if sorted.len() % 2 == 0 {
+                    *sorted.get(middle.checked_sub(1)?)?
+                } else {
+                    high
+                };
+                Some((f64::midpoint(low, high), why()))
+            }
+            FilterFunction::LowPass { .. } | FilterFunction::Rate => self.out,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Rule {
     Expression {
@@ -47,6 +128,11 @@ enum Rule {
         of: Source,
         function: AggregateFunction,
         window: Window,
+    },
+    Filter {
+        of: Source,
+        function: FilterFunction,
+        state: Filtered,
     },
     Sample {
         of: Source,
@@ -102,6 +188,14 @@ impl DerivedPoint {
                 },
                 *window,
             ),
+            Derived::Filter { of, function } => (
+                Rule::Filter {
+                    of: id(of),
+                    function: *function,
+                    state: Filtered::default(),
+                },
+                point.interval,
+            ),
             Derived::Sample { of, on, edge } => (
                 Rule::Sample {
                     of: id(of),
@@ -124,7 +218,7 @@ impl DerivedPoint {
     /// The input whose readings this point collects.
     pub(crate) fn collects(&self) -> Option<&Source> {
         match &self.rule {
-            Rule::Aggregate { of, .. } => Some(of),
+            Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => Some(of),
             Rule::Sample { on, .. } => Some(on),
             Rule::Expression { .. } => None,
         }
@@ -136,9 +230,28 @@ impl DerivedPoint {
         value: Option<&Value>,
         quality: Quality,
         reason: Option<QualityReason>,
+        now: Instant,
     ) {
         let w = match &mut self.rule {
             Rule::Aggregate { window, .. } => window,
+            Rule::Filter {
+                function, state, ..
+            } => {
+                let why = reason.unwrap_or(QualityReason::Unknown);
+                match value.and_then(number).filter(|x| x.is_finite()) {
+                    Some(x) if quality != Quality::Bad => {
+                        let why = (quality != Quality::Good).then_some(why);
+                        state.add(*function, (x, why), now);
+                    }
+                    _ => {
+                        *state = Filtered {
+                            bad: Some(why),
+                            ..Filtered::default()
+                        };
+                    }
+                }
+                return;
+            }
             Rule::Sample {
                 edge,
                 trigger,
@@ -236,6 +349,17 @@ impl DerivedPoint {
             }
             // Answered above.
             Rule::Sample { .. } => return None,
+            Rule::Filter {
+                function, state, ..
+            } => {
+                if let Some(why) = state.bad {
+                    return Some(Reading::bad(why));
+                }
+                match state.result(*function)? {
+                    (x, None) => (x, Quality::Good, None),
+                    (x, why) => (x, Quality::Uncertain, why),
+                }
+            }
             Rule::Aggregate {
                 of,
                 function,
@@ -453,6 +577,88 @@ connections:
         let due = tick(&mut m, at(121));
         assert_eq!(of(&due, "sd"), (&Some(Value::F64(0.0)), Quality::Good));
         assert_eq!(of(&due, "delta"), (&Some(Value::F64(0.0)), Quality::Good));
+    }
+
+    const FILTERED: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: x, address: 'counter', type: int16 }
+      - { path: avg, type: float64, filter: { of: x, function: mean, samples: 3 } }
+      - { path: med, type: float64, filter: { of: x, function: median, samples: 3 } }
+      - { path: rate, type: float64, filter: { of: x, function: rate } }
+      - { path: low, type: float64, filter: { of: x, function: lowpass, tau_s: 10 } }
+";
+
+    fn filtered() -> Mapper {
+        let config = Config::parse(FILTERED).unwrap();
+        Mapper::new(&build_plan(&config).unwrap()).unwrap()
+    }
+
+    fn close(due: &[(String, Option<Value>, Quality)], name: &str, expected: f64) {
+        match of(due, name) {
+            (Some(Value::F64(x)), _) => assert!((x - expected).abs() < 0.01, "{name}: {x}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filters_follow_every_reading_and_publish_once_per_interval() {
+        let mut m = filtered();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(tick(&mut m, at(0)).is_empty(), "nothing was read yet");
+        put(&mut m, 0, 0, Quality::Good, at(0));
+        let due = tick(&mut m, at(2));
+        assert!(!due.iter().any(|d| d.0 == "rate"), "one reading has no rate");
+        close(&due, "avg", 0.0);
+
+        put(&mut m, 0, 100, Quality::Good, at(10));
+        let due = tick(&mut m, at(12));
+        close(&due, "low", 63.21);
+        close(&due, "rate", 10.0);
+        close(&due, "avg", 50.0);
+
+        for (x, s) in [(1, 13), (100, 14), (2, 15)] {
+            put(&mut m, 0, x, Quality::Good, at(s));
+        }
+        let due = tick(&mut m, at(20));
+        close(&due, "med", 2.0);
+        close(&due, "avg", 103.0 / 3.0);
+        close(&due, "rate", -98.0);
+
+        // The same instant again: no division by zero, the rate stays.
+        put(&mut m, 0, 50, Quality::Good, at(15));
+        let due = tick(&mut m, at(30));
+        close(&due, "rate", -98.0);
+    }
+
+    #[test]
+    fn a_filter_starts_over_after_a_bad_reading_and_marks_uncertain_ones() {
+        let mut m = filtered();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 0, 900, Quality::Good, at(0));
+        put(&mut m, 0, 0, Quality::Bad, at(1));
+        let due = tick(&mut m, at(2));
+        for name in ["avg", "med", "rate", "low"] {
+            assert_eq!(of(&due, name), (&None, Quality::Bad), "{name}");
+        }
+        put(&mut m, 0, 4, Quality::Uncertain, at(3));
+        let due = tick(&mut m, at(4));
+        assert_eq!(of(&due, "avg"), (&Some(Value::F64(4.0)), Quality::Uncertain));
+        assert_eq!(of(&due, "low"), (&Some(Value::F64(4.0)), Quality::Uncertain));
+        for (x, s) in [(8, 5), (8, 6), (8, 7)] {
+            put(&mut m, 0, x, Quality::Good, at(s));
+        }
+        let due = tick(&mut m, at(8));
+        assert_eq!(of(&due, "avg"), (&Some(Value::F64(8.0)), Quality::Good));
+        assert_eq!(of(&due, "rate"), (&Some(Value::F64(0.0)), Quality::Good));
     }
 
     const TRIGGERED: &str = "

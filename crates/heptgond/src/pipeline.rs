@@ -1270,7 +1270,7 @@ impl Mapper {
         if !info.feeds.is_empty() {
             for slot in info.feeds.clone() {
                 if let Some(d) = self.points.get_mut(slot).and_then(|p| p.derived.as_mut()) {
-                    d.collect(value.as_ref(), quality, reason);
+                    d.collect(value.as_ref(), quality, reason, now);
                 }
             }
         }

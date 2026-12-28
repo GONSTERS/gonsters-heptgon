@@ -912,6 +912,13 @@ pub enum Derived {
         /// Length of a window.
         window: Duration,
     },
+    /// One point smoothed, or how fast it changes.
+    Filter {
+        /// The input.
+        of: InputRef,
+        /// What is computed.
+        function: FilterFunction,
+    },
     /// The value of one point each time another one changes.
     Sample {
         /// The point whose value is taken.
@@ -966,6 +973,28 @@ pub enum AggregateFunction {
     Range,
     /// Last minus first.
     Delta,
+}
+
+/// What a filter computes from the readings of one point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterFunction {
+    /// First-order low-pass with this time constant.
+    LowPass {
+        /// Time constant.
+        tau: Duration,
+    },
+    /// Mean of the last readings.
+    Mean {
+        /// How many.
+        samples: u16,
+    },
+    /// Median of the last readings.
+    Median {
+        /// How many.
+        samples: u16,
+    },
+    /// Change per second between the last two readings.
+    Rate,
 }
 
 /// Optional transforms, applied in the order scale, bit, deadband (ADR-0007 order of `seq`).

@@ -590,6 +590,43 @@
       },
       "additionalProperties": false
     },
+    "RawFilter": {
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "`lowpass`, `mean`, `median` or `rate`.",
+          "type": "string"
+        },
+        "of": {
+          "type": "string"
+        },
+        "samples": {
+          "description": "Readings that `mean` and `median` use.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "tau_s": {
+          "description": "Time constant of `lowpass` in seconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "function"
+      ]
+    },
     "RawFins": {
       "description": "Omron FINS.",
       "type": "object",
@@ -1406,6 +1443,17 @@
             "null"
           ],
           "default": null
+        },
+        "filter": {
+          "description": "Smooths a point of the connection, or gives how fast it changes (FR-D12).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "heartbeat_s": {
           "type": [

@@ -51,7 +51,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
-         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `sample`"
+         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `filter`, `sample`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -777,4 +777,45 @@ connections:
         message.contains("expected min, max, mean, count, stddev, rms, range or delta"),
         "{message}"
     );
+}
+
+#[test]
+fn a_filter_needs_exactly_the_parameter_of_its_function() {
+    let yaml = |point: &str| {
+        format!(
+            "node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - {{ path: x, address: counter, type: int16 }}
+      - {{ path: y, type: float64, {point} }}
+"
+        )
+    };
+    for filter in [
+        "function: lowpass, tau_s: 10",
+        "function: mean, samples: 2",
+        "function: median, samples: 1000",
+        "function: rate",
+    ] {
+        Config::parse(&yaml(&format!("filter: {{ of: x, {filter} }}"))).unwrap();
+    }
+    for point in [
+        "filter: { of: x, function: mean, samples: 1 }",
+        "filter: { of: x, function: mean, samples: 1001 }",
+        "filter: { of: x, function: mean }",
+        "filter: { of: x, function: lowpass, tau_s: 0 }",
+        "filter: { of: x, function: lowpass, tau_s: 86401 }",
+        "filter: { of: x, function: lowpass }",
+        "filter: { of: x, function: rate, samples: 5 }",
+        "filter: { of: x, function: lowpass, tau_s: 5, samples: 5 }",
+        "filter: { of: x, function: fir }",
+        "filter: { of: nothing, function: rate }",
+        "address: counter, filter: { of: x, function: rate }",
+    ] {
+        assert!(Config::parse(&yaml(point)).is_err(), "{point}");
+    }
 }
