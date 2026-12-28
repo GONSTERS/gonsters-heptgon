@@ -36,8 +36,53 @@ The certificate needs a policy that allows its own client id and your topics:
 
 A topic has at most 7 slashes and 256 bytes.
 
+## Sparkplug B
+
+`type: mqtt-sparkplug` with the same address, certificate and `client_id`. It has no `retain` key.
+The policy also needs `iot:Publish` and `iot:Receive` on `topic/spBv1.0/<group>/*` and
+`iot:Subscribe` on `topicfilter/spBv1.0/<group>/*`.
+
+## AWS IoT SiteWise
+
+An IoT rule writes a point to SiteWise; no asset model is needed. The data arrives as a data stream
+whose alias is the UNS topic. One rule per data type (`doubleValue`, `integerValue`, `booleanValue`,
+`stringValue`):
+
+```json
+{
+  "awsIotSqlVersion": "2016-03-23",
+  "sql": "SELECT * FROM '<enterprise>/<site>/<line>/<asset>/data/<point>'",
+  "actions": [{"iotSiteWise": {
+    "roleArn": "arn:aws:iam::<account>:role/<role>",
+    "putAssetPropertyValueEntries": [{
+      "propertyAlias": "${topic()}",
+      "propertyValues": [{
+        "value": {"doubleValue": "${v}"},
+        "timestamp": {
+          "timeInSeconds": "${floor(time_to_epoch(ts, \"yyyy-MM-dd'T'HH:mm:ss.SSSX\") / 1000)}",
+          "offsetInNanos": "${(time_to_epoch(ts, \"yyyy-MM-dd'T'HH:mm:ss.SSSX\") % 1000) * 1000000}"
+        },
+        "quality": "${upper(q)}"
+      }]
+    }]
+  }}]
+}
+```
+
+The role is assumed by `iot.amazonaws.com` and allows `iotsitewise:BatchPutAssetPropertyValue`.
+
 ## What was tested
 
-On 2026-12-28, in `ap-southeast-2`, with the simulator (4 points, one of them every 0.5 s), for about
-a minute per run. With `retain: false` the queue stayed empty; with the default it stopped after some
-30 messages. A broken network, long runs, Sparkplug B and AWS IoT SiteWise were not tested.
+On 2026-12-28, in `ap-southeast-2`, with the simulator (4 points, one of them every 0.5 s):
+
+- `retain: false` sends; with the default the queue stopped after some 30 messages, also while the
+  network was healthy.
+- A backlog of about 900 messages, built while the broker address was unreachable, was sent in less
+  than 30 seconds.
+- Sparkplug B connects, subscribes to its commands and sends. No command was sent to it.
+- The four rules above wrote all four data types to SiteWise.
+
+**Not verified:** recovery after the network is lost while connected. In a 25-minute run the queue kept
+every message (none dropped) but had not emptied by the end. The test ran in Docker Desktop, whose
+network failed repeatedly on its own during the tests, so the cause is not known. Repeat this on a
+real Linux gateway before relying on it. Whether SiteWise received every value was not checked.
