@@ -130,6 +130,8 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                     heptgon_config::model::SinkKind::MqttJson => "mqtt-json",
                     heptgon_config::model::SinkKind::MqttSparkplug => "mqtt-sparkplug",
                     heptgon_config::model::SinkKind::HttpPush => "http-push",
+                    heptgon_config::model::SinkKind::InfluxDb => "influxdb",
+                    heptgon_config::model::SinkKind::Postgres => "postgresql",
                 },
                 "sparkplug": sparkplug,
                 "url": match &s.http {
@@ -140,6 +142,12 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                         s.url.port,
                         // A query can carry a key: it is not shown.
                         h.path.split('?').next().unwrap_or("/"),
+                    ),
+                    None if s.database.is_some() => format!(
+                        "postgresql://{}:{}/{}",
+                        s.url.host,
+                        s.url.port,
+                        s.database.as_ref().map_or("", |d| d.name.as_str()),
                     ),
                     None => format!(
                         "{}://{}:{}",

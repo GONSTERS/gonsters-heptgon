@@ -50,8 +50,8 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique sink id. |
-| `type` | required | `mqtt-json` (JSON UNS), `mqtt-sparkplug` (Sparkplug B v3.0) or `http-push` (JSON UNS in HTTPS POST requests). They are separate sinks: each has its own queue and lifecycle, and you can run several at once. |
-| `url` | required | `mqtt://`, `mqtts://` host:port; for `http-push` `https://` or `http://` with a path. |
+| `type` | required | `mqtt-json` (JSON UNS), `mqtt-sparkplug` (Sparkplug B v3.0), `http-push` (JSON UNS in HTTPS POST requests), `influxdb` or `postgresql`. They are separate sinks: each has its own queue and lifecycle, and you can run several at once. |
+| `url` | required | `mqtt://`, `mqtts://` host:port; for `http-push` and `influxdb` `https://` or `http://` with a path; for `postgresql` `postgresql://host/database`. |
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
@@ -121,6 +121,60 @@ sinks:
 - The same message can arrive twice (an answer that got lost): use `ep` and `seq`.
 - `meta` and node status are sent too, so the endpoint also gets a message every `heartbeat_s`.
 - `mqtt_version`, `qos`, `client_id` and `retain` are refused. There is no retained state.
+
+### InfluxDB output (`type: influxdb`)
+
+```yaml
+sinks:
+  - id: influx
+    type: influxdb
+    url: https://influx.local:8086/api/v2/write?org=plant&bucket=uns
+    password: ${env:INFLUX_TOKEN}     # "Authorization: Token"; with username: Basic
+    queue: { overflow: drop_oldest }
+```
+
+Writes line protocol, `precision=ms` is added. Measurement `heptgon`, tags `asset` (enterprise,
+site and asset) and `point`; fields `value` (every number, as float: integers above 2^53 lose
+precision), `value_bool` or `value_text`, and `quality`, `seq`, `ep`. A replayed sample has the
+same series and time and overwrites itself. Delivery, `batch_max` (default 500), TLS and error
+answers are those of the HTTPS push. `meta`, status and events are not written. InfluxDB 1.8 and 3
+accept the same lines at their write URLs; only 2.7 is tested.
+
+### PostgreSQL and TimescaleDB output (`type: postgresql`)
+
+```yaml
+sinks:
+  - id: db
+    type: postgresql
+    url: postgresql://db.local:5432/plant     # TLS required; ?sslmode=disable to turn it off
+    username: heptgon
+    password: ${env:DB_PASSWORD}
+    table: plant.heptgon_samples              # default heptgon_samples
+    queue: { overflow: drop_oldest }
+```
+
+The output only inserts. Create the table and a role that may insert, nothing more:
+
+```sql
+create table heptgon_samples (
+  time       timestamptz      not null,
+  asset      text             not null,
+  point      text             not null,
+  value      double precision,
+  value_bool boolean,
+  value_text text,
+  quality    text             not null,
+  seq        bigint           not null,
+  epoch      text             not null,
+  unique (asset, point, time, epoch, seq)
+);
+grant insert on heptgon_samples to heptgon;
+-- TimescaleDB: select create_hypertable('heptgon_samples', 'time');
+```
+
+The unique key makes a replayed sample harmless (`on conflict do nothing`). A row the database
+refuses for its data (SQLSTATE 22 or 23) is dropped alone and counted; any other error keeps the
+data in the queue. Tested with PostgreSQL only, not with TimescaleDB.
 
 ### `sinks[].queue`
 

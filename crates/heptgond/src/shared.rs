@@ -29,6 +29,7 @@ pub(crate) fn shared_config(config: &Config) -> SharedConfig {
                 s.retain,
                 s.include_source_mapping,
                 &s.http,
+                &s.database,
             )
         })
         .collect();

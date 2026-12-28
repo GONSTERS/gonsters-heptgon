@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 base64.workspace = true
 heptgon-mqtt.workspace = true
+heptgon-sink-json.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -28,5 +29,4 @@ tokio-rustls.workspace = true
 [dev-dependencies]
 heptgon-buffer.workspace = true
 heptgon-core.workspace = true
-heptgon-sink-json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

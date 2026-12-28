@@ -1681,6 +1681,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-sink-postgres"
+version = "1.3.0"
+dependencies = [
+ "heptgon-mqtt",
+ "heptgon-sink-http",
+ "heptgon-sink-json",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+]
+
+[[package]]
 name = "heptgon-sink-sparkplug"
 version = "1.3.0"
 dependencies = [
@@ -1778,6 +1791,7 @@ dependencies = [
  "heptgon-plugin-host",
  "heptgon-sink-http",
  "heptgon-sink-json",
+ "heptgon-sink-postgres",
  "heptgon-sink-sparkplug",
  "jsonschema",
  "proptest",

@@ -16,8 +16,8 @@ use tokio::sync::oneshot;
 use crate::control::diagnostics;
 use crate::pipeline::{ConnectionPlan, build_plan};
 use crate::settings::{
-    http_options, link_settings, node_info, queue_dir, queue_error, sparkplug_link_settings,
-    sparkplug_setup,
+    http_options, link_settings, node_info, postgres_options, queue_dir, queue_error,
+    sparkplug_link_settings, sparkplug_setup,
 };
 
 /// A reload asked for by the API or by SIGHUP.
@@ -125,15 +125,22 @@ pub(crate) fn prepare_reload(
         if !(changes.sinks.added.contains(&id) || changes.sinks.changed.contains(&id)) {
             continue;
         }
-        if sink.kind == SinkKind::HttpPush {
+        if !sink.kind.is_mqtt() {
             // A bad CA file or credential is found before anything is stopped.
-            let options = http_options(sink).map_err(|e| invalid(e.to_string()))?;
-            heptgon_sink_http::check(options).map_err(|e| invalid(format!("sink '{id}': {e}")))?;
+            if sink.kind == SinkKind::Postgres {
+                let options = postgres_options(sink).map_err(|e| invalid(e.to_string()))?;
+                heptgon_sink_postgres::check(options)
+                    .map_err(|e| invalid(format!("sink '{id}': {e}")))?;
+            } else {
+                let options = http_options(sink).map_err(|e| invalid(e.to_string()))?;
+                heptgon_sink_http::check(options)
+                    .map_err(|e| invalid(format!("sink '{id}': {e}")))?;
+            }
             check_queue(running, sink, state_dir).map_err(|e| invalid(e.to_string()))?;
             continue;
         }
         let link = match sink.kind {
-            SinkKind::HttpPush => continue,
+            SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres => continue,
             SinkKind::MqttJson => {
                 let node = node_info(&config, sink, epoch, started);
                 link_settings(&config, sink, &node)

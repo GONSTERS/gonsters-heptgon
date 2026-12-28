@@ -436,6 +436,8 @@ For several equal machines, write the points once under `templates` and let each
    `http-push` (the JSON messages in HTTPS POST requests). For `http-push` the `url` is
    `https://host/path`, a `password` without `username` is sent as a bearer token, and
    [config.md](config.md#https-push-sink-type-http-push) says what the endpoint has to answer.
+   `influxdb` and `postgresql` write the samples into a database: see
+   [config.md](config.md#influxdb-output-type-influxdb).
 3. Enter `url` (`mqtt://host:1883`, or `mqtts://host:8883` with TLS), `username`, `password`,
    `ca_file`, and for mutual TLS `client_cert_file` and `client_key_file`.
 4. Choose `queue.overflow`: `drop_oldest` keeps the newest data, `drop_newest` keeps the oldest.

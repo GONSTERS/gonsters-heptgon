@@ -20,10 +20,10 @@ use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
     DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REBIRTH_MIN_INTERVAL_S,
-    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, HttpPushSettings,
-    MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy,
-    PointConfig, QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
-    SparkplugSettings, TimeConfig, TransformSettings,
+    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, DatabaseSettings, Deadband, FsyncPolicy,
+    HttpPushSettings, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig,
+    OverflowPolicy, PointConfig, QueueSettings, Range, Scale, ScheduleSettings, SimSettings,
+    SinkConfig, SinkKind, SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
     RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawProcessor, RawQueue,
@@ -45,6 +45,8 @@ const MAX_WINDOW_S: u32 = 86_400;
 const MAX_SAMPLES: u32 = 1000;
 
 const DEFAULT_BATCH_MAX: u16 = 100;
+const DEFAULT_DATABASE_BATCH_MAX: u16 = 500;
+const DEFAULT_TABLE: &str = "heptgon_samples";
 const DEFAULT_API_BIND: &str = "127.0.0.1:8080";
 
 impl Config {
@@ -541,23 +543,38 @@ fn validate_sink(
         "mqtt-json" => Some(SinkKind::MqttJson),
         "mqtt-sparkplug" => Some(SinkKind::MqttSparkplug),
         "http-push" => Some(SinkKind::HttpPush),
+        "influxdb" => Some(SinkKind::InfluxDb),
+        "postgresql" => Some(SinkKind::Postgres),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug or http-push"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb or postgresql"
                 ),
             );
             None
         }
     };
 
-    let parsed = if kind == Some(SinkKind::HttpPush) {
-        parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path)))
-    } else {
-        parse_url(&raw.url.value).map(|url| (url, None))
-    };
+    let http_kind = matches!(kind, Some(SinkKind::HttpPush | SinkKind::InfluxDb));
+    let parsed =
+        match kind {
+            Some(SinkKind::Postgres) => {
+                parse_database_url(&raw.url.value).map(|(url, name)| (url, Some(name)))
+            }
+            Some(SinkKind::InfluxDb) => parse_http_url(&raw.url.value).and_then(|(url, path)| {
+                if path.starts_with('/') && path.len() > 1 && !path.starts_with("/?") {
+                    Ok((url, Some(path)))
+                } else {
+                    Err("expected the write URL, like https://host:8086/api/v2/write?org=o&bucket=b"
+                    .into())
+                }
+            }),
+            _ if http_kind => parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path))),
+            _ => parse_url(&raw.url.value).map(|url| (url, None)),
+        };
+    // The path of an HTTP URL, or the database name.
     let mut http_path = None;
     let url = match parsed {
         Ok((url, path)) => {
@@ -610,7 +627,7 @@ fn validate_sink(
         },
     };
     // Without a user name the password of a push sink is a bearer token.
-    if raw.password.is_some() && raw.username.is_none() && kind != Some(SinkKind::HttpPush) {
+    if raw.password.is_some() && raw.username.is_none() && !http_kind {
         problems.add(
             format!("{base}.username"),
             None::<&Spanned<()>>,
@@ -623,10 +640,10 @@ fn validate_sink(
         problems.add(
             format!("{base}.ca_file"),
             Some(&raw.url),
-            if kind == Some(SinkKind::HttpPush) {
-                "ca_file needs an https:// URL"
-            } else {
-                "ca_file needs an mqtts:// URL"
+            match kind {
+                Some(SinkKind::HttpPush | SinkKind::InfluxDb) => "ca_file needs an https:// URL",
+                Some(SinkKind::Postgres) => "ca_file needs TLS: remove sslmode=disable",
+                _ => "ca_file needs an mqtts:// URL",
             },
         );
         ok = false;
@@ -712,7 +729,12 @@ fn validate_sink(
             }
             None
         }
-        Some(SinkKind::HttpPush) => {
+        Some(other @ (SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres)) => {
+            let type_name = match other {
+                SinkKind::HttpPush => "http-push",
+                SinkKind::InfluxDb => "influxdb",
+                _ => "postgresql",
+            };
             for (key, set) in [
                 ("mqtt_version", raw.mqtt_version.is_some()),
                 ("qos", raw.qos.is_some()),
@@ -730,12 +752,17 @@ fn validate_sink(
                     problems.add::<()>(
                         format!("{base}.{key}"),
                         None,
-                        format!("{key} is not used by type http-push"),
+                        format!("{key} is not used by type {type_name}"),
                     );
                     ok = false;
                 }
             }
-            if (raw.password.is_some() || raw.username.is_some())
+            if other == SinkKind::Postgres && raw.username.is_none() {
+                problems.add::<()>(format!("{base}.username"), None, "username is required");
+                ok = false;
+            }
+            if other != SinkKind::Postgres
+                && (raw.password.is_some() || raw.username.is_some())
                 && url.as_ref().is_some_and(|u| !u.tls)
             {
                 problems.add(
@@ -749,16 +776,38 @@ fn validate_sink(
         }
         None => None,
     };
-    if kind != Some(SinkKind::HttpPush) && raw.batch_max.is_some() {
+    if kind.is_some_and(SinkKind::is_mqtt) && raw.batch_max.is_some() {
         problems.add::<()>(
             format!("{base}.batch_max"),
             None,
-            "batch_max is only valid for type http-push",
+            "batch_max is not used by an MQTT sink",
         );
         ok = false;
     }
+    let table = match raw.table.as_ref() {
+        None => Some(DEFAULT_TABLE.to_owned()),
+        Some(t) if kind != Some(SinkKind::Postgres) => {
+            problems.add(
+                format!("{base}.table"),
+                Some(t),
+                "table is only valid for type postgresql",
+            );
+            ok = false;
+            None
+        }
+        Some(t) if table_name_ok(&t.value) => Some(t.value.clone()),
+        Some(t) => {
+            problems.add(
+                format!("{base}.table"),
+                Some(t),
+                "expected table or schema.table of lower case letters, digits and '_'",
+            );
+            None
+        }
+    };
     let batch_max = match raw.batch_max.as_ref() {
-        None => Some(DEFAULT_BATCH_MAX),
+        None if kind == Some(SinkKind::HttpPush) => Some(DEFAULT_BATCH_MAX),
+        None => Some(DEFAULT_DATABASE_BATCH_MAX),
         Some(b) if (1..=1000).contains(&b.value) => Some(b.value),
         Some(b) => {
             problems.add(
@@ -800,18 +849,26 @@ fn validate_sink(
         ca_file: raw.ca_file.as_ref().map(PathBuf::from),
         client_cert_file: raw.client_cert_file.as_ref().map(PathBuf::from),
         client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
-        // A push endpoint keeps no retained state.
-        retain: kind != Some(SinkKind::HttpPush) && raw.retain.unwrap_or(true),
+        // Only a broker keeps retained state.
+        retain: kind.is_some_and(SinkKind::is_mqtt) && raw.retain.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
         queue: queue?,
         sparkplug,
-        http: match http_path {
-            Some(path) => Some(HttpPushSettings {
-                path,
+        http: match &http_path {
+            Some(path) if http_kind => Some(HttpPushSettings {
+                path: path.clone(),
                 batch_max: batch_max?,
             }),
-            None => None,
+            _ => None,
+        },
+        database: match http_path {
+            Some(name) if kind == Some(SinkKind::Postgres) => Some(DatabaseSettings {
+                name,
+                table: table?,
+                batch_max: batch_max?,
+            }),
+            _ => None,
         },
     })
 }
@@ -1236,6 +1293,43 @@ fn validate_transform(
         out.bit = Some(bit.value);
     }
     ok.then_some(out)
+}
+
+fn table_name_ok(name: &str) -> bool {
+    let part = |p: &str| {
+        (1..=63).contains(&p.len())
+            && p.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && !p.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let parts: Vec<_> = name.split('.').collect();
+    parts.len() <= 2 && parts.iter().all(|p| part(p))
+}
+
+/// `postgresql://host[:port]/database[?sslmode=require|disable]`: TLS unless disabled.
+fn parse_database_url(text: &str) -> Result<(BrokerUrl, String), String> {
+    let expected = "expected a URL like postgresql://host:5432/database";
+    let rest = text.strip_prefix("postgresql://").ok_or(expected)?;
+    let (authority, tail) = rest.split_once('/').ok_or(expected)?;
+    let (name, query) = tail.split_once('?').unwrap_or((tail, ""));
+    let name_ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if name.is_empty() || name.len() > 63 || !name.chars().all(name_ok) {
+        return Err(expected.into());
+    }
+    let tls = match query {
+        "" | "sslmode=require" => true,
+        "sslmode=disable" => false,
+        _ => return Err("the only option is sslmode=require or sslmode=disable".into()),
+    };
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    url.tls = tls;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = 5432;
+    }
+    Ok((url, name.to_owned()))
 }
 
 /// `http(s)://host[:port][/path]`: the server, and the path and query.

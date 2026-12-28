@@ -16,7 +16,7 @@ use heptgon_core::topic::Namespace;
 use heptgon_core::value::Value;
 use heptgon_mqtt::client::{Events, LinkEvent, Password, Publisher, TlsSettings};
 use heptgon_mqtt::message::Message;
-use heptgon_sink_http::{Options, connect};
+use heptgon_sink_http::{Format, Options, connect};
 use heptgon_sink_json::encode::{NodeInfo, Options as JsonOptions};
 use heptgon_sink_json::sink::{DeliverySettings, Input, Setup, SinkStatus, run};
 use serde_json::Value as Json;
@@ -65,7 +65,8 @@ async fn server(answer: impl Fn(usize, &Json) -> u16 + Send + 'static) -> (u16, 
         for n in 0..1000 {
             let (mut stream, _) = listener.accept().await.unwrap();
             let (head, body) = read_request(&mut stream).await;
-            let body: Json = serde_json::from_slice(&body).unwrap();
+            let body: Json = serde_json::from_slice(&body)
+                .unwrap_or_else(|_| Json::String(String::from_utf8(body).unwrap()));
             let status = answer(n, &body);
             log.lock().unwrap().push((head, body, status));
             let reply =
@@ -86,6 +87,7 @@ fn options(port: u16) -> Options {
         password: None,
         batch_max: 10,
         timeout: Duration::from_secs(5),
+        format: Format::Messages,
     }
 }
 
@@ -300,4 +302,44 @@ async fn the_sink_keeps_its_records_until_the_endpoint_takes_them() {
         .collect();
     assert_eq!(values.len(), 1, "{values:?}");
     assert_eq!(values[0]["payload"]["v"], 21.5);
+}
+
+#[tokio::test]
+async fn influx_gets_one_line_for_each_sample_and_nothing_else() {
+    let (port, seen) = server(|_, _| 204).await;
+    let mut o = options(port);
+    o.format = Format::InfluxLines;
+    let (publisher, mut events) = connect(o).unwrap();
+    assert!(connected(&next(&mut events).await));
+    let data = |v: &str| {
+        format!(r#"{{"v":{v},"q":"good","ts":"2025-12-12T08:00:00.000Z","seq":2,"ep":"ab"}}"#)
+    };
+    // Metadata is no sample: acknowledged without a request.
+    publisher
+        .publish_tracked(&message("e/s/l/meta/x", "{}"), 1)
+        .await
+        .unwrap();
+    assert_eq!(next(&mut events).await, LinkEvent::Delivered { token: 1 });
+    assert!(seen.lock().unwrap().is_empty());
+    publisher
+        .publish(&message("e/s/l 1/data/x=y", &data("2.5")))
+        .await
+        .unwrap();
+    publisher
+        .publish_tracked(&message("e/s/l/data/t", &data(r#""say \"hi\"""#)), 2)
+        .await
+        .unwrap();
+    assert_eq!(next(&mut events).await, LinkEvent::Delivered { token: 2 });
+    let seen = seen.lock().unwrap();
+    let text: Vec<_> = seen
+        .iter()
+        .flat_map(|(_, body, _)| body.as_str().unwrap().lines())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            r#"heptgon,asset=e/s/l\ 1,point=x\=y value=2.5,quality="good",seq=2i,ep="ab" 1765526400000"#,
+            r#"heptgon,asset=e/s/l,point=t value_text="say \"hi\"",quality="good",seq=2i,ep="ab" 1765526400000"#,
+        ]
+    );
 }

@@ -16,6 +16,8 @@
     'mqtt-json': 'JSON',
     'mqtt-sparkplug': 'Sparkplug B',
     'http-push': 'JSON, HTTPS push',
+    influxdb: 'InfluxDB',
+    postgresql: 'PostgreSQL',
   };
 
   const drawn = $derived(

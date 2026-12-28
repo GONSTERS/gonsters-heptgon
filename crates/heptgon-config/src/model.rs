@@ -120,6 +120,18 @@ pub enum SinkKind {
     MqttSparkplug,
     /// JSON UNS messages in HTTPS POST requests.
     HttpPush,
+    /// Samples as InfluxDB line protocol.
+    InfluxDb,
+    /// Samples as rows of a PostgreSQL or TimescaleDB table.
+    Postgres,
+}
+
+impl SinkKind {
+    /// `true` for the two kinds that publish to an MQTT broker.
+    #[must_use]
+    pub const fn is_mqtt(self) -> bool {
+        matches!(self, Self::MqttJson | Self::MqttSparkplug)
+    }
 }
 
 /// MQTT protocol version.
@@ -177,8 +189,21 @@ pub struct SinkConfig {
     pub queue: QueueSettings,
     /// Sparkplug identity and behaviour. `Some` exactly when `kind` is [`SinkKind::MqttSparkplug`].
     pub sparkplug: Option<SparkplugSettings>,
-    /// Request settings. `Some` exactly when `kind` is [`SinkKind::HttpPush`].
+    /// Request settings. `Some` exactly for [`SinkKind::HttpPush`] and [`SinkKind::InfluxDb`].
     pub http: Option<HttpPushSettings>,
+    /// Table settings. `Some` exactly for [`SinkKind::Postgres`].
+    pub database: Option<DatabaseSettings>,
+}
+
+/// Settings only the PostgreSQL output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSettings {
+    /// Database name.
+    pub name: String,
+    /// `table` or `schema.table` to insert into.
+    pub table: String,
+    /// Most rows in one statement (default 500).
+    pub batch_max: u16,
 }
 
 /// Settings only the HTTPS push sink has.

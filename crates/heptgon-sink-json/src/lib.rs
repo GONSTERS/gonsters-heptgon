@@ -8,4 +8,5 @@ pub use heptgon_mqtt::{client, message};
 
 pub mod encode;
 pub mod record;
+pub mod row;
 pub mod sink;

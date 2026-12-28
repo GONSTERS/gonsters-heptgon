@@ -14,6 +14,7 @@ members = [
     "crates/heptgon-obs",
     "crates/heptgon-sink-http",
     "crates/heptgon-sink-json",
+    "crates/heptgon-sink-postgres",
     "crates/heptgon-sink-sparkplug",
     "crates/heptgon-api",
     "crates/heptgond",
@@ -75,6 +76,7 @@ heptgon-sparkplug-proto = { path = "crates/heptgon-sparkplug-proto" }
 heptgon-obs = { path = "crates/heptgon-obs" }
 heptgon-sink-http = { path = "crates/heptgon-sink-http" }
 heptgon-sink-json = { path = "crates/heptgon-sink-json" }
+heptgon-sink-postgres = { path = "crates/heptgon-sink-postgres" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }
 heptgon-api = { path = "crates/heptgon-api" }
 

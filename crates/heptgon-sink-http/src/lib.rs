@@ -1,4 +1,5 @@
-//! HTTPS push: the messages of the JSON sink, POSTed as a JSON array of `{"topic", "payload"}`.
+//! HTTPS push: the messages of the JSON sink, POSTed as a JSON array of `{"topic", "payload"}`,
+//! or as InfluxDB line protocol.
 //!
 //! It is a transport for `heptgon_sink_json::sink::run`, so the durable queue, replay and
 //! acknowledgement work as they do over MQTT. A 2xx answer acknowledges the batch. 400, 413 and
@@ -12,6 +13,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use heptgon_mqtt::client::{Events, LinkError, LinkEvent, Password, Publisher, TlsSettings};
 use heptgon_mqtt::message::Message;
+use heptgon_sink_json::row::{RowValue, row};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{self, HeaderValue};
@@ -30,6 +32,16 @@ const BATCH_BYTES: usize = 512 * 1024;
 const QUEUE: usize = 1024;
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_LAST: Duration = Duration::from_secs(60);
+
+/// What the body of a request is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    /// A JSON array of `{"topic", "payload"}`.
+    #[default]
+    Messages,
+    /// InfluxDB line protocol, data messages only.
+    InfluxLines,
+}
 
 /// Where and how to POST.
 #[derive(Debug, Clone)]
@@ -50,6 +62,8 @@ pub struct Options {
     pub batch_max: usize,
     /// Time for one request.
     pub timeout: Duration,
+    /// What is sent.
+    pub format: Format,
 }
 
 /// Why the options cannot be used. Never holds a secret.
@@ -62,6 +76,7 @@ fn bad(why: &str) -> SettingsError {
 }
 
 struct Target {
+    format: Format,
     host: String,
     port: u16,
     authority: String,
@@ -71,7 +86,11 @@ struct Target {
     timeout: Duration,
 }
 
-fn connector(tls: &TlsSettings) -> Result<TlsConnector, SettingsError> {
+/// The TLS client settings of an output, from its CA file and client certificate.
+///
+/// # Errors
+/// A certificate or key cannot be used.
+pub fn client_config(tls: &TlsSettings) -> Result<rustls::ClientConfig, SettingsError> {
     let mut roots = rustls::RootCertStore::empty();
     match &tls.ca_pem {
         Some(pem) => {
@@ -107,7 +126,11 @@ fn connector(tls: &TlsSettings) -> Result<TlsConnector, SettingsError> {
                 .map_err(|_| bad("the client certificate and key cannot be used"))?
         }
     };
-    Ok(TlsConnector::from(Arc::new(config)))
+    Ok(config)
+}
+
+fn connector(tls: &TlsSettings) -> Result<TlsConnector, SettingsError> {
+    Ok(TlsConnector::from(Arc::new(client_config(tls)?)))
 }
 
 fn target(o: Options) -> Result<Target, SettingsError> {
@@ -124,6 +147,7 @@ fn target(o: Options) -> Result<Target, SettingsError> {
         Some(_) if tls.is_none() => return Err(bad("credentials are only sent over https")),
         Some(password) => {
             let text = match &o.username {
+                None if o.format == Format::InfluxLines => format!("Token {}", password.expose()),
                 Some(user) => format!(
                     "Basic {}",
                     base64::engine::general_purpose::STANDARD
@@ -143,6 +167,7 @@ fn target(o: Options) -> Result<Target, SettingsError> {
         format!("{}:{}", o.host, o.port)
     };
     Ok(Target {
+        format: o.format,
         host: o.host,
         port: o.port,
         authority,
@@ -170,7 +195,13 @@ where
         .map_err(|_| "HTTP handshake failed".to_owned())?;
     let mut request = hyper::Request::post(t.path.as_str())
         .header(header::HOST, t.authority.as_str())
-        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::CONTENT_TYPE,
+            match t.format {
+                Format::Messages => "application/json",
+                Format::InfluxLines => "text/plain; charset=utf-8",
+            },
+        )
         .header(header::CONNECTION, "close");
     if let Some(value) = &t.authorization {
         request = request.header(header::AUTHORIZATION, value.clone());
@@ -224,6 +255,44 @@ enum Item {
 #[derive(Clone)]
 pub struct HttpPublisher {
     tx: mpsc::Sender<Item>,
+    format: Format,
+}
+
+/// Commas, spaces and equals signs separate the parts of a line.
+fn tag(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace(',', "\\,")
+        .replace('=', "\\=")
+        .replace(' ', "\\ ")
+}
+
+fn quoted(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{}\"", text.replace(['\r', '\n'], " "))
+}
+
+/// One line of InfluxDB line protocol, empty for a message that is no sample. The field differs
+/// by type, because a field of a measurement keeps the type it was first written with.
+fn line(message: &Message) -> Vec<u8> {
+    let Some(row) = row(&message.topic, &message.payload) else {
+        return Vec::new();
+    };
+    let value = match &row.value {
+        RowValue::Number(n) => format!("value={n},"),
+        RowValue::Bool(b) => format!("value_bool={b},"),
+        RowValue::Text(s) => format!("value_text={},", quoted(s)),
+        RowValue::Null => String::new(),
+    };
+    format!(
+        "heptgon,asset={},point={} {value}quality={},seq={}i,ep={} {}",
+        tag(&row.asset),
+        tag(&row.point),
+        quoted(&row.quality),
+        row.seq,
+        quoted(&row.epoch),
+        row.ts_ms,
+    )
+    .into_bytes()
 }
 
 fn element(message: &Message) -> Result<Vec<u8>, LinkError> {
@@ -241,6 +310,13 @@ fn element(message: &Message) -> Result<Vec<u8>, LinkError> {
 }
 
 impl HttpPublisher {
+    fn encode(&self, message: &Message) -> Result<Vec<u8>, LinkError> {
+        match self.format {
+            Format::Messages => element(message),
+            Format::InfluxLines => Ok(line(message)),
+        }
+    }
+
     async fn put(&self, item: Item) -> Result<(), LinkError> {
         self.tx.send(item).await.map_err(|_| LinkError::Closed)
     }
@@ -248,11 +324,11 @@ impl HttpPublisher {
 
 impl Publisher for HttpPublisher {
     async fn publish(&self, message: &Message) -> Result<(), LinkError> {
-        self.put(Item::Message(element(message)?, None)).await
+        self.put(Item::Message(self.encode(message)?, None)).await
     }
 
     async fn publish_tracked(&self, message: &Message, token: u64) -> Result<(), LinkError> {
-        self.put(Item::Message(element(message)?, Some(token)))
+        self.put(Item::Message(self.encode(message)?, Some(token)))
             .await
     }
 
@@ -283,6 +359,7 @@ pub struct HttpEvents {
 /// The options cannot be used.
 pub fn connect(options: Options) -> Result<(HttpPublisher, HttpEvents), SettingsError> {
     let batch_max = options.batch_max.max(1);
+    let format = options.format;
     let (tx, rx) = mpsc::channel(QUEUE);
     let events = HttpEvents {
         rx,
@@ -294,7 +371,7 @@ pub fn connect(options: Options) -> Result<(HttpPublisher, HttpEvents), Settings
         wait: Duration::ZERO,
         stopped: false,
     };
-    Ok((HttpPublisher { tx }, events))
+    Ok((HttpPublisher { tx, format }, events))
 }
 
 impl HttpEvents {
@@ -332,15 +409,25 @@ impl HttpEvents {
     }
 
     async fn send(&mut self, mut batch: Batch) {
-        let mut body = vec![b'['];
-        for (i, (data, _)) in batch.iter().enumerate() {
-            if i > 0 {
-                body.push(b',');
+        let array = self.target.format == Format::Messages;
+        let mut body = Vec::new();
+        // A message with nothing to send is acknowledged with the rest.
+        for (data, _) in batch.iter().filter(|(data, _)| !data.is_empty()) {
+            if !body.is_empty() {
+                body.push(if array { b',' } else { b'\n' });
+            } else if array {
+                body.push(b'[');
             }
             body.extend_from_slice(data);
         }
-        body.push(b']');
-        let outcome = post(&self.target, Bytes::from(body)).await;
+        let outcome = if body.is_empty() {
+            Ok(204)
+        } else {
+            if array {
+                body.push(b']');
+            }
+            post(&self.target, Bytes::from(body)).await
+        };
         let tokens = |batch: &Batch| batch.iter().filter_map(|(_, t)| *t).collect::<Vec<_>>();
         match outcome {
             Ok(200..=299) => {

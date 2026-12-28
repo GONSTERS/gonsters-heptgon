@@ -680,7 +680,7 @@ fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
 fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
-        e.contains("expected mqtt-json, mqtt-sparkplug or http-push"),
+        e.contains("expected mqtt-json, mqtt-sparkplug, http-push, influxdb or postgresql"),
         "{e}"
     );
 }
@@ -1022,8 +1022,53 @@ fn a_push_sink_refuses_what_it_cannot_do() {
         assert!(e.contains(why), "{from} -> {to}: {e}");
     }
     let e = err(&with("    qos: 1\n", "    qos: 1\n    batch_max: 5\n"));
-    assert!(
-        e.contains("batch_max is only valid for type http-push"),
-        "{e}"
+    assert!(e.contains("batch_max is not used by an MQTT sink"), "{e}");
+}
+
+#[test]
+fn database_outputs_take_their_urls() {
+    let influx = PUSH
+        .replace("type: http-push", "type: influxdb")
+        .replace("/v1/data?site=a", "/api/v2/write?org=o&bucket=b");
+    let sink = &Config::parse(&influx).unwrap().sinks[0];
+    assert_eq!(sink.kind, SinkKind::InfluxDb);
+    assert_eq!(sink.http.as_ref().unwrap().batch_max, 500);
+    let e = err(&influx.replace("/api/v2/write?org=o&bucket=b", ""));
+    assert!(e.contains("expected the write URL"), "{e}");
+
+    let pg = PUSH
+        .replace("type: http-push", "type: postgresql")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "postgresql://db.local/plant",
+        )
+        .replace("    queue:", "    username: heptgon\n    queue:");
+    let sink = &Config::parse(&pg).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (5432, true));
+    let db = sink.database.as_ref().unwrap();
+    assert_eq!(
+        (db.name.as_str(), db.table.as_str()),
+        ("plant", "heptgon_samples")
     );
+    let plain = pg.replace("/plant", "/plant?sslmode=disable");
+    assert!(!Config::parse(&plain).unwrap().sinks[0].url.tls);
+
+    for (from, to, why) in [
+        ("    username: heptgon\n", "", "username is required"),
+        ("/plant", "", "expected a URL like postgresql://"),
+        ("/plant", "/plant?sslmode=allow", "only option is sslmode"),
+        (
+            "    queue:",
+            "    table: 'x; drop'\n    queue:",
+            "lower case letters",
+        ),
+        (
+            "    queue:",
+            "    retain: true\n    queue:",
+            "retain is not used by type postgresql",
+        ),
+    ] {
+        let e = err(&pg.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
 }

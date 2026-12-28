@@ -111,7 +111,7 @@ pub(crate) fn sink_setup(
         delivery: DeliverySettings {
             window: usize::try_from(sink.queue.inflight).unwrap_or(32),
             replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
-            republish_state: sink.kind != SinkKind::HttpPush,
+            republish_state: sink.kind.is_mqtt(),
             ..DeliverySettings::default()
         },
         publish_latency,
@@ -225,14 +225,45 @@ pub(crate) fn http_options(sink: &SinkConfig) -> Result<heptgon_sink_http::Optio
         .as_ref()
         .ok_or_else(|| StartError::Other(format!("sink '{}' has no HTTP settings", sink.id)))?;
     let (password, tls) = credentials(sink)?;
+    let (format, path) = if sink.kind == SinkKind::InfluxDb {
+        // The lines carry milliseconds.
+        let join = if http.path.contains('?') { '&' } else { '?' };
+        let path = format!("{}{join}precision=ms", http.path);
+        (heptgon_sink_http::Format::InfluxLines, path)
+    } else {
+        (heptgon_sink_http::Format::Messages, http.path.clone())
+    };
     Ok(heptgon_sink_http::Options {
+        format,
         host: sink.url.host.clone(),
         port: sink.url.port,
-        path: http.path.clone(),
+        path,
         tls,
         username: sink.username.clone(),
         password,
         batch_max: usize::from(http.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the transport of a `postgresql` sink is given.
+pub(crate) fn postgres_options(
+    sink: &SinkConfig,
+) -> Result<heptgon_sink_postgres::Options, StartError> {
+    let database = sink
+        .database
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no database settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_postgres::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        database: database.name.clone(),
+        table: database.table.clone(),
+        username: sink.username.clone().unwrap_or_default(),
+        password,
+        tls,
+        batch_max: usize::from(database.batch_max),
         timeout: Duration::from_secs(30),
     })
 }

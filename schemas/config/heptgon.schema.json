@@ -1892,7 +1892,7 @@
       "type": "object",
       "properties": {
         "batch_max": {
-          "description": "`http-push` only: most messages in one request, 1 to 1000 (default 100).",
+          "description": "`http-push`, `influxdb` and `postgresql`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
             "integer",
             "null"
@@ -2024,6 +2024,14 @@
         "retain": {
           "type": [
             "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "table": {
+          "description": "`postgresql` only: `table` or `schema.table` (default `heptgon_samples`).",
+          "type": [
+            "string",
             "null"
           ],
           "default": null
