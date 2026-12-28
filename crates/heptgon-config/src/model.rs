@@ -454,6 +454,25 @@ pub struct PluginSettings {
     pub secrets: BTreeMap<String, SecretRef>,
 }
 
+/// A processor plugin of a connection (ADR-0046).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessorSettings {
+    /// Unique in its connection.
+    pub id: Segment,
+    /// Absolute path of the program. The daemon only runs it from its plugin directory.
+    pub path: PathBuf,
+    /// Pinned SHA-256 of the program, lower case hex.
+    pub sha256: Option<String>,
+    /// Passed to the program.
+    pub settings: BTreeMap<String, String>,
+    /// Time between two calls.
+    pub interval: Duration,
+    /// The points it reads, in this order.
+    pub inputs: Vec<InputRef>,
+    /// The points it computes, in this order; they are points of the connection too.
+    pub outputs: Vec<PointPath>,
+}
+
 /// OPC UA message security policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpcUaPolicy {
@@ -767,6 +786,8 @@ pub struct ConnectionConfig {
     pub mqtt: Option<MqttIngestSettings>,
     /// Settings of `connector: sparkplug`.
     pub sparkplug: Option<SparkplugIngestSettings>,
+    /// Programs that compute points of this connection (FR-D14).
+    pub processors: Vec<ProcessorSettings>,
     /// Settings of `connector: plugin`.
     pub plugin: Option<PluginSettings>,
     /// Settings of `connector: opcua`.
@@ -918,6 +939,13 @@ pub enum Derived {
         of: InputRef,
         /// What is computed.
         function: FilterFunction,
+    },
+    /// Computed by a processor of the connection (FR-D14).
+    Processor {
+        /// The processor.
+        processor: Segment,
+        /// Its inputs.
+        inputs: Vec<InputRef>,
     },
     /// The value of one point each time another one changes.
     Sample {

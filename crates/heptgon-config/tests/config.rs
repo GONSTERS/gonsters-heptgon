@@ -861,3 +861,79 @@ connections:
         assert!(message.contains("cycle"), "{first} / {second}: {message}");
     }
 }
+
+const PROCESSED: &str = "
+node: { id: n1, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: { overflow: drop_oldest } }]
+connections:
+  - id: press
+    connector: sim
+    asset: a
+    points:
+      - { path: temp, address: counter, type: int16 }
+      - { path: hot, type: bool, expression: '[health/score] > 50' }
+    processors:
+      - id: health
+        path: /usr/lib/heptgon/plugins/health
+        settings: { threshold: '80' }
+        inputs: [temp, 'meter:power']
+        outputs:
+          - { path: health/score, type: float64 }
+          - { path: health/note, type: string }
+  - id: meter
+    connector: sim
+    asset: m
+    points:
+      - { path: power, address: counter, type: int16 }
+";
+
+#[test]
+fn a_processor_gives_points_of_its_connection() {
+    let config = Config::parse(PROCESSED).unwrap();
+    let press = &config.connections[0];
+    let processor = &press.processors[0];
+    assert_eq!(processor.interval, std::time::Duration::from_secs(1));
+    assert_eq!(processor.inputs.len(), 2);
+    let points: Vec<String> = press.points.iter().map(|p| p.path.to_string()).collect();
+    assert_eq!(points, ["temp", "hot", "health/score", "health/note"]);
+    assert_eq!(press.points[2].address, "processor:health");
+}
+
+#[test]
+fn a_processor_that_cannot_work_is_refused() {
+    for (from, to, why) in [
+        (
+            "inputs: [temp, 'meter:power']",
+            "inputs: []",
+            "1 to 256 inputs",
+        ),
+        (
+            "inputs: [temp, 'meter:power']",
+            "inputs: [nothing]",
+            "nothing",
+        ),
+        (
+            "inputs: [temp, 'meter:power']",
+            "inputs: [health/note]",
+            "cycle",
+        ),
+        ("inputs: [temp, 'meter:power']", "inputs: [hot]", "cycle"),
+        (
+            "path: /usr/lib/heptgon/plugins/health",
+            "path: health",
+            "absolute",
+        ),
+        ("path: health/note", "path: temp", "duplicate point"),
+        (
+            "id: health\n",
+            "id: health\n        interval_ms: 50\n",
+            "interval_ms",
+        ),
+        ("settings: { threshold: '80' }", "sha256: abc", "64 hex"),
+    ] {
+        let yaml = PROCESSED.replacen(from, to, 1);
+        assert_ne!(yaml, PROCESSED, "{from}");
+        let message = Config::parse(&yaml).unwrap_err().to_string();
+        assert!(message.contains(why), "{to}: {message}");
+    }
+}

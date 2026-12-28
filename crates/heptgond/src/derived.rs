@@ -134,6 +134,8 @@ enum Rule {
         function: FilterFunction,
         state: Filtered,
     },
+    /// Computed by a program; the daemon feeds its answers in as readings (FR-D14).
+    Processor { inputs: Vec<Source> },
     Sample {
         of: Source,
         on: Source,
@@ -196,6 +198,12 @@ impl DerivedPoint {
                 },
                 point.interval,
             ),
+            Derived::Processor { inputs, .. } => (
+                Rule::Processor {
+                    inputs: inputs.iter().map(id).collect(),
+                },
+                point.interval,
+            ),
             Derived::Sample { of, on, edge } => (
                 Rule::Sample {
                     of: id(of),
@@ -218,7 +226,7 @@ impl DerivedPoint {
     /// Every input of the point, which has to be computed before it.
     pub(crate) fn sources(&self) -> Vec<&Source> {
         match &self.rule {
-            Rule::Expression { inputs, .. } => inputs.iter().collect(),
+            Rule::Expression { inputs, .. } | Rule::Processor { inputs } => inputs.iter().collect(),
             Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => vec![of],
             Rule::Sample { of, on, .. } => vec![of, on],
         }
@@ -229,7 +237,7 @@ impl DerivedPoint {
         match &self.rule {
             Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => Some(of),
             Rule::Sample { on, .. } => Some(on),
-            Rule::Expression { .. } => None,
+            Rule::Expression { .. } | Rule::Processor { .. } => None,
         }
     }
 
@@ -283,7 +291,7 @@ impl DerivedPoint {
                 }
                 return;
             }
-            Rule::Expression { .. } => return,
+            Rule::Expression { .. } | Rule::Processor { .. } => return,
         };
         match value.and_then(number).filter(|_| quality == Quality::Good) {
             Some(x) => {
@@ -356,8 +364,8 @@ impl DerivedPoint {
                 }
                 (expr.eval(&values), worst.0, worst.1)
             }
-            // Answered above.
-            Rule::Sample { .. } => return None,
+            // Answered above, or by the program.
+            Rule::Sample { .. } | Rule::Processor { .. } => return None,
             Rule::Filter {
                 of,
                 function,

@@ -216,6 +216,9 @@ pub(crate) struct RawConnection {
     /// `plugin` connections only.
     #[serde(default)]
     pub(crate) plugin: Option<RawPlugin>,
+    /// Programs that compute points of this connection from other points (FR-D14, experimental).
+    #[serde(default)]
+    pub(crate) processors: Vec<RawProcessor>,
     /// `opcua` connections only.
     #[serde(default)]
     pub(crate) opcua: Option<RawOpcUa>,
@@ -370,6 +373,47 @@ pub(crate) struct RawPlugin {
     #[serde(default)]
     #[schemars(extend("x-secret" = true))]
     pub(crate) secrets: Option<BTreeMap<String, String>>,
+}
+
+/// A processor plugin (ADR-0046): it computes `outputs` from `inputs`.
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawProcessor {
+    #[schemars(with = "String")]
+    pub(crate) id: Spanned<String>,
+    /// Absolute path of the program, inside the plugin directory.
+    #[schemars(with = "String")]
+    pub(crate) path: Spanned<String>,
+    /// SHA-256 of the program, 64 hex characters.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) sha256: Option<Spanned<String>>,
+    /// Passed to the program as it is.
+    #[serde(default)]
+    pub(crate) settings: Option<BTreeMap<String, String>>,
+    /// Time between two calls, 100 to 3600000 (default 1000).
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) interval_ms: Option<Spanned<u32>>,
+    /// 1 to 256 points, as `<path>` or `<connection>:<path>`.
+    #[schemars(with = "Vec<String>")]
+    pub(crate) inputs: Spanned<Vec<String>>,
+    /// 1 to 64 points that the program computes.
+    pub(crate) outputs: Vec<RawOutput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOutput {
+    #[schemars(with = "String")]
+    pub(crate) path: Spanned<String>,
+    #[serde(rename = "type")]
+    #[schemars(with = "String")]
+    pub(crate) data_type: Spanned<String>,
+    #[serde(default)]
+    pub(crate) unit: Option<String>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
 }
 
 /// MQTT ingest. The topics to subscribe to come from the point addresses.

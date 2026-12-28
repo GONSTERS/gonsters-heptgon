@@ -15,7 +15,7 @@ use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
 use crate::model::StandbyConfig;
-use crate::model::{AggregateFunction, Derived, Edge, FilterFunction, InputRef};
+use crate::model::{AggregateFunction, Derived, Edge, FilterFunction, InputRef, ProcessorSettings};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -26,8 +26,8 @@ use crate::model::{
     SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawQueue, RawSample,
-    RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawProcessor, RawQueue,
+    RawSample, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -1338,6 +1338,11 @@ fn validate_connection(
         ok = false;
     }
 
+    let processors = validate_processors(&base, &raw.processors, problems);
+    if processors.is_none() {
+        ok = false;
+    }
+
     let mut points = Vec::new();
     for (i, p) in raw.points.iter().enumerate() {
         let point = validate_point(
@@ -1365,6 +1370,22 @@ fn validate_connection(
         }
     }
 
+    for (i, processor) in processors.iter().flatten().enumerate() {
+        for (n, (output, raw_output)) in processor.outputs.iter().enumerate() {
+            let here = format!("{base}.processors[{i}].outputs[{n}].path");
+            let Some(asset) = asset.as_ref() else { break };
+            let pid = PointId::new(asset.clone(), output.path.clone());
+            if let Some(first) = point_ids.get(&pid) {
+                let why = format!("duplicate point '{pid}'; first defined at {first}");
+                problems.add(here, Some(raw_output), why);
+                ok = false;
+            } else {
+                point_ids.insert(pid, here);
+                points.push(output.clone());
+            }
+        }
+    }
+
     if !ok {
         return None;
     }
@@ -1380,6 +1401,7 @@ fn validate_connection(
         modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
         mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
         sparkplug: blocks.as_ref().and_then(|b| b.sparkplug.clone()),
+        processors: processors?.into_iter().map(|p| p.settings).collect(),
         plugin: blocks.as_ref().and_then(|b| b.plugin.clone()),
         opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
         s7: blocks.as_ref().and_then(|b| b.s7.clone()),
@@ -1420,6 +1442,147 @@ fn point_path(base: &str, raw: &RawPoint, problems: &mut Problems) -> Option<Poi
     parse("dataset", &dataset.value, dataset)?;
     let joined = format!("{}/{}", dataset.value, raw.path.value);
     parse("path", &joined, &raw.path)
+}
+
+/// Most processors of a connection, inputs and outputs of one.
+const MAX_PROCESSORS: usize = 16;
+const MAX_PROCESSOR_INPUTS: usize = 256;
+const MAX_PROCESSOR_OUTPUTS: usize = 64;
+const PROCESSOR_INTERVAL_MS: std::ops::RangeInclusive<u32> = 100..=3_600_000;
+
+fn validate_processors(
+    base: &str,
+    raw: &[RawProcessor],
+    problems: &mut Problems,
+) -> Option<Vec<Processor>> {
+    if raw.len() > MAX_PROCESSORS {
+        let why = format!("a connection has at most {MAX_PROCESSORS} processors");
+        problems.add::<()>(format!("{base}.processors"), None, why);
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let all: Vec<_> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let base = format!("{base}.processors[{i}]");
+            let processor = validate_processor(&base, p, problems);
+            if !ids.insert(p.id.value.as_str()) {
+                let why = format!("duplicate processor id '{}'", p.id.value);
+                problems.add(format!("{base}.id"), Some(&p.id), why);
+                return None;
+            }
+            processor
+        })
+        .collect();
+    all.into_iter().collect()
+}
+
+/// A processor and the points that its outputs become.
+struct Processor {
+    settings: ProcessorSettings,
+    outputs: Vec<(PointConfig, Spanned<String>)>,
+}
+
+fn validate_processor(
+    base: &str,
+    raw: &RawProcessor,
+    problems: &mut Problems,
+) -> Option<Processor> {
+    let id = segment(&raw.id, format!("{base}.id"), problems);
+    let mut ok = true;
+    let path = PathBuf::from(&raw.path.value);
+    if !path.is_absolute() {
+        problems.add(
+            format!("{base}.path"),
+            Some(&raw.path),
+            "must be an absolute path",
+        );
+        ok = false;
+    }
+    if let Some(hash) = &raw.sha256
+        && (hash.value.len() != 64 || !hash.value.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        let here = format!("{base}.sha256");
+        problems.add(here, Some(hash), "expected 64 hex characters");
+        ok = false;
+    }
+    let interval = interval(
+        raw.interval_ms.as_ref(),
+        Duration::from_millis(u64::from(DEFAULT_INTERVAL_MS)),
+        format!("{base}.interval_ms"),
+        problems,
+    );
+    if let Some(ms) = &raw.interval_ms
+        && !PROCESSOR_INTERVAL_MS.contains(&ms.value)
+    {
+        let why = "interval_ms of a processor is 100 to 3600000";
+        problems.add(format!("{base}.interval_ms"), Some(ms), why);
+        ok = false;
+    }
+    let count = raw.inputs.value.len();
+    if !(1..=MAX_PROCESSOR_INPUTS).contains(&count) {
+        let why = format!("a processor has 1 to {MAX_PROCESSOR_INPUTS} inputs");
+        problems.add(format!("{base}.inputs"), Some(&raw.inputs), why);
+        ok = false;
+    }
+    if !(1..=MAX_PROCESSOR_OUTPUTS).contains(&raw.outputs.len()) {
+        let why = format!("a processor has 1 to {MAX_PROCESSOR_OUTPUTS} outputs");
+        problems.add::<()>(format!("{base}.outputs"), None, why);
+        ok = false;
+    }
+    let inputs: Vec<_> = raw
+        .inputs
+        .value
+        .iter()
+        .take(MAX_PROCESSOR_INPUTS)
+        .map(|name| input_ref(&format!("{base}.inputs"), name, &raw.path, problems))
+        .collect();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>();
+    let id = id?;
+    let interval = interval?;
+    let inputs = inputs?;
+    let outputs: Vec<_> = raw
+        .outputs
+        .iter()
+        .take(MAX_PROCESSOR_OUTPUTS)
+        .enumerate()
+        .map(|(n, o)| {
+            let here = format!("{base}.outputs[{n}]");
+            let path = PointPath::parse(&o.path.value).inspect_err(|e| {
+                problems.add(format!("{here}.path"), Some(&o.path), e.to_string());
+            });
+            let data_type = o.data_type.value.parse::<DataType>().inspect_err(|e| {
+                problems.add(format!("{here}.type"), Some(&o.data_type), e.to_string());
+            });
+            let point = PointConfig {
+                path: path.ok()?,
+                address: format!("processor:{id}"),
+                data_type: data_type.ok()?,
+                unit: o.unit.clone(),
+                interval,
+                description: o.description.clone(),
+                range: None,
+                transform: TransformSettings::default(),
+                derived: Some(Derived::Processor {
+                    processor: id.clone(),
+                    inputs: inputs.clone(),
+                }),
+            };
+            Some((point, o.path.clone()))
+        })
+        .collect();
+    let outputs = outputs.into_iter().collect::<Option<Vec<_>>>()?;
+    let settings = ProcessorSettings {
+        id,
+        path,
+        sha256: raw.sha256.as_ref().map(|h| h.value.to_ascii_lowercase()),
+        settings: raw.settings.clone().unwrap_or_default(),
+        interval,
+        inputs,
+        outputs: outputs.iter().map(|o| o.0.path.clone()).collect(),
+    };
+    ok.then_some(Processor { settings, outputs })
 }
 
 fn validate_point(
@@ -1757,6 +1920,7 @@ fn check_inputs(
                     std::slice::from_ref(of)
                 }
                 Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
+                Some(Derived::Processor { inputs, .. }) => inputs,
             };
             let mut wrong = |message: String| {
                 problems.add::<()>(format!("connections[{i}].points"), None, message);
@@ -1788,6 +1952,17 @@ fn check_inputs(
                         here(of)
                     ));
                 }
+            } else if let Some(Derived::Processor { processor, .. }) = &p.derived {
+                // A program takes and gives any type; the points only have to be there.
+                for input in inputs {
+                    if find(input).is_ok_and(|q| q.is_none()) {
+                        wrong(format!(
+                            "processor '{processor}': '{input}' is not a point that {}",
+                            here(input)
+                        ));
+                    }
+                }
+                continue;
             } else if !fits(&p.data_type) {
                 wrong(format!(
                     "derived point '{}' must be a number or a bool",
@@ -1818,7 +1993,9 @@ fn check_cycles(connections: &[Option<ConnectionConfig>], problems: &mut Problem
         for p in &c.points {
             let inputs: Vec<&InputRef> = match &p.derived {
                 None => continue,
-                Some(Derived::Expression { inputs, .. }) => inputs.iter().collect(),
+                Some(Derived::Expression { inputs, .. } | Derived::Processor { inputs, .. }) => {
+                    inputs.iter().collect()
+                }
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => vec![of],
                 Some(Derived::Sample { of, on, .. }) => vec![of, on],
             };

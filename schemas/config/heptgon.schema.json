@@ -386,6 +386,13 @@
             "$ref": "#/$defs/RawPoint"
           }
         },
+        "processors": {
+          "description": "Programs that compute points of this connection from other points (FR-D14, experimental).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawProcessor"
+          }
+        },
         "s7": {
           "description": "`s7` connections only.",
           "anyOf": [
@@ -1334,6 +1341,36 @@
       },
       "additionalProperties": false
     },
+    "RawOutput": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "type"
+      ]
+    },
     "RawPlugin": {
       "description": "An out-of-process plugin (experimental). Point addresses are those of the plugin.",
       "type": "object",
@@ -1531,6 +1568,69 @@
       "required": [
         "path",
         "type"
+      ]
+    },
+    "RawProcessor": {
+      "description": "A processor plugin (ADR-0046): it computes `outputs` from `inputs`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "inputs": {
+          "description": "1 to 256 points, as `<path>` or `<connection>:<path>`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interval_ms": {
+          "description": "Time between two calls, 100 to 3600000 (default 1000).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "outputs": {
+          "description": "1 to 64 points that the program computes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawOutput"
+          }
+        },
+        "path": {
+          "description": "Absolute path of the program, inside the plugin directory.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Passed to the program as it is.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "sha256": {
+          "description": "SHA-256 of the program, 64 hex characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "inputs",
+        "outputs"
       ]
     },
     "RawQueue": {
