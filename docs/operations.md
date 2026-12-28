@@ -105,8 +105,8 @@ A process crash or `kill -9` loses nothing in any mode. On flash storage keep `i
 
 ## Availability and many assets
 
-`heptgond` has no high availability of its own: no cluster, no standby instance, no failover
-between brokers.
+`heptgond` has no cluster and no failover between brokers. For one gateway that takes over from
+another, see [Active and standby](#active-and-standby).
 
 With many assets, run one gateway per area or line:
 
@@ -119,9 +119,9 @@ devices of area C  --  gateway C  --/
 - One gateway that fails then affects its own area only.
 - Give every gateway its own `node.id`, and do not let two of them publish the same assets.
 - Availability of the broker is the broker's job (for example a broker cluster behind one address).
-- A spare gateway stays stopped, with the configuration and the secrets already on it. Two that
-  read the same devices at once publish everything twice and take two of the device's connection
-  slots. Switching over is manual, and the queue of the failed gateway stays on its disk.
+- Two gateways that read the same devices at once publish everything twice and take two of the
+  device's connection slots. A spare therefore runs as a standby, or stays stopped with the
+  configuration and the secrets already on it.
 - Start with the areas you have, measure CPU, memory and `heptgon_queue_depth`, and add a gateway
   when one is not enough. The limit is often how fast the devices answer.
 
