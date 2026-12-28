@@ -1,11 +1,16 @@
 //! Warm standby (FR-R06): the daemon watches the status of another gateway on the broker and
 //! reads the devices only while that one is away. It subscribes and nothing else.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use heptgon_sink_json::client::{Events, LinkEvent, Publisher};
+use heptgon_sink_json::encode::SharedConfig;
 use tokio::sync::watch;
 use tokio::time::Instant;
+
+use crate::shared::differences;
+use crate::status::DaemonStatus;
 
 /// Decides from what arrives whether this gateway has to take over. The clocks of the two
 /// gateways are never compared.
@@ -59,6 +64,14 @@ impl Watch {
     }
 }
 
+/// Compares the config of the active gateway, as its status tells it, with the own one.
+pub(crate) struct Compare {
+    pub(crate) mine: watch::Receiver<SharedConfig>,
+    pub(crate) status: Arc<DaemonStatus>,
+    /// Node id of the active gateway.
+    pub(crate) of: String,
+}
+
 /// Sends `true` on `active` when this gateway has to read, `false` when the other one is back.
 pub(crate) async fn watch_active<P: Publisher, E: Events>(
     publisher: P,
@@ -66,7 +79,10 @@ pub(crate) async fn watch_active<P: Publisher, E: Events>(
     topic: String,
     after: Duration,
     active: watch::Sender<bool>,
+    mut compare: Compare,
 ) {
+    // The last status of the active gateway, to compare again after a reload of this one.
+    let mut theirs: Vec<u8> = Vec::new();
     let mut watch = Watch {
         after,
         deadline: None,
@@ -94,13 +110,22 @@ pub(crate) async fn watch_active<P: Publisher, E: Events>(
                     }
                 }
                 LinkEvent::Disconnected { .. } => watch.lost(),
-                LinkEvent::Message { topic: at, payload }
-                    if at == topic && watch.status(&payload, Instant::now()) =>
-                {
-                    active.send_if_modified(|a| std::mem::replace(a, false));
+                LinkEvent::Message { topic: at, payload } if at == topic => {
+                    if watch.status(&payload, Instant::now()) {
+                        active.send_if_modified(|a| std::mem::replace(a, false));
+                    }
+                    if let Some(found) = differences(&compare.mine.borrow(), &payload) {
+                        compare.status.standby_differs(&compare.of, &found);
+                        theirs = payload;
+                    }
                 }
                 _ => {}
             },
+            Ok(()) = compare.mine.changed() => {
+                if let Some(found) = differences(&compare.mine.borrow_and_update(), &theirs) {
+                    compare.status.standby_differs(&compare.of, &found);
+                }
+            }
         }
     }
 }

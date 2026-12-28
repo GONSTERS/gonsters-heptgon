@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use heptgon_config::Config;
-use heptgon_config::model::{MqttVersion, SinkConfig};
+use heptgon_config::model::{MqttVersion, SaslMechanism, SinkConfig, SinkKind};
 use heptgon_config::secret::SecretError;
 use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
@@ -58,6 +58,8 @@ pub(crate) fn node_info(
         epoch,
         started,
         heartbeat_s: sink.heartbeat_s,
+        standby_of: config.node.standby.as_ref().map(|s| s.of.clone()),
+        shared: Some(crate::shared::shared_config(config)),
     }
 }
 
@@ -109,6 +111,7 @@ pub(crate) fn sink_setup(
         delivery: DeliverySettings {
             window: usize::try_from(sink.queue.inflight).unwrap_or(32),
             replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
+            republish_state: sink.kind.is_mqtt(),
             ..DeliverySettings::default()
         },
         publish_latency,
@@ -213,6 +216,92 @@ pub(crate) fn link_settings(
     let will = will_message(&config.namespace(), node, &options(sink))
         .map_err(|e| StartError::Other(e.to_string()))?;
     link(config, sink, will, PayloadKind::Json)
+}
+
+/// What the transport of an `http-push` sink is given.
+pub(crate) fn http_options(sink: &SinkConfig) -> Result<heptgon_sink_http::Options, StartError> {
+    let http = sink
+        .http
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no HTTP settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    let (format, path) = if sink.kind == SinkKind::InfluxDb {
+        // The lines carry milliseconds.
+        let join = if http.path.contains('?') { '&' } else { '?' };
+        let path = format!("{}{join}precision=ms", http.path);
+        (heptgon_sink_http::Format::InfluxLines, path)
+    } else {
+        (heptgon_sink_http::Format::Messages, http.path.clone())
+    };
+    Ok(heptgon_sink_http::Options {
+        format,
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        path,
+        tls,
+        username: sink.username.clone(),
+        password,
+        batch_max: usize::from(http.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the transport of a `postgresql` sink is given.
+pub(crate) fn postgres_options(
+    sink: &SinkConfig,
+) -> Result<heptgon_sink_postgres::Options, StartError> {
+    let database = sink
+        .database
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no database settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_postgres::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        database: database.name.clone(),
+        table: database.table.clone(),
+        username: sink.username.clone().unwrap_or_default(),
+        password,
+        tls,
+        batch_max: usize::from(database.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the transport of a `kafka` sink is given.
+pub(crate) fn kafka_options(sink: &SinkConfig) -> Result<heptgon_sink_kafka::Options, StartError> {
+    let kafka = sink
+        .kafka
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no Kafka settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    let login = sink
+        .username
+        .clone()
+        .zip(password)
+        .map(|(username, password)| heptgon_sink_kafka::Login {
+            mechanism: match kafka.sasl {
+                SaslMechanism::Plain => heptgon_sink_kafka::Mechanism::Plain,
+                SaslMechanism::ScramSha256 => heptgon_sink_kafka::Mechanism::ScramSha256,
+                SaslMechanism::ScramSha512 => heptgon_sink_kafka::Mechanism::ScramSha512,
+            },
+            username,
+            password,
+        });
+    let host = &sink.url.host;
+    let broker = if host.contains(':') {
+        format!("[{host}]:{}", sink.url.port)
+    } else {
+        format!("{host}:{}", sink.url.port)
+    };
+    Ok(heptgon_sink_kafka::Options {
+        brokers: vec![broker],
+        topic: kafka.topic.clone(),
+        tls,
+        login,
+        batch_max: usize::from(kafka.batch_max),
+        timeout: Duration::from_secs(30),
+    })
 }
 
 /// The Sparkplug devices of `config`: one per asset, its metrics in file order.

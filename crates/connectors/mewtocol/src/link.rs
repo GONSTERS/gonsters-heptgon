@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use heptgon_serial::{Line, Port};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::address::Area;
@@ -30,23 +30,24 @@ fn io(e: &std::io::Error) -> LinkError {
 
 #[derive(Debug)]
 pub(crate) struct Link {
-    stream: TcpStream,
+    stream: Port,
     wait: Duration,
     station: u8,
 }
 
 impl Link {
     pub(crate) async fn connect(
+        serial: Option<&Line>,
         host: &str,
         port: u16,
         wait: Duration,
         station: u8,
     ) -> Result<Self, LinkError> {
-        let stream = timeout(wait, TcpStream::connect((host, port)))
+        let stream = timeout(wait, Port::open(serial, host, port))
             .await
             .map_err(|_| LinkError::Timeout)?
-            .map_err(|e| io(&e))?;
-        stream.set_nodelay(true).map_err(|e| io(&e))?;
+            // The device that cannot be opened is named; a socket error only by its kind.
+            .map_err(|e| serial.map_or_else(|| io(&e), |_| LinkError::Io(e.to_string())))?;
         Ok(Self {
             stream,
             wait,
@@ -57,6 +58,7 @@ impl Link {
     /// One request, one answer frame. The protocol has no serial number, so anything after the frame
     /// means that answers and requests are out of step.
     async fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, LinkError> {
+        self.stream.discard_input();
         let stream = &mut self.stream;
         let answer = async {
             stream.write_all(request).await.map_err(|e| io(&e))?;

@@ -12,6 +12,15 @@
   import { losses } from '../lib/rates';
   import type { SinkReport, Status } from '../lib/types';
 
+  const KINDS: Record<string, string> = {
+    'mqtt-json': 'JSON',
+    'mqtt-sparkplug': 'Sparkplug B',
+    'http-push': 'JSON, HTTPS push',
+    influxdb: 'InfluxDB',
+    postgresql: 'PostgreSQL',
+    kafka: 'Kafka',
+  };
+
   const drawn = $derived(
     gateway.status ? parts(gateway.status, gateway.found, gateway.rates, gateway.old).outputs : [],
   );
@@ -137,7 +146,7 @@
       <section>
         <div>
           <h2>{plain(output.sink.id)}</h2>
-          <p class="soft">{output.sink.kind === 'mqtt-sparkplug' ? 'Sparkplug B' : 'JSON'}</p>
+          <p class="soft">{KINDS[output.sink.kind] ?? output.sink.kind}</p>
           {#if engineer}
             <p>
               <a class="l" href={editHash('sink', output.sink.id)}

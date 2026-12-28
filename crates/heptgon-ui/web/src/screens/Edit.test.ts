@@ -779,7 +779,7 @@ test('an mqtt test says that it proves sign-in only; browse is for OPC UA', asyn
   connections = [{ id: 'm', value: { id: 'm', connector: 'mqtt', asset: 'a' }, editable: true }];
   await open('#edit/connection/m');
   expect(main()).toContain('proves only the sign-in');
-  expect(main()).toContain('Only OPC UA connections can be browsed');
+  expect(main()).toContain('Only OPC UA, EtherNet/IP and ADS connections can be browsed');
   expect(button('Browse')).toBeUndefined();
 });
 
@@ -879,6 +879,14 @@ test.each([undefined, []])('a browse of a connection with points %j sends a plac
   await click('Add 1 ticked to the points');
   await click('Save to the draft');
   expect(changes().at(-1).change.value.points).toEqual([{ path: 'Node_0', address: 'ns=2;s=N0', type: 'float64' }]);
+});
+
+test.each(['eip', 'ads'])('an %s connection can be browsed', async (connector) => {
+  connections = [{ id: 'p', value: { id: 'p', connector, asset: 'a' }, editable: true }];
+  answers['POST /api/config/browse'] = () => [200, { connection: 'p', nodes: nodes(1) }];
+  await open('#edit/connection/p');
+  await click('Browse');
+  expect(changes()[0].change.value.points).toEqual([{ path: 'browse-placeholder', address: 'x', type: 'float64' }]);
 });
 
 test('a node whose address is in the points cannot be ticked again', async () => {

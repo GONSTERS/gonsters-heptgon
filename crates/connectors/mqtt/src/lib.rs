@@ -11,6 +11,9 @@
 //! **Fidelity:** tested against Mosquitto with a scripted publisher; no broker-specific features.
 
 mod extract;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod topic;
 
 use std::collections::HashMap;

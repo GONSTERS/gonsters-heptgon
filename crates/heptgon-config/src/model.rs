@@ -118,6 +118,22 @@ pub enum SinkKind {
     MqttJson,
     /// Sparkplug B v3.0 over MQTT.
     MqttSparkplug,
+    /// JSON UNS messages in HTTPS POST requests.
+    HttpPush,
+    /// Samples as InfluxDB line protocol.
+    InfluxDb,
+    /// Samples as rows of a PostgreSQL or TimescaleDB table.
+    Postgres,
+    /// JSON UNS messages as records of a Kafka topic.
+    Kafka,
+}
+
+impl SinkKind {
+    /// `true` for the two kinds that publish to an MQTT broker.
+    #[must_use]
+    pub const fn is_mqtt(self) -> bool {
+        matches!(self, Self::MqttJson | Self::MqttSparkplug)
+    }
 }
 
 /// MQTT protocol version.
@@ -175,6 +191,54 @@ pub struct SinkConfig {
     pub queue: QueueSettings,
     /// Sparkplug identity and behaviour. `Some` exactly when `kind` is [`SinkKind::MqttSparkplug`].
     pub sparkplug: Option<SparkplugSettings>,
+    /// Request settings. `Some` exactly for [`SinkKind::HttpPush`] and [`SinkKind::InfluxDb`].
+    pub http: Option<HttpPushSettings>,
+    /// Table settings. `Some` exactly for [`SinkKind::Postgres`].
+    pub database: Option<DatabaseSettings>,
+    /// Topic settings. `Some` exactly for [`SinkKind::Kafka`].
+    pub kafka: Option<KafkaSettings>,
+}
+
+/// How a Kafka login is shown to the broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaslMechanism {
+    /// `plain`.
+    Plain,
+    /// `scram-sha-256`.
+    ScramSha256,
+    /// `scram-sha-512`.
+    ScramSha512,
+}
+
+/// Settings only the Kafka output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaSettings {
+    /// Topic to produce to. It must exist.
+    pub topic: String,
+    /// Used when a user name is set (default `plain`).
+    pub sasl: SaslMechanism,
+    /// Most records in one request (default 500).
+    pub batch_max: u16,
+}
+
+/// Settings only the PostgreSQL output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSettings {
+    /// Database name.
+    pub name: String,
+    /// `table` or `schema.table` to insert into.
+    pub table: String,
+    /// Most rows in one statement (default 500).
+    pub batch_max: u16,
+}
+
+/// Settings only the HTTPS push sink has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpPushSettings {
+    /// Path and query of the URL, starting with `/`.
+    pub path: String,
+    /// Most messages in one request (default 100).
+    pub batch_max: u16,
 }
 
 /// Settings only the Sparkplug B sink has (FR-S02, FR-S05, FR-S07).
@@ -454,6 +518,25 @@ pub struct PluginSettings {
     pub secrets: BTreeMap<String, SecretRef>,
 }
 
+/// A processor plugin of a connection (ADR-0046).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessorSettings {
+    /// Unique in its connection.
+    pub id: Segment,
+    /// Absolute path of the program. The daemon only runs it from its plugin directory.
+    pub path: PathBuf,
+    /// Pinned SHA-256 of the program, lower case hex.
+    pub sha256: Option<String>,
+    /// Passed to the program.
+    pub settings: BTreeMap<String, String>,
+    /// Time between two calls.
+    pub interval: Duration,
+    /// The points it reads, in this order.
+    pub inputs: Vec<InputRef>,
+    /// The points it computes, in this order; they are points of the connection too.
+    pub outputs: Vec<PointPath>,
+}
+
 /// OPC UA message security policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpcUaPolicy {
@@ -661,6 +744,19 @@ pub enum SnmpSecurity {
     },
 }
 
+/// A serial line of 8 data bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerialSettings {
+    /// Device file.
+    pub device: String,
+    /// Speed in baud.
+    pub baud: u32,
+    /// Parity.
+    pub parity: Parity,
+    /// 1 or 2.
+    pub stop_bits: u8,
+}
+
 /// Settings of a DNP3 connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dnp3Settings {
@@ -672,6 +768,8 @@ pub struct Dnp3Settings {
     pub outstation_address: u16,
     /// Link address of this master.
     pub master_address: u16,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// Settings of an MTConnect connection.
@@ -724,6 +822,8 @@ pub struct HostlinkSettings {
     pub host: String,
     /// Port.
     pub port: u16,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// Settings of a MEWTOCOL connection.
@@ -735,6 +835,8 @@ pub struct MewtocolSettings {
     pub port: u16,
     /// Station (unit) number, 1 to 99.
     pub station: u8,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// Settings of an M-Bus connection.
@@ -744,6 +846,8 @@ pub struct MbusSettings {
     pub host: String,
     /// TCP port of the gateway.
     pub port: u16,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// One southbound connection and its points.
@@ -767,6 +871,8 @@ pub struct ConnectionConfig {
     pub mqtt: Option<MqttIngestSettings>,
     /// Settings of `connector: sparkplug`.
     pub sparkplug: Option<SparkplugIngestSettings>,
+    /// Programs that compute points of this connection (FR-D14).
+    pub processors: Vec<ProcessorSettings>,
     /// Settings of `connector: plugin`.
     pub plugin: Option<PluginSettings>,
     /// Settings of `connector: opcua`.
@@ -912,6 +1018,20 @@ pub enum Derived {
         /// Length of a window.
         window: Duration,
     },
+    /// One point smoothed, or how fast it changes.
+    Filter {
+        /// The input.
+        of: InputRef,
+        /// What is computed.
+        function: FilterFunction,
+    },
+    /// Computed by a processor of the connection (FR-D14).
+    Processor {
+        /// The processor.
+        processor: Segment,
+        /// Its inputs.
+        inputs: Vec<InputRef>,
+    },
     /// The value of one point each time another one changes.
     Sample {
         /// The point whose value is taken.
@@ -958,6 +1078,36 @@ pub enum AggregateFunction {
     Max,
     Mean,
     Count,
+    /// Standard deviation of the whole window (not of a sample of it).
+    StdDev,
+    /// Root mean square.
+    Rms,
+    /// Highest minus lowest.
+    Range,
+    /// Last minus first.
+    Delta,
+}
+
+/// What a filter computes from the readings of one point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterFunction {
+    /// First-order low-pass with this time constant.
+    LowPass {
+        /// Time constant.
+        tau: Duration,
+    },
+    /// Mean of the last readings.
+    Mean {
+        /// How many.
+        samples: u16,
+    },
+    /// Median of the last readings.
+    Median {
+        /// How many.
+        samples: u16,
+    },
+    /// Change per second between the last two readings.
+    Rate,
 }
 
 /// Optional transforms, applied in the order scale, bit, deadband (ADR-0007 order of `seq`).

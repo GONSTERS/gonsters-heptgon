@@ -67,6 +67,7 @@ struct Session {
     _stdin: Option<ChildStdin>,
     subscribe: bool,
     batch: bool,
+    process: bool,
     stream: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -75,6 +76,8 @@ pub struct PluginConnector {
     options: PluginOptions,
     points: Vec<PointSpec>,
     index: HashMap<PointId, u32>,
+    /// Names of the inputs of a processor.
+    inputs: Vec<String>,
     session: Option<Session>,
 }
 
@@ -187,6 +190,7 @@ impl PluginConnector {
             options,
             points: points.to_vec(),
             index,
+            inputs: Vec::new(),
             session: None,
         }
     }
@@ -288,6 +292,7 @@ impl PluginConnector {
             settings: self.options.settings.clone().into_iter().collect(),
             secrets: self.options.secrets.clone().into_iter().collect(),
             points,
+            inputs: self.inputs.clone(),
         };
         client
             .configure(self.request(configure))
@@ -303,6 +308,7 @@ impl PluginConnector {
             _stdin: stdin,
             subscribe: hello.subscribe,
             batch: hello.batch,
+            process: hello.process,
             stream: Mutex::new(None),
         })
     }
@@ -427,6 +433,10 @@ impl Connector for PluginConnector {
         Ok(subscription)
     }
 }
+
+mod processor;
+
+pub use processor::{Processor, Step};
 
 /// The default plugin directory, or `HEPTGON_PLUGIN_DIR`.
 #[must_use]

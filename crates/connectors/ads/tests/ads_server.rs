@@ -156,3 +156,30 @@ async fn conformance_outage_cycle() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_browse_lists_the_readable_symbols_and_only_reads() {
+    let plc = Plc::start().await;
+    let mut c = AdsConnector::new(plc.options(), &[]).unwrap();
+    c.connect().await.unwrap();
+    let found: Vec<_> = c
+        .browse()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|n| (n.address, n.data_type.unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("MAIN.Real".to_owned(), DataType::Float32),
+            ("MAIN.Int".to_owned(), DataType::Int16),
+            ("MAIN.Dint".to_owned(), DataType::Int32),
+            ("MAIN.Lreal".to_owned(), DataType::Float64),
+            ("MAIN.Name".to_owned(), DataType::String),
+            ("MAIN.Flag".to_owned(), DataType::Bool),
+        ]
+    );
+    let seen = plc.shared.requests.lock().unwrap().clone();
+    assert_eq!(seen, [(2, 0xF00C), (2, 0xF00B)]);
+}

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::fleet::FleetSettings;
+use crate::oidc::{CALLBACK_PATH, OidcSettings};
+use crate::sso::LdapSettings;
 
 /// Where the settings are read from without `--config`.
 pub const DEFAULT_PATH: &str = "/etc/heptgon-ui/heptgon-ui.yaml";
@@ -41,6 +43,10 @@ pub struct Settings {
     pub update_url: Option<String>,
     /// `fleet`: the broker whose gateway status topics are read. `None`: off.
     pub fleet: Option<FleetSettings>,
+    /// `sso.ldap`: the accounts of a directory may sign in too. `None`: local accounts only.
+    pub ldap: Option<LdapSettings>,
+    /// `sso.oidc`: sign-in through an `OpenID` provider. `None`: not offered.
+    pub oidc: Option<OidcSettings>,
 }
 
 /// Paths of the certificate and its key, both PEM.
@@ -74,6 +80,48 @@ struct Raw {
     mcp: Option<Mcp>,
     update: Option<Update>,
     fleet: Option<Fleet>,
+    sso: Option<Sso>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sso {
+    ldap: Option<Ldap>,
+    oidc: Option<OidcRaw>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OidcRaw {
+    issuer: String,
+    client_id: String,
+    client_secret_file: Option<PathBuf>,
+    redirect_url: String,
+    ca_file: Option<PathBuf>,
+    scopes: Option<Vec<String>>,
+    user_claim: Option<String>,
+    role_claim: Option<String>,
+    #[serde(default)]
+    engineers: Vec<String>,
+    #[serde(default)]
+    viewers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ldap {
+    url: String,
+    #[serde(default)]
+    starttls: bool,
+    ca_file: Option<PathBuf>,
+    user_dn: String,
+    search_base: String,
+    user_filter: String,
+    group_attribute: Option<String>,
+    #[serde(default)]
+    engineers: Vec<String>,
+    #[serde(default)]
+    viewers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -170,6 +218,102 @@ fn absolute(key: &str, path: PathBuf) -> Result<PathBuf, String> {
     } else {
         Err(format!("`{key}`: expected an absolute path"))
     }
+}
+
+fn ldap(raw: Ldap) -> Result<LdapSettings, String> {
+    let bad = "`sso.ldap.url`: expected `ldaps://host[:port]` or `ldap://host[:port]`";
+    let url: axum::http::Uri = raw.url.parse().map_err(|_| bad)?;
+    let authority = url.authority().ok_or(bad)?;
+    if authority.as_str().contains('@') || !matches!(url.path(), "" | "/") || url.query().is_some()
+    {
+        return Err(bad.into());
+    }
+    let loopback = matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]");
+    match url.scheme_str() {
+        Some("ldaps") if !raw.starttls => {}
+        Some("ldaps") => return Err("`sso.ldap.starttls` belongs to an `ldap://` URL".into()),
+        Some("ldap") if raw.starttls || loopback => {}
+        Some("ldap") => {
+            return Err(
+                "`sso.ldap`: a password goes over the network only with TLS: use `ldaps://` or \
+                 `starttls: true`"
+                    .into(),
+            );
+        }
+        _ => return Err(bad.into()),
+    }
+    for (key, value) in [("user_dn", &raw.user_dn), ("user_filter", &raw.user_filter)] {
+        if !value.contains("{user}") {
+            return Err(format!("`sso.ldap.{key}` must hold {{user}}"));
+        }
+    }
+    if raw.search_base.is_empty() {
+        return Err("`sso.ldap.search_base` is empty".into());
+    }
+    if raw.engineers.is_empty() && raw.viewers.is_empty() {
+        return Err("`sso.ldap`: list the groups under `engineers` or `viewers`".into());
+    }
+    Ok(LdapSettings {
+        url: raw.url,
+        starttls: raw.starttls,
+        ca_file: raw
+            .ca_file
+            .map(|p| absolute("sso.ldap.ca_file", p))
+            .transpose()?,
+        user_dn: raw.user_dn,
+        search_base: raw.search_base,
+        user_filter: raw.user_filter,
+        group_attribute: raw.group_attribute.unwrap_or_else(|| "memberOf".into()),
+        engineers: raw.engineers,
+        viewers: raw.viewers,
+    })
+}
+
+fn oidc(raw: OidcRaw, hosts: &[String]) -> Result<OidcSettings, String> {
+    for (key, value) in [("issuer", &raw.issuer), ("redirect_url", &raw.redirect_url)] {
+        if !crate::update::usable(value) || value.contains(['@', '#', '?']) {
+            return Err(format!(
+                "`sso.oidc.{key}`: expected `https://...`, or `http://` on this machine"
+            ));
+        }
+    }
+    let redirect: axum::http::Uri = raw
+        .redirect_url
+        .parse()
+        .map_err(|_| "`sso.oidc.redirect_url`: not an address")?;
+    let host = redirect.host().unwrap_or_default();
+    if redirect.path() != CALLBACK_PATH || !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+        return Err(format!(
+            "`sso.oidc.redirect_url`: a name of `hosts`, then `{CALLBACK_PATH}`"
+        ));
+    }
+    if raw.client_id.is_empty() {
+        return Err("`sso.oidc.client_id` is empty".into());
+    }
+    if raw.engineers.is_empty() && raw.viewers.is_empty() {
+        return Err("`sso.oidc`: list the values under `engineers` or `viewers`".into());
+    }
+    let scopes = raw
+        .scopes
+        .unwrap_or_else(|| vec!["openid".into(), "profile".into()]);
+    if !scopes.iter().any(|s| s == "openid") {
+        return Err("`sso.oidc.scopes` must list `openid`".into());
+    }
+    let file = |key: &str, path: Option<PathBuf>| path.map(|p| absolute(key, p)).transpose();
+    Ok(OidcSettings {
+        client_secret_file: file("sso.oidc.client_secret_file", raw.client_secret_file)?,
+        ca_file: file("sso.oidc.ca_file", raw.ca_file)?,
+        issuer: raw.issuer,
+        client_id: raw.client_id,
+        redirect_url: raw.redirect_url,
+        scopes,
+        user_claim: raw
+            .user_claim
+            .unwrap_or_else(|| "preferred_username".into()),
+        role_claim: raw.role_claim.unwrap_or_else(|| "groups".into()),
+        engineers: raw.engineers,
+        viewers: raw.viewers,
+    })
 }
 
 fn fleet(raw: Fleet) -> Result<FleetSettings, String> {
@@ -276,6 +420,17 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         }
         _ => None,
     };
+    let (ldap, openid) = match raw.sso {
+        None => (None, None),
+        Some(Sso {
+            ldap: None,
+            oidc: None,
+        }) => return Err("`sso`: expected `ldap` or `oidc`".into()),
+        Some(sso) => (
+            sso.ldap.map(ldap).transpose()?,
+            sso.oidc.map(|raw| oidc(raw, &hosts)).transpose()?,
+        ),
+    };
     Ok(Settings {
         listen,
         hosts,
@@ -288,6 +443,8 @@ fn parse(text: &str, state_env: Option<OsString>) -> Result<Settings, String> {
         mcp_enabled: raw.mcp.is_some_and(|mcp| mcp.enabled),
         update_url,
         fleet: raw.fleet.map(fleet).transpose()?,
+        ldap,
+        oidc: openid,
     })
 }
 
@@ -392,5 +549,81 @@ mod tests {
             mode(writable);
             refused(owner);
         }
+    }
+
+    #[test]
+    fn a_directory_is_only_asked_over_tls_and_needs_groups() {
+        let read = |url: &str, more: &str, dn: &str, groups: &str| {
+            let text = format!(
+                "state_dir: /s\nsso: {{ ldap: {{ url: '{url}', {more} user_dn: '{dn}', \
+                 search_base: 'dc=x', user_filter: '(uid={{user}})', {groups} }} }}\n"
+            );
+            parse(&text, None).map(|s| s.ldap)
+        };
+        let dn = "uid={user},dc=x";
+        let groups = "viewers: ['cn=v,dc=x']";
+        for (url, more) in [
+            ("ldaps://dc.example", ""),
+            ("ldap://dc.example", "starttls: true,"),
+            ("ldap://127.0.0.1:389", ""),
+        ] {
+            let ldap = read(url, more, dn, groups).unwrap().unwrap();
+            assert_eq!(ldap.group_attribute, "memberOf");
+        }
+        for (url, more, dn, groups) in [
+            ("ldap://dc.example", "", dn, groups),
+            ("ldaps://dc.example", "starttls: true,", dn, groups),
+            ("ldaps://who:pw@dc.example", "", dn, groups),
+            ("ldaps://dc.example/dc=x", "", dn, groups),
+            ("https://dc.example", "", dn, groups),
+            ("ldaps://dc.example", "", "uid=jane,dc=x", groups),
+            ("ldaps://dc.example", "", dn, "viewers: []"),
+            ("ldaps://dc.example", "ca_file: ca.pem,", dn, groups),
+        ] {
+            assert!(read(url, more, dn, groups).is_err(), "{url} {more} {dn}");
+        }
+        assert_eq!(parse("state_dir: /s\n", None).unwrap().ldap, None);
+    }
+
+    #[test]
+    fn the_provider_is_checked_and_sends_the_browser_back_to_this_server() {
+        let read = |issuer: &str, redirect: &str, more: &str| {
+            let text = format!(
+                "state_dir: /s\nsso: {{ oidc: {{ issuer: '{issuer}', client_id: h, \
+                 redirect_url: '{redirect}', {more} }} }}\n"
+            );
+            parse(&text, None).map(|s| s.oidc)
+        };
+        let back = "http://localhost:8443/api/oidc/callback";
+        let groups = "engineers: [e]";
+        let oidc = read("https://id.example/x", back, groups).unwrap().unwrap();
+        assert_eq!((oidc.role_claim.as_str(), oidc.scopes.len()), ("groups", 2));
+        for (issuer, redirect, more) in [
+            ("http://id.example", back, groups),
+            ("https://u@id.example", back, groups),
+            (
+                "https://id.example",
+                "https://other.example/api/oidc/callback",
+                groups,
+            ),
+            ("https://id.example", "http://localhost:8443/", groups),
+            ("https://id.example", back, "viewers: []"),
+            (
+                "https://id.example",
+                back,
+                "engineers: [e], scopes: [email]",
+            ),
+            (
+                "https://id.example",
+                back,
+                "engineers: [e], client_secret_file: s",
+            ),
+        ] {
+            assert!(
+                read(issuer, redirect, more).is_err(),
+                "{issuer} {redirect} {more}"
+            );
+        }
+        assert!(parse("state_dir: /s\nsso: {}\n", None).is_err());
     }
 }

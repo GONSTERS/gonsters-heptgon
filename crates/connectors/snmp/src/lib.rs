@@ -8,6 +8,9 @@
 //! with a real device (`docs/connectors/snmp.md`).
 
 mod ber;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod pdu;
 mod usm;
 

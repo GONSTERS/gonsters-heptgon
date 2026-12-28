@@ -7,6 +7,9 @@
 //! meter or gateway (`docs/connectors/mbus.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -15,11 +18,11 @@ use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, 
 use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::value::{DataType, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use frame::{Meter, Record};
+use heptgon_serial::Port;
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
@@ -33,6 +36,8 @@ pub struct MbusOptions {
     pub port: u16,
     /// Longest wait for one whole read; shared between the meters.
     pub timeout: Duration,
+    /// `Some`: a serial line; `host` and `port` are then not used.
+    pub serial: Option<heptgon_serial::Line>,
 }
 
 /// `primary:record`, for example `5:0` for the first record of meter 5.
@@ -50,23 +55,12 @@ fn io(e: &std::io::Error) -> ConnectorError {
 
 #[derive(Debug)]
 struct Link {
-    stream: TcpStream,
+    stream: Port,
     /// Meters that have had their link reset, with the next frame count bit.
     seen: std::collections::HashMap<u8, bool>,
 }
 
 impl Link {
-    /// Drops bytes left over from an answer that came too late.
-    fn drain(&self) {
-        let mut scratch = [0u8; 512];
-        // Bounded: a gateway that never stops sending must not hold the thread.
-        for _ in 0..16 {
-            if !matches!(self.stream.try_read(&mut scratch), Ok(n) if n > 0) {
-                break;
-            }
-        }
-    }
-
     /// Sends a request and reads one frame. `Ok(None)` is silence or noise from the meter; an
     /// error means the gateway connection is gone.
     async fn exchange(
@@ -74,7 +68,8 @@ impl Link {
         request: &[u8],
         wait: Duration,
     ) -> Result<Option<Vec<u8>>, ConnectorError> {
-        self.drain();
+        // Bytes left over from an answer that came too late.
+        self.stream.discard_input();
         self.stream.write_all(request).await.map_err(|e| io(&e))?;
         let stream = &mut self.stream;
         let answer = timeout(wait, async {
@@ -212,9 +207,9 @@ impl Connector for MbusConnector {
     async fn connect(&mut self) -> Result<(), ConnectorError> {
         self.disconnect().await;
         let o = &self.options;
-        let stream = timeout(o.timeout, TcpStream::connect((o.host.as_str(), o.port)))
+        let stream = timeout(o.timeout, Port::open(o.serial.as_ref(), &o.host, o.port))
             .await
-            .map_err(|_| ConnectorError::Timeout("TCP connect".into()))?
+            .map_err(|_| ConnectorError::Timeout("connect".into()))?
             .map_err(|e| io(&e))?;
         *self.link.get_mut() = Some(Link {
             stream,

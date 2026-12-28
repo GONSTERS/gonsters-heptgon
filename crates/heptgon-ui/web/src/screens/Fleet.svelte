@@ -54,7 +54,17 @@
       <tbody>
         {#each fleet.gateways as g (`${g.root}/${g.node}`)}
           <tr>
-            <th scope="row" class="m"><bdi>{plain(g.node)}</bdi></th>
+            <th scope="row">
+              <bdi class="m">{plain(g.node)}</bdi>
+              {#if g.standby_of}
+                <div>{t('fleet_standby_of', { node: plain(g.standby_of) })}</div>
+              {/if}
+              {#if g.config_differs.length}
+                <div class="w">
+                  <Mark state="warn" />{t('fleet_differs', { sections: g.config_differs.join(', ') })}
+                </div>
+              {/if}
+            </th>
             <td class="m"><bdi>{plain(g.root)}</bdi></td>
             <td><Mark state={MARKS[g.state]} />{t(`fleet_${g.state}`)}</td>
             <td>

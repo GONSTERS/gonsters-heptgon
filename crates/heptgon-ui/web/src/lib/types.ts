@@ -210,5 +210,7 @@ export type Fleet = {
     version: string | null;
     ts: string | null;
     connections: { id: string; state: string; error_code: string | null }[];
+    standby_of: string | null;
+    config_differs: string[];
   }[];
 };

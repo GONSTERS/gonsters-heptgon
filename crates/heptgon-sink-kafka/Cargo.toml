@@ -1,0 +1,25 @@
+[package]
+name = "heptgon-sink-kafka"
+description = "Kafka output: the messages of JSON UNS as records of one topic (FR-S06)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-mqtt.workspace = true
+heptgon-sink-http.workspace = true
+heptgon-sink-json.workspace = true
+thiserror.workspace = true
+rustls = { version = "0.23", default-features = false }
+rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }

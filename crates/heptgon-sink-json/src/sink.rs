@@ -35,7 +35,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::client::{Events, LinkError, LinkEvent, Publisher};
 use crate::encode::{
-    EncodeError, NodeInfo, OfflineReason, Options, PointMeta, alarm_message,
+    EncodeError, NodeInfo, OfflineReason, Options, PointMeta, SharedConfig, alarm_message,
     connection_event_message, connection_event_payload, connection_status_message,
     connection_status_payload, data_message, meta_message, node_offline_payload,
     node_online_payload, node_status_message,
@@ -75,6 +75,9 @@ pub struct DeliverySettings {
     pub expire_every: Duration,
     /// How often the queue is synced to disk. `None` leaves it to the queue's own policy.
     pub sync_every: Option<Duration>,
+    /// Send the last value of every point again after a reconnect, as state. A broker needs it;
+    /// an endpoint that takes each message once does not.
+    pub republish_state: bool,
 }
 
 impl Default for DeliverySettings {
@@ -84,6 +87,7 @@ impl Default for DeliverySettings {
             replay_max_msgs_per_s: 10_000,
             expire_every: Duration::from_secs(1),
             sync_every: Some(Duration::from_secs(1)),
+            republish_state: true,
         }
     }
 }
@@ -121,6 +125,8 @@ pub struct Update {
     pub connections: Vec<ConnectionInfo>,
     /// Connections removed.
     pub removed_connections: Vec<Segment>,
+    /// New hashes of the shared config, told in the node status.
+    pub shared: Option<SharedConfig>,
 }
 
 /// The queue, for the status API and metrics.
@@ -329,6 +335,9 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             )?;
             self.send(m).await?;
         }
+        if !self.setup.delivery.republish_state {
+            return Ok(());
+        }
         for (sample, id) in self.latest.values() {
             // A record of this run that has not been sent yet goes out as live data itself;
             // sending the state as well would duplicate it.
@@ -437,6 +446,14 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         for id in &update.removed_connections {
             self.setup.connections.retain(|c| &c.id != id);
             self.connections.remove(id);
+        }
+        if let Some(shared) = update.shared
+            && self.setup.node.shared.as_ref() != Some(&shared)
+        {
+            self.setup.node.shared = Some(shared);
+            if self.connected {
+                self.node_online().await?;
+            }
         }
         for info in update.connections {
             match self.setup.connections.iter_mut().find(|c| c.id == info.id) {

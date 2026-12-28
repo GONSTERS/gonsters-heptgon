@@ -1,0 +1,25 @@
+[package]
+name = "heptgon-sink-postgres"
+description = "PostgreSQL and TimescaleDB output: the samples of JSON UNS as rows (FR-S06)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-mqtt.workspace = true
+heptgon-sink-http.workspace = true
+heptgon-sink-json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.13"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }

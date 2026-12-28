@@ -53,8 +53,6 @@ const FORMS = [
  * table of a form, which has too many columns for any width.
  */
 async function fits(page: Page) {
-  page.removeAllListeners('console');
-  page.on('console', (m) => m.text().startsWith('DBG') && process.stdout.write(`${m.text()}\n`));
   const outside = await page.evaluate(() => {
     const mayPush = innerWidth > 760 && location.hash === '#connection/labels-03';
     const inForm = location.hash.startsWith('#edit/connection') || location.hash === '#start';
@@ -68,7 +66,6 @@ async function fits(page: Page) {
       if (part || !e.checkVisibility() || ((mayPush || inForm) && e.closest('.scroll'))) continue;
       const style = getComputedStyle(e);
       const pushed = !e.matches('textarea, .diff') && /auto|scroll/.test(style.overflowX) && e.scrollWidth > e.clientWidth;
-      if (e.matches('input.m')) console.log('DBG', pushed, style.overflowX, e.scrollWidth, e.clientWidth, e.getBoundingClientRect().right, document.documentElement.clientWidth);
       if (pushed || e.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5) {
         found.push(`${e.tagName} ${e.getAttribute('class')} ${e.textContent!.trim().slice(0, 40)}`);
       }

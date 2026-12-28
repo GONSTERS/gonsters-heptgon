@@ -41,7 +41,7 @@
   /** Every point has these. The others are chosen. */
   const CORE = ['path', 'address', 'type'];
   /** Change a value on its way, before it is published. */
-  const PROCESS = ['bit', 'scale', 'deadband', 'range', 'sample', 'aggregate', 'expression'];
+  const PROCESS = ['bit', 'scale', 'deadband', 'range', 'sample', 'aggregate', 'filter', 'expression'];
   const optional = untrack(() => fields)
     .map((f) => f.key)
     .filter((key) => !CORE.includes(key));

@@ -138,6 +138,23 @@ pub fn to_reading(r: v1::Reading, ty: &DataType) -> Reading {
     }
 }
 
+/// A reading of an input of a processor, which has the type that the peer sent. Arrays are not
+/// among the inputs and give `bad`.
+#[must_use]
+pub fn input(r: v1::Reading) -> Reading {
+    let ty = match r.value.as_ref().and_then(|v| v.kind.as_ref()) {
+        Some(Kind::Boolean(_)) => DataType::Bool,
+        Some(Kind::Signed(_)) => DataType::Int64,
+        Some(Kind::Unsigned(_)) => DataType::UInt64,
+        Some(Kind::Text(_)) => DataType::String,
+        Some(Kind::Raw(_)) => DataType::Bytes,
+        Some(Kind::UnixNanos(_)) => DataType::DateTime,
+        Some(Kind::Json(_)) => DataType::Json,
+        _ => DataType::Float64,
+    };
+    to_reading(r, &ty)
+}
+
 /// A connector error as a gRPC status.
 #[must_use]
 pub fn status(e: &ConnectorError) -> Status {

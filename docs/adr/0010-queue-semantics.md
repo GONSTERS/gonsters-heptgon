@@ -37,6 +37,10 @@ life, including across restarts.
 - A record that cannot be published (connection down) stays at the head. Nothing is skipped to
   reach later records.
 - On a broker restart or reconnect, every un-acked in-flight record is republished first.
+- A publish that has no PUBACK after 30 seconds ends the connection (the will is published), so
+  that it is sent again after the reconnect. Without this a broker that stays silent about one
+  publish, and otherwise keeps the connection, stops the queue for good (added 2026-12-28, found
+  with AWS IoT Core).
 
 ### 3. Replay flag (completes ADR-0006 rule 2)
 A record is published with `replay:true`, non-retained, if any of these holds:

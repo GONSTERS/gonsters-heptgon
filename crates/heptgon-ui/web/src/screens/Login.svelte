@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Language from '../components/Language.svelte';
-  import { ApiError, signIn } from '../lib/api';
+  import { ApiError, get, signIn } from '../lib/api';
   import { duration, t } from '../lib/i18n';
   import { session } from '../lib/session.svelte';
 
@@ -21,13 +21,30 @@
   const focusEmpty = () => (user.trim() ? passwordField : userField).focus();
   onMount(focusEmpty);
 
+  /** The sign-in service of the plant, if the gateway has one. */
+  let provider = $state(false);
+  onMount(async () => {
+    try {
+      provider = (await get<{ enabled: boolean }>('/api/oidc')).enabled === true;
+    } catch {
+      // The form works without it.
+    }
+  });
+  // The server sends the browser back here when that sign-in did not work.
+  const failed = new URLSearchParams(location.search).get('sso');
+
   function message(): string {
-    if (!problem) return session.ended ? t('session_ended') : '';
+    if (!problem) {
+      if (failed === 'denied') return t('sso_denied');
+      if (failed === 'unavailable') return t('sso_unavailable');
+      return session.ended ? t('session_ended') : '';
+    }
     if (problem === 'empty') return t('empty_fields');
     switch (problem.code) {
       case 'too_many_attempts':
         return t('too_many_attempts', { wait: duration(problem.retryAfter) });
       case 'bad_credentials':
+      case 'directory_unavailable':
       case 'busy':
       case 'no_connection':
         return t(problem.code);
@@ -66,7 +83,7 @@
 <form onsubmit={submit}>
   <!-- Filled in anew for each message, so that the same one is announced again. -->
   {#key problem}
-    {#if message()}<p role="alert" class={{ f: problem }}>{message()}</p>{/if}
+    {#if message()}<p role="alert" class={{ f: problem || failed }}>{message()}</p>{/if}
   {/key}
   <label class="field">
     {t('user_name')}
@@ -91,6 +108,7 @@
   </label>
   <button class="b p" disabled={busy}>{t('sign_in')}</button>
 </form>
+{#if provider}<p><a class="b" href="/api/oidc/start">{t('sso_sign_in')}</a></p>{/if}
 <div class="language"><Language /></div>
 </div>
 

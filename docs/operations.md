@@ -105,8 +105,8 @@ A process crash or `kill -9` loses nothing in any mode. On flash storage keep `i
 
 ## Availability and many assets
 
-`heptgond` has no high availability of its own: no cluster, no standby instance, no failover
-between brokers.
+`heptgond` has no cluster and no failover between brokers. For one gateway that takes over from
+another, see [Active and standby](#active-and-standby).
 
 With many assets, run one gateway per area or line:
 
@@ -119,9 +119,9 @@ devices of area C  --  gateway C  --/
 - One gateway that fails then affects its own area only.
 - Give every gateway its own `node.id`, and do not let two of them publish the same assets.
 - Availability of the broker is the broker's job (for example a broker cluster behind one address).
-- A spare gateway stays stopped, with the configuration and the secrets already on it. Two that
-  read the same devices at once publish everything twice and take two of the device's connection
-  slots. Switching over is manual, and the queue of the failed gateway stays on its disk.
+- Two gateways that read the same devices at once publish everything twice and take two of the
+  device's connection slots. A spare therefore runs as a standby, or stays stopped with the
+  configuration and the secrets already on it.
 - Start with the areas you have, measure CPU, memory and `heptgon_queue_depth`, and add a gateway
   when one is not enough. The limit is often how fast the devices answer.
 
@@ -141,6 +141,7 @@ What to alert on:
 | `heptgon_connection_state{state="online"} == 0` | `connection_state` | source unreachable |
 | `rate(heptgon_connection_read_errors_total[5m])` | `connection_read_errors_total{code}` | source errors by stable code |
 | `heptgon_connection_replaced_total` | `connection_replaced_total` | pushed values replaced by a newer one before they were read (subscription connectors, ADR-0015) |
+| `rate(heptgon_processor_errors_total[5m]) > 0` | `processor_errors_total` | a processor program fails; its points are bad ([processors.md](processors.md)) |
 | `heptgon_process_resident_memory_bytes` growing | `process_resident_memory_bytes` | memory is bounded by design, growth is a bug |
 
 `GET /readyz` is true when the config loaded, the queues work and the sinks run. It stays true
@@ -184,7 +185,7 @@ tools of the host and of the PLC.
 
 ## Support bundle and backup
 
-`heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml` writes one JSON file: versions, status,
+`heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token` writes one JSON file: versions, status,
 running config, events, metrics, config problems and the last 1000 log lines. It asks for no point
 value, and the API gives secrets as references only. It does hold device addresses and names, so read
 it before you send it. Run it as a user who can read the API token.
@@ -194,7 +195,8 @@ certificates) and, with the web UI, `/etc/heptgon-ui/` and `/var/lib/heptgon-ui/
 with owners and modes. It holds secrets and keys: the file is readable by its owner only; keep every
 copy as safe as the gateway. It is not encrypted. `--dir` takes other directories instead. Secret
 files that the config names outside these directories are not included, nor are environment
-variables. The queue in `/var/lib/heptgon/` is data in transit and is not backed up.
+variables. This covers the passwords stored from the web UI, in `/var/lib/heptgon/secrets`: keep
+them elsewhere too. The queue in `/var/lib/heptgon/` is data in transit and is not backed up.
 
 To restore, install the same version, stop the services, run
 `sudo tar -C / -xpf heptgon-backup.tar`, check with `heptgonctl validate` and start them again.
@@ -252,7 +254,13 @@ Know before relying on it:
 - A standby that cannot reach the broker changes nothing: it does not take over.
 - The clocks of the two gateways are not compared.
 - With a Sparkplug sink, a host sees two edge nodes, the standby one without values.
-- Both configs have to be kept the same by hand. A change of `node.standby` needs a restart.
+- Both configs have to be kept the same by hand. The standby compares them and warns: a log
+  line and an event when they start or stop to differ, `heptgon_standby_config_differs{section}`
+  and a note on the Gateways screen. The sections are `hierarchy` (enterprise, site, hierarchy),
+  `sinks` (address, kind, QoS, retain) and `connections`. Node ids, client ids, broker users and
+  certificates are left out. Only hashes are published, in the node status. An active gateway
+  older than this publishes none, and nothing is compared.
+- A change of `node.standby` needs a restart.
 - Its broker user needs to subscribe to the status topic of the active one.
 
 ## The web UI
@@ -366,9 +374,10 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on. `M
 - **Read-only.** There is no write path. If you need to be sure on the wire, point the connector at
   a test server that logs requests (`testenv/check-no-writes.sh`).
 
-### Serial ports (Modbus RTU)
+### Serial ports
 
-Modbus RTU is the only connector that opens a serial device. The packaged `heptgond.service` sets
+Modbus RTU opens a serial device, and so do Host Link, MEWTOCOL, M-Bus and DNP3 when configured
+with `device`. The packaged `heptgond.service` sets
 `PrivateDevices=true`, so the service does not see the host's serial ports. The package ships a
 drop-in that opens them ([packaging.md](packaging.md)):
 

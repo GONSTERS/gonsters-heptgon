@@ -12,6 +12,9 @@ const ERRORS = {
   not_active: 'agents_not_active',
 } as const;
 
+/** An account of a directory or sign-in service (the server names it `ldap:…` or `oidc:…`). */
+export const fromDirectory = (user: string) => /^(ldap|oidc):/.test(user);
+
 /** What the server said against a change of an account. */
 export function accountError(error: ApiError): string {
   if (error.code === 'too_many_attempts') return t('too_many_attempts', { wait: duration(error.retryAfter) });

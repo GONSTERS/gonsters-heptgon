@@ -201,7 +201,7 @@ publishes nothing.
   of its own.
 - One test at a time on the gateway, at most one a second. The connection's `timeout_ms` counts for at most 10 seconds in a test; a
   browse can take about a minute.
-- A serial port that a running Modbus RTU connection uses is refused. Another serial port that the draft names is opened.
+- A serial port that a running connection uses is refused. Another serial port that the draft names is opened.
 - A password reference from the config file (not one of the store) is sent by a test only if the connector settings (`mqtt`, `opcua` or
   `snmp`) are the same as those of a connection in the file; MQTT topics may differ. After another change, apply first, or set a new
   password under the field.
@@ -241,7 +241,7 @@ need TLS. See [mcp.md](mcp.md), and read its [risks](mcp.md#risks) first.
 
 ## Manual and About
 
-The menu under your name has **Manual**, the short [user manual](user-manual.md) ([Indonesian](user-manual.id.md)) in the language of the
+The menu under your name has **Manual**, the [user manual](user-manual.md) ([Indonesian](user-manual.id.md)) in the language of the
 pages, and **About**, with the versions of `heptgond` and of the pages. Both work offline.
 
 ## Users and roles
@@ -262,11 +262,88 @@ The name `unknown` is reserved: the list of sign-ins uses it for names that nobo
 Changes count at once, without a restart. Removing a user also ends their sessions. It also stops the
 [agents](mcp.md#make-a-token) whose tokens they created.
 
-**Forgotten password:** remove the user and add them again. This ends the [agent tokens](mcp.md) the user made. Nobody can read a password back; only a hash (Argon2id) is stored.
+**Forgotten password:** another Engineer sets a new one on **Users**, or remove the user and add them again on the gateway. This ends the [agent tokens](mcp.md) the user made. Nobody can read a password back; only a hash (Argon2id) is stored.
 
 A session ends after 30 minutes without use, after 12 hours, and when `heptgon-ui` restarts. After 5 wrong passwords for an account from
 one address, or 20 from one address for any accounts, sign-in from there is blocked for 1 minute, then longer after each further failure,
 up to 15 minutes.
+
+## Sign-in with a directory (LDAP, Active Directory)
+
+The web UI can let the people of a directory sign in with the same form. Local accounts keep working,
+also when the directory cannot be reached. Keep at least one local Engineer for that case.
+
+```yaml
+sso:
+  ldap:
+    url: ldaps://dc.plant.example            # or ldap://... with `starttls: true`
+    # ca_file: /etc/heptgon-ui/ldap-ca.pem   # default: the certificates of the system
+    user_dn: '{user}@plant.example'          # the name to bind with
+    search_base: 'dc=plant,dc=example'
+    user_filter: '(sAMAccountName={user})'
+    # group_attribute: memberOf              # the default
+    engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
+    viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
+```
+
+For OpenLDAP, `user_dn` is for example `uid={user},ou=people,dc=example`, and `user_filter` is
+`(uid={user})`. The server needs the `memberof` overlay, or another attribute that lists the groups on
+the entry of the person. If people may read only their own entry, set `search_base` to that entry:
+`uid={user},ou=people,dc=example`.
+
+How it works:
+
+- A name in the users file is always a local account. The directory is asked for other names only.
+- Heptgon binds as the person, finds exactly one entry and reads its groups. It uses no service
+  account and stores no directory password.
+- A person in none of the listed groups cannot sign in. Groups are compared by their full
+  distinguished name, without regard to case. Nested groups are not followed.
+- The audit and the screen show the account as `ldap:name`.
+- The role is read at sign-in and holds until the session ends (30 minutes without use, 12 hours at
+  most). To stop someone at once, restart `heptgon-ui`.
+- Such an account has no password to change here and cannot create agent tokens.
+- A password is sent over TLS only. Plain `ldap://` without `starttls` is accepted for a server on the
+  same machine.
+
+Tested against OpenLDAP 2.4 ([testenv/ldap/run.sh](../testenv/ldap/run.sh)). Active Directory has not
+been tested.
+
+## Sign-in with single sign-on (OpenID Connect)
+
+With an OpenID Connect provider (Microsoft Entra ID, Keycloak, Dex and others) the sign-in page shows
+**Sign in with SSO**. It can be set up beside the directory above or alone. Local accounts keep working.
+
+At the provider, register a web application with the redirect address
+`https://<a name of hosts>:8443/api/oidc/callback`, then:
+
+```yaml
+sso:
+  oidc:
+    issuer: https://id.plant.example/realms/plant   # exactly as the provider names itself
+    client_id: heptgon
+    client_secret_file: /etc/heptgon-ui/oidc-secret # leave out for a public client
+    redirect_url: https://gateway.plant.example:8443/api/oidc/callback
+    # ca_file: /etc/heptgon-ui/oidc-ca.pem          # default: the certificates of the system
+    # scopes: [openid, profile]                     # the default
+    # user_claim: preferred_username                # the default; `sub` if it is missing
+    # role_claim: groups                            # the default
+    engineers: [heptgon-engineers]
+    viewers: [heptgon-viewers]
+```
+
+The provider must put the groups or roles of the person into the ID token, in the claim
+`role_claim`. Many providers need this turned on, or a further scope. The values are compared exactly.
+The secret file must be readable by the user `heptgon-ui` and by nobody else.
+
+- The flow is authorization code with PKCE. Heptgon stores no token of the provider.
+- The audit and the screen show the account as `oidc:name`. Choose a `user_claim` that people cannot
+  change themselves and that is not given to someone else later.
+- The role holds until the session ends, as with a directory. **Sign out** ends the session of Heptgon
+  only: if the person is still signed in at the provider, **Sign in with SSO** lets them in again.
+- Such an account has no password to change here and cannot create agent tokens.
+
+Tested against Dex 2.41 ([testenv/oidc/run.sh](../testenv/oidc/run.sh)). Other providers have not been
+tested.
 
 ## Reach it from another machine
 
@@ -372,8 +449,7 @@ Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing f
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.
   The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`). Only the newest 500 of each are in memory, so many sign-ins
   can push older ones out of Activity. The journal is the record of who signed in, not this list.
-- **Use central accounts** (LDAP, OpenID Connect). Users are local to each gateway.
-- **Manage several gateways.** Each has its own UI.
+- **Manage several gateways.** Each has its own UI. **Gateways** only [shows the state](#many-gateways-on-one-screen) of the others.
 
 Like the rest of Heptgon, it was tested with simulators only, never with real PLCs.
 

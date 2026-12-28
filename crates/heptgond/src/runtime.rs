@@ -20,6 +20,7 @@ use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
 use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
+use heptgon_sink_json::encode::{NodeInfo, SharedConfig};
 use heptgon_sink_json::sink::{ConnectionInfo, Input, SinkStatus, Update, run as run_sink};
 use heptgon_sink_sparkplug::sink::{
     Input as SparkplugInput, SinkStatus as SparkplugStatus, run as run_sparkplug_sink,
@@ -34,12 +35,12 @@ use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
-    StartError, connection_devices, connection_metas, link_settings, node_info, queue_config,
-    queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings,
-    sparkplug_setup,
+    StartError, connection_devices, connection_metas, http_options, kafka_options, link_settings,
+    node_info, postgres_options, queue_config, queue_dir, queue_error, queue_fsync, sink_setup,
+    sparkplug_devices, sparkplug_link_settings, sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
-use crate::standby::watch_active;
+use crate::standby::{Compare, watch_active};
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
@@ -132,6 +133,8 @@ struct Daemon<P, E, F> {
     conns: HashMap<String, ConnHandle>,
     /// A standby while the other gateway reads: no connection runs.
     standing_by: bool,
+    /// What a standby compares with its active gateway; follows a reload.
+    shared: watch::Sender<SharedConfig>,
     next_generation: u64,
     exits: mpsc::UnboundedSender<SinkExit>,
     _types: std::marker::PhantomData<fn() -> (P, E)>,
@@ -168,6 +171,9 @@ where
         match sink.kind {
             SinkKind::MqttJson => self.open_json_sink(config, sink),
             SinkKind::MqttSparkplug => self.open_sparkplug_sink(config, sink),
+            SinkKind::HttpPush | SinkKind::InfluxDb => self.open_http_sink(config, sink),
+            SinkKind::Postgres => self.open_postgres_sink(config, sink),
+            SinkKind::Kafka => self.open_kafka_sink(config, sink),
         }
     }
 
@@ -241,6 +247,53 @@ where
         let link = link_settings(config, sink, &node)?;
         let (publisher, events) = (self.connect)(&link)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// HTTPS push: the JSON sink, its queue and its replay, over another transport (FR-S06).
+    fn open_http_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_http::connect(http_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// Rows in a database, with a queue and replay of its own (FR-S06).
+    fn open_postgres_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_postgres::connect(postgres_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// Records of a Kafka topic, with a queue and replay of its own (FR-S06).
+    fn open_kafka_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_kafka::connect(kafka_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    fn launch_json<P2: Publisher, E2: Events>(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+        node: NodeInfo,
+        publisher: P2,
+        events: E2,
+    ) -> Result<Launch<P, E, F>, RunError> {
         let (status_tx, status_rx) = watch::channel(SinkStatus::default());
         let setup = sink_setup(
             config,
@@ -322,13 +375,31 @@ where
             (self.connect)(&link).map_err(|e| StartError::Other(format!("standby: {e}")))?;
         let after = standby.takeover_after;
         Ok(tokio::spawn(watch_active(
-            publisher, events, topic, after, active,
+            publisher,
+            events,
+            topic,
+            after,
+            active,
+            Compare {
+                mine: self.shared.subscribe(),
+                status: Arc::clone(&self.status),
+                of: standby.of.to_string(),
+            },
         )))
     }
 
     fn start_connection(&mut self, plan: ConnectionPlan) {
-        let slots = match self.mapper.lock() {
-            Ok(mut m) => m.register(&plan),
+        // The outputs of the processors come in as readings too, after those of the connector.
+        let (slots, outputs) = match self.mapper.lock() {
+            Ok(mut m) => {
+                let mut slots = m.register(&plan);
+                let mut outputs = Vec::new();
+                for p in &plan.processors {
+                    outputs.push(slots.len());
+                    slots.extend(p.outputs.iter().filter_map(|id| m.slot(id)));
+                }
+                (slots, outputs)
+            }
             Err(_) => return,
         };
         let points = plan.specs.len() + plan.derived.len();
@@ -338,6 +409,7 @@ where
             connector,
             schedule,
             interval,
+            processors,
             ..
         } = plan;
         let conn_metrics = self.status.register_connection(id.as_str(), points);
@@ -346,6 +418,17 @@ where
         let mut settings =
             crate::settings::connection_settings(&self.supervisor, &schedule, interval);
         settings.metrics = Some(Arc::clone(&conn_metrics.read));
+        for (processor, first) in processors.into_iter().zip(outputs) {
+            tokio::spawn(crate::processors::run(
+                processor,
+                first,
+                id.clone(),
+                Arc::clone(&self.mapper),
+                Arc::clone(&self.status),
+                tx.clone(),
+                stop_rx.clone(),
+            ));
+        }
         let supervisor = tokio::spawn(supervise(
             connector,
             id.clone(),
@@ -690,7 +773,16 @@ where
         }
 
         // Tell the sinks that kept running which points and connections changed (meta).
-        let mut update = Update::default();
+        let shared = crate::shared::shared_config(&new);
+        let _ = self.shared.send_if_modified(|old| {
+            let changed = *old != shared;
+            old.clone_from(&shared);
+            changed
+        });
+        let mut update = Update {
+            shared: Some(shared),
+            ..Update::default()
+        };
         let touched: Vec<&ConnectionConfig> = new
             .connections
             .iter()
@@ -733,13 +825,7 @@ where
         for warning in new.replay_warnings() {
             tracing::warn!("{warning}");
         }
-        if !(update.points.is_empty()
-            && update.removed_points.is_empty()
-            && update.connections.is_empty()
-            && update.removed_connections.is_empty())
-        {
-            self.broadcast(Input::Update(update)).await;
-        }
+        self.broadcast(Input::Update(update)).await;
 
         (control.applied)(Arc::clone(&new));
         control.initial_hash = after;
@@ -818,6 +904,7 @@ where
         sinks: HashMap::new(),
         conns: HashMap::new(),
         standing_by: config.node.standby.is_some(),
+        shared: watch::channel(crate::shared::shared_config(&config)).0,
         next_generation: 0,
         exits,
         _types: std::marker::PhantomData,

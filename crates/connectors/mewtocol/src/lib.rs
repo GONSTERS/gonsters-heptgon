@@ -9,6 +9,9 @@
 
 mod address;
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 
 use std::collections::HashMap;
@@ -38,6 +41,8 @@ pub struct MewtocolOptions {
     pub station: u8,
     /// Longest wait for connect and for one answer.
     pub timeout: Duration,
+    /// `Some`: a serial line; `host` and `port` are then not used.
+    pub serial: Option<heptgon_serial::Line>,
 }
 
 /// The MEWTOCOL connector.
@@ -103,7 +108,7 @@ impl Connector for MewtocolConnector {
     async fn connect(&mut self) -> Result<(), ConnectorError> {
         self.disconnect().await;
         let o = &self.options;
-        let link = Link::connect(&o.host, o.port, o.timeout, o.station)
+        let link = Link::connect(o.serial.as_ref(), &o.host, o.port, o.timeout, o.station)
             .await
             .map_err(to_error)?;
         *self.link.get_mut() = Some(link);

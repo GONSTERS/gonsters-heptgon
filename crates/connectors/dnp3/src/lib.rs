@@ -9,6 +9,9 @@
 
 mod app;
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -17,11 +20,11 @@ use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, 
 use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::value::DataType;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use app::{Kind, Point};
+use heptgon_serial::Port;
 
 /// Name of this crate, used in diagnostics and conformance reports.
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
@@ -44,6 +47,8 @@ pub struct Dnp3Options {
     pub master_address: u16,
     /// Longest wait for connect and for one whole read.
     pub timeout: Duration,
+    /// `Some`: a serial line; `host` and `port` are then not used.
+    pub serial: Option<heptgon_serial::Line>,
 }
 
 fn io(e: &std::io::Error) -> ConnectorError {
@@ -56,7 +61,7 @@ fn protocol(message: &str) -> ConnectorError {
 
 #[derive(Debug)]
 struct Link {
-    stream: TcpStream,
+    stream: Port,
     master: u16,
     outstation: u16,
     sequence: u8,
@@ -269,9 +274,9 @@ impl Connector for Dnp3Connector {
     async fn connect(&mut self) -> Result<(), ConnectorError> {
         self.disconnect().await;
         let o = &self.options;
-        let stream = timeout(o.timeout, TcpStream::connect((o.host.as_str(), o.port)))
+        let stream = timeout(o.timeout, Port::open(o.serial.as_ref(), &o.host, o.port))
             .await
-            .map_err(|_| ConnectorError::Timeout("TCP connect".into()))?
+            .map_err(|_| ConnectorError::Timeout("connect".into()))?
             .map_err(|e| io(&e))?;
         let mut link = Link {
             stream,

@@ -1,5 +1,7 @@
 # Security
 
+Reporting and handling of vulnerabilities, and the records of security checks: [SECURITY.md](../SECURITY.md).
+
 What Heptgon protects, how, and what it does not do. For the reporting process see [SECURITY.md](../SECURITY.md).
 
 ## Model
@@ -34,6 +36,8 @@ depend on it and runs on when it stops.
 |---|---|
 | Network | loopback by default; any other address needs a certificate, or it does not start; TLS 1.2 or 1.3; only the names in `hosts` are answered |
 | Accounts | local, no default account, passwords of at least 12 characters stored as Argon2id hashes in `/var/lib/heptgon-ui` (`0700`) |
+| Directory accounts | optional (`sso.ldap`): a bind as the person over TLS, the role from their groups, no service account and no stored password; the role holds until the session ends ([ui.md](ui.md#sign-in-with-a-directory-ldap-active-directory)) |
+| Single sign-on | optional (`sso.oidc`): authorization code with PKCE, `state` tied to the browser, issuer, audience, expiry and nonce of the ID token checked; no token is kept ([ui.md](ui.md#sign-in-with-single-sign-on-openid-connect)) |
 | Sessions | in memory; end after 30 minutes without use, after 12 hours and at a restart; cookie `HttpOnly`, `SameSite=Strict`, and `Secure` with TLS |
 | Guessing passwords | after 5 failures for an account from one address, or 20 from one address, sign-in is blocked for 1 to 15 minutes |
 | Load | 1024 connections in all, 64 from one address (not on loopback), 2 password checks at a time |

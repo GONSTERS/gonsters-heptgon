@@ -50,8 +50,8 @@ that header. There are no sessions and no server-sent stream: every request carr
 
 A token is refused from the next request on when it is revoked or expired, or when the Engineer who made it is removed or is no
 longer an Engineer. **Removing a user therefore stops their agents**, for good: a token belongs to that one account, and a user added
-again under the same name does not bring it back. There is no change of a password except to remove the user and add them again, so
-that also ends their tokens. **Agents** still lists them; revoke them and make new ones.
+again under the same name does not bring it back. A new password for the user ends
+their tokens too. **Agents** still lists them; revoke them and make new ones.
 
 ## Tools
 

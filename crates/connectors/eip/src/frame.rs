@@ -5,6 +5,8 @@
 //! Write Tag, reset, run, stop or any other service (FR-M07).
 
 const READ_TAG: u8 = 0x4C;
+/// Get Instance Attribute List, of the Symbol class: the names and types of the tags.
+const LIST_SYMBOLS: u8 = 0x55;
 const MULTIPLE_SERVICE: u8 = 0x0A;
 const UNCONNECTED_SEND: u8 = 0x52;
 /// Encapsulation commands.
@@ -186,6 +188,52 @@ pub(crate) fn parse_read(data: &[u8], n: usize) -> Result<Vec<Result<&[u8], u8>>
                 .ok_or_else(|| bad("reply offset out of range"))?)
         })
         .collect()
+}
+
+/// Asks for the symbols from instance `start` on, of the controller or of one program
+/// (`Program:Name`): attributes 1 (name) and 2 (type).
+pub(crate) fn list_symbols(program: Option<&[u8]>, start: u32) -> Vec<u8> {
+    let mut path = program.map(<[u8]>::to_vec).unwrap_or_default();
+    path.extend([0x20, 0x6B, 0x25, 0x00]);
+    path.extend(u16::try_from(start).unwrap_or(u16::MAX).to_le_bytes());
+    let mut m = vec![LIST_SYMBOLS, u8::try_from(path.len() / 2).unwrap_or(0)];
+    m.extend(path);
+    m.extend([2, 0, 1, 0, 2, 0]);
+    m
+}
+
+/// One entry of the symbol list.
+pub(crate) struct Listed {
+    pub(crate) instance: u32,
+    pub(crate) name: String,
+    pub(crate) kind: u16,
+}
+
+/// The symbols of one answer, and `true` if there are more (status 6).
+pub(crate) fn parse_symbols(data: &[u8]) -> Result<(Vec<Listed>, bool), FrameError> {
+    let (status, mut rest) = service_reply(cip_reply(data)?, LIST_SYMBOLS)?;
+    if status != 0 && status != 6 {
+        return Err(FrameError::Status(status));
+    }
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let (head, tail) = rest
+            .split_first_chunk::<6>()
+            .ok_or_else(|| bad("short symbol"))?;
+        let instance = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+        let len = usize::from(u16::from_le_bytes([head[4], head[5]]));
+        let name = tail.get(..len).ok_or_else(|| bad("short symbol name"))?;
+        let kind = tail
+            .get(len..len + 2)
+            .ok_or_else(|| bad("short symbol type"))?;
+        out.push(Listed {
+            instance,
+            name: String::from_utf8_lossy(name).into_owned(),
+            kind: u16::from_le_bytes([kind[0], kind[1]]),
+        });
+        rest = &tail[len + 2..];
+    }
+    Ok((out, status == 6))
 }
 
 #[cfg(test)]

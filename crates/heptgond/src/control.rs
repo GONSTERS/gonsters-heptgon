@@ -129,9 +129,40 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "type": match s.kind {
                     heptgon_config::model::SinkKind::MqttJson => "mqtt-json",
                     heptgon_config::model::SinkKind::MqttSparkplug => "mqtt-sparkplug",
+                    heptgon_config::model::SinkKind::HttpPush => "http-push",
+                    heptgon_config::model::SinkKind::InfluxDb => "influxdb",
+                    heptgon_config::model::SinkKind::Postgres => "postgresql",
+                    heptgon_config::model::SinkKind::Kafka => "kafka",
                 },
                 "sparkplug": sparkplug,
-                "url": format!("{}://{}:{}", if s.url.tls { "mqtts" } else { "mqtt" }, s.url.host, s.url.port),
+                "url": match &s.http {
+                    Some(h) => format!(
+                        "{}://{}:{}{}",
+                        if s.url.tls { "https" } else { "http" },
+                        s.url.host,
+                        s.url.port,
+                        // A query can carry a key: it is not shown.
+                        h.path.split('?').next().unwrap_or("/"),
+                    ),
+                    None if s.database.is_some() => format!(
+                        "postgresql://{}:{}/{}",
+                        s.url.host,
+                        s.url.port,
+                        s.database.as_ref().map_or("", |d| d.name.as_str()),
+                    ),
+                    None if s.kafka.is_some() => format!(
+                        "{}://{}:{}",
+                        if s.url.tls { "kafkas" } else { "kafka" },
+                        s.url.host,
+                        s.url.port
+                    ),
+                    None => format!(
+                        "{}://{}:{}",
+                        if s.url.tls { "mqtts" } else { "mqtt" },
+                        s.url.host,
+                        s.url.port
+                    ),
+                },
                 "mqtt_version": match s.mqtt_version {
                     heptgon_config::model::MqttVersion::V311 => "3.1.1",
                     heptgon_config::model::MqttVersion::V5 => "5",
@@ -472,14 +503,26 @@ fn draft_invalid(message: String, mut diagnostics: Vec<DiagnosticReport>) -> Api
     }
 }
 
-/// The serial device of a Modbus RTU connection, links resolved.
+/// The serial device a connection reads from, links resolved.
 fn serial_device(conn: &ConnectionConfig) -> Option<PathBuf> {
-    match &conn.modbus.as_ref()?.transport {
-        ModbusTransport::Rtu { device, .. } => {
-            Some(std::fs::canonicalize(device).unwrap_or_else(|_| device.into()))
-        }
+    let modbus = conn.modbus.as_ref().and_then(|m| match &m.transport {
+        ModbusTransport::Rtu { device, .. } => Some(device.as_str()),
         ModbusTransport::Tcp { .. } => None,
-    }
+    });
+    let others = [
+        conn.hostlink.as_ref().and_then(|s| s.serial.as_ref()),
+        conn.mewtocol.as_ref().and_then(|s| s.serial.as_ref()),
+        conn.mbus.as_ref().and_then(|s| s.serial.as_ref()),
+        conn.dnp3.as_ref().and_then(|s| s.serial.as_ref()),
+    ];
+    let device = modbus.or_else(|| {
+        others
+            .into_iter()
+            .flatten()
+            .map(|s| s.device.as_str())
+            .next()
+    })?;
+    Some(std::fs::canonicalize(device).unwrap_or_else(|_| device.into()))
 }
 
 /// The connection `id` of the draft `yaml`, with its timeout capped.

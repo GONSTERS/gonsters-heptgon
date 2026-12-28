@@ -277,9 +277,14 @@
     }
   };
 
-  // A connection needs a point to be valid. This one is only sent for a browse (OPC UA), never kept.
-  const PLACEHOLDER = { path: 'browse-placeholder', address: 'i=2258', type: 'float64' };
-  const browsed: Drafted = () => drafted(own.length ? value : { ...value, points: [PLACEHOLDER] });
+  const BROWSABLE = ['opcua', 'eip', 'ads'];
+  // A connection needs a point to be valid. This one is only sent for a browse, never kept.
+  const placeholder = () => ({
+    path: 'browse-placeholder',
+    address: connector === 'opcua' ? 'i=2258' : 'x',
+    type: 'float64',
+  });
+  const browsed: Drafted = () => drafted(own.length ? value : { ...value, points: [placeholder()] });
 
   function remove() {
     if (saving || !confirm(t(`edit_remove_${which}`, { id: plain(wanted!) }))) return;
@@ -418,7 +423,7 @@
           {/if}
         {/if}
         {#if value.template == null && connector}
-          {#if connector === 'opcua'}
+          {#if BROWSABLE.includes(connector)}
             <Browse draft={browsed} of={settings} points={value.points} onchange={setPoints} />
           {:else}
             <p class="soft">{t('browse_none')}</p>

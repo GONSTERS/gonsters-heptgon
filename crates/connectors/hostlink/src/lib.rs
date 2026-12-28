@@ -8,6 +8,9 @@
 
 mod address;
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 
 use std::collections::HashMap;
@@ -34,6 +37,8 @@ pub struct HostlinkOptions {
     pub port: u16,
     /// Longest wait for connect and for one answer.
     pub timeout: Duration,
+    /// `Some`: a serial line; `host` and `port` are then not used.
+    pub serial: Option<heptgon_serial::Line>,
 }
 
 /// The Host Link connector.
@@ -96,7 +101,7 @@ impl Connector for HostlinkConnector {
     async fn connect(&mut self) -> Result<(), ConnectorError> {
         self.disconnect().await;
         let o = &self.options;
-        let link = Link::connect(&o.host, o.port, o.timeout)
+        let link = Link::connect(o.serial.as_ref(), &o.host, o.port, o.timeout)
             .await
             .map_err(to_error)?;
         *self.link.get_mut() = Some(link);

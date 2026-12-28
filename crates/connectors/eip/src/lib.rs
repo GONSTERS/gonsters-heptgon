@@ -8,13 +8,18 @@
 //! compatibility with a real Rockwell, Omron or Keyence device (`docs/connectors/eip.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 mod tag;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_connector_sdk::{
+    BrowseNode, Capabilities, Connector, ConnectorError, PointSpec, Reading,
+};
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
 use tokio::sync::Mutex;
@@ -110,7 +115,7 @@ fn packets(wanted: &[Wanted]) -> Vec<&[Wanted]> {
 impl Connector for EipConnector {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            browse: false,
+            browse: true,
             read: true,
             subscribe: false,
             batch: true,
@@ -145,6 +150,17 @@ impl Connector for EipConnector {
         if let Some(link) = self.link.get_mut().take() {
             link.close().await;
         }
+    }
+
+    async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
+        let slot = self.options.slot;
+        let guard = self.link.get_mut();
+        let Some(mut link) = guard.take() else {
+            return Err(ConnectorError::Connect("not connected".into()));
+        };
+        let out = list(&mut link, slot).await.map_err(to_error)?;
+        *guard = Some(link);
+        Ok(out)
     }
 
     async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
@@ -210,6 +226,98 @@ async fn read_packet(
         });
     }
     Ok(())
+}
+
+/// Most tags a browse reports.
+const MAX_NODES: usize = 2000;
+/// Most symbol list requests of one browse.
+const MAX_PAGES: usize = 2000;
+/// The template of the built-in `STRING` structure.
+const STRING_STRUCTURE: u16 = 0x0FCE;
+
+/// The point type and address of a listed symbol, if it can be read as a point.
+fn node(prefix: &str, name: &str, kind: u16) -> Option<BrowseNode> {
+    // Bit 12: a tag of the system.
+    if kind & 0x1000 != 0 || name.starts_with("__") || name.contains(':') {
+        return None;
+    }
+    let data_type = if kind & 0x8000 != 0 {
+        (kind & 0x0FFF == STRING_STRUCTURE).then_some(DataType::String)?
+    } else {
+        match kind & 0x00FF {
+            0xC1 => DataType::Bool,
+            0xC2 => DataType::Int8,
+            0xC3 => DataType::Int16,
+            0xC4 => DataType::Int32,
+            0xC5 => DataType::Int64,
+            0xC6 => DataType::UInt8,
+            0xC7 => DataType::UInt16,
+            0xC8 => DataType::UInt32,
+            0xC9 => DataType::UInt64,
+            0xCA => DataType::Float32,
+            0xCB => DataType::Float64,
+            _ => return None,
+        }
+    };
+    let address = match (kind >> 13) & 3 {
+        0 => format!("{prefix}{name}"),
+        1 => format!("{prefix}{name}[0]"),
+        2 => format!("{prefix}{name}[0,0]"),
+        _ => format!("{prefix}{name}[0,0,0]"),
+    };
+    parse(&address, &data_type).ok()?;
+    Some(BrowseNode {
+        name: address.clone(),
+        address,
+        data_type: Some(data_type),
+    })
+}
+
+/// The tags of the controller, then of each of its programs.
+async fn list(link: &mut Link, slot: Option<u8>) -> Result<Vec<BrowseNode>, LinkError> {
+    let mut out = Vec::new();
+    let mut scopes: VecDeque<Option<String>> = VecDeque::from([None]);
+    let mut pages = 0;
+    while let Some(program) = scopes.pop_front() {
+        let path = match &program {
+            None => None,
+            Some(name) => match parse(&format!("{name}.x"), &DataType::Int32) {
+                // The path of the program is that of a tag in it, without the tag.
+                Ok(tag) => Some(tag.path[..tag.path.len() - 4].to_vec()),
+                Err(_) => continue,
+            },
+        };
+        let prefix = program
+            .as_ref()
+            .map(|p| format!("{p}."))
+            .unwrap_or_default();
+        let mut start = 0;
+        loop {
+            pages += 1;
+            if pages > MAX_PAGES {
+                return Ok(out);
+            }
+            let message = frame::list_symbols(path.as_deref(), start);
+            let (symbols, more) = frame::parse_symbols(&link.send(&message, slot).await?)?;
+            let next = symbols.last().map(|s| s.instance.saturating_add(1));
+            for symbol in symbols {
+                if program.is_none() && symbol.name.starts_with("Program:") {
+                    scopes.push_back(Some(symbol.name));
+                } else if let Some(node) = node(&prefix, &symbol.name, symbol.kind) {
+                    out.push(node);
+                    if out.len() >= MAX_NODES {
+                        return Ok(out);
+                    }
+                }
+            }
+            match next {
+                // An answer that does not move on would be asked for ever.
+                Some(next) if more && next > start && next <= u32::from(u16::MAX) => start = next,
+                _ => break,
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

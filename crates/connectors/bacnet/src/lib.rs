@@ -10,6 +10,9 @@
 //! device (`docs/connectors/bacnet.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 use std::time::Duration;
 

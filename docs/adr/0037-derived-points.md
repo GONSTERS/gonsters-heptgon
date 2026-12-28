@@ -24,3 +24,9 @@ Inputs may name another connection as `<connection>:<path>`. The daemon looks th
 and path and relinks after each change of the running points, so a reload of one connection needs no
 restart of another. There are still no cycles, because a derived point cannot use a derived point.
 
+
+## Update (2026-12-28, FR-D12 and FR-D13)
+
+A derived point can use a derived point. The loader refuses a cycle over all connections and names
+its points; the daemon computes inputs before the points that use them. Filters (`lowpass`, `mean`,
+`median`, `rate`) keep a bounded number of readings per point.

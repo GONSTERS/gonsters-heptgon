@@ -1,9 +1,9 @@
-# Configuration reference (Phase 1)
+# Configuration reference
 
 YAML, parsed with serde-saphyr (ADR-0008). Unknown keys are errors. The machine-readable
 schema is [`schemas/config/heptgon.schema.json`](../schemas/config/heptgon.schema.json);
 regenerate it with `UPDATE_SCHEMA=1 cargo test -p heptgon-config committed_schema`.
-`heptgonctl schema` prints it. `heptgonctl validate --config FILE [--check-secrets]` checks a file.
+`heptgonctl schema` prints it. `heptgonctl validate FILE [--check-secrets]` checks a file.
 
 Example: [`examples/sim-demo.yaml`](../examples/sim-demo.yaml).
 
@@ -24,7 +24,7 @@ of the `mqtt` block, and `auth: user` with `username` and `password` for OPC UA.
 **Upgrading.** Before this check, `opcua.endpoint` (and `opcua.application_uri`) took a user and password. A config that has one is
 now refused: `heptgond` does not start with it, and a reload keeps the old config. Before you upgrade, take it out of the URL, set
 `auth: user` and `username`, and put the password into a file or an environment variable that `password` refers to. Then run
-`heptgonctl validate --config FILE`.
+`heptgonctl validate FILE`.
 
 `heptgond` can keep such files itself, in `<state_dir>/secrets`: `PUT /v1/secrets/{name}` or the web UI ([ui.md](ui.md#passwords)).
 A new value behind the same reference is used when the entry that names it restarts, not at a reload of an unchanged entry.
@@ -50,8 +50,8 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique sink id. |
-| `type` | required | `mqtt-json` (JSON UNS) or `mqtt-sparkplug` (Sparkplug B v3.0). They are separate sinks: each has its own queue, encoder and lifecycle, and you can run both at once. |
-| `url` | required | `mqtt://`, `mqtts://` host:port. |
+| `type` | required | `mqtt-json` (JSON UNS), `mqtt-sparkplug` (Sparkplug B v3.0), `http-push` (JSON UNS in HTTPS POST requests), `kafka`, `influxdb` or `postgresql`. They are separate sinks: each has its own queue and lifecycle, and you can run several at once. |
+| `url` | required | `mqtt://`, `mqtts://` host:port; for `http-push` and `influxdb` `https://` or `http://` with a path; for `postgresql` `postgresql://host/database`; for `kafka` `kafkas://` or `kafka://` host:port. |
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
@@ -91,6 +91,116 @@ Use `qos: 0` if a host cannot accept QoS 1 from an edge node.
 **Commands.** Southbound is read-only. The only command accepted is `Node Control/Rebirth` = true on `NCMD`.
 Every other command metric and every `DCMD` is ignored, counted and logged by name only (FR-S07).
 
+### HTTPS push sink (`type: http-push`)
+
+POSTs the [JSON UNS](json-uns.md) messages to one URL, as `application/json`:
+
+```json
+[{"topic":"e/s/line/asset/data/x","payload":{"v":1,"q":"good","ts":"…","seq":7,"ep":"…","replay":false}}]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `batch_max` | `100` | Most messages in one request, 1 to 1000. A request also ends at about 512 KiB. |
+
+```yaml
+sinks:
+  - id: ingest
+    type: http-push
+    url: https://ingest.example.com/v1/uns
+    password: ${env:INGEST_TOKEN}     # without username: "Authorization: Bearer"
+    queue: { overflow: drop_oldest }
+```
+
+- With `username` the password is sent as Basic authentication. Credentials need `https://`.
+  `ca_file`, `client_cert_file` and `client_key_file` work as for MQTT.
+- A 2xx answer acknowledges the request. 400, 413 and 422 make Heptgon split it until the message
+  that is refused is alone; that one is dropped and counted as rejected. Every other answer,
+  redirects included, keeps the data in the queue and is tried again after 1 to 60 seconds. It
+  then arrives with `replay: true`.
+- The same message can arrive twice (an answer that got lost): use `ep` and `seq`.
+- `meta` and node status are sent too, so the endpoint also gets a message every `heartbeat_s`.
+- `mqtt_version`, `qos`, `client_id` and `retain` are refused. There is no retained state.
+
+### InfluxDB output (`type: influxdb`)
+
+```yaml
+sinks:
+  - id: influx
+    type: influxdb
+    url: https://influx.local:8086/api/v2/write?org=plant&bucket=uns
+    password: ${env:INFLUX_TOKEN}     # "Authorization: Token"; with username: Basic
+    queue: { overflow: drop_oldest }
+```
+
+Writes line protocol, `precision=ms` is added. Measurement `heptgon`, tags `asset` (enterprise,
+site and asset) and `point`; fields `value` (every number, as float: integers above 2^53 lose
+precision), `value_bool` or `value_text`, and `quality`, `seq`, `ep`. A replayed sample has the
+same series and time and overwrites itself. Delivery, `batch_max` (default 500), TLS and error
+answers are those of the HTTPS push. `meta`, status and events are not written. InfluxDB 1.8 and 3
+accept the same lines at their write URLs; only 2.7 is tested.
+
+### PostgreSQL and TimescaleDB output (`type: postgresql`)
+
+```yaml
+sinks:
+  - id: db
+    type: postgresql
+    url: postgresql://db.local:5432/plant     # TLS required; ?sslmode=disable to turn it off
+    username: heptgon
+    password: ${env:DB_PASSWORD}
+    table: plant.heptgon_samples              # default heptgon_samples
+    queue: { overflow: drop_oldest }
+```
+
+The output only inserts. Create the table and a role that may insert, nothing more:
+
+```sql
+create table heptgon_samples (
+  time       timestamptz      not null,
+  asset      text             not null,
+  point      text             not null,
+  value      double precision,
+  value_bool boolean,
+  value_text text,
+  quality    text             not null,
+  seq        bigint           not null,
+  epoch      text             not null,
+  unique (asset, point, time, epoch, seq)
+);
+grant insert on heptgon_samples to heptgon;
+-- TimescaleDB: select create_hypertable('heptgon_samples', 'time');
+```
+
+The unique key makes a replayed sample harmless (`on conflict do nothing`). A row the database
+refuses for its data (SQLSTATE 22 or 23) is dropped alone and counted; any other error keeps the
+data in the queue. Tested with PostgreSQL only, not with TimescaleDB.
+
+### Kafka output (`type: kafka`)
+
+```yaml
+sinks:
+  - id: kafka
+    type: kafka
+    url: kafkas://broker.local:9093   # kafka:// is without TLS and takes no login
+    topic: heptgon                    # default heptgon; it must exist
+    sasl: scram-sha-512               # plain (default), scram-sha-256 or scram-sha-512
+    username: heptgon
+    password: ${env:KAFKA_PASSWORD}
+    queue: { overflow: drop_oldest }
+```
+
+Every message of JSON UNS becomes one record: the key is the UNS topic and the value its JSON
+payload. Records of one key go to the same partition, chosen as the Java client does, so the order
+of one point is kept. Delivery is at least once: after a lost connection a record can arrive twice,
+and `epoch` and `seq` tell the copies apart. A record the broker refuses for its size or content is
+dropped alone and counted; any other error keeps the data in the queue.
+
+`url` names one bootstrap broker; the others are found from it. The login needs `Write` and
+`Describe` on the topic. The output creates no topic. `ca_file`, `client_cert_file` and
+`client_key_file` work as for MQTT. `batch_max` is 1 to 1000 (default 500). No compression.
+Tested against Apache Kafka 4.1.0 without TLS; TLS, SCRAM and managed services are not tested.
+
 ### `sinks[].queue`
 
 Every sink has its own queue (FR-S06). While the broker is unreachable, or slow, data is stored
@@ -113,7 +223,7 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique connection id, one topic segment. |
-| `connector` | required | `sim` in Phase 1. |
+| `connector` | required | One of the names under [Connector blocks](#connector-blocks-adr-0016). |
 | `asset` | required | Asset path matching `hierarchy`, for example `line1/press01`. |
 | `interval_ms` | `1000` | Poll interval, 10 to 3600000. A point can override it. |
 | `timeout_ms` | `5000` | Longest wait for one read, 10 to 600000. |
@@ -161,8 +271,8 @@ topic stays on the broker. The names after the dataset are part of the point: an
 ### Derived points (FR-D07)
 
 A point can be computed from other points instead of being read
-([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate` or `sample` instead of
-`address`. An expression or aggregate is a number or `bool`.
+([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate`, `filter` or `sample` instead of
+`address`. An expression, aggregate or filter is a number or `bool`.
 
 ```yaml
 points:
@@ -177,8 +287,29 @@ path with `/`, `-` or a digit first), `+ - * / %`, `== != < <= > >=`, `&& || !`,
 interval of the derived point, from the last values of its inputs. An integer type needs a whole
 result (use `round`), a `bool` needs 0 or 1; otherwise the sample is bad.
 
-**`aggregate`:** `function` is `min`, `max`, `mean` or `count` (of good values), `window_s` is 1 to
-86400. One sample at the end of each window.
+**`aggregate`** (over the good values of a window): `function` is `min`, `max`, `mean`, `count`,
+`stddev` (of the whole window), `rms`, `range` (highest minus lowest) or `delta` (last minus first).
+`window_s` is 1 to 86400. One sample at the end of each window.
+
+**`filter`** (FR-D12): follows every reading of one point and publishes once every interval of the
+derived point.
+
+```yaml
+  - { path: temp_smooth, type: float64, filter: { of: temp_c, function: lowpass, tau_s: 10 } }
+  - { path: temp_med, type: float64, filter: { of: temp_c, function: median, samples: 5 } }
+```
+
+| `function` | Parameter | Result |
+|---|---|---|
+| `lowpass` | `tau_s`, 1 to 86400 | first-order low-pass with this time constant |
+| `mean` | `samples`, 2 to 1000 | mean of the last readings |
+| `median` | `samples`, 2 to 1000 | median of the last readings |
+| `rate` | none | change per second between the last two readings |
+
+A bad reading empties the filter, and the result is bad until the next reading that is not. `mean`
+and `median` use what they have while fewer than `samples` readings are in. `rate` needs two.
+An uncertain reading is used, and the result is uncertain while it takes part (`lowpass`: while it
+is the newest one). The state is lost when the daemon stops or reloads the connection.
 
 **Quality:** a bad input gives a bad result without a value. An uncertain input gives an uncertain
 result. Division by zero and other results that are not finite are bad. A window without a good
@@ -198,8 +329,14 @@ edge. The sample is published up to 0.5 s after the edge was read; a point polle
 give a later value. A pulse shorter than the poll interval of the trigger is not seen, so hold it in
 the PLC or use a cycle counter. `deadband` and `heartbeat_s` are refused.
 
-`deadband` and `heartbeat_s` work on an expression or aggregate; `scale`, `bit` and `stale_after_s` do not.
-An input must be a point that is read, not another derived point.
+`deadband` and `heartbeat_s` work on an expression, aggregate or filter; `scale`, `bit` and
+`stale_after_s` do not.
+
+**Derived from derived** (FR-D13): an input can be another derived point, in any order in the file.
+They are computed inputs first. Points that use each other in a circle are refused.
+
+**Your own code** (FR-D14, experimental): `processors` of a connection, see
+[processors.md](processors.md).
 
 **Another connection** (FR-D11): an input is a path on the same connection, or
 `<connection>:<path>` on another one, for example `expression: '[meter:power] / parts'` or
@@ -359,6 +496,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `port` | 20000 | |
 | `outstation_address` | required | link address, 0 to 65519 |
 | `master_address` | 1 | link address of Heptgon |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 9600 8N1) |
 
 **`mtconnect`** (GET only)
 
@@ -374,6 +512,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 |---|---|---|
 | `host` | required | |
 | `port` | 8501 | TCP port of the PLC's Host Link (upper link) function |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 9600 8E1) |
 
 **`mewtocol`** (Panasonic, reads only)
 
@@ -382,6 +521,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | |
 | `port` | required | TCP port of the PLC's MEWTOCOL connection, as set in its configuration |
 | `station` | 1 | station (unit) number, 1 to 99 |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 9600 8O1) |
 
 **`http`** (polls a JSON document, `GET` only)
 
@@ -407,6 +547,24 @@ daemon. The configuration cannot change it.
 |---|---|---|
 | `host` | required | the transparent M-Bus to TCP gateway |
 | `port` | required | gateways differ |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 2400 8E1) |
+
+#### Serial lines
+
+`hostlink`, `mewtocol`, `mbus` and `dnp3` read over a serial port when the block has `device`
+instead of `host` and `port`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `device` | none | absolute path, for example `/dev/serial/by-id/...` |
+| `baud` | by connector | 300 to 3000000 |
+| `parity` | by connector | `none`, `even` or `odd` |
+| `stop_bits` | 1 | 1 or 2 |
+
+The line carries 8 data bits. Give one serial port to one connection: nothing arbitrates between
+two. An M-Bus connection reads several meters, but a MEWTOCOL or DNP3 connection reads one station.
+The service needs access to the port ([operations.md](operations.md#serial-ports)). Serial was
+tested against a pseudo-terminal only, not against a device.
 
 **`sparkplug`** (subscribes only; addresses are `metric` or `device|metric`)
 

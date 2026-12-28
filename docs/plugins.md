@@ -41,6 +41,10 @@ makes its own points `bad`; the daemon restarts it with backoff. Messages are li
 
 - [SQL polling of PostgreSQL](connectors/sql.md).
 
+## Processors
+
+A plugin that computes points from other points: [processors.md](processors.md).
+
 ## Writing one
 
 In Rust: implement `Connector` and call `heptgon_plugin_proto::serve`

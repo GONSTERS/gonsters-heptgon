@@ -85,7 +85,7 @@
       "type": "object",
       "properties": {
         "function": {
-          "description": "`min`, `max`, `mean` or `count`.",
+          "description": "`min`, `max`, `mean`, `count`, `stddev`, `rms`, `range` or `delta`.",
           "type": "string"
         },
         "of": {
@@ -386,6 +386,13 @@
             "$ref": "#/$defs/RawPoint"
           }
         },
+        "processors": {
+          "description": "Programs that compute points of this connection from other points (FR-D14, experimental).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawProcessor"
+          }
+        },
         "s7": {
           "description": "`s7` connections only.",
           "anyOf": [
@@ -500,6 +507,24 @@
       "description": "DNP3 outstation (read only).",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 9600).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
@@ -527,6 +552,14 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `none`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "port": {
           "description": "Default 20000.",
           "type": [
@@ -536,6 +569,17 @@
           "format": "uint16",
           "default": null,
           "maximum": 65535,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
@@ -589,6 +633,43 @@
         }
       },
       "additionalProperties": false
+    },
+    "RawFilter": {
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "`lowpass`, `mean`, `median` or `rate`.",
+          "type": "string"
+        },
+        "of": {
+          "type": "string"
+        },
+        "samples": {
+          "description": "Readings that `mean` and `median` use.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "tau_s": {
+          "description": "Time constant of `lowpass` in seconds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "function"
+      ]
     },
     "RawFins": {
       "description": "Omron FINS.",
@@ -670,11 +751,37 @@
       "description": "Keyence KV Host Link.",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 9600).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `even`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "port": {
           "description": "Default 8501.",
@@ -685,6 +792,17 @@
           "format": "uint16",
           "default": null,
           "maximum": 65535,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
@@ -774,11 +892,37 @@
       "description": "M-Bus meters behind a TCP gateway (read only).",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 2400).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `even`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "port": {
           "description": "Gateways differ: there is no default.",
@@ -789,6 +933,17 @@
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -797,11 +952,37 @@
       "description": "Panasonic MEWTOCOL-COM over TCP (read only).",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 9600).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `odd`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "port": {
           "type": [
@@ -814,6 +995,17 @@
         },
         "station": {
           "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
           "type": [
             "integer",
             "null"
@@ -1297,6 +1489,36 @@
       },
       "additionalProperties": false
     },
+    "RawOutput": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "type"
+      ]
+    },
     "RawPlugin": {
       "description": "An out-of-process plugin (experimental). Point addresses are those of the plugin.",
       "type": "object",
@@ -1407,6 +1629,17 @@
           ],
           "default": null
         },
+        "filter": {
+          "description": "Smooths a point of the connection, or gives how fast it changes (FR-D12).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "heartbeat_s": {
           "type": [
             "integer",
@@ -1483,6 +1716,69 @@
       "required": [
         "path",
         "type"
+      ]
+    },
+    "RawProcessor": {
+      "description": "A processor plugin (ADR-0046): it computes `outputs` from `inputs`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "inputs": {
+          "description": "1 to 256 points, as `<path>` or `<connection>:<path>`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interval_ms": {
+          "description": "Time between two calls, 100 to 3600000 (default 1000).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "outputs": {
+          "description": "1 to 64 points that the program computes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawOutput"
+          }
+        },
+        "path": {
+          "description": "Absolute path of the program, inside the plugin directory.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Passed to the program as it is.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "sha256": {
+          "description": "SHA-256 of the program, 64 hex characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "inputs",
+        "outputs"
       ]
     },
     "RawQueue": {
@@ -1743,6 +2039,17 @@
     "RawSink": {
       "type": "object",
       "properties": {
+        "batch_max": {
+          "description": "`http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
         "ca_file": {
           "type": [
             "string",
@@ -1865,6 +2172,30 @@
         "retain": {
           "type": [
             "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "sasl": {
+          "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "table": {
+          "description": "`postgresql` only: `table` or `schema.table` (default `heptgon_samples`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "topic": {
+          "description": "`kafka` only: an existing topic (default `heptgon`).",
+          "type": [
+            "string",
             "null"
           ],
           "default": null

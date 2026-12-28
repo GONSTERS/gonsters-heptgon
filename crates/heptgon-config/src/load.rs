@@ -15,18 +15,22 @@ use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
 use crate::model::StandbyConfig;
-use crate::model::{AggregateFunction, Derived, Edge, InputRef};
+use crate::model::{
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
+    SaslMechanism,
+};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
     DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REBIRTH_MIN_INTERVAL_S,
-    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, MAX_INTERVAL_MS,
-    MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy, PointConfig,
-    QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
-    SparkplugSettings, TimeConfig, TransformSettings,
+    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, DatabaseSettings, Deadband, FsyncPolicy,
+    HttpPushSettings, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig,
+    OverflowPolicy, PointConfig, QueueSettings, Range, Scale, ScheduleSettings, SimSettings,
+    SinkConfig, SinkKind, SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawProcessor, RawQueue,
+    RawSample, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -40,7 +44,12 @@ pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Longest window of an aggregate: one day.
 const MAX_WINDOW_S: u32 = 86_400;
+/// Most readings a filter keeps.
+const MAX_SAMPLES: u32 = 1000;
 
+const DEFAULT_BATCH_MAX: u16 = 100;
+const DEFAULT_DATABASE_BATCH_MAX: u16 = 500;
+const DEFAULT_TABLE: &str = "heptgon_samples";
 const DEFAULT_API_BIND: &str = "127.0.0.1:8080";
 
 impl Config {
@@ -197,6 +206,7 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
         .collect();
 
     check_inputs(&raw.connections, &connections, &mut problems);
+    check_cycles(&connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
@@ -535,18 +545,47 @@ fn validate_sink(
     let kind = match raw.kind.value.as_str() {
         "mqtt-json" => Some(SinkKind::MqttJson),
         "mqtt-sparkplug" => Some(SinkKind::MqttSparkplug),
+        "http-push" => Some(SinkKind::HttpPush),
+        "influxdb" => Some(SinkKind::InfluxDb),
+        "postgresql" => Some(SinkKind::Postgres),
+        "kafka" => Some(SinkKind::Kafka),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
-                format!("unknown sink type '{other}'; expected mqtt-json or mqtt-sparkplug"),
+                format!(
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"
+                ),
             );
             None
         }
     };
 
-    let url = match parse_url(&raw.url.value) {
-        Ok(url) => Some(url),
+    let http_kind = matches!(kind, Some(SinkKind::HttpPush | SinkKind::InfluxDb));
+    let parsed =
+        match kind {
+            Some(SinkKind::Postgres) => {
+                parse_database_url(&raw.url.value).map(|(url, name)| (url, Some(name)))
+            }
+            Some(SinkKind::InfluxDb) => parse_http_url(&raw.url.value).and_then(|(url, path)| {
+                if path.starts_with('/') && path.len() > 1 && !path.starts_with("/?") {
+                    Ok((url, Some(path)))
+                } else {
+                    Err("expected the write URL, like https://host:8086/api/v2/write?org=o&bucket=b"
+                    .into())
+                }
+            }),
+            Some(SinkKind::Kafka) => parse_kafka_url(&raw.url.value).map(|url| (url, None)),
+            _ if http_kind => parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path))),
+            _ => parse_url(&raw.url.value).map(|url| (url, None)),
+        };
+    // The path of an HTTP URL, or the database name.
+    let mut http_path = None;
+    let url = match parsed {
+        Ok((url, path)) => {
+            http_path = path;
+            Some(url)
+        }
         Err(message) => {
             problems.add(format!("{base}.url"), Some(&raw.url), message);
             None
@@ -592,7 +631,8 @@ fn validate_sink(
             }
         },
     };
-    if raw.password.is_some() && raw.username.is_none() {
+    // Without a user name the password of a push sink is a bearer token.
+    if raw.password.is_some() && raw.username.is_none() && !http_kind {
         problems.add(
             format!("{base}.username"),
             None::<&Spanned<()>>,
@@ -605,7 +645,12 @@ fn validate_sink(
         problems.add(
             format!("{base}.ca_file"),
             Some(&raw.url),
-            "ca_file needs an mqtts:// URL",
+            match kind {
+                Some(SinkKind::HttpPush | SinkKind::InfluxDb) => "ca_file needs an https:// URL",
+                Some(SinkKind::Postgres) => "ca_file needs TLS: remove sslmode=disable",
+                Some(SinkKind::Kafka) => "ca_file needs a kafkas:// URL",
+                _ => "ca_file needs an mqtts:// URL",
+            },
         );
         ok = false;
     }
@@ -690,7 +735,107 @@ fn validate_sink(
             }
             None
         }
+        Some(
+            other
+            @ (SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres | SinkKind::Kafka),
+        ) => {
+            let type_name = match other {
+                SinkKind::HttpPush => "http-push",
+                SinkKind::InfluxDb => "influxdb",
+                SinkKind::Kafka => "kafka",
+                _ => "postgresql",
+            };
+            for (key, set) in [
+                ("mqtt_version", raw.mqtt_version.is_some()),
+                ("qos", raw.qos.is_some()),
+                ("client_id", raw.client_id.is_some()),
+                ("retain", raw.retain.is_some()),
+                ("group_id", raw.group_id.is_some()),
+                ("edge_node_id", raw.edge_node_id.is_some()),
+                ("primary_host_id", raw.primary_host_id.is_some()),
+                (
+                    "rebirth_min_interval_s",
+                    raw.rebirth_min_interval_s.is_some(),
+                ),
+            ] {
+                if set {
+                    problems.add::<()>(
+                        format!("{base}.{key}"),
+                        None,
+                        format!("{key} is not used by type {type_name}"),
+                    );
+                    ok = false;
+                }
+            }
+            if other == SinkKind::Postgres && raw.username.is_none() {
+                problems.add::<()>(format!("{base}.username"), None, "username is required");
+                ok = false;
+            }
+            if other != SinkKind::Postgres
+                && (raw.password.is_some() || raw.username.is_some())
+                && url.as_ref().is_some_and(|u| !u.tls)
+            {
+                problems.add(
+                    format!("{base}.url"),
+                    Some(&raw.url),
+                    if other == SinkKind::Kafka {
+                        "credentials are only sent over kafkas://"
+                    } else {
+                        "credentials are only sent over https://"
+                    },
+                );
+                ok = false;
+            }
+            None
+        }
         None => None,
+    };
+    if kind.is_some_and(SinkKind::is_mqtt) && raw.batch_max.is_some() {
+        problems.add::<()>(
+            format!("{base}.batch_max"),
+            None,
+            "batch_max is not used by an MQTT sink",
+        );
+        ok = false;
+    }
+    let table = match raw.table.as_ref() {
+        None => Some(DEFAULT_TABLE.to_owned()),
+        Some(t) if kind != Some(SinkKind::Postgres) => {
+            problems.add(
+                format!("{base}.table"),
+                Some(t),
+                "table is only valid for type postgresql",
+            );
+            ok = false;
+            None
+        }
+        Some(t) if table_name_ok(&t.value) => Some(t.value.clone()),
+        Some(t) => {
+            problems.add(
+                format!("{base}.table"),
+                Some(t),
+                "expected table or schema.table of lower case letters, digits and '_'",
+            );
+            None
+        }
+    };
+    let (topic, sasl) = validate_kafka(&base, raw, kind, problems);
+    if kind == Some(SinkKind::Kafka) && raw.username.is_some() && raw.password.is_none() {
+        problems.add::<()>(format!("{base}.password"), None, "password is required");
+        ok = false;
+    }
+    let batch_max = match raw.batch_max.as_ref() {
+        None if kind == Some(SinkKind::HttpPush) => Some(DEFAULT_BATCH_MAX),
+        None => Some(DEFAULT_DATABASE_BATCH_MAX),
+        Some(b) if (1..=1000).contains(&b.value) => Some(b.value),
+        Some(b) => {
+            problems.add(
+                format!("{base}.batch_max"),
+                Some(b),
+                format!("batch_max {} is out of range; expected 1 to 1000", b.value),
+            );
+            None
+        }
     };
     if kind == Some(SinkKind::MqttSparkplug) && sparkplug.is_none() {
         ok = false;
@@ -723,11 +868,35 @@ fn validate_sink(
         ca_file: raw.ca_file.as_ref().map(PathBuf::from),
         client_cert_file: raw.client_cert_file.as_ref().map(PathBuf::from),
         client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
-        retain: raw.retain.unwrap_or(true),
+        // Only a broker keeps retained state.
+        retain: kind.is_some_and(SinkKind::is_mqtt) && raw.retain.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
         queue: queue?,
         sparkplug,
+        http: match &http_path {
+            Some(path) if http_kind => Some(HttpPushSettings {
+                path: path.clone(),
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
+        kafka: match kind {
+            Some(SinkKind::Kafka) => Some(KafkaSettings {
+                topic: topic?,
+                sasl: sasl?,
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
+        database: match http_path {
+            Some(name) if kind == Some(SinkKind::Postgres) => Some(DatabaseSettings {
+                name,
+                table: table?,
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -1153,6 +1322,163 @@ fn validate_transform(
     ok.then_some(out)
 }
 
+/// The topic and mechanism of a Kafka sink; both keys are refused elsewhere.
+fn validate_kafka(
+    base: &str,
+    raw: &RawSink,
+    kind: Option<SinkKind>,
+    problems: &mut Problems,
+) -> (Option<String>, Option<SaslMechanism>) {
+    if kind != Some(SinkKind::Kafka) {
+        for (key, set) in [("topic", &raw.topic), ("sasl", &raw.sasl)] {
+            if let Some(value) = set {
+                problems.add(
+                    format!("{base}.{key}"),
+                    Some(value),
+                    format!("{key} is only valid for type kafka"),
+                );
+            }
+        }
+        return (None, None);
+    }
+    let topic = match raw.topic.as_ref() {
+        None => Some("heptgon".to_owned()),
+        Some(t) if topic_name_ok(&t.value) => Some(t.value.clone()),
+        Some(t) => {
+            problems.add(
+                format!("{base}.topic"),
+                Some(t),
+                "expected 1 to 249 letters, digits, '.', '_' or '-'",
+            );
+            None
+        }
+    };
+    let sasl = match raw.sasl.as_ref() {
+        None => Some(SaslMechanism::Plain),
+        Some(m) => {
+            let found = match m.value.as_str() {
+                "plain" => Some(SaslMechanism::Plain),
+                "scram-sha-256" => Some(SaslMechanism::ScramSha256),
+                "scram-sha-512" => Some(SaslMechanism::ScramSha512),
+                _ => None,
+            };
+            if found.is_none() {
+                problems.add(
+                    format!("{base}.sasl"),
+                    Some(m),
+                    "expected plain, scram-sha-256 or scram-sha-512",
+                );
+            } else if raw.username.is_none() {
+                problems.add(format!("{base}.sasl"), Some(m), "sasl needs a username");
+                return (topic, None);
+            }
+            found
+        }
+    };
+    (topic, sasl)
+}
+
+fn topic_name_ok(name: &str) -> bool {
+    (1..=249).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// `kafka://host[:port]` (plain) or `kafkas://host[:port]` (TLS): one bootstrap broker.
+fn parse_kafka_url(text: &str) -> Result<BrokerUrl, String> {
+    let expected = "expected a URL like kafkas://host:9093";
+    let (tls, authority) = if let Some(rest) = text.strip_prefix("kafkas://") {
+        (true, rest)
+    } else {
+        (false, text.strip_prefix("kafka://").ok_or(expected)?)
+    };
+    if authority.contains([',', '/', '?', '@']) {
+        return Err(
+            "give one broker as host:port; the rest of the cluster is found from it".into(),
+        );
+    }
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    url.tls = tls;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = 9092;
+    }
+    Ok(url)
+}
+
+fn table_name_ok(name: &str) -> bool {
+    let part = |p: &str| {
+        (1..=63).contains(&p.len())
+            && p.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && !p.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let parts: Vec<_> = name.split('.').collect();
+    parts.len() <= 2 && parts.iter().all(|p| part(p))
+}
+
+/// `postgresql://host[:port]/database[?sslmode=require|disable]`: TLS unless disabled.
+fn parse_database_url(text: &str) -> Result<(BrokerUrl, String), String> {
+    let expected = "expected a URL like postgresql://host:5432/database";
+    let rest = text.strip_prefix("postgresql://").ok_or(expected)?;
+    let (authority, tail) = rest.split_once('/').ok_or(expected)?;
+    let (name, query) = tail.split_once('?').unwrap_or((tail, ""));
+    let name_ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if name.is_empty() || name.len() > 63 || !name.chars().all(name_ok) {
+        return Err(expected.into());
+    }
+    let tls = match query {
+        "" | "sslmode=require" => true,
+        "sslmode=disable" => false,
+        _ => return Err("the only option is sslmode=require or sslmode=disable".into()),
+    };
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    url.tls = tls;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = 5432;
+    }
+    Ok((url, name.to_owned()))
+}
+
+/// `http(s)://host[:port][/path]`: the server, and the path and query.
+fn parse_http_url(text: &str) -> Result<(BrokerUrl, String), String> {
+    let (tls, rest) = if let Some(rest) = text.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        return Err("expected a URL like https://host/path".into());
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if tail.contains('#') || !tail.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("the path must be ASCII without spaces or a fragment".into());
+    }
+    let path = if tail.starts_with('/') {
+        tail.to_owned()
+    } else {
+        format!("/{tail}")
+    };
+    // Host and port are read as those of a broker.
+    let (scheme, default_port) = if tls { ("mqtts", 443) } else { ("mqtt", 80) };
+    let mut url = parse_url(&format!("{scheme}://{authority}"))?;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = default_port;
+    }
+    Ok((url, path))
+}
+
 fn parse_url(text: &str) -> Result<BrokerUrl, String> {
     let (tls, rest, default_port) = if let Some(rest) = text.strip_prefix("mqtts://") {
         (true, rest, 8883_u16)
@@ -1334,6 +1660,11 @@ fn validate_connection(
         ok = false;
     }
 
+    let processors = validate_processors(&base, &raw.processors, problems);
+    if processors.is_none() {
+        ok = false;
+    }
+
     let mut points = Vec::new();
     for (i, p) in raw.points.iter().enumerate() {
         let point = validate_point(
@@ -1361,6 +1692,22 @@ fn validate_connection(
         }
     }
 
+    for (i, processor) in processors.iter().flatten().enumerate() {
+        for (n, (output, raw_output)) in processor.outputs.iter().enumerate() {
+            let here = format!("{base}.processors[{i}].outputs[{n}].path");
+            let Some(asset) = asset.as_ref() else { break };
+            let pid = PointId::new(asset.clone(), output.path.clone());
+            if let Some(first) = point_ids.get(&pid) {
+                let why = format!("duplicate point '{pid}'; first defined at {first}");
+                problems.add(here, Some(raw_output), why);
+                ok = false;
+            } else {
+                point_ids.insert(pid, here);
+                points.push(output.clone());
+            }
+        }
+    }
+
     if !ok {
         return None;
     }
@@ -1376,6 +1723,7 @@ fn validate_connection(
         modbus: blocks.as_ref().and_then(|b| b.modbus.clone()),
         mqtt: blocks.as_ref().and_then(|b| b.mqtt.clone()),
         sparkplug: blocks.as_ref().and_then(|b| b.sparkplug.clone()),
+        processors: processors?.into_iter().map(|p| p.settings).collect(),
         plugin: blocks.as_ref().and_then(|b| b.plugin.clone()),
         opcua: blocks.as_ref().and_then(|b| b.opcua.clone()),
         s7: blocks.as_ref().and_then(|b| b.s7.clone()),
@@ -1416,6 +1764,147 @@ fn point_path(base: &str, raw: &RawPoint, problems: &mut Problems) -> Option<Poi
     parse("dataset", &dataset.value, dataset)?;
     let joined = format!("{}/{}", dataset.value, raw.path.value);
     parse("path", &joined, &raw.path)
+}
+
+/// Most processors of a connection, inputs and outputs of one.
+const MAX_PROCESSORS: usize = 16;
+const MAX_PROCESSOR_INPUTS: usize = 256;
+const MAX_PROCESSOR_OUTPUTS: usize = 64;
+const PROCESSOR_INTERVAL_MS: std::ops::RangeInclusive<u32> = 100..=3_600_000;
+
+fn validate_processors(
+    base: &str,
+    raw: &[RawProcessor],
+    problems: &mut Problems,
+) -> Option<Vec<Processor>> {
+    if raw.len() > MAX_PROCESSORS {
+        let why = format!("a connection has at most {MAX_PROCESSORS} processors");
+        problems.add::<()>(format!("{base}.processors"), None, why);
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let all: Vec<_> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let base = format!("{base}.processors[{i}]");
+            let processor = validate_processor(&base, p, problems);
+            if !ids.insert(p.id.value.as_str()) {
+                let why = format!("duplicate processor id '{}'", p.id.value);
+                problems.add(format!("{base}.id"), Some(&p.id), why);
+                return None;
+            }
+            processor
+        })
+        .collect();
+    all.into_iter().collect()
+}
+
+/// A processor and the points that its outputs become.
+struct Processor {
+    settings: ProcessorSettings,
+    outputs: Vec<(PointConfig, Spanned<String>)>,
+}
+
+fn validate_processor(
+    base: &str,
+    raw: &RawProcessor,
+    problems: &mut Problems,
+) -> Option<Processor> {
+    let id = segment(&raw.id, format!("{base}.id"), problems);
+    let mut ok = true;
+    let path = PathBuf::from(&raw.path.value);
+    if !path.is_absolute() {
+        problems.add(
+            format!("{base}.path"),
+            Some(&raw.path),
+            "must be an absolute path",
+        );
+        ok = false;
+    }
+    if let Some(hash) = &raw.sha256
+        && (hash.value.len() != 64 || !hash.value.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        let here = format!("{base}.sha256");
+        problems.add(here, Some(hash), "expected 64 hex characters");
+        ok = false;
+    }
+    let interval = interval(
+        raw.interval_ms.as_ref(),
+        Duration::from_millis(u64::from(DEFAULT_INTERVAL_MS)),
+        format!("{base}.interval_ms"),
+        problems,
+    );
+    if let Some(ms) = &raw.interval_ms
+        && !PROCESSOR_INTERVAL_MS.contains(&ms.value)
+    {
+        let why = "interval_ms of a processor is 100 to 3600000";
+        problems.add(format!("{base}.interval_ms"), Some(ms), why);
+        ok = false;
+    }
+    let count = raw.inputs.value.len();
+    if !(1..=MAX_PROCESSOR_INPUTS).contains(&count) {
+        let why = format!("a processor has 1 to {MAX_PROCESSOR_INPUTS} inputs");
+        problems.add(format!("{base}.inputs"), Some(&raw.inputs), why);
+        ok = false;
+    }
+    if !(1..=MAX_PROCESSOR_OUTPUTS).contains(&raw.outputs.len()) {
+        let why = format!("a processor has 1 to {MAX_PROCESSOR_OUTPUTS} outputs");
+        problems.add::<()>(format!("{base}.outputs"), None, why);
+        ok = false;
+    }
+    let inputs: Vec<_> = raw
+        .inputs
+        .value
+        .iter()
+        .take(MAX_PROCESSOR_INPUTS)
+        .map(|name| input_ref(&format!("{base}.inputs"), name, &raw.path, problems))
+        .collect();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>();
+    let id = id?;
+    let interval = interval?;
+    let inputs = inputs?;
+    let outputs: Vec<_> = raw
+        .outputs
+        .iter()
+        .take(MAX_PROCESSOR_OUTPUTS)
+        .enumerate()
+        .map(|(n, o)| {
+            let here = format!("{base}.outputs[{n}]");
+            let path = PointPath::parse(&o.path.value).inspect_err(|e| {
+                problems.add(format!("{here}.path"), Some(&o.path), e.to_string());
+            });
+            let data_type = o.data_type.value.parse::<DataType>().inspect_err(|e| {
+                problems.add(format!("{here}.type"), Some(&o.data_type), e.to_string());
+            });
+            let point = PointConfig {
+                path: path.ok()?,
+                address: format!("processor:{id}"),
+                data_type: data_type.ok()?,
+                unit: o.unit.clone(),
+                interval,
+                description: o.description.clone(),
+                range: None,
+                transform: TransformSettings::default(),
+                derived: Some(Derived::Processor {
+                    processor: id.clone(),
+                    inputs: inputs.clone(),
+                }),
+            };
+            Some((point, o.path.clone()))
+        })
+        .collect();
+    let outputs = outputs.into_iter().collect::<Option<Vec<_>>>()?;
+    let settings = ProcessorSettings {
+        id,
+        path,
+        sha256: raw.sha256.as_ref().map(|h| h.value.to_ascii_lowercase()),
+        settings: raw.settings.clone().unwrap_or_default(),
+        interval,
+        inputs,
+        outputs: outputs.iter().map(|o| o.0.path.clone()).collect(),
+    };
+    ok.then_some(Processor { settings, outputs })
 }
 
 fn validate_point(
@@ -1491,7 +1980,10 @@ fn validate_source(
     raw: &RawPoint,
     problems: &mut Problems,
 ) -> Option<(String, Option<Derived>)> {
-    let derived = raw.expression.is_some() || raw.aggregate.is_some() || raw.sample.is_some();
+    let derived = raw.expression.is_some()
+        || raw.aggregate.is_some()
+        || raw.filter.is_some()
+        || raw.sample.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -1509,12 +2001,13 @@ fn validate_source(
     let sources = usize::from(raw.address.is_some())
         + usize::from(raw.expression.is_some())
         + usize::from(raw.aggregate.is_some())
+        + usize::from(raw.filter.is_some())
         + usize::from(raw.sample.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression, aggregate and sample",
+            "a point has one of address, expression, aggregate, filter and sample",
         );
         ok = false;
     }
@@ -1535,11 +2028,12 @@ fn validate_source(
         );
         ok = false;
     }
-    let source = match (&raw.expression, &raw.aggregate, &raw.sample) {
+    let source = match (&raw.expression, &raw.aggregate, &raw.filter, &raw.sample) {
         (Some(e), ..) => validate_expression(base, e, problems),
-        (None, Some(a), _) => validate_aggregate(base, a, problems),
-        (None, None, Some(t)) => validate_sample(base, t, problems),
-        (None, None, None) => None,
+        (None, Some(a), ..) => validate_aggregate(base, a, problems),
+        (None, None, Some(f), _) => validate_filter(base, f, problems),
+        (None, None, None, Some(t)) => validate_sample(base, t, problems),
+        (None, None, None, None) => None,
     };
     source
         .filter(|_| ok)
@@ -1609,11 +2103,15 @@ fn validate_aggregate(
         "max" => Some(AggregateFunction::Max),
         "mean" => Some(AggregateFunction::Mean),
         "count" => Some(AggregateFunction::Count),
+        "stddev" => Some(AggregateFunction::StdDev),
+        "rms" => Some(AggregateFunction::Rms),
+        "range" => Some(AggregateFunction::Range),
+        "delta" => Some(AggregateFunction::Delta),
         other => {
             problems.add(
                 format!("{base}.function"),
                 Some(&raw.function),
-                format!("unknown function '{other}'; expected min, max, mean or count"),
+                format!("unknown function '{other}'; expected min, max, mean, count, stddev, rms, range or delta"),
             );
             None
         }
@@ -1636,6 +2134,61 @@ fn validate_aggregate(
             window: Duration::from_secs(u64::from(seconds)),
         },
     ))
+}
+
+fn validate_filter(
+    base: &str,
+    raw: &RawFilter,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.filter");
+    let of = input_ref(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let name = raw.function.value.as_str();
+    let (samples, tau) = match name {
+        "mean" | "median" => (true, false),
+        "lowpass" => (false, true),
+        "rate" => (false, false),
+        other => {
+            problems.add(
+                format!("{base}.function"),
+                Some(&raw.function),
+                format!("unknown function '{other}'; expected lowpass, mean, median or rate"),
+            );
+            return None;
+        }
+    };
+    let mut parameter = |key: &str, given: Option<&Spanned<u32>>, wanted: bool, min, max| {
+        let message = match given {
+            Some(n) if wanted && (min..=max).contains(&n.value) => return Some(n.value),
+            None if !wanted => return Some(0),
+            _ if wanted => format!("{name} needs {key} from {min} to {max}"),
+            _ => format!("{name} has no {key}"),
+        };
+        problems.add(format!("{base}.{key}"), given, message);
+        None
+    };
+    let count = parameter("samples", raw.samples.as_ref(), samples, 2, MAX_SAMPLES);
+    let seconds = parameter("tau_s", raw.tau_s.as_ref(), tau, 1, MAX_WINDOW_S);
+    let (count, seconds) = (u16::try_from(count?).ok()?, seconds?);
+    let (function, detail) = match name {
+        "mean" => (
+            FilterFunction::Mean { samples: count },
+            format!(", {count} samples"),
+        ),
+        "median" => (
+            FilterFunction::Median { samples: count },
+            format!(", {count} samples"),
+        ),
+        "lowpass" => (
+            FilterFunction::LowPass {
+                tau: Duration::from_secs(u64::from(seconds)),
+            },
+            format!(", {seconds}s"),
+        ),
+        _ => (FilterFunction::Rate, String::new()),
+    };
+    let text = format!("{name}({}{detail})", raw.of.value);
+    Some((text, Derived::Filter { of: of?, function }))
 }
 
 fn validate_sample(
@@ -1670,8 +2223,8 @@ fn validate_sample(
     ))
 }
 
-/// Every input of a derived point must be a point that is read, here or on another connection,
-/// with a number or a bool. A sample takes any type, unchanged.
+/// Every input of a derived point must be a point, here or on another connection, with a number or
+/// a bool; a sample takes any type, unchanged. Derived points must not use each other in a circle.
 fn check_inputs(
     raw: &[RawConnection],
     connections: &[Option<ConnectionConfig>],
@@ -1685,8 +2238,11 @@ fn check_inputs(
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
                 Some(Derived::Expression { inputs, .. }) => inputs,
-                Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
+                Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => {
+                    std::slice::from_ref(of)
+                }
                 Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
+                Some(Derived::Processor { inputs, .. }) => inputs,
             };
             let mut wrong = |message: String| {
                 problems.add::<()>(format!("connections[{i}].points"), None, message);
@@ -1703,15 +2259,12 @@ fn check_inputs(
                     });
                     return if listed { Err(()) } else { Ok(None) };
                 };
-                Ok(at
-                    .points
-                    .iter()
-                    .find(|q| q.path == input.path && q.derived.is_none()))
+                Ok(at.points.iter().find(|q| q.path == input.path))
             };
             let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
             let here = |input: &InputRef| match input.connection {
-                None => "this connection reads",
-                Some(_) => "that connection reads",
+                None => "this connection has",
+                Some(_) => "that connection has",
             };
             if let Some(Derived::Sample { of, .. }) = &p.derived {
                 if find(of).is_ok_and(|q| q.is_none_or(|q| q.data_type != p.data_type)) {
@@ -1721,6 +2274,17 @@ fn check_inputs(
                         here(of)
                     ));
                 }
+            } else if let Some(Derived::Processor { processor, .. }) = &p.derived {
+                // A program takes and gives any type; the points only have to be there.
+                for input in inputs {
+                    if find(input).is_ok_and(|q| q.is_none()) {
+                        wrong(format!(
+                            "processor '{processor}': '{input}' is not a point that {}",
+                            here(input)
+                        ));
+                    }
+                }
+                continue;
             } else if !fits(&p.data_type) {
                 wrong(format!(
                     "derived point '{}' must be a number or a bool",
@@ -1735,6 +2299,72 @@ fn check_inputs(
                         here(input)
                     ));
                 }
+            }
+        }
+    }
+}
+
+/// A point by its connection and path.
+type Name<'a> = (&'a Segment, &'a PointPath);
+
+/// Refuses derived points that use each other in a circle, over all connections (FR-D13).
+fn check_cycles(connections: &[Option<ConnectionConfig>], problems: &mut Problems) {
+    let mut uses: HashMap<Name<'_>, Vec<Name<'_>>> = HashMap::new();
+    let mut listed: Vec<Name<'_>> = Vec::new();
+    for c in connections.iter().flatten() {
+        for p in &c.points {
+            let inputs: Vec<&InputRef> = match &p.derived {
+                None => continue,
+                Some(Derived::Expression { inputs, .. } | Derived::Processor { inputs, .. }) => {
+                    inputs.iter().collect()
+                }
+                Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => vec![of],
+                Some(Derived::Sample { of, on, .. }) => vec![of, on],
+            };
+            let named = inputs
+                .into_iter()
+                .map(|i| (i.connection.as_ref().unwrap_or(&c.id), &i.path))
+                .collect();
+            listed.push((&c.id, &p.path));
+            uses.insert((&c.id, &p.path), named);
+        }
+    }
+    // Without recursion: a chain can be as long as there are points.
+    let mut done: HashSet<Name<'_>> = HashSet::new();
+    for &start in &listed {
+        if done.contains(&start) {
+            continue;
+        }
+        let mut path = vec![(start, 0_usize)];
+        let mut on_path = HashSet::from([start]);
+        while let Some(&(point, next)) = path.last() {
+            let Some(&input) = uses.get(&point).and_then(|u| u.get(next)) else {
+                path.pop();
+                on_path.remove(&point);
+                done.insert(point);
+                continue;
+            };
+            if let Some(last) = path.last_mut() {
+                last.1 += 1;
+            }
+            if on_path.contains(&input) {
+                let circle: Vec<String> = path
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .skip_while(|name| *name != input)
+                    .chain([input])
+                    .map(|(c, p)| format!("{c}:{p}"))
+                    .collect();
+                problems.add::<()>(
+                    "connections".to_owned(),
+                    None,
+                    format!("derived points form a cycle: {}", circle.join(" -> ")),
+                );
+                return;
+            }
+            if uses.contains_key(&input) && !done.contains(&input) {
+                on_path.insert(input);
+                path.push((input, 0));
             }
         }
     }

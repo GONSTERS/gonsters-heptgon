@@ -8,11 +8,16 @@
 //! TwinCAT system (`docs/connectors/ads.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 
 use std::time::Duration;
 
-use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_connector_sdk::{
+    BrowseNode, Capabilities, Connector, ConnectorError, PointSpec, Reading,
+};
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
 use tokio::sync::Mutex;
@@ -56,6 +61,9 @@ pub struct AdsConnector {
     link: Mutex<Option<Link>>,
 }
 
+/// Most symbols a browse reports.
+const MAX_NODES: usize = 2000;
+
 fn name_ok(name: &str) -> bool {
     (1..=255).contains(&name.len())
         && name
@@ -96,7 +104,7 @@ fn to_error(e: LinkError) -> ConnectorError {
 impl Connector for AdsConnector {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            browse: false,
+            browse: true,
             read: true,
             subscribe: false,
             batch: true,
@@ -128,6 +136,28 @@ impl Connector for AdsConnector {
         if let Some(link) = self.link.get_mut().take() {
             link.close().await;
         }
+    }
+
+    async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
+        let guard = self.link.get_mut();
+        let Some(mut link) = guard.take() else {
+            return Err(ConnectorError::Connect("not connected".into()));
+        };
+        let listed = link.upload().await.map_err(to_error)?;
+        *guard = Some(link);
+        let symbols = frame::parse_upload(&listed).map_err(|e| to_error(e.into()))?;
+        Ok(symbols
+            .into_iter()
+            .filter(|s| s.size <= MAX_SIZE && name_ok(&s.name))
+            .filter_map(|s| {
+                Some(BrowseNode {
+                    data_type: Some(frame::point_type(s.kind)?),
+                    address: s.name.clone(),
+                    name: s.name,
+                })
+            })
+            .take(MAX_NODES)
+            .collect())
     }
 
     async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {

@@ -7,6 +7,9 @@
 //! machine (`docs/connectors/mtconnect.md`).
 
 mod document;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 use std::collections::HashMap;
 use std::time::Duration;

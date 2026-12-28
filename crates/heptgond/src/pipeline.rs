@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use heptgon_api::PointsNow;
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_config::model::{
+    ConnectorKind, Parity as ConfigParity, SerialSettings, TransformSettings,
+};
 use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
@@ -46,11 +48,12 @@ use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::sample::{Sample, SampleError, SampleParts, SourceRef};
 use heptgon_core::time::UtcTime;
 use heptgon_core::value::{DataType, Value};
-use heptgon_plugin_host::{PluginConnector, PluginOptions};
+use heptgon_plugin_host::{PluginConnector, PluginOptions, Processor};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
 use crate::derived::{DerivedPoint, Source};
+use crate::processors::ProcessorPlan;
 use crate::transform::PointTransform;
 
 /// A connection ready to be supervised.
@@ -63,6 +66,8 @@ pub(crate) struct ConnectionPlan {
     /// The points that are computed and not read (FR-D07).
     pub(crate) derived: Vec<(PointSpec, TransformSettings, DerivedPoint)>,
     pub(crate) connector: AnyConnector,
+    /// The programs that compute points of this connection (FR-D14).
+    pub(crate) processors: Vec<ProcessorPlan>,
     /// Scheduling of this connection (FR-C03).
     pub(crate) schedule: heptgon_config::model::ScheduleSettings,
     /// The connection's default polling interval, the default start jitter window.
@@ -376,6 +381,7 @@ fn build_dnp3(
         ConnectorError::Config(format!("connection '{}': missing dnp3 settings", conn.id))
     })?;
     let options = Dnp3Options {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         outstation_address: s.outstation_address,
@@ -425,6 +431,7 @@ fn build_hostlink(
         ))
     })?;
     let options = HostlinkOptions {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         timeout: conn.schedule.timeout,
@@ -434,6 +441,19 @@ fn build_hostlink(
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }
         other => other,
+    })
+}
+
+fn serial_line(settings: Option<&SerialSettings>) -> Option<heptgon_serial::Line> {
+    settings.map(|s| heptgon_serial::Line {
+        device: s.device.clone(),
+        baud: s.baud,
+        parity: match s.parity {
+            ConfigParity::None => heptgon_serial::Parity::None,
+            ConfigParity::Even => heptgon_serial::Parity::Even,
+            ConfigParity::Odd => heptgon_serial::Parity::Odd,
+        },
+        stop_bits: s.stop_bits,
     })
 }
 
@@ -448,6 +468,7 @@ fn build_mewtocol(
         ))
     })?;
     let options = MewtocolOptions {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         station: s.station,
@@ -532,6 +553,7 @@ fn build_mbus(
         ConnectorError::Config(format!("connection '{}': missing mbus settings", conn.id))
     })?;
     let options = MbusOptions {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         timeout: conn.schedule.timeout,
@@ -896,6 +918,43 @@ fn build_plugin(
     Ok(PluginConnector::new(options, specs))
 }
 
+/// The program is only looked at when it is started.
+fn build_processor(
+    conn: &heptgon_config::model::ConnectionConfig,
+    p: &heptgon_config::model::ProcessorSettings,
+) -> ProcessorPlan {
+    let outputs: Vec<PointSpec> = p
+        .outputs
+        .iter()
+        .filter_map(|path| conn.points.iter().find(|q| q.path == *path))
+        .map(|q| spec(conn, q))
+        .collect();
+    let inputs: Vec<Source> = p
+        .inputs
+        .iter()
+        .map(|i| {
+            let of = i.connection.as_ref().unwrap_or(&conn.id);
+            (of.clone(), i.path.clone())
+        })
+        .collect();
+    let names = p.inputs.iter().map(ToString::to_string).collect();
+    let options = PluginOptions {
+        path: p.path.clone(),
+        plugin_dir: heptgon_plugin_host::plugin_dir(),
+        sha256: p.sha256.clone(),
+        settings: p.settings.clone(),
+        secrets: std::collections::BTreeMap::new(),
+        timeout: std::time::Duration::from_secs(10),
+    };
+    ProcessorPlan {
+        id: p.id.clone(),
+        processor: Processor::new(options, names, &outputs, p.interval),
+        inputs,
+        outputs: outputs.into_iter().map(|p| p.id).collect(),
+        interval: p.interval,
+    }
+}
+
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
@@ -920,6 +979,11 @@ pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, Connect
                 })
                 .collect(),
             connector,
+            processors: conn
+                .processors
+                .iter()
+                .map(|p| build_processor(conn, p))
+                .collect(),
             schedule: conn.schedule,
             interval: conn.interval,
         });
@@ -1004,6 +1068,8 @@ pub(crate) struct Mapper {
     /// The points that run, as derived points name their inputs.
     names: HashMap<Source, usize>,
     sequencer: Sequencer,
+    /// Slots of the derived points, each after the ones it uses (FR-D13).
+    order: Vec<usize>,
     /// Connections whose source is up, for heartbeat and stale handling.
     online: HashMap<Segment, bool>,
     /// Counted along by connection, so that the status does not walk all points.
@@ -1016,6 +1082,7 @@ impl Mapper {
             points: Vec::new(),
             slots: HashMap::new(),
             names: HashMap::new(),
+            order: Vec::new(),
             sequencer: Sequencer::new(0)?,
             online: HashMap::new(),
             points_now: HashMap::new(),
@@ -1077,6 +1144,43 @@ impl Mapper {
                 input.feeds.push(slot);
             }
         }
+        self.order = self.computing_order();
+    }
+
+    /// Depth first over the inputs. The configuration has no cycles; `seen` ends one anyway.
+    fn computing_order(&self) -> Vec<usize> {
+        let uses = |slot: usize| -> Vec<usize> {
+            let derived = self.points.get(slot).and_then(|p| p.derived.as_ref());
+            derived
+                .map(|d| d.sources())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|source| self.names.get(source).copied())
+                .collect()
+        };
+        let mut order = Vec::new();
+        let mut seen = vec![false; self.points.len()];
+        // `true` once the inputs of the slot are on the stack above it.
+        let mut stack: Vec<(usize, bool)> = self
+            .points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.configured && p.derived.is_some())
+            .map(|(slot, _)| (slot, false))
+            .rev()
+            .collect();
+        while let Some((slot, ready)) = stack.pop() {
+            if ready {
+                if self.points.get(slot).is_some_and(|p| p.derived.is_some()) {
+                    order.push(slot);
+                }
+            } else if seen.get(slot) == Some(&false) {
+                seen[slot] = true;
+                stack.push((slot, true));
+                stack.extend(uses(slot).into_iter().map(|input| (input, false)));
+            }
+        }
+        order
     }
 
     fn place(
@@ -1115,6 +1219,22 @@ impl Mapper {
     /// The last reading of a point, or `None` if it was never read.
     pub(crate) fn last(&self, id: &PointId) -> Option<&LastReading> {
         self.points.get(*self.slots.get(id)?)?.last.as_ref()
+    }
+
+    /// The slot of a point, if it has one.
+    pub(crate) fn slot(&self, id: &PointId) -> Option<usize> {
+        self.slots.get(id).copied()
+    }
+
+    /// The last reading of a point as an input of a processor, `None` if it was never read.
+    pub(crate) fn input(&self, source: &Source) -> Option<Reading> {
+        let l = self.points.get(*self.names.get(source)?)?.last.as_ref()?;
+        Some(Reading {
+            value: l.value.clone().filter(|_| l.quality != Quality::Bad),
+            quality: l.quality,
+            reason: l.reason,
+            source_ts: l.source_ts,
+        })
     }
 
     /// The points of a connection by the quality of their last reading.
@@ -1170,7 +1290,7 @@ impl Mapper {
             .into_iter()
             .map(|(index, s)| self.build(index, s.value, s.quality, s.reason, None, edge_ts))
             .collect::<Result<Vec<_>, _>>()?;
-        for index in 0..self.points.len() {
+        for index in self.order.clone() {
             let Some(mut state) = self
                 .points
                 .get_mut(index)
@@ -1270,7 +1390,7 @@ impl Mapper {
         if !info.feeds.is_empty() {
             for slot in info.feeds.clone() {
                 if let Some(d) = self.points.get_mut(slot).and_then(|p| p.derived.as_mut()) {
-                    d.collect(value.as_ref(), quality, reason);
+                    d.collect(value.as_ref(), quality, reason, now);
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! Golden tests for config parsing and validation (FR-M01, FR-M02).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use heptgon_config::model::SinkKind;
 use heptgon_config::{Config, MAX_CONFIG_BYTES};
 
 const GOOD: &str = "\
@@ -51,7 +52,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
-         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `sample`"
+         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `filter`, `sample`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -676,9 +677,12 @@ fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
 }
 
 #[test]
-fn unknown_sink_types_name_both_kinds() {
+fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
-    assert!(e.contains("expected mqtt-json or mqtt-sparkplug"), "{e}");
+    assert!(
+        e.contains("expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -751,4 +755,378 @@ fn a_standby_names_another_gateway_and_a_sane_time() {
     }
     let own = format!("{{ of: {} }}", c.node.id);
     assert!(err(&with_standby(&own)).contains("for itself"));
+}
+
+#[test]
+fn the_aggregate_functions_are_named_when_one_is_unknown() {
+    let yaml = |function: &str| {
+        format!(
+            "node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - {{ path: x, address: counter, type: int16 }}
+      - {{ path: y, type: float64, aggregate: {{ of: x, function: {function}, window_s: 60 }} }}
+"
+        )
+    };
+    for function in [
+        "min", "max", "mean", "count", "stddev", "rms", "range", "delta",
+    ] {
+        Config::parse(&yaml(function)).unwrap();
+    }
+    let message = Config::parse(&yaml("median")).unwrap_err().to_string();
+    assert!(
+        message.contains("expected min, max, mean, count, stddev, rms, range or delta"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_filter_needs_exactly_the_parameter_of_its_function() {
+    let yaml = |point: &str| {
+        format!(
+            "node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - {{ path: x, address: counter, type: int16 }}
+      - {{ path: y, type: float64, {point} }}
+"
+        )
+    };
+    for filter in [
+        "function: lowpass, tau_s: 10",
+        "function: mean, samples: 2",
+        "function: median, samples: 1000",
+        "function: rate",
+    ] {
+        Config::parse(&yaml(&format!("filter: {{ of: x, {filter} }}"))).unwrap();
+    }
+    for point in [
+        "filter: { of: x, function: mean, samples: 1 }",
+        "filter: { of: x, function: mean, samples: 1001 }",
+        "filter: { of: x, function: mean }",
+        "filter: { of: x, function: lowpass, tau_s: 0 }",
+        "filter: { of: x, function: lowpass, tau_s: 86401 }",
+        "filter: { of: x, function: lowpass }",
+        "filter: { of: x, function: rate, samples: 5 }",
+        "filter: { of: x, function: lowpass, tau_s: 5, samples: 5 }",
+        "filter: { of: x, function: fir }",
+        "filter: { of: nothing, function: rate }",
+        "address: counter, filter: { of: x, function: rate }",
+    ] {
+        assert!(Config::parse(&yaml(point)).is_err(), "{point}");
+    }
+}
+
+#[test]
+fn derived_points_build_on_each_other_but_never_in_a_circle() {
+    let yaml = |first: &str, second: &str| {
+        format!(
+            "node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c1
+    connector: sim
+    asset: a
+    points:
+      - {{ path: x, address: counter, type: int16 }}
+      - {{ path: a, type: float64, {first} }}
+  - id: c2
+    connector: sim
+    asset: b
+    points:
+      - {{ path: b, type: float64, {second} }}
+"
+        )
+    };
+    Config::parse(&yaml("expression: 'x + 1'", "expression: '[c1:a] + 1'")).unwrap();
+    Config::parse(&yaml(
+        "expression: '[c2:b] + 1'",
+        "expression: '[c1:x] + 1'",
+    ))
+    .unwrap();
+    for (first, second) in [
+        ("expression: 'a + 1'", "expression: '[c1:x]'"),
+        ("expression: '[c2:b] + x'", "expression: '[c1:a]'"),
+        (
+            "filter: { of: 'c2:b', function: rate }",
+            "aggregate: { of: 'c1:a', function: mean, window_s: 5 }",
+        ),
+    ] {
+        let message = Config::parse(&yaml(first, second)).unwrap_err().to_string();
+        assert!(message.contains("cycle"), "{first} / {second}: {message}");
+    }
+}
+
+const PROCESSED: &str = "
+node: { id: n1, enterprise: e, site: s }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: { overflow: drop_oldest } }]
+connections:
+  - id: press
+    connector: sim
+    asset: a
+    points:
+      - { path: temp, address: counter, type: int16 }
+      - { path: hot, type: bool, expression: '[health/score] > 50' }
+    processors:
+      - id: health
+        path: /usr/lib/heptgon/plugins/health
+        settings: { threshold: '80' }
+        inputs: [temp, 'meter:power']
+        outputs:
+          - { path: health/score, type: float64 }
+          - { path: health/note, type: string }
+  - id: meter
+    connector: sim
+    asset: m
+    points:
+      - { path: power, address: counter, type: int16 }
+";
+
+#[test]
+fn a_processor_gives_points_of_its_connection() {
+    let config = Config::parse(PROCESSED).unwrap();
+    let press = &config.connections[0];
+    let processor = &press.processors[0];
+    assert_eq!(processor.interval, std::time::Duration::from_secs(1));
+    assert_eq!(processor.inputs.len(), 2);
+    let points: Vec<String> = press.points.iter().map(|p| p.path.to_string()).collect();
+    assert_eq!(points, ["temp", "hot", "health/score", "health/note"]);
+    assert_eq!(press.points[2].address, "processor:health");
+}
+
+#[test]
+fn a_processor_that_cannot_work_is_refused() {
+    for (from, to, why) in [
+        (
+            "inputs: [temp, 'meter:power']",
+            "inputs: []",
+            "1 to 256 inputs",
+        ),
+        (
+            "inputs: [temp, 'meter:power']",
+            "inputs: [nothing]",
+            "nothing",
+        ),
+        (
+            "inputs: [temp, 'meter:power']",
+            "inputs: [health/note]",
+            "cycle",
+        ),
+        ("inputs: [temp, 'meter:power']", "inputs: [hot]", "cycle"),
+        (
+            "path: /usr/lib/heptgon/plugins/health",
+            "path: health",
+            "absolute",
+        ),
+        ("path: health/note", "path: temp", "duplicate point"),
+        (
+            "id: health\n",
+            "id: health\n        interval_ms: 50\n",
+            "interval_ms",
+        ),
+        ("settings: { threshold: '80' }", "sha256: abc", "64 hex"),
+    ] {
+        let yaml = PROCESSED.replacen(from, to, 1);
+        assert_ne!(yaml, PROCESSED, "{from}");
+        let message = Config::parse(&yaml).unwrap_err().to_string();
+        assert!(message.contains(why), "{to}: {message}");
+    }
+}
+
+const PUSH: &str = "\
+node: { id: n1, enterprise: e, site: s, hierarchy: [line, asset] }
+sinks:
+  - id: push
+    type: http-push
+    url: https://ingest.example.com/v1/data?site=a
+    password: ${env:PUSH_TOKEN}
+    queue: { overflow: drop_oldest }
+connections:
+  - id: c1
+    connector: sim
+    asset: l1/a1
+    points: [ { path: x, address: sine, type: float64 } ]
+";
+
+#[test]
+fn a_push_sink_takes_a_url_with_a_path_and_a_token() {
+    let c = Config::parse(PUSH).unwrap();
+    let sink = &c.sinks[0];
+    assert_eq!(sink.kind, SinkKind::HttpPush);
+    assert_eq!(
+        (sink.url.host.as_str(), sink.url.port),
+        ("ingest.example.com", 443)
+    );
+    assert!(sink.url.tls && !sink.retain);
+    let http = sink.http.as_ref().unwrap();
+    assert_eq!(
+        (http.path.as_str(), http.batch_max),
+        ("/v1/data?site=a", 100)
+    );
+
+    let bare = PUSH
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "http://10.0.0.1:8088",
+        )
+        .replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let sink = &Config::parse(&bare).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (8088, false));
+    assert_eq!(sink.http.as_ref().unwrap().path, "/");
+}
+
+#[test]
+fn a_push_sink_refuses_what_it_cannot_do() {
+    for (from, to, why) in [
+        (
+            "https://",
+            "http://",
+            "credentials are only sent over https://",
+        ),
+        (
+            "https://",
+            "mqtts://",
+            "expected a URL like https://host/path",
+        ),
+        (
+            "ingest.example.com",
+            "u:p@ingest.example.com",
+            "must not be part of the URL",
+        ),
+        (
+            "    queue:",
+            "    qos: 1\n    queue:",
+            "qos is not used by type http-push",
+        ),
+        (
+            "    queue:",
+            "    retain: true\n    queue:",
+            "retain is not used",
+        ),
+        (
+            "    queue:",
+            "    batch_max: 0\n    queue:",
+            "batch_max 0 is out of range",
+        ),
+    ] {
+        let e = err(&PUSH.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    batch_max: 5\n"));
+    assert!(e.contains("batch_max is not used by an MQTT sink"), "{e}");
+}
+
+#[test]
+fn database_outputs_take_their_urls() {
+    let influx = PUSH
+        .replace("type: http-push", "type: influxdb")
+        .replace("/v1/data?site=a", "/api/v2/write?org=o&bucket=b");
+    let sink = &Config::parse(&influx).unwrap().sinks[0];
+    assert_eq!(sink.kind, SinkKind::InfluxDb);
+    assert_eq!(sink.http.as_ref().unwrap().batch_max, 500);
+    let e = err(&influx.replace("/api/v2/write?org=o&bucket=b", ""));
+    assert!(e.contains("expected the write URL"), "{e}");
+
+    let pg = PUSH
+        .replace("type: http-push", "type: postgresql")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "postgresql://db.local/plant",
+        )
+        .replace("    queue:", "    username: heptgon\n    queue:");
+    let sink = &Config::parse(&pg).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (5432, true));
+    let db = sink.database.as_ref().unwrap();
+    assert_eq!(
+        (db.name.as_str(), db.table.as_str()),
+        ("plant", "heptgon_samples")
+    );
+    let plain = pg.replace("/plant", "/plant?sslmode=disable");
+    assert!(!Config::parse(&plain).unwrap().sinks[0].url.tls);
+
+    for (from, to, why) in [
+        ("    username: heptgon\n", "", "username is required"),
+        ("/plant", "", "expected a URL like postgresql://"),
+        ("/plant", "/plant?sslmode=allow", "only option is sslmode"),
+        (
+            "    queue:",
+            "    table: 'x; drop'\n    queue:",
+            "lower case letters",
+        ),
+        (
+            "    queue:",
+            "    retain: true\n    queue:",
+            "retain is not used by type postgresql",
+        ),
+    ] {
+        let e = err(&pg.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+}
+
+#[test]
+fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
+    let plain = PUSH
+        .replace("type: http-push", "type: kafka")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "kafka://broker",
+        )
+        .replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let sink = &Config::parse(&plain).unwrap().sinks[0];
+    assert_eq!(sink.kind, SinkKind::Kafka);
+    assert_eq!((sink.url.port, sink.url.tls), (9092, false));
+    let kafka = sink.kafka.as_ref().unwrap();
+    assert_eq!((kafka.topic.as_str(), kafka.batch_max), ("heptgon", 500));
+
+    let secure = plain
+        .replace("kafka://broker", "kafkas://broker:9093")
+        .replace(
+            "    queue:",
+            "    topic: plant.uns\n    sasl: scram-sha-512\n    username: u\n    \
+         password: ${env:HOME}\n    queue:",
+        );
+    let sink = &Config::parse(&secure).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (9093, true));
+    assert_eq!(
+        sink.kafka.as_ref().unwrap().sasl,
+        heptgon_config::model::SaslMechanism::ScramSha512
+    );
+
+    for (from, to, why) in [
+        (
+            "kafkas://broker:9093",
+            "kafka://broker",
+            "only sent over kafkas://",
+        ),
+        ("broker:9093", "a:9092,b:9092", "one broker"),
+        ("plant.uns", "a/b", "letters, digits"),
+        ("scram-sha-512", "gssapi", "expected plain"),
+        ("    password: ${env:HOME}\n", "", "password is required"),
+        ("    username: u\n", "", "sasl needs a username"),
+        (
+            "    queue:",
+            "    qos: 1\n    queue:",
+            "qos is not used by type kafka",
+        ),
+        (
+            "    queue:",
+            "    table: x\n    queue:",
+            "only valid for type postgresql",
+        ),
+    ] {
+        let e = err(&secure.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    topic: x\n"));
+    assert!(e.contains("topic is only valid for type kafka"), "{e}");
 }

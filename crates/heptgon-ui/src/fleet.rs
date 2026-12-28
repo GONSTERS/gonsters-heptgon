@@ -51,7 +51,12 @@ struct NodeStatus {
     ts: Option<String>,
     reason: Option<String>,
     heartbeat_s: Option<u32>,
+    standby_of: Option<String>,
+    /// Hashes of the config a pair of gateways shares, by section.
+    config: Option<BTreeMap<String, String>>,
 }
+
+const SECTIONS: [&str; 3] = ["hierarchy", "sinks", "connections"];
 
 #[derive(Deserialize)]
 struct ConnectionStatus {
@@ -87,6 +92,10 @@ struct GatewayView {
     version: Option<String>,
     ts: Option<String>,
     connections: Vec<ConnectionView>,
+    /// The gateway this one stands by for.
+    standby_of: Option<String>,
+    /// Sections of its config that differ from that gateway's.
+    config_differs: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,6 +138,13 @@ fn take(seen: &mut Seen, topic: &str, payload: &[u8]) {
                 status.version = status.version.map(short);
                 status.ts = status.ts.map(short);
                 status.reason = status.reason.map(short);
+                status.standby_of = status.standby_of.map(short);
+                if let Some(config) = &mut status.config {
+                    config.retain(|name, _| SECTIONS.contains(&name.as_str()));
+                    for hash in config.values_mut() {
+                        *hash = short(std::mem::take(hash));
+                    }
+                }
                 gateway.status = Some(status);
             }
         }
@@ -166,6 +182,26 @@ fn state(status: Option<&NodeStatus>, now: OffsetDateTime) -> &'static str {
         Some(at) if (now - at).whole_seconds() <= limit => "online",
         _ => "stale",
     }
+}
+
+/// What differs between a standby and its active gateway. Empty when either says nothing.
+fn differs(seen: &Seen, root: &str, standby: &Gateway) -> Vec<&'static str> {
+    let Some(status) = &standby.status else {
+        return Vec::new();
+    };
+    let active = status
+        .standby_of
+        .as_ref()
+        .and_then(|of| seen.get(&(root.to_owned(), of.clone())))
+        .and_then(|g| g.status.as_ref())
+        .and_then(|s| s.config.as_ref());
+    let (Some(mine), Some(theirs)) = (&status.config, active) else {
+        return Vec::new();
+    };
+    SECTIONS
+        .into_iter()
+        .filter(|name| mine.get(*name) != theirs.get(*name))
+        .collect()
 }
 
 #[derive(Default)]
@@ -298,6 +334,8 @@ impl Fleet {
                         error_code: c.error_code.clone(),
                     })
                     .collect(),
+                standby_of: g.status.as_ref().and_then(|s| s.standby_of.clone()),
+                config_differs: differs(&shared.seen, root, g),
             })
             .collect();
         View {
@@ -408,6 +446,38 @@ mod tests {
         assert!(fleet.view().gateways.is_empty());
         reader.abort();
         driving.abort();
+    }
+
+    #[test]
+    fn a_standby_is_compared_with_its_active_gateway() {
+        let status = |of: &str, connections: &str| {
+            format!(
+                r#"{{"online":true,{of}"config":{{"hierarchy":"h","sinks":"s","connections":"{connections}"}}}}"#
+            )
+        };
+        let mut seen = Seen::new();
+        let found = |seen: &Seen| {
+            let key = ("e/s".to_owned(), "n2".to_owned());
+            differs(seen, "e/s", &seen[&key])
+        };
+        let standby = status(r#""standby_of":"n1","#, "b");
+        take(&mut seen, "e/s/_heptgon/n2/status", standby.as_bytes());
+        // The active one is not there, then offline, then other, then the same.
+        assert!(found(&seen).is_empty());
+        take(&mut seen, "e/s/_heptgon/n1/status", br#"{"online":false}"#);
+        assert!(found(&seen).is_empty());
+        take(
+            &mut seen,
+            "e/s/_heptgon/n1/status",
+            status("", "a").as_bytes(),
+        );
+        assert_eq!(found(&seen), ["connections"]);
+        take(
+            &mut seen,
+            "e/s/_heptgon/n1/status",
+            status("", "b").as_bytes(),
+        );
+        assert!(found(&seen).is_empty());
     }
 
     #[test]

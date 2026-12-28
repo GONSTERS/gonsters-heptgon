@@ -11,8 +11,8 @@ use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
     ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAlarms, OpcUaAuth,
-    OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings,
-    SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
+    OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SerialSettings,
+    SlmpSettings, SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
 };
 use crate::model::{HttpCredentials, HttpSettings};
 use crate::raw::RawFile;
@@ -1211,6 +1211,95 @@ fn snmp(base: &str, raw: Option<&RawSnmp>, problems: &mut Problems) -> Option<Sn
     ok.then_some(settings)
 }
 
+/// The keys that choose between a socket and a serial line.
+struct Wire<'a> {
+    host: Option<&'a String>,
+    port: Option<u16>,
+    device: Option<&'a String>,
+    baud: Option<u32>,
+    parity: Option<&'a str>,
+    stop_bits: Option<u8>,
+}
+
+/// `Some(Some)` for a serial line, `Some(None)` for TCP, `None` if the keys cannot be used.
+fn serial_line(
+    b: &str,
+    wire: &Wire<'_>,
+    default_baud: u32,
+    default_parity: Parity,
+    problems: &mut Problems,
+) -> Option<Option<SerialSettings>> {
+    let Some(device) = wire.device else {
+        if wire.baud.is_some() || wire.parity.is_some() || wire.stop_bits.is_some() {
+            add(
+                problems,
+                format!("{b}.device"),
+                "baud, parity and stop_bits belong to a serial device",
+            );
+            return None;
+        }
+        return Some(None);
+    };
+    let mut ok = true;
+    if wire.host.is_some() || wire.port.is_some() {
+        add(
+            problems,
+            format!("{b}.device"),
+            "give a serial device or host and port, not both",
+        );
+        ok = false;
+    }
+    if !device.starts_with('/') {
+        add(
+            problems,
+            format!("{b}.device"),
+            "must be an absolute path such as /dev/ttyUSB0",
+        );
+        ok = false;
+    }
+    let baud = wire.baud.unwrap_or(default_baud);
+    if !(300..=3_000_000).contains(&baud) {
+        add(
+            problems,
+            format!("{b}.baud"),
+            format!("{baud} is out of range 300 to 3000000"),
+        );
+        ok = false;
+    }
+    let parity = match wire.parity {
+        None => default_parity,
+        Some("none") => Parity::None,
+        Some("even") => Parity::Even,
+        Some("odd") => Parity::Odd,
+        Some(o) => {
+            add(
+                problems,
+                format!("{b}.parity"),
+                format!("'{o}' is not valid; expected none, even or odd"),
+            );
+            ok = false;
+            default_parity
+        }
+    };
+    let stop_bits = wire.stop_bits.unwrap_or(1);
+    if !(1..=2).contains(&stop_bits) {
+        add(
+            problems,
+            format!("{b}.stop_bits"),
+            format!("{stop_bits} is not valid; expected 1 or 2"),
+        );
+        ok = false;
+    }
+    ok.then(|| {
+        Some(SerialSettings {
+            device: device.clone(),
+            baud,
+            parity,
+            stop_bits,
+        })
+    })
+}
+
 fn dnp3(base: &str, raw: Option<&RawDnp3>, problems: &mut Problems) -> Option<Dnp3Settings> {
     let Some(raw) = raw else {
         missing_block(base, "dnp3", problems);
@@ -1218,8 +1307,22 @@ fn dnp3(base: &str, raw: Option<&RawDnp3>, problems: &mut Problems) -> Option<Dn
     };
     let b = format!("{base}.dnp3");
     let mut ok = true;
-    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
-    if let Some(h) = host
+    let wire = Wire {
+        host: raw.host.as_ref(),
+        port: raw.port,
+        device: raw.device.as_ref(),
+        baud: raw.baud,
+        parity: raw.parity.as_deref(),
+        stop_bits: raw.stop_bits,
+    };
+    let serial = serial_line(&b, &wire, 9600, Parity::None, problems)?;
+    let host = if serial.is_some() {
+        Some("")
+    } else {
+        required(raw.host.as_ref(), format!("{b}.host"), "host", problems)
+    };
+    if serial.is_none()
+        && let Some(h) = host
         && !host_ok(h)
     {
         add(problems, format!("{b}.host"), "not a valid host name");
@@ -1247,9 +1350,14 @@ fn dnp3(base: &str, raw: Option<&RawDnp3>, problems: &mut Problems) -> Option<Dn
     }
     let settings = Dnp3Settings {
         host: host?.to_owned(),
-        port: raw.port.unwrap_or(20_000),
+        port: if serial.is_some() {
+            0
+        } else {
+            raw.port.unwrap_or(20_000)
+        },
         outstation_address: outstation?,
         master_address: master,
+        serial,
     };
     ok.then_some(settings)
 }
@@ -1310,8 +1418,22 @@ fn hostlink(
     };
     let b = format!("{base}.hostlink");
     let mut ok = true;
-    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
-    if let Some(h) = host
+    let wire = Wire {
+        host: raw.host.as_ref(),
+        port: raw.port,
+        device: raw.device.as_ref(),
+        baud: raw.baud,
+        parity: raw.parity.as_deref(),
+        stop_bits: raw.stop_bits,
+    };
+    let serial = serial_line(&b, &wire, 9600, Parity::Even, problems)?;
+    let host = if serial.is_some() {
+        Some("")
+    } else {
+        required(raw.host.as_ref(), format!("{b}.host"), "host", problems)
+    };
+    if serial.is_none()
+        && let Some(h) = host
         && !host_ok(h)
     {
         add(problems, format!("{b}.host"), "not a valid host name");
@@ -1323,7 +1445,12 @@ fn hostlink(
     }
     let settings = HostlinkSettings {
         host: host?.to_owned(),
-        port: raw.port.unwrap_or(8501),
+        port: if serial.is_some() {
+            0
+        } else {
+            raw.port.unwrap_or(8501)
+        },
+        serial,
     };
     ok.then_some(settings)
 }
@@ -1339,14 +1466,28 @@ fn mewtocol(
     };
     let b = format!("{base}.mewtocol");
     let mut ok = true;
-    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
-    if let Some(h) = host
+    let wire = Wire {
+        host: raw.host.as_ref(),
+        port: raw.port,
+        device: raw.device.as_ref(),
+        baud: raw.baud,
+        parity: raw.parity.as_deref(),
+        stop_bits: raw.stop_bits,
+    };
+    let serial = serial_line(&b, &wire, 9600, Parity::Odd, problems)?;
+    let host = if serial.is_some() {
+        Some("")
+    } else {
+        required(raw.host.as_ref(), format!("{b}.host"), "host", problems)
+    };
+    if serial.is_none()
+        && let Some(h) = host
         && !host_ok(h)
     {
         add(problems, format!("{b}.host"), "not a valid host name");
         ok = false;
     }
-    if raw.port.is_none_or(|p| p == 0) {
+    if serial.is_none() && raw.port.is_none_or(|p| p == 0) {
         add(
             problems,
             format!("{b}.port"),
@@ -1361,8 +1502,9 @@ fn mewtocol(
     }
     let settings = MewtocolSettings {
         host: host?.to_owned(),
-        port: raw.port?,
+        port: if serial.is_some() { 0 } else { raw.port? },
         station,
+        serial,
     };
     ok.then_some(settings)
 }
@@ -1473,15 +1615,29 @@ fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<Mb
     };
     let b = format!("{base}.mbus");
     let mut ok = true;
-    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
-    if let Some(h) = host
+    let wire = Wire {
+        host: raw.host.as_ref(),
+        port: raw.port,
+        device: raw.device.as_ref(),
+        baud: raw.baud,
+        parity: raw.parity.as_deref(),
+        stop_bits: raw.stop_bits,
+    };
+    let serial = serial_line(&b, &wire, 2400, Parity::Even, problems)?;
+    let host = if serial.is_some() {
+        Some("")
+    } else {
+        required(raw.host.as_ref(), format!("{b}.host"), "host", problems)
+    };
+    if serial.is_none()
+        && let Some(h) = host
         && !host_ok(h)
     {
         add(problems, format!("{b}.host"), "not a valid host name");
         ok = false;
     }
     let port = raw.port.filter(|p| *p != 0);
-    if port.is_none() {
+    if serial.is_none() && port.is_none() {
         add(
             problems,
             format!("{b}.port"),
@@ -1490,7 +1646,8 @@ fn mbus(base: &str, raw: Option<&RawMbus>, problems: &mut Problems) -> Option<Mb
     }
     let settings = MbusSettings {
         host: host?.to_owned(),
-        port: port?,
+        port: if serial.is_some() { 0 } else { port? },
+        serial,
     };
     ok.then_some(settings)
 }

@@ -86,12 +86,22 @@ impl Link {
     }
 
     async fn exchange(&mut self, request: Vec<u8>) -> Result<Vec<u8>, LinkError> {
+        self.answer(request, frame::READ_WRITE, frame::MAX_DATA)
+            .await
+    }
+
+    async fn answer(
+        &mut self,
+        request: Vec<u8>,
+        command: u16,
+        most: usize,
+    ) -> Result<Vec<u8>, LinkError> {
         let (invoke, stream) = (self.invoke, &mut self.stream);
         let exchange = async {
             stream.write_all(&request).await.map_err(|e| io(&e))?;
             let mut head = [0u8; HEADER];
             stream.read_exact(&mut head).await.map_err(|e| io(&e))?;
-            let mut data = vec![0u8; frame::header(&head, invoke)?];
+            let mut data = vec![0u8; frame::header(&head, invoke, command, most)?];
             stream.read_exact(&mut data).await.map_err(|e| io(&e))?;
             Ok(frame::result(&head, &data)?)
         };
@@ -115,6 +125,26 @@ impl Link {
         self.invoke = self.invoke.wrapping_add(1);
         let request = frame::sum_read(self.route, self.invoke, symbols);
         self.exchange(request).await
+    }
+
+    /// The raw list of every symbol of the PLC.
+    pub(crate) async fn upload(&mut self) -> Result<Vec<u8>, LinkError> {
+        self.invoke = self.invoke.wrapping_add(1);
+        let request = frame::upload(self.route, self.invoke, frame::UPLOAD_INFO, 8);
+        let info = self.answer(request, frame::READ, frame::MAX_DATA).await?;
+        let size = info
+            .get(4..8)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+            .ok_or_else(|| LinkError::Protocol("short upload information".into()))?;
+        if size > u32::try_from(frame::MAX_UPLOAD).unwrap_or(u32::MAX) {
+            return Err(LinkError::Protocol("the symbol list is over 4 MiB".into()));
+        }
+        self.invoke = self.invoke.wrapping_add(1);
+        let request = frame::upload(self.route, self.invoke, frame::UPLOAD, size);
+        // Eight bytes of result and length come before the list.
+        self.answer(request, frame::READ, frame::MAX_UPLOAD + 8)
+            .await
     }
 
     pub(crate) async fn close(mut self) {

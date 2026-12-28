@@ -1,0 +1,161 @@
+# Coverage-guided fuzzing of the protocol decoders (ADR-0048). Not part of the product: it is
+# outside the workspace, needs the nightly toolchain and is never shipped.
+[package]
+name = "heptgon-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+heptgon-connector-ads = { path = "../crates/connectors/ads" }
+heptgon-connector-bacnet = { path = "../crates/connectors/bacnet" }
+heptgon-connector-dnp3 = { path = "../crates/connectors/dnp3" }
+heptgon-connector-eip = { path = "../crates/connectors/eip" }
+heptgon-connector-fins = { path = "../crates/connectors/fins" }
+heptgon-connector-file = { path = "../crates/connectors/file" }
+heptgon-connector-hostlink = { path = "../crates/connectors/hostlink" }
+heptgon-connector-iec104 = { path = "../crates/connectors/iec104" }
+heptgon-connector-mbus = { path = "../crates/connectors/mbus" }
+heptgon-connector-mewtocol = { path = "../crates/connectors/mewtocol" }
+heptgon-connector-modbus = { path = "../crates/connectors/modbus" }
+heptgon-connector-mqtt = { path = "../crates/connectors/mqtt" }
+heptgon-connector-mtconnect = { path = "../crates/connectors/mtconnect" }
+heptgon-connector-s7 = { path = "../crates/connectors/s7" }
+heptgon-connector-slmp = { path = "../crates/connectors/slmp" }
+heptgon-connector-snmp = { path = "../crates/connectors/snmp" }
+heptgon-connector-sparkplug = { path = "../crates/connectors/sparkplug" }
+
+[[bin]]
+name = "ads"
+path = "fuzz_targets/ads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bacnet"
+path = "fuzz_targets/bacnet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dnp3"
+path = "fuzz_targets/dnp3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eip"
+path = "fuzz_targets/eip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fins"
+path = "fuzz_targets/fins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file"
+path = "fuzz_targets/file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hostlink"
+path = "fuzz_targets/hostlink.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "iec104"
+path = "fuzz_targets/iec104.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mbus"
+path = "fuzz_targets/mbus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mewtocol"
+path = "fuzz_targets/mewtocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "modbus"
+path = "fuzz_targets/modbus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mqtt"
+path = "fuzz_targets/mqtt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mtconnect"
+path = "fuzz_targets/mtconnect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "s7"
+path = "fuzz_targets/s7.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slmp"
+path = "fuzz_targets/slmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snmp"
+path = "fuzz_targets/snmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sparkplug"
+path = "fuzz_targets/sparkplug.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+# The same security patch as the product (ADR-0004).
+[patch.crates-io]
+rumqttc = { path = "../third_party/rumqttc" }
+
+# Overflow and debug assertions make wrong arithmetic in a decoder visible.
+[profile.release]
+debug-assertions = true
+overflow-checks = true

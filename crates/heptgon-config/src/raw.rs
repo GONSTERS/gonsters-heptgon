@@ -126,6 +126,23 @@ pub(crate) struct RawSink {
     pub(crate) heartbeat_s: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) include_source_mapping: Option<bool>,
+    /// `kafka` only: an existing topic (default `heptgon`).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) topic: Option<Spanned<String>>,
+    /// `kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) sasl: Option<Spanned<String>>,
+    /// `postgresql` only: `table` or `schema.table` (default `heptgon_samples`).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) table: Option<Spanned<String>>,
+    /// `http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,
+    /// 1 to 1000 (default 100 for `http-push`, else 500).
+    #[serde(default)]
+    #[schemars(with = "Option<u16>")]
+    pub(crate) batch_max: Option<Spanned<u16>>,
     /// `mqtt-sparkplug` only: group id (default `<enterprise>-<site>`).
     #[serde(default)]
     #[schemars(with = "Option<String>")]
@@ -216,6 +233,9 @@ pub(crate) struct RawConnection {
     /// `plugin` connections only.
     #[serde(default)]
     pub(crate) plugin: Option<RawPlugin>,
+    /// Programs that compute points of this connection from other points (FR-D14, experimental).
+    #[serde(default)]
+    pub(crate) processors: Vec<RawProcessor>,
     /// `opcua` connections only.
     #[serde(default)]
     pub(crate) opcua: Option<RawOpcUa>,
@@ -370,6 +390,47 @@ pub(crate) struct RawPlugin {
     #[serde(default)]
     #[schemars(extend("x-secret" = true))]
     pub(crate) secrets: Option<BTreeMap<String, String>>,
+}
+
+/// A processor plugin (ADR-0046): it computes `outputs` from `inputs`.
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawProcessor {
+    #[schemars(with = "String")]
+    pub(crate) id: Spanned<String>,
+    /// Absolute path of the program, inside the plugin directory.
+    #[schemars(with = "String")]
+    pub(crate) path: Spanned<String>,
+    /// SHA-256 of the program, 64 hex characters.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) sha256: Option<Spanned<String>>,
+    /// Passed to the program as it is.
+    #[serde(default)]
+    pub(crate) settings: Option<BTreeMap<String, String>>,
+    /// Time between two calls, 100 to 3600000 (default 1000).
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) interval_ms: Option<Spanned<u32>>,
+    /// 1 to 256 points, as `<path>` or `<connection>:<path>`.
+    #[schemars(with = "Vec<String>")]
+    pub(crate) inputs: Spanned<Vec<String>>,
+    /// 1 to 64 points that the program computes.
+    pub(crate) outputs: Vec<RawOutput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOutput {
+    #[schemars(with = "String")]
+    pub(crate) path: Spanned<String>,
+    #[serde(rename = "type")]
+    #[schemars(with = "String")]
+    pub(crate) data_type: Spanned<String>,
+    #[serde(default)]
+    pub(crate) unit: Option<String>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
 }
 
 /// MQTT ingest. The topics to subscribe to come from the point addresses.
@@ -607,6 +668,18 @@ pub(crate) struct RawDnp3 {
     /// Default 1.
     #[serde(default)]
     pub(crate) master_address: Option<u16>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 9600).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `none`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// MTConnect agent (GET only).
@@ -629,6 +702,18 @@ pub(crate) struct RawHostlink {
     /// Default 8501.
     #[serde(default)]
     pub(crate) port: Option<u16>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 9600).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `even`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// Panasonic MEWTOCOL-COM over TCP (read only).
@@ -640,6 +725,18 @@ pub(crate) struct RawMewtocol {
     /// Default 1.
     #[serde(default)]
     pub(crate) station: Option<u8>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 9600).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `odd`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// HTTP polling of a JSON document (`GET` only).
@@ -676,6 +773,18 @@ pub(crate) struct RawMbus {
     pub(crate) host: Option<String>,
     /// Gateways differ: there is no default.
     pub(crate) port: Option<u16>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 2400).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `even`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// Siemens S7 over ISO-on-TCP.
@@ -763,6 +872,9 @@ pub(crate) struct RawPoint {
     /// Computes the point over time windows of another point of the connection (FR-D07).
     #[serde(default)]
     pub(crate) aggregate: Option<RawAggregate>,
+    /// Smooths a point of the connection, or gives how fast it changes (FR-D12).
+    #[serde(default)]
+    pub(crate) filter: Option<RawFilter>,
     /// Takes the value of another point of the connection when a trigger changes (FR-D10).
     #[serde(default)]
     pub(crate) sample: Option<RawSample>,
@@ -788,11 +900,29 @@ pub(crate) struct RawSample {
 pub(crate) struct RawAggregate {
     #[schemars(with = "String")]
     pub(crate) of: Spanned<String>,
-    /// `min`, `max`, `mean` or `count`.
+    /// `min`, `max`, `mean`, `count`, `stddev`, `rms`, `range` or `delta`.
     #[schemars(with = "String")]
     pub(crate) function: Spanned<String>,
     #[schemars(with = "u32")]
     pub(crate) window_s: Spanned<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawFilter {
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// `lowpass`, `mean`, `median` or `rate`.
+    #[schemars(with = "String")]
+    pub(crate) function: Spanned<String>,
+    /// Readings that `mean` and `median` use.
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) samples: Option<Spanned<u32>>,
+    /// Time constant of `lowpass` in seconds.
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) tau_s: Option<Spanned<u32>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

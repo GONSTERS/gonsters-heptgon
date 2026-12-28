@@ -1,0 +1,18 @@
+# Dex for testenv/oidc/run.sh. Its mock connector signs in without asking. Test values only.
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 127.0.0.1:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: heptgon
+    name: Heptgon
+    secret: test-secret
+    redirectURIs:
+      - http://localhost:8443/api/oidc/callback
+connectors:
+  - type: mockCallback
+    id: mock
+    name: Mock

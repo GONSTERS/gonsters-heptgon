@@ -1,13 +1,16 @@
-//! Points that are computed from other points (FR-D07): expressions over the last values and
-//! aggregates over time windows.
+//! Points that are computed from other points (FR-D07): expressions over the last values,
+//! aggregates over time windows and filters over the last readings (FR-D12).
 //!
 //! The rules (FR-C05): a bad input never gives a value; an uncertain input gives an uncertain
 //! result; a result that is not finite is bad. A window without a good value is bad, and a window
 //! with some values that were not good is uncertain over the good ones.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use heptgon_config::model::{AggregateFunction, Derived, Edge, InputRef, PointConfig};
+use heptgon_config::model::{
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, PointConfig,
+};
 use heptgon_connector_sdk::Reading;
 use heptgon_core::hierarchy::PointPath;
 use heptgon_core::names::Segment;
@@ -29,6 +32,90 @@ struct Window {
     min: f64,
     max: f64,
     reason: Option<QualityReason>,
+    first: f64,
+    last: f64,
+    /// Welford's running mean and sum of squared differences, for the standard deviation.
+    mean: f64,
+    m2: f64,
+    squares: f64,
+}
+
+/// A value and, if it is uncertain, why.
+type Marked = (f64, Option<QualityReason>);
+
+/// What a filter remembers. Bounded by the `samples` of the function; a bad reading clears it.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Filtered {
+    /// The last readings, for `mean` and `median`.
+    values: VecDeque<Marked>,
+    /// The reading before, for `lowpass` and `rate`.
+    previous: Option<(Marked, Instant)>,
+    /// The result of `lowpass` and `rate`.
+    out: Option<Marked>,
+    /// Set from a bad reading until the next one that is not.
+    bad: Option<QualityReason>,
+}
+
+impl Filtered {
+    fn add(&mut self, function: FilterFunction, x: Marked, now: Instant) {
+        self.bad = None;
+        match function {
+            FilterFunction::Mean { samples } | FilterFunction::Median { samples } => {
+                if self.values.len() >= usize::from(samples) {
+                    self.values.pop_front();
+                }
+                self.values.push_back(x);
+            }
+            FilterFunction::LowPass { tau } => {
+                let y = match (self.out, self.previous) {
+                    (Some((y, _)), Some((_, then))) => {
+                        let dt = now.saturating_duration_since(then).as_secs_f64();
+                        y + (1.0 - (-dt / tau.as_secs_f64()).exp()) * (x.0 - y)
+                    }
+                    _ => x.0,
+                };
+                self.out = Some((y, x.1));
+                self.previous = Some((x, now));
+            }
+            FilterFunction::Rate => {
+                if let Some(((before, why), then)) = self.previous {
+                    let dt = now.saturating_duration_since(then).as_secs_f64();
+                    // Two readings of the same instant say nothing about speed.
+                    if dt <= 0.0 {
+                        return;
+                    }
+                    self.out = Some(((x.0 - before) / dt, x.1.or(why)));
+                }
+                self.previous = Some((x, now));
+            }
+        }
+    }
+
+    /// The result now, `None` while there is not enough to say.
+    fn result(&self, function: FilterFunction) -> Option<Marked> {
+        let why = || self.values.iter().find_map(|v| v.1);
+        match function {
+            FilterFunction::Mean { .. } => {
+                #[allow(clippy::cast_precision_loss)]
+                let count = self.values.len() as f64;
+                let sum: f64 = self.values.iter().map(|v| v.0).sum();
+                (!self.values.is_empty()).then(|| (sum / count, why()))
+            }
+            FilterFunction::Median { .. } => {
+                let mut sorted: Vec<f64> = self.values.iter().map(|v| v.0).collect();
+                sorted.sort_by(f64::total_cmp);
+                let middle = sorted.len() / 2;
+                let high = *sorted.get(middle)?;
+                let low = if sorted.len().is_multiple_of(2) {
+                    *sorted.get(middle.checked_sub(1)?)?
+                } else {
+                    high
+                };
+                Some((f64::midpoint(low, high), why()))
+            }
+            FilterFunction::LowPass { .. } | FilterFunction::Rate => self.out,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +129,13 @@ enum Rule {
         function: AggregateFunction,
         window: Window,
     },
+    Filter {
+        of: Source,
+        function: FilterFunction,
+        state: Filtered,
+    },
+    /// Computed by a program; the daemon feeds its answers in as readings (FR-D14).
+    Processor { inputs: Vec<Source> },
     Sample {
         of: Source,
         on: Source,
@@ -96,6 +190,20 @@ impl DerivedPoint {
                 },
                 *window,
             ),
+            Derived::Filter { of, function } => (
+                Rule::Filter {
+                    of: id(of),
+                    function: *function,
+                    state: Filtered::default(),
+                },
+                point.interval,
+            ),
+            Derived::Processor { inputs, .. } => (
+                Rule::Processor {
+                    inputs: inputs.iter().map(id).collect(),
+                },
+                point.interval,
+            ),
             Derived::Sample { of, on, edge } => (
                 Rule::Sample {
                     of: id(of),
@@ -115,12 +223,21 @@ impl DerivedPoint {
         })
     }
 
+    /// Every input of the point, which has to be computed before it.
+    pub(crate) fn sources(&self) -> Vec<&Source> {
+        match &self.rule {
+            Rule::Expression { inputs, .. } | Rule::Processor { inputs } => inputs.iter().collect(),
+            Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => vec![of],
+            Rule::Sample { of, on, .. } => vec![of, on],
+        }
+    }
+
     /// The input whose readings this point collects.
     pub(crate) fn collects(&self) -> Option<&Source> {
         match &self.rule {
-            Rule::Aggregate { of, .. } => Some(of),
+            Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => Some(of),
             Rule::Sample { on, .. } => Some(on),
-            Rule::Expression { .. } => None,
+            Rule::Expression { .. } | Rule::Processor { .. } => None,
         }
     }
 
@@ -130,9 +247,28 @@ impl DerivedPoint {
         value: Option<&Value>,
         quality: Quality,
         reason: Option<QualityReason>,
+        now: Instant,
     ) {
         let w = match &mut self.rule {
             Rule::Aggregate { window, .. } => window,
+            Rule::Filter {
+                function, state, ..
+            } => {
+                let why = reason.unwrap_or(QualityReason::Unknown);
+                match value.and_then(number).filter(|x| x.is_finite()) {
+                    Some(x) if quality != Quality::Bad => {
+                        let why = (quality != Quality::Good).then_some(why);
+                        state.add(*function, (x, why), now);
+                    }
+                    _ => {
+                        *state = Filtered {
+                            bad: Some(why),
+                            ..Filtered::default()
+                        };
+                    }
+                }
+                return;
+            }
             Rule::Sample {
                 edge,
                 trigger,
@@ -155,7 +291,7 @@ impl DerivedPoint {
                 }
                 return;
             }
-            Rule::Expression { .. } => return,
+            Rule::Expression { .. } | Rule::Processor { .. } => return,
         };
         match value.and_then(number).filter(|_| quality == Quality::Good) {
             Some(x) => {
@@ -163,6 +299,16 @@ impl DerivedPoint {
                 w.max = if w.good == 0 { x } else { w.max.max(x) };
                 w.sum += x;
                 w.good += 1;
+                if w.good == 1 {
+                    w.first = x;
+                }
+                w.last = x;
+                #[allow(clippy::cast_precision_loss)]
+                let step = (x - w.mean) / w.good as f64;
+                let before = x - w.mean;
+                w.mean += step;
+                w.m2 += before * (x - w.mean);
+                w.squares += x * x;
             }
             None => {
                 w.not_good += 1;
@@ -218,8 +364,22 @@ impl DerivedPoint {
                 }
                 (expr.eval(&values), worst.0, worst.1)
             }
-            // Answered above.
-            Rule::Sample { .. } => return None,
+            // Answered above, or by the program.
+            Rule::Sample { .. } | Rule::Processor { .. } => return None,
+            Rule::Filter {
+                of,
+                function,
+                state,
+            } => {
+                last(of)?;
+                if let Some(why) = state.bad {
+                    return Some(Reading::bad(why));
+                }
+                match state.result(*function)? {
+                    (x, None) => (x, Quality::Good, None),
+                    (x, why) => (x, Quality::Uncertain, why),
+                }
+            }
             Rule::Aggregate {
                 of,
                 function,
@@ -237,6 +397,10 @@ impl DerivedPoint {
                     AggregateFunction::Max => w.max,
                     AggregateFunction::Mean => w.sum / count,
                     AggregateFunction::Count => count,
+                    AggregateFunction::StdDev => (w.m2 / count).max(0.0).sqrt(),
+                    AggregateFunction::Rms => (w.squares / count).sqrt(),
+                    AggregateFunction::Range => w.max - w.min,
+                    AggregateFunction::Delta => w.last - w.first,
                 };
                 if w.not_good == 0 {
                     (x, Quality::Good, None)
@@ -394,6 +558,191 @@ connections:
         assert_eq!(of(&due, "mean"), (&None, Quality::Bad));
     }
 
+    const SPREAD: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: x, address: 'counter', type: int16 }
+      - { path: sd, type: float64, aggregate: { of: x, function: stddev, window_s: 60 } }
+      - { path: rms, type: float64, aggregate: { of: x, function: rms, window_s: 60 } }
+      - { path: range, type: float64, aggregate: { of: x, function: range, window_s: 60 } }
+      - { path: delta, type: float64, aggregate: { of: x, function: delta, window_s: 60 } }
+";
+
+    #[test]
+    fn a_window_gives_its_spread_and_its_change() {
+        let config = Config::parse(SPREAD).unwrap();
+        let mut m = Mapper::new(&build_plan(&config).unwrap()).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        for x in [2, 4, 4, 4, 5, 5, 7, 9] {
+            put(&mut m, 0, x, Quality::Good, at(1));
+        }
+        let due = tick(&mut m, at(61));
+        let value = |name| match of(&due, name) {
+            (Some(Value::F64(x)), Quality::Good) => *x,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert!((value("sd") - 2.0).abs() < 1e-9);
+        assert!((value("rms") - 29.0_f64.sqrt()).abs() < 1e-9);
+        assert!((value("range") - 7.0).abs() < 1e-9);
+        assert!((value("delta") - 7.0).abs() < 1e-9);
+
+        put(&mut m, 0, 5, Quality::Good, at(62));
+        let due = tick(&mut m, at(121));
+        assert_eq!(of(&due, "sd"), (&Some(Value::F64(0.0)), Quality::Good));
+        assert_eq!(of(&due, "delta"), (&Some(Value::F64(0.0)), Quality::Good));
+    }
+
+    const FILTERED: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: x, address: 'counter', type: int16 }
+      - { path: avg, type: float64, filter: { of: x, function: mean, samples: 3 } }
+      - { path: med, type: float64, filter: { of: x, function: median, samples: 3 } }
+      - { path: rate, type: float64, filter: { of: x, function: rate } }
+      - { path: low, type: float64, filter: { of: x, function: lowpass, tau_s: 10 } }
+";
+
+    fn filtered() -> Mapper {
+        let config = Config::parse(FILTERED).unwrap();
+        Mapper::new(&build_plan(&config).unwrap()).unwrap()
+    }
+
+    fn close(due: &[(String, Option<Value>, Quality)], name: &str, expected: f64) {
+        match of(due, name) {
+            (Some(Value::F64(x)), _) => assert!((x - expected).abs() < 0.01, "{name}: {x}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn filters_follow_every_reading_and_publish_once_per_interval() {
+        let mut m = filtered();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(tick(&mut m, at(0)).is_empty(), "nothing was read yet");
+        put(&mut m, 0, 0, Quality::Good, at(0));
+        let due = tick(&mut m, at(2));
+        assert!(
+            !due.iter().any(|d| d.0 == "rate"),
+            "one reading has no rate"
+        );
+        close(&due, "avg", 0.0);
+
+        put(&mut m, 0, 100, Quality::Good, at(10));
+        let due = tick(&mut m, at(12));
+        close(&due, "low", 63.21);
+        close(&due, "rate", 10.0);
+        close(&due, "avg", 50.0);
+
+        for (x, s) in [(1, 13), (100, 14), (2, 15)] {
+            put(&mut m, 0, x, Quality::Good, at(s));
+        }
+        let due = tick(&mut m, at(20));
+        close(&due, "med", 2.0);
+        close(&due, "avg", 103.0 / 3.0);
+        close(&due, "rate", -98.0);
+
+        // The same instant again: no division by zero, the rate stays.
+        put(&mut m, 0, 50, Quality::Good, at(15));
+        let due = tick(&mut m, at(30));
+        close(&due, "rate", -98.0);
+    }
+
+    #[test]
+    fn a_filter_starts_over_after_a_bad_reading_and_marks_uncertain_ones() {
+        let mut m = filtered();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 0, 900, Quality::Good, at(0));
+        put(&mut m, 0, 0, Quality::Bad, at(1));
+        let due = tick(&mut m, at(2));
+        for name in ["avg", "med", "rate", "low"] {
+            assert_eq!(of(&due, name), (&None, Quality::Bad), "{name}");
+        }
+        put(&mut m, 0, 4, Quality::Uncertain, at(3));
+        let due = tick(&mut m, at(4));
+        assert_eq!(
+            of(&due, "avg"),
+            (&Some(Value::F64(4.0)), Quality::Uncertain)
+        );
+        assert_eq!(
+            of(&due, "low"),
+            (&Some(Value::F64(4.0)), Quality::Uncertain)
+        );
+        for (x, s) in [(8, 5), (8, 6), (8, 7)] {
+            put(&mut m, 0, x, Quality::Good, at(s));
+        }
+        let due = tick(&mut m, at(8));
+        assert_eq!(of(&due, "avg"), (&Some(Value::F64(8.0)), Quality::Good));
+        assert_eq!(of(&due, "rate"), (&Some(Value::F64(0.0)), Quality::Good));
+    }
+
+    const CHAIN: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: f, type: float64, expression: 'e * 9 / 5 + 32' }
+      - { path: e, type: float64, expression: '[meter:raw] / 10' }
+      - { path: smooth, type: float64, filter: { of: e, function: mean, samples: 5 } }
+  - id: meter
+    connector: sim
+    asset: m
+    points:
+      - { path: raw, address: 'counter', type: int16 }
+";
+
+    #[test]
+    fn a_derived_point_of_a_derived_point_is_computed_in_the_same_tick() {
+        let plan = build_plan(&Config::parse(CHAIN).unwrap()).unwrap();
+        let mut m = Mapper::new(&plan).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 3, 100, Quality::Good, at(0));
+        let due = tick(&mut m, at(2));
+        assert_eq!(of(&due, "e"), (&Some(Value::F64(10.0)), Quality::Good));
+        assert_eq!(of(&due, "f"), (&Some(Value::F64(50.0)), Quality::Good));
+        assert_eq!(of(&due, "smooth"), (&Some(Value::F64(10.0)), Quality::Good));
+
+        // The connection that reads the input goes away: nothing is said from old values.
+        m.unregister(&plan[1].id);
+        assert!(!tick(&mut m, at(4)).iter().any(|d| d.0 == "e"));
+
+        m.unregister(&plan[0].id);
+        assert!(tick(&mut m, at(6)).is_empty());
+    }
+
+    #[test]
+    fn a_filter_is_silent_when_its_input_is_gone() {
+        let yaml = CHAIN.replace("of: e, function", "of: 'meter:raw', function");
+        let plan = build_plan(&Config::parse(&yaml).unwrap()).unwrap();
+        let mut m = Mapper::new(&plan).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 3, 100, Quality::Good, at(0));
+        assert!(tick(&mut m, at(2)).iter().any(|d| d.0 == "smooth"));
+        m.unregister(&plan[1].id);
+        assert!(!tick(&mut m, at(4)).iter().any(|d| d.0 == "smooth"));
+    }
+
     const TRIGGERED: &str = "
 node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
 sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
@@ -518,7 +867,7 @@ connections:
         let plan = build_plan(&Config::parse(YAML).unwrap()).unwrap();
         assert_eq!((plan[0].specs.len(), plan[0].derived.len()), (2, 4));
         for (from, to) in [
-            ("'[temp/c] > 50'", "'ratio > 50'"),
+            ("'[temp/c] > 50'", "'hot > 50'"),
             ("'[temp/c] > 50'", "'nothing > 50'"),
             ("'[temp/c] > 50'", "'1 +'"),
             ("function: mean", "function: median"),

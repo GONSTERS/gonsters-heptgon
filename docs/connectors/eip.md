@@ -34,9 +34,16 @@ Several tags go into one Multiple Service Packet, sized to stay under about 460 
 controller refuses is `bad`, reason `source_reported`; the others are unaffected. Tag access rights
 on the controller ("External Access") must allow reading.
 
+## Browse
+
+Lists the tags of a Logix controller, controller and program scope (symbol object, class 0x6B,
+Get Instance Attribute List, a read). Atomic tags and `STRING` are listed, an array as its first
+element; other structures, system tags and names with `:` are left out. At most 2,000 tags. Not all
+EtherNet/IP devices offer this list: then the browse fails and the addresses are typed.
+
 ## Known limits and simulator gaps
 
-No tag browsing, no whole arrays or structures (name the elements), no connected messaging, no CIP
+No whole arrays or structures (name the elements), no connected messaging, no CIP
 Security, custom string types are not decoded. Module-defined tags with `:` (for example
 `Local:1:I.Data`) are not supported. Tested only against test servers written for this project,
 cross-checked once with an independent client. **No claim of compatibility with any product is

@@ -48,9 +48,11 @@ use crate::first_run::{self, FirstRun};
 use crate::fleet::{Fleet, View as FleetView};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::mcp;
+use crate::oidc::{self, Oidc};
 use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
-use crate::sessions::Sessions;
+use crate::sessions::{Proof, Sessions};
 use crate::settings::Settings;
+use crate::sso::{self, LdapSettings, SsoError};
 use crate::store::{Store, StoreError, Version};
 use crate::stream::WriteLimit;
 use crate::update::{Checker, Update};
@@ -127,6 +129,24 @@ pub const ROUTES: &[Route] = &[
         path: "/api/login",
         session: false,
         handler: || post(login),
+    },
+    Route {
+        method: "GET",
+        path: "/api/oidc",
+        session: false,
+        handler: || get(oidc_enabled),
+    },
+    Route {
+        method: "GET",
+        path: "/api/oidc/start",
+        session: false,
+        handler: || get(oidc_start),
+    },
+    Route {
+        method: "GET",
+        path: oidc::CALLBACK_PATH,
+        session: false,
+        handler: || get(oidc_callback),
     },
     Route {
         method: "POST",
@@ -360,6 +380,8 @@ struct Shared {
     hosts: Vec<String>,
     tls: bool,
     users: UserStore,
+    ldap: Option<LdapSettings>,
+    oidc: Option<Oidc>,
     agents: AgentStore,
     proposals: Arc<ProposalStore>,
     mcp: bool,
@@ -391,6 +413,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Failure {
     SignedOut,
     BadCredentials,
+    DirectoryUnavailable,
     TooManyAttempts(Duration),
     BadOrigin,
     Forbidden,
@@ -421,6 +444,9 @@ impl IntoResponse for Failure {
         let (status, code) = match self {
             Self::SignedOut => (StatusCode::UNAUTHORIZED, "signed_out"),
             Self::BadCredentials => (StatusCode::UNAUTHORIZED, "bad_credentials"),
+            Self::DirectoryUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
+            }
             Self::TooManyAttempts(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             Self::BadOrigin => (StatusCode::FORBIDDEN, "bad_origin"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
@@ -502,6 +528,8 @@ impl AppState {
             updates: Checker::new(settings.update_url.clone()),
             fleet: Fleet::new(settings.fleet.clone()),
             users,
+            ldap: settings.ldap.clone(),
+            oidc: settings.oidc.clone().map(Oidc::new),
             agents: AgentStore::new(&settings.state_dir),
             proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
             mcp: settings.mcp_enabled,
@@ -685,6 +713,22 @@ impl AppState {
         )]
     }
 
+    fn oidc_cookie_name(&self) -> &'static str {
+        if self.0.tls {
+            "__Host-heptgon_oidc"
+        } else {
+            "heptgon_oidc"
+        }
+    }
+
+    /// Ties a sign-in to the browser that started it. `Lax`, because it comes back from the
+    /// provider's site.
+    fn oidc_cookie(&self, value: &str, seconds: u64) -> String {
+        let name = self.oidc_cookie_name();
+        let secure = if self.0.tls { "; Secure" } else { "" };
+        format!("{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={seconds}{secure}")
+    }
+
     /// The session id that was sent. Several different ones count as none.
     fn session_id<'a>(&self, headers: &'a HeaderMap) -> Option<&'a [u8]> {
         // As bytes: another service on this host may set cookies that are not ASCII.
@@ -705,18 +749,24 @@ impl AppState {
         let now = Instant::now();
         let session = lock(&self.0.sessions).find(id, now);
         let session = session.ok_or(Failure::SignedOut)?;
-        // While the file cannot be read, nobody is let in, and the session waits.
-        let user = self.0.users.get(&session.user).map_err(internal)?;
-        let Some(user) = user.filter(|user| user.hash == session.hash) else {
-            lock(&self.0.sessions).end(id);
-            return Err(Failure::SignedOut);
+        let role = match &session.proof {
+            Proof::Directory(role) => *role,
+            Proof::Local(hash) => {
+                // While the file cannot be read, nobody is let in, and the session waits.
+                let user = self.0.users.get(&session.user).map_err(internal)?;
+                let Some(user) = user.filter(|user| user.hash == *hash) else {
+                    lock(&self.0.sessions).end(id);
+                    return Err(Failure::SignedOut);
+                };
+                user.role
+            }
         };
         if single(headers, HeaderName::from_static(ACTIVE_HEADER)) == Some("1") {
             lock(&self.0.sessions).touch(id, now);
         }
         Ok(SignedIn {
             user: session.user,
-            role: user.role,
+            role,
         })
     }
 }
@@ -844,6 +894,44 @@ impl PendingLogin {
     }
 }
 
+impl PendingLogin {
+    /// As [`Self::check`], with the directory.
+    async fn ask(
+        mut self,
+        ldap: &LdapSettings,
+        typed: &str,
+        account: &str,
+        password: &str,
+        peer: SocketAddr,
+    ) -> Result<(String, Proof), Failure> {
+        match sso::sign_in(ldap, typed, password).await {
+            Ok(role) => {
+                if let Some(attempt) = self.attempt.take() {
+                    lock(&self.state.0.limiter).succeeded(&attempt);
+                }
+                self.state.audit(account, "login", "ok", peer);
+                Ok((account.to_owned(), Proof::Directory(role)))
+            }
+            Err(e @ (SsoError::Refused | SsoError::NoRole)) => {
+                // It stays counted. Without the right password the text may be anything.
+                self.attempt = None;
+                let name = if e == SsoError::NoRole {
+                    account
+                } else {
+                    UNKNOWN
+                };
+                self.state.audit(name, "login", "denied", peer);
+                Err(Failure::BadCredentials)
+            }
+            Err(e) => {
+                // Dropped with the attempt in place, so it is not counted.
+                tracing::error!("sign-in: {e}");
+                Err(Failure::DirectoryUnavailable)
+            }
+        }
+    }
+}
+
 impl Drop for PendingLogin {
     fn drop(&mut self) {
         if let Some(attempt) = self.attempt.take() {
@@ -860,8 +948,19 @@ async fn login(
     Body(Login { user, password }): Body<Login>,
 ) -> Result<Response, Failure> {
     let shared = &state.0;
+    // A name of the users file is never asked of the directory.
+    let directory = match (&shared.ldap, sso::account_name(&user)) {
+        (Some(ldap), Some(account)) if shared.users.get(&user).map_err(internal)?.is_none() => {
+            Some((ldap.clone(), account))
+        }
+        _ => None,
+    };
+    // Spelled one way, so that changing the case does not start a new count.
+    let counted = directory
+        .as_ref()
+        .map_or(user.as_str(), |(_, a)| a.as_str());
     let attempt = lock(&shared.limiter)
-        .begin(&user, peer.ip(), Instant::now())
+        .begin(counted, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
     let pending = PendingLogin {
         state: state.clone(),
@@ -873,21 +972,128 @@ async fn login(
     };
     let name = user.clone();
     // Goes on when the client is gone, so the turn and the counting belong in here.
-    let checked = task::spawn_blocking(move || {
-        let _turn = turn;
-        pending.check(&name, &password, peer)
-    });
-    let verified = checked.await.map_err(internal)??;
+    let (user, proof) = if let Some((ldap, account)) = directory {
+        let checked = task::spawn(async move {
+            let _turn = turn;
+            pending.ask(&ldap, &name, &account, &password, peer).await
+        });
+        checked.await.map_err(internal)??
+    } else {
+        let checked = task::spawn_blocking(move || {
+            let _turn = turn;
+            let verified = pending.check(&name, &password, peer)?;
+            Ok::<_, Failure>((name, Proof::Local(verified.hash)))
+        });
+        checked.await.map_err(internal)??
+    };
     // Only out here, so that a client that is gone leaves no session.
     let id = {
         let mut sessions = lock(&shared.sessions);
         if let Some(old) = state.session_id(&headers) {
             sessions.end(old);
         }
-        let id = sessions.start(&user, &verified.hash, Instant::now());
+        let id = sessions.start(&user, proof, Instant::now());
         id.map_err(internal)?
     };
     Ok((StatusCode::NO_CONTENT, state.set_cookie(&id, "")).into_response())
+}
+
+#[derive(Serialize)]
+struct OidcEnabled {
+    enabled: bool,
+}
+
+async fn oidc_enabled(State(state): State<AppState>) -> Json<OidcEnabled> {
+    Json(OidcEnabled {
+        enabled: state.0.oidc.is_some(),
+    })
+}
+
+/// A redirect with cookies.
+fn go(location: &str, cookies: &[String]) -> Result<Response, Failure> {
+    let mut answer = StatusCode::SEE_OTHER.into_response();
+    let value = |text: &str| HeaderValue::from_str(text).map_err(internal);
+    answer
+        .headers_mut()
+        .insert(header::LOCATION, value(location)?);
+    for cookie in cookies {
+        answer
+            .headers_mut()
+            .append(header::SET_COOKIE, value(cookie)?);
+    }
+    Ok(answer)
+}
+
+async fn oidc_start(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Result<Response, Failure> {
+    let provider = state.0.oidc.as_ref().ok_or(Failure::NotFound)?;
+    match provider.start(peer.ip()).await {
+        Ok((url, asked)) => {
+            let seconds = oidc::PENDING_FOR.as_secs();
+            go(&url, &[state.oidc_cookie(&asked, seconds)])
+        }
+        Err(e) => {
+            tracing::error!("sign-in: {e}");
+            go("/?sso=unavailable", &[])
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    state: Option<String>,
+    code: Option<String>,
+}
+
+async fn oidc_callback(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    query: Result<Query<Callback>, QueryRejection>,
+) -> Result<Response, Failure> {
+    let provider = state.0.oidc.as_ref().ok_or(Failure::NotFound)?;
+    let done = state.oidc_cookie("", 0);
+    let back = |why: &str| go(&format!("/?sso={why}"), std::slice::from_ref(&done));
+    let Ok(Query(Callback {
+        state: Some(brought),
+        code: Some(code),
+    })) = query
+    else {
+        return back("denied");
+    };
+    // The browser that comes back has to be the one that left, or a link could sign somebody
+    // into an account of another person.
+    let name = format!("{}=", state.oidc_cookie_name());
+    let same = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .any(|pair| pair.trim().strip_prefix(&name) == Some(brought.as_str()));
+    if !same {
+        return back("denied");
+    }
+    match provider.finish(&brought, &code).await {
+        Ok((user, role)) => {
+            let id = lock(&state.0.sessions)
+                .start(&user, Proof::Directory(role), Instant::now())
+                .map_err(internal)?;
+            state.audit(&user, "login", "ok", peer);
+            let [(_, session)] = state.set_cookie(&id, "");
+            go("/", &[session, done.clone()])
+        }
+        Err(e @ (SsoError::Refused | SsoError::NoRole)) => {
+            tracing::warn!("sign-in through the provider: {e}");
+            state.audit(UNKNOWN, "login", "denied", peer);
+            back("denied")
+        }
+        Err(e) => {
+            tracing::error!("sign-in: {e}");
+            back("unavailable")
+        }
+    }
 }
 
 async fn logout(
@@ -1205,6 +1411,10 @@ async fn own_password(
         return Err(Failure::NotActive);
     }
     let name = signed_in.user;
+    // The directory keeps that password.
+    if sso::is_external(&name) {
+        return Err(Failure::Forbidden);
+    }
     let attempt = lock(&state.0.limiter)
         .begin(&name, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
@@ -1790,6 +2000,10 @@ async fn agent_create(
     Body(NewAgent { name, scope, days }): Body<NewAgent>,
 ) -> Result<Response, Failure> {
     let action = agent_action("agent-create", &name);
+    // A token lasts only as long as the local account of its maker.
+    if sso::is_external(&writer.user) {
+        return Err(Failure::Forbidden);
+    }
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
     let creator = writer.user.clone();
     let users = state.users().clone();
@@ -2225,6 +2439,8 @@ mod tests {
             hosts: vec!["gw".into()],
             tls: true,
             users,
+            ldap: None,
+            oidc: None,
             agents: AgentStore::new(dir.path()),
             proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,

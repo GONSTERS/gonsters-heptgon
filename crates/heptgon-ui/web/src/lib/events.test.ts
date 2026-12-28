@@ -160,7 +160,8 @@ test('every action and result in the source of the web service has a text in bot
     }
   }
   const found = calls.map(([, , action, result]) => `${action} ${result}`);
-  expect(found.sort()).toEqual(['login denied', 'login ok', 'logout ok']);
+  // The directory sign-in records the same two.
+  expect([...new Set(found)].sort()).toEqual(['login denied', 'login ok', 'logout ok']);
   for (const name of found) {
     const [action, result] = name.split(' ');
     const [en, id] = audit(action!, result!);

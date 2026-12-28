@@ -30,8 +30,12 @@ get bad quality.
 
 ## Not supported
 
-Text, timers and counters, index and system registers, the `<` header, multiple frames, UDP and
-serial links.
+Text, timers and counters, index and system registers, the `<` header, multiple frames and UDP.
+
+## Serial line
+
+The same frames go over a serial port with `device` instead of `host` and `port`
+([config.md](../config.md#serial-lines)). Set 8 data bits on the PLC; 7 data bits are not offered.
 
 ## Fidelity
 

@@ -13,11 +13,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+heptgon-serial.workspace = true
 heptgon-connector-sdk.workspace = true
 heptgon-connector-words.workspace = true
 heptgon-core.workspace = true
 tokio = { workspace = true, features = ["net", "time", "io-util", "sync"] }
 
 [dev-dependencies]
+heptgon-serial = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "net", "io-util"] }

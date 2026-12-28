@@ -22,6 +22,27 @@ listen: 127.0.0.1:8443
 #  cert: /var/lib/heptgon-ui/tls/cert.pem
 #  key: /var/lib/heptgon-ui/tls/key.pem
 
+# Let the accounts of a directory sign in too (docs/ui.md). Off by default.
+# sso:
+#   ldap:
+#     url: ldaps://dc.plant.example
+#     user_dn: '{user}@plant.example'
+#     search_base: 'dc=plant,dc=example'
+#     user_filter: '(sAMAccountName={user})'
+#     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
+#     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
+
+# Single sign-on with an OpenID Connect provider (docs/ui.md). Off by default. It goes under the
+# same `sso:` as `ldap`.
+# sso:
+#   oidc:
+#     issuer: https://id.plant.example/realms/plant
+#     client_id: heptgon
+#     client_secret_file: /etc/heptgon-ui/oidc-secret
+#     redirect_url: https://gateway.example:8443/api/oidc/callback
+#     engineers: [heptgon-engineers]
+#     viewers: [heptgon-viewers]
+
 # AI agents (MCP at /mcp, docs/mcp.md). Off unless enabled. Needs `tls`, also on loopback, to create tokens.
 # Read access shows the config and values to the agent's model provider.
 #mcp:

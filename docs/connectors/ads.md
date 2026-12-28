@@ -28,8 +28,14 @@ Point types must match the PLC type: `BOOL`, `SINT`..`ULINT`, `REAL` (`float32`)
 Each symbol is looked up once per connection; values are then read in sum reads of at most 200
 variables. When the PLC reports a symbol as gone or changed (online change) it is looked up again.
 
+## Browse
+
+Reads the symbol upload of the PLC (ADS `Read` of index groups 0xF00C and 0xF00B) and lists the
+symbols of elementary types, at most 2,000. Structures and arrays are left out. A list over 4 MiB
+is refused.
+
 ## Known limits and simulator gaps
 
-No arrays or structures as a whole, no notifications, no Secure ADS, no symbol browsing. Tested
+No arrays or structures as a whole, no notifications, no Secure ADS. Tested
 against test servers only. **No claim of compatibility with any Beckhoff product is made.** ADS
 has no authentication beyond the route: keep the network isolated.

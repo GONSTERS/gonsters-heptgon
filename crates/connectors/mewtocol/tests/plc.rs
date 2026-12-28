@@ -48,6 +48,7 @@ fn standard() -> Vec<PointSpec> {
 
 fn options(host: &str, port: u16) -> MewtocolOptions {
     MewtocolOptions {
+        serial: None,
         host: host.into(),
         port,
         station: 1,
@@ -166,4 +167,18 @@ async fn conformance() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn reads_over_a_serial_line() {
+    let plc = Plc::start().await;
+    let line = heptgon_serial::Line {
+        device: plc.serial(),
+        baud: 9600,
+        parity: heptgon_serial::Parity::Odd,
+        stop_bits: 1,
+    };
+    let mut o = options("unused", 1);
+    o.serial = Some(line);
+    check_values(o).await;
 }

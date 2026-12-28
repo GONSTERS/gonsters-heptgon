@@ -1,8 +1,8 @@
-# Drop-in for Modbus RTU: copy to /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+# Drop-in for serial connections (Modbus RTU, Host Link, MEWTOCOL, M-Bus, DNP3): copy to /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
 # and change the device. The base unit has PrivateDevices=true, which hides /dev/tty*.
 [Service]
 PrivateDevices=false
-# rw: a Modbus read sends a request over the line. Heptgon still has no write function code.
+# rw: a read sends a request over the line. Heptgon still has no write function.
 DeviceAllow=/dev/ttyUSB0 rw
 DeviceAllow=char-ttyS rw
 DevicePolicy=closed

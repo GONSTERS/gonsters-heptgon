@@ -162,12 +162,17 @@ pub(crate) struct DaemonStatus {
     pub(crate) reload_failed: Counter,
     /// Steps of the gateway clock, and the size of the last one (FR-R08).
     clock_steps: Counter,
+    /// Sections of the config that differ from the active gateway. `None`: not a standby, or
+    /// not heard from it yet.
+    standby_differs: Mutex<Option<Vec<&'static str>>>,
     clock_last_step: Mutex<f64>,
     /// NTP offset and whether it is too large; `None` before the first answer.
     clock_offset: Mutex<Option<(f64, bool)>>,
     ntp_lost: AtomicBool,
     /// The latest state of the alarms (FR-C10).
     alarm_list: Mutex<crate::alarms::Alarms>,
+    /// Failed calls of the processors, by connection and processor (FR-D14).
+    processor_errors: Mutex<BTreeMap<(String, String), u64>>,
     /// Per connection: source time offset and whether it is too large.
     source_offsets: Mutex<BTreeMap<String, (f64, bool)>>,
 }
@@ -188,9 +193,11 @@ impl DaemonStatus {
             reload_ok: Counter::default(),
             reload_failed: Counter::default(),
             clock_steps: Counter::default(),
+            standby_differs: Mutex::new(None),
             clock_last_step: Mutex::new(0.0),
             clock_offset: Mutex::new(None),
             ntp_lost: AtomicBool::new(false),
+            processor_errors: Mutex::default(),
             source_offsets: Mutex::new(BTreeMap::new()),
             alarm_list: Mutex::new(crate::alarms::Alarms::default()),
         }
@@ -244,12 +251,22 @@ impl DaemonStatus {
     }
 
     /// Forgets a removed connection.
+    pub(crate) fn processor_failed(&self, connection: &str, processor: &str) {
+        if let Ok(mut errors) = self.processor_errors.lock() {
+            let key = (connection.to_owned(), processor.to_owned());
+            *errors.entry(key).or_default() += 1;
+        }
+    }
+
     pub(crate) fn unregister_connection(&self, id: &str) {
         if let Ok(mut alarms) = self.alarm_list.lock() {
             alarms.forget(id);
         }
         if let Ok(mut offsets) = self.source_offsets.lock() {
             offsets.remove(id);
+        }
+        if let Ok(mut errors) = self.processor_errors.lock() {
+            errors.retain(|(connection, _), _| connection != id);
         }
         if let Ok(mut m) = self.connections.lock()
             && m.remove(id).is_some()
@@ -317,6 +334,31 @@ impl DaemonStatus {
     }
 
     /// The wall clock was stepped by `seconds` (FR-R08).
+    /// What a standby found different from its active gateway `of`. Told when it changes.
+    pub(crate) fn standby_differs(&self, of: &str, sections: &[&'static str]) {
+        let Ok(mut last) = self.standby_differs.lock() else {
+            return;
+        };
+        let before = last.replace(sections.to_vec());
+        if before.as_deref() == Some(sections) {
+            return;
+        }
+        if sections.is_empty() {
+            if before.is_some_and(|b| !b.is_empty()) {
+                tracing::info!(of, "the config matches that of the active gateway again");
+                self.event("standby_config", of, Some("same"), None);
+            }
+        } else {
+            let sections = sections.join(", ");
+            tracing::warn!(
+                of,
+                sections,
+                "the config differs from that of the active gateway"
+            );
+            self.event("standby_config", of, Some("differs"), Some(&sections));
+        }
+    }
+
     pub(crate) fn clock_step(&self, seconds: f64) {
         tracing::warn!(seconds, "the clock of the gateway was stepped");
         self.clock_steps.inc();
@@ -450,7 +492,7 @@ impl DaemonStatus {
             // Once per outage, like the event. The reason never holds credentials (`LinkEvent`).
             match error {
                 Some(reason) if !connected => {
-                    tracing::warn!(sink = %id, %reason, "sink disconnected from the broker");
+                    tracing::warn!(sink = %id, %reason, "sink disconnected");
                 }
                 _ => tracing::info!(sink = %id, "sink connected again"),
             }
@@ -680,6 +722,25 @@ impl DaemonStatus {
                 })
                 .collect::<Vec<_>>(),
         );
+        let processors = self
+            .processor_errors
+            .lock()
+            .map(|errors| errors.clone())
+            .unwrap_or_default();
+        page.counter(
+            "heptgon_processor_errors_total",
+            "Calls of a processor plugin that failed.",
+            &processors
+                .iter()
+                .map(|((connection, processor), n)| {
+                    let labels = vec![
+                        ("connection", connection.as_str()),
+                        ("processor", processor.as_str()),
+                    ];
+                    (labels, *n)
+                })
+                .collect::<Vec<_>>(),
+        );
         page.histogram(
             "heptgon_connection_read_duration_seconds",
             "Duration of read calls.",
@@ -814,6 +875,16 @@ impl DaemonStatus {
                 (vec![("result", "failed")], self.reload_failed.get()),
             ],
         );
+        if let Ok(Some(differs)) = self.standby_differs.lock().as_deref() {
+            page.gauge(
+                "heptgon_standby_config_differs",
+                "1 if this section of the config differs from that of the active gateway.",
+                &["hierarchy", "sinks", "connections"].map(|section| {
+                    let is = f64::from(u8::from(differs.contains(&section)));
+                    (vec![("section", section)], is)
+                }),
+            );
+        }
         page.counter(
             "heptgon_clock_steps_total",
             "Steps of the gateway clock of more than 2 seconds.",
@@ -1340,6 +1411,31 @@ mod tests {
             0,
             "the old watcher ends once it sees it was replaced"
         );
+    }
+
+    #[test]
+    fn a_standby_tells_of_a_differing_config_once() {
+        let s = DaemonStatus::new("edge-02".into(), "abcd".into());
+        let told = || {
+            s.events
+                .lock()
+                .map(|l| format!("{l:?}").matches("standby_config").count())
+                .unwrap_or_default()
+        };
+        assert!(
+            !s.render_metrics()
+                .contains("heptgon_standby_config_differs")
+        );
+        s.standby_differs("edge-01", &[]);
+        assert_eq!(told(), 0);
+        s.standby_differs("edge-01", &["connections"]);
+        s.standby_differs("edge-01", &["connections"]);
+        assert_eq!(told(), 1);
+        let page = s.render_metrics();
+        assert!(page.contains("heptgon_standby_config_differs{section=\"connections\"} 1"));
+        assert!(page.contains("heptgon_standby_config_differs{section=\"sinks\"} 0"));
+        s.standby_differs("edge-01", &[]);
+        assert_eq!(told(), 2);
     }
 
     #[test]

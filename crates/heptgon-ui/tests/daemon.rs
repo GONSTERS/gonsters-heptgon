@@ -174,6 +174,8 @@ impl Ui {
             mcp_enabled: false,
             update_url: None,
             fleet: None,
+            ldap: None,
+            oidc: None,
         };
         let mut ui = Self {
             app: app(AppState::new(&settings, users).unwrap()),
@@ -686,6 +688,11 @@ async fn trouble_is_logged_once_and_the_token_never() {
         .with_writer(move || writer.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // With only one dispatcher registered, tracing caches a callsite's
+    // interest from whichever thread reaches it first; a parallel test
+    // without a subscriber would switch these lines off. A second one
+    // makes tracing ask every registered dispatcher instead.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let code = Arc::new(Mutex::new(200));
     let next = Arc::clone(&code);
     let fake = Fake::start(move |head| {
