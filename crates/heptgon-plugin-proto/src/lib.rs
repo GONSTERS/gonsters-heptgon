@@ -19,8 +19,8 @@ pub mod v1 {
     tonic::include_proto!("heptgon.plugin.v1");
 }
 
-pub use convert::{error, reading, status, to_reading};
-pub use serve::{Setup, serve};
+pub use convert::{error, input, reading, status, to_reading};
+pub use serve::{Process, Setup, serve, serve_processor};
 
 /// Version of the protocol.
 pub const PROTOCOL: u32 = 1;

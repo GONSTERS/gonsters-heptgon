@@ -14,6 +14,8 @@ service Plugin {
   rpc Read(ReadRequest) returns (ReadReply);
   rpc Subscribe(ReadRequest) returns (stream Change);
   rpc Health(Empty) returns (HealthReply);
+  // Only for a processor (HelloReply.process, ADR-0046): computes its outputs from the inputs.
+  rpc Process(ProcessRequest) returns (ReadReply);
 }
 
 message Empty {}
@@ -30,6 +32,8 @@ message HelloReply {
   // The plugin pushes changes instead of being polled.
   bool subscribe = 4;
   bool batch = 5;
+  // The plugin is a processor and answers Process.
+  bool process = 6;
 }
 
 message Point {
@@ -42,7 +46,15 @@ message Point {
 message ConfigureRequest {
   map<string, string> settings = 1;
   map<string, string> secrets = 2;
+  // For a processor these are its outputs, and their addresses are the output paths.
   repeated Point points = 3;
+  // Names of the inputs of a processor, in the order of ProcessRequest.inputs.
+  repeated string inputs = 4;
+}
+
+message ProcessRequest {
+  repeated Reading inputs = 1;
+  sint64 unix_nanos = 2;
 }
 
 message ReadRequest {
