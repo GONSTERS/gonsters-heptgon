@@ -46,4 +46,5 @@ is not part of CI. Its default analog variation is a 32-bit integer, so fraction
 the outstation; configure a float variation there if you need them.
 
 No Secure Authentication: anyone on the path can read or forge values. No events, no frozen
-counters, no double-bit inputs, no serial line. No claim of compatibility with any product is made.
+counters, no double-bit inputs. A serial line (`device` instead of `host` and `port`,
+[config.md](../config.md#serial-lines)) was tested on a pseudo-terminal only. No claim of compatibility with any product is made.

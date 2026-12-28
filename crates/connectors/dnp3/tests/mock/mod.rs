@@ -5,8 +5,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ fn objects() -> [Vec<u8>; 2] {
     [a, b]
 }
 
-async fn read_frame(s: &mut TcpStream) -> Option<(u8, u16, Vec<u8>)> {
+async fn read_frame<S: AsyncRead + Unpin>(s: &mut S) -> Option<(u8, u16, Vec<u8>)> {
     let mut head = [0u8; 10];
     s.read_exact(&mut head).await.ok()?;
     assert_eq!(crc(&head[..8]), [head[8], head[9]], "header CRC");
@@ -93,7 +93,7 @@ async fn read_frame(s: &mut TcpStream) -> Option<(u8, u16, Vec<u8>)> {
     Some((head[3], u16::from_le_bytes([head[4], head[5]]), user))
 }
 
-async fn serve(mut s: TcpStream, shared: Arc<Shared>) -> Option<()> {
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, shared: Arc<Shared>) -> Option<()> {
     let mut segment = 0;
     loop {
         let (control, destination, user) = read_frame(&mut s).await?;
@@ -137,6 +137,13 @@ async fn serve(mut s: TcpStream, shared: Arc<Shared>) -> Option<()> {
 }
 
 impl Mock {
+    /// The same device on a pseudo-terminal; gives the path of the serial line.
+    pub fn serial(&self) -> String {
+        let (device, path) = heptgon_serial::pty().unwrap();
+        tokio::spawn(serve(device, self.shared.clone()));
+        path
+    }
+
     pub async fn start() -> Self {
         let mock = Self {
             addr: String::new(),

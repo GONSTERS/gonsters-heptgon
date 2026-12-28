@@ -42,6 +42,7 @@ fn standard() -> Vec<PointSpec> {
 fn options(addr: &str) -> Dnp3Options {
     let (h, p) = addr.rsplit_once(':').expect("host:port");
     Dnp3Options {
+        serial: None,
         host: h.to_owned(),
         port: p.parse().unwrap(),
         outstation_address: 10,
@@ -168,4 +169,18 @@ async fn conformance() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn reads_over_a_serial_line() {
+    let device = Mock::start().await;
+    let line = heptgon_serial::Line {
+        device: device.serial(),
+        baud: 9600,
+        parity: heptgon_serial::Parity::None,
+        stop_bits: 1,
+    };
+    let mut o = options("unused:1");
+    o.serial = Some(line);
+    check_values(o).await;
 }

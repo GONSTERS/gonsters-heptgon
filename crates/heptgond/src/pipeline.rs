@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use heptgon_api::PointsNow;
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectorKind, TransformSettings};
+use heptgon_config::model::{
+    ConnectorKind, Parity as ConfigParity, SerialSettings, TransformSettings,
+};
 use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
 use heptgon_connector_dnp3::{Dnp3Connector, Dnp3Options};
@@ -379,6 +381,7 @@ fn build_dnp3(
         ConnectorError::Config(format!("connection '{}': missing dnp3 settings", conn.id))
     })?;
     let options = Dnp3Options {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         outstation_address: s.outstation_address,
@@ -428,6 +431,7 @@ fn build_hostlink(
         ))
     })?;
     let options = HostlinkOptions {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         timeout: conn.schedule.timeout,
@@ -437,6 +441,19 @@ fn build_hostlink(
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }
         other => other,
+    })
+}
+
+fn serial_line(settings: Option<&SerialSettings>) -> Option<heptgon_serial::Line> {
+    settings.map(|s| heptgon_serial::Line {
+        device: s.device.clone(),
+        baud: s.baud,
+        parity: match s.parity {
+            ConfigParity::None => heptgon_serial::Parity::None,
+            ConfigParity::Even => heptgon_serial::Parity::Even,
+            ConfigParity::Odd => heptgon_serial::Parity::Odd,
+        },
+        stop_bits: s.stop_bits,
     })
 }
 
@@ -451,6 +468,7 @@ fn build_mewtocol(
         ))
     })?;
     let options = MewtocolOptions {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         station: s.station,
@@ -535,6 +553,7 @@ fn build_mbus(
         ConnectorError::Config(format!("connection '{}': missing mbus settings", conn.id))
     })?;
     let options = MbusOptions {
+        serial: serial_line(s.serial.as_ref()),
         host: s.host.clone(),
         port: s.port,
         timeout: conn.schedule.timeout,

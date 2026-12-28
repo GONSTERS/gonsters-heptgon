@@ -48,6 +48,7 @@ fn standard() -> Vec<PointSpec> {
 
 fn options(host: &str, port: u16) -> HostlinkOptions {
     HostlinkOptions {
+        serial: None,
         host: host.into(),
         port,
         timeout: Duration::from_secs(2),
@@ -162,4 +163,19 @@ async fn conformance() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn reads_over_a_serial_line() {
+    let plc = Plc::start().await;
+    let line = heptgon_serial::Line {
+        device: plc.serial(),
+        baud: 9600,
+        parity: heptgon_serial::Parity::Even,
+        stop_bits: 1,
+    };
+    let mut o = options("unused", 1);
+    o.serial = Some(line);
+    check_values(o).await;
+    assert_eq!(plc.commands().first().map(String::as_str), Some("CR"));
 }

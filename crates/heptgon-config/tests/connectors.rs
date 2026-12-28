@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectorKind, ModbusTransport, OpcUaAuth};
+use heptgon_config::model::{ConnectorKind, ModbusTransport, OpcUaAuth, Parity};
 
 const HEAD: &str = "\
 node: { id: edge-01, enterprise: example, site: duisburg, hierarchy: [area, line, asset] }
@@ -347,4 +347,52 @@ fn a_host_with_a_password_is_refused_without_repeating_it() {
 fn a_broker_url_of_ingest_takes_no_password_either() {
     let conn = "  - id: c\n    connector: mqtt\n    asset: a/b/c\n    mqtt: { url: 'mqtt://bob:hunter2@h' }\n    points:\n      - { path: p, address: 't', type: int32 }\n";
     refused_unseen(conn, "connections[0].mqtt.url");
+}
+
+#[test]
+fn four_connectors_take_a_serial_device_instead_of_a_host() {
+    let serial = |connector: &str, block: &str, address: &str| {
+        format!(
+            "  - {{ id: c, connector: {connector}, asset: a/l/s, {connector}: {{ {block} }}, \
+             points: [ {{ path: x, address: '{address}', type: uint16 }} ] }}\n"
+        )
+    };
+    for (connector, extra, baud, parity) in [
+        ("hostlink", "", 9600, Parity::Even),
+        ("mewtocol", "", 9600, Parity::Odd),
+        ("mbus", "", 2400, Parity::Even),
+        ("dnp3", ", outstation_address: 10", 9600, Parity::None),
+    ] {
+        let text = serial(connector, &format!("device: /dev/ttyUSB0{extra}"), "1:0");
+        let config = Config::parse(&cfg(&text)).unwrap();
+        let c = &config.connections[0];
+        let found = [
+            c.hostlink.as_ref().and_then(|s| s.serial.clone()),
+            c.mewtocol.as_ref().and_then(|s| s.serial.clone()),
+            c.mbus.as_ref().and_then(|s| s.serial.clone()),
+            c.dnp3.as_ref().and_then(|s| s.serial.clone()),
+        ];
+        let line = found.into_iter().flatten().next().expect(connector);
+        assert_eq!((line.baud, line.parity, line.stop_bits), (baud, parity, 1));
+
+        for (block, why) in [
+            (format!("device: /dev/ttyUSB0, host: h{extra}"), "not both"),
+            (format!("device: ttyUSB0{extra}"), "absolute path"),
+            (
+                format!("device: /dev/ttyUSB0, baud: 10{extra}"),
+                "out of range",
+            ),
+            (
+                format!("device: /dev/ttyUSB0, parity: mark{extra}"),
+                "expected none",
+            ),
+            (
+                format!("host: h, port: 1, baud: 9600{extra}"),
+                "belong to a serial device",
+            ),
+        ] {
+            let e = err(&serial(connector, &block, "1:0"));
+            assert!(e.contains(why), "{connector} {block}: {e}");
+        }
+    }
 }

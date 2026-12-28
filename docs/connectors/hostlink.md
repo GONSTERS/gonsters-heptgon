@@ -32,7 +32,13 @@ it still refuses get bad quality.
 ## Not supported
 
 Text, timers and counters (`T`, `C`), index and special registers, the `X`/`Y`/`M`/`L` notation,
-UDP and serial links.
+UDP.
+
+## Serial line
+
+With `device` instead of `host` and `port` the connector sends `CR` to start the communication and
+expects `CC` ([config.md](../config.md#serial-lines)). This start follows the protocol description
+and was tested against the test server on a pseudo-terminal only.
 
 ## Fidelity
 

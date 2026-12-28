@@ -1397,6 +1397,7 @@ version = "1.3.0"
 dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
+ "heptgon-serial",
  "proptest",
  "tokio",
 ]
@@ -1440,6 +1441,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-connector-words",
  "heptgon-core",
+ "heptgon-serial",
  "proptest",
  "tokio",
 ]
@@ -1477,6 +1479,7 @@ version = "1.3.0"
 dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
+ "heptgon-serial",
  "proptest",
  "tokio",
 ]
@@ -1488,6 +1491,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-connector-words",
  "heptgon-core",
+ "heptgon-serial",
  "proptest",
  "tokio",
 ]
@@ -1701,6 +1705,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-serial"
+version = "1.3.0"
+dependencies = [
+ "rustix 1.1.7",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-sink-http"
 version = "1.3.0"
 dependencies = [
@@ -1861,6 +1873,7 @@ dependencies = [
  "heptgon-core",
  "heptgon-obs",
  "heptgon-plugin-host",
+ "heptgon-serial",
  "heptgon-sink-http",
  "heptgon-sink-json",
  "heptgon-sink-kafka",

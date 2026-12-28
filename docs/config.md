@@ -496,6 +496,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `port` | 20000 | |
 | `outstation_address` | required | link address, 0 to 65519 |
 | `master_address` | 1 | link address of Heptgon |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 9600 8N1) |
 
 **`mtconnect`** (GET only)
 
@@ -511,6 +512,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 |---|---|---|
 | `host` | required | |
 | `port` | 8501 | TCP port of the PLC's Host Link (upper link) function |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 9600 8E1) |
 
 **`mewtocol`** (Panasonic, reads only)
 
@@ -519,6 +521,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `host` | required | |
 | `port` | required | TCP port of the PLC's MEWTOCOL connection, as set in its configuration |
 | `station` | 1 | station (unit) number, 1 to 99 |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 9600 8O1) |
 
 **`http`** (polls a JSON document, `GET` only)
 
@@ -544,6 +547,24 @@ daemon. The configuration cannot change it.
 |---|---|---|
 | `host` | required | the transparent M-Bus to TCP gateway |
 | `port` | required | gateways differ |
+| `device` | none | serial line instead of `host` and `port`; see [Serial lines](#serial-lines) (serial default 2400 8E1) |
+
+#### Serial lines
+
+`hostlink`, `mewtocol`, `mbus` and `dnp3` read over a serial port when the block has `device`
+instead of `host` and `port`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `device` | none | absolute path, for example `/dev/serial/by-id/...` |
+| `baud` | by connector | 300 to 3000000 |
+| `parity` | by connector | `none`, `even` or `odd` |
+| `stop_bits` | 1 | 1 or 2 |
+
+The line carries 8 data bits. Give one serial port to one connection: nothing arbitrates between
+two. An M-Bus connection reads several meters, but a MEWTOCOL or DNP3 connection reads one station.
+The service needs access to the port ([operations.md](operations.md#serial-ports)). Serial was
+tested against a pseudo-terminal only, not against a device.
 
 **`sparkplug`** (subscribes only; addresses are `metric` or `device|metric`)
 

@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +42,10 @@ fn word(device: &str, n: u32) -> u16 {
 }
 
 fn answer(line: &str) -> String {
+    // Start of communication, sent over a serial line only.
+    if line == "CR" {
+        return "CC".into();
+    }
     let parts: Vec<_> = line.split(' ').collect();
     let ["RDS", target, count] = parts.as_slice() else {
         return "E1".into();
@@ -67,7 +71,7 @@ fn answer(line: &str) -> String {
     values.join(" ")
 }
 
-async fn serve(mut s: TcpStream, shared: Arc<Shared>) {
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, shared: Arc<Shared>) {
     let mut buf = Vec::new();
     let mut part = [0u8; 512];
     while let Ok(n @ 1..) = s.read(&mut part).await {
@@ -91,6 +95,13 @@ async fn serve(mut s: TcpStream, shared: Arc<Shared>) {
 }
 
 impl Plc {
+    /// The same device on a pseudo-terminal; gives the path of the serial line.
+    pub fn serial(&self) -> String {
+        let (device, path) = heptgon_serial::pty().unwrap();
+        tokio::spawn(serve(device, self.shared.clone()));
+        path
+    }
+
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut plc = Self {

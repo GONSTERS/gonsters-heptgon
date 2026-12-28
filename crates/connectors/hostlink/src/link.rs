@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use heptgon_serial::{Line, Port};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::frame::{self, FrameError, MAX_LINE};
@@ -29,23 +29,36 @@ fn io(e: &std::io::Error) -> LinkError {
 
 #[derive(Debug)]
 pub(crate) struct Link {
-    stream: TcpStream,
+    stream: Port,
     wait: Duration,
 }
 
 impl Link {
-    pub(crate) async fn connect(host: &str, port: u16, wait: Duration) -> Result<Self, LinkError> {
-        let stream = timeout(wait, TcpStream::connect((host, port)))
+    pub(crate) async fn connect(
+        serial: Option<&Line>,
+        host: &str,
+        port: u16,
+        wait: Duration,
+    ) -> Result<Self, LinkError> {
+        let stream = timeout(wait, Port::open(serial, host, port))
             .await
             .map_err(|_| LinkError::Timeout)?
-            .map_err(|e| io(&e))?;
-        stream.set_nodelay(true).map_err(|e| io(&e))?;
-        Ok(Self { stream, wait })
+            // The device that cannot be opened is named; a socket error only by its kind.
+            .map_err(|e| serial.map_or_else(|| io(&e), |_| LinkError::Io(e.to_string())))?;
+        let mut link = Self { stream, wait };
+        // Over a serial line the PLC answers only after communication was started.
+        if serial.is_some() && link.line(b"CR\r").await? != b"CC" {
+            return Err(LinkError::Protocol(
+                "the PLC did not start the communication".into(),
+            ));
+        }
+        Ok(link)
     }
 
     /// One request, one answer line. The protocol has no serial number, so anything after the line
     /// means that answers and requests are out of step.
     async fn line(&mut self, request: &[u8]) -> Result<Vec<u8>, LinkError> {
+        self.stream.discard_input();
         let stream = &mut self.stream;
         let exchange = async {
             stream.write_all(request).await.map_err(|e| io(&e))?;

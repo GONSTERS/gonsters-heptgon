@@ -744,6 +744,19 @@ pub enum SnmpSecurity {
     },
 }
 
+/// A serial line of 8 data bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerialSettings {
+    /// Device file.
+    pub device: String,
+    /// Speed in baud.
+    pub baud: u32,
+    /// Parity.
+    pub parity: Parity,
+    /// 1 or 2.
+    pub stop_bits: u8,
+}
+
 /// Settings of a DNP3 connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dnp3Settings {
@@ -755,6 +768,8 @@ pub struct Dnp3Settings {
     pub outstation_address: u16,
     /// Link address of this master.
     pub master_address: u16,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// Settings of an MTConnect connection.
@@ -807,6 +822,8 @@ pub struct HostlinkSettings {
     pub host: String,
     /// Port.
     pub port: u16,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// Settings of a MEWTOCOL connection.
@@ -818,6 +835,8 @@ pub struct MewtocolSettings {
     pub port: u16,
     /// Station (unit) number, 1 to 99.
     pub station: u8,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// Settings of an M-Bus connection.
@@ -827,6 +846,8 @@ pub struct MbusSettings {
     pub host: String,
     /// TCP port of the gateway.
     pub port: u16,
+    /// `Some`: a serial line; `host` is then empty and `port` 0.
+    pub serial: Option<SerialSettings>,
 }
 
 /// One southbound connection and its points.

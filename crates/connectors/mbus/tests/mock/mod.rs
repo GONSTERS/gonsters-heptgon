@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +54,7 @@ fn response(address: u8) -> Vec<u8> {
     out
 }
 
-async fn serve(mut s: TcpStream, shared: Arc<Shared>) -> Option<()> {
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, shared: Arc<Shared>) -> Option<()> {
     loop {
         let mut request = [0u8; 5];
         s.read_exact(&mut request).await.ok()?;
@@ -74,6 +74,13 @@ async fn serve(mut s: TcpStream, shared: Arc<Shared>) -> Option<()> {
 }
 
 impl Mock {
+    /// The same device on a pseudo-terminal; gives the path of the serial line.
+    pub fn serial(&self) -> String {
+        let (device, path) = heptgon_serial::pty().unwrap();
+        tokio::spawn(serve(device, self.shared.clone()));
+        path
+    }
+
     pub async fn start() -> Self {
         let mut mock = Self {
             port: 0,

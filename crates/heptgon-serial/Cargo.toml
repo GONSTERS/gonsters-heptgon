@@ -1,0 +1,25 @@
+[package]
+name = "heptgon-serial"
+description = "One byte stream over TCP or a serial line, for the connectors that speak both."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A pseudo-terminal in place of a serial line, for the tests of the connectors.
+test-util = ["rustix/pty"]
+
+[dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "termios", "fs"] }
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "termios", "fs", "pty"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

@@ -507,6 +507,24 @@
       "description": "DNP3 outstation (read only).",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 9600).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
@@ -534,6 +552,14 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `none`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "port": {
           "description": "Default 20000.",
           "type": [
@@ -543,6 +569,17 @@
           "format": "uint16",
           "default": null,
           "maximum": 65535,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
@@ -714,11 +751,37 @@
       "description": "Keyence KV Host Link.",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 9600).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `even`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "port": {
           "description": "Default 8501.",
@@ -729,6 +792,17 @@
           "format": "uint16",
           "default": null,
           "maximum": 65535,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
           "minimum": 0
         }
       },
@@ -818,11 +892,37 @@
       "description": "M-Bus meters behind a TCP gateway (read only).",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 2400).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `even`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "port": {
           "description": "Gateways differ: there is no default.",
@@ -833,6 +933,17 @@
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -841,11 +952,37 @@
       "description": "Panasonic MEWTOCOL-COM over TCP (read only).",
       "type": "object",
       "properties": {
+        "baud": {
+          "description": "Serial: baud rate (default 9600).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "device": {
+          "description": "Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "host": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "parity": {
+          "description": "Serial: `none`, `even` or `odd` (default `odd`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "port": {
           "type": [
@@ -858,6 +995,17 @@
         },
         "station": {
           "description": "Default 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "stop_bits": {
+          "description": "Serial: 1 or 2 (default 1).",
           "type": [
             "integer",
             "null"

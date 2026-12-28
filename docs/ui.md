@@ -201,7 +201,7 @@ publishes nothing.
   of its own.
 - One test at a time on the gateway, at most one a second. The connection's `timeout_ms` counts for at most 10 seconds in a test; a
   browse can take about a minute.
-- A serial port that a running Modbus RTU connection uses is refused. Another serial port that the draft names is opened.
+- A serial port that a running connection uses is refused. Another serial port that the draft names is opened.
 - A password reference from the config file (not one of the store) is sent by a test only if the connector settings (`mqtt`, `opcua` or
   `snmp`) are the same as those of a connection in the file; MQTT topics may differ. After another change, apply first, or set a new
   password under the field.

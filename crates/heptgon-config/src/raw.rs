@@ -668,6 +668,18 @@ pub(crate) struct RawDnp3 {
     /// Default 1.
     #[serde(default)]
     pub(crate) master_address: Option<u16>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 9600).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `none`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// MTConnect agent (GET only).
@@ -690,6 +702,18 @@ pub(crate) struct RawHostlink {
     /// Default 8501.
     #[serde(default)]
     pub(crate) port: Option<u16>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 9600).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `even`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// Panasonic MEWTOCOL-COM over TCP (read only).
@@ -701,6 +725,18 @@ pub(crate) struct RawMewtocol {
     /// Default 1.
     #[serde(default)]
     pub(crate) station: Option<u8>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 9600).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `odd`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// HTTP polling of a JSON document (`GET` only).
@@ -737,6 +773,18 @@ pub(crate) struct RawMbus {
     pub(crate) host: Option<String>,
     /// Gateways differ: there is no default.
     pub(crate) port: Option<u16>,
+    /// Serial device, for example `/dev/ttyUSB0`, instead of `host` and `port`.
+    #[serde(default)]
+    pub(crate) device: Option<String>,
+    /// Serial: baud rate (default 2400).
+    #[serde(default)]
+    pub(crate) baud: Option<u32>,
+    /// Serial: `none`, `even` or `odd` (default `even`).
+    #[serde(default)]
+    pub(crate) parity: Option<String>,
+    /// Serial: 1 or 2 (default 1).
+    #[serde(default)]
+    pub(crate) stop_bits: Option<u8>,
 }
 
 /// Siemens S7 over ISO-on-TCP.

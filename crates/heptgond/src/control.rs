@@ -503,14 +503,26 @@ fn draft_invalid(message: String, mut diagnostics: Vec<DiagnosticReport>) -> Api
     }
 }
 
-/// The serial device of a Modbus RTU connection, links resolved.
+/// The serial device a connection reads from, links resolved.
 fn serial_device(conn: &ConnectionConfig) -> Option<PathBuf> {
-    match &conn.modbus.as_ref()?.transport {
-        ModbusTransport::Rtu { device, .. } => {
-            Some(std::fs::canonicalize(device).unwrap_or_else(|_| device.into()))
-        }
+    let modbus = conn.modbus.as_ref().and_then(|m| match &m.transport {
+        ModbusTransport::Rtu { device, .. } => Some(device.as_str()),
         ModbusTransport::Tcp { .. } => None,
-    }
+    });
+    let others = [
+        conn.hostlink.as_ref().and_then(|s| s.serial.as_ref()),
+        conn.mewtocol.as_ref().and_then(|s| s.serial.as_ref()),
+        conn.mbus.as_ref().and_then(|s| s.serial.as_ref()),
+        conn.dnp3.as_ref().and_then(|s| s.serial.as_ref()),
+    ];
+    let device = modbus.or_else(|| {
+        others
+            .into_iter()
+            .flatten()
+            .map(|s| s.device.as_str())
+            .next()
+    })?;
+    Some(std::fs::canonicalize(device).unwrap_or_else(|_| device.into()))
 }
 
 /// The connection `id` of the draft `yaml`, with its timeout capped.

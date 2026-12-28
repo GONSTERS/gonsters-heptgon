@@ -373,9 +373,10 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on. `M
 - **Read-only.** There is no write path. If you need to be sure on the wire, point the connector at
   a test server that logs requests (`testenv/check-no-writes.sh`).
 
-### Serial ports (Modbus RTU)
+### Serial ports
 
-Modbus RTU is the only connector that opens a serial device. The packaged `heptgond.service` sets
+Modbus RTU opens a serial device, and so do Host Link, MEWTOCOL, M-Bus and DNP3 when configured
+with `device`. The packaged `heptgond.service` sets
 `PrivateDevices=true`, so the service does not see the host's serial ports. The package ships a
 drop-in that opens them ([packaging.md](packaging.md)):
 

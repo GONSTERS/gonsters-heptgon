@@ -11,6 +11,9 @@ mbus: { host: 10.0.0.80, port: 10001 }
 timeout_ms: 10000   # shared between the meters of this connection
 ```
 
+A level converter on a serial port is used with `device` instead of `host` and `port`
+([config.md](../config.md#serial-lines)); this was tested on a pseudo-terminal only.
+
 ## Addresses and types
 
 `primary:record`: the primary address (1 to 250) and the position of the record in the answer,
