@@ -241,7 +241,7 @@ need TLS. See [mcp.md](mcp.md), and read its [risks](mcp.md#risks) first.
 
 ## Manual and About
 
-The menu under your name has **Manual**, the short [user manual](user-manual.md) ([Indonesian](user-manual.id.md)) in the language of the
+The menu under your name has **Manual**, the [user manual](user-manual.md) ([Indonesian](user-manual.id.md)) in the language of the
 pages, and **About**, with the versions of `heptgond` and of the pages. Both work offline.
 
 ## Users and roles
@@ -262,7 +262,7 @@ The name `unknown` is reserved: the list of sign-ins uses it for names that nobo
 Changes count at once, without a restart. Removing a user also ends their sessions. It also stops the
 [agents](mcp.md#make-a-token) whose tokens they created.
 
-**Forgotten password:** remove the user and add them again. This ends the [agent tokens](mcp.md) the user made. Nobody can read a password back; only a hash (Argon2id) is stored.
+**Forgotten password:** another Engineer sets a new one on **Users**, or remove the user and add them again on the gateway. This ends the [agent tokens](mcp.md) the user made. Nobody can read a password back; only a hash (Argon2id) is stored.
 
 A session ends after 30 minutes without use, after 12 hours, and when `heptgon-ui` restarts. After 5 wrong passwords for an account from
 one address, or 20 from one address for any accounts, sign-in from there is blocked for 1 minute, then longer after each further failure,
@@ -449,8 +449,7 @@ Safari 17.5, Firefox 124, Chrome or Edge 123, or later. The pages load nothing f
 - **Keep events.** Events and sign-ins are in memory: those of `heptgond` are gone when it restarts, sign-ins when `heptgon-ui` restarts.
   The logs keep them (`journalctl -u heptgond`, `journalctl -u heptgon-ui`). Only the newest 500 of each are in memory, so many sign-ins
   can push older ones out of Activity. The journal is the record of who signed in, not this list.
-- **Use central accounts** (LDAP, OpenID Connect). Users are local to each gateway.
-- **Manage several gateways.** Each has its own UI.
+- **Manage several gateways.** Each has its own UI. **Gateways** only [shows the state](#many-gateways-on-one-screen) of the others.
 
 Like the rest of Heptgon, it was tested with simulators only, never with real PLCs.
 

@@ -1,9 +1,9 @@
-# Configuration reference (Phase 1)
+# Configuration reference
 
 YAML, parsed with serde-saphyr (ADR-0008). Unknown keys are errors. The machine-readable
 schema is [`schemas/config/heptgon.schema.json`](../schemas/config/heptgon.schema.json);
 regenerate it with `UPDATE_SCHEMA=1 cargo test -p heptgon-config committed_schema`.
-`heptgonctl schema` prints it. `heptgonctl validate --config FILE [--check-secrets]` checks a file.
+`heptgonctl schema` prints it. `heptgonctl validate FILE [--check-secrets]` checks a file.
 
 Example: [`examples/sim-demo.yaml`](../examples/sim-demo.yaml).
 
@@ -24,7 +24,7 @@ of the `mqtt` block, and `auth: user` with `username` and `password` for OPC UA.
 **Upgrading.** Before this check, `opcua.endpoint` (and `opcua.application_uri`) took a user and password. A config that has one is
 now refused: `heptgond` does not start with it, and a reload keeps the old config. Before you upgrade, take it out of the URL, set
 `auth: user` and `username`, and put the password into a file or an environment variable that `password` refers to. Then run
-`heptgonctl validate --config FILE`.
+`heptgonctl validate FILE`.
 
 `heptgond` can keep such files itself, in `<state_dir>/secrets`: `PUT /v1/secrets/{name}` or the web UI ([ui.md](ui.md#passwords)).
 A new value behind the same reference is used when the entry that names it restarts, not at a reload of an unchanged entry.
@@ -223,7 +223,7 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique connection id, one topic segment. |
-| `connector` | required | `sim` in Phase 1. |
+| `connector` | required | One of the names under [Connector blocks](#connector-blocks-adr-0016). |
 | `asset` | required | Asset path matching `hierarchy`, for example `line1/press01`. |
 | `interval_ms` | `1000` | Poll interval, 10 to 3600000. A point can override it. |
 | `timeout_ms` | `5000` | Longest wait for one read, 10 to 600000. |

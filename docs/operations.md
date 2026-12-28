@@ -185,7 +185,7 @@ tools of the host and of the PLC.
 
 ## Support bundle and backup
 
-`heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml` writes one JSON file: versions, status,
+`heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token` writes one JSON file: versions, status,
 running config, events, metrics, config problems and the last 1000 log lines. It asks for no point
 value, and the API gives secrets as references only. It does hold device addresses and names, so read
 it before you send it. Run it as a user who can read the API token.
@@ -195,7 +195,8 @@ certificates) and, with the web UI, `/etc/heptgon-ui/` and `/var/lib/heptgon-ui/
 with owners and modes. It holds secrets and keys: the file is readable by its owner only; keep every
 copy as safe as the gateway. It is not encrypted. `--dir` takes other directories instead. Secret
 files that the config names outside these directories are not included, nor are environment
-variables. The queue in `/var/lib/heptgon/` is data in transit and is not backed up.
+variables. This covers the passwords stored from the web UI, in `/var/lib/heptgon/secrets`: keep
+them elsewhere too. The queue in `/var/lib/heptgon/` is data in transit and is not backed up.
 
 To restore, install the same version, stop the services, run
 `sudo tar -C / -xpf heptgon-backup.tar`, check with `heptgonctl validate` and start them again.

@@ -16,6 +16,15 @@ machines  ->  connections  ->  points  ->  queue on disk  ->  broker  ->  SCADA,
 It does not keep history and it is no dashboard. It shows the last value of each point. For trends,
 use a system that reads from the broker.
 
+What it cannot do:
+
+- Write to a device, acknowledge an alarm or start anything on a machine.
+- Read values from the time when the gateway or the device was off.
+- Run on Windows. It needs Linux on x86_64 or aarch64.
+
+The pages need Safari 17.5, Firefox 124, Chrome or Edge 123, or later. They load nothing from the
+internet.
+
 > Heptgon was tested with simulators only, not with real PLCs. Check the first values of every new
 > machine against the machine itself.
 
@@ -103,6 +112,29 @@ If the gateway already runs from a config file, skip the first run: do steps 2 t
 `sudo heptgon-ui setup`, then `sudo systemctl restart heptgond` and
 `sudo systemctl enable --now heptgon-ui`.
 
+### On Fedora, Red Hat and similar
+
+Step 1 is this command; the other steps are the same.
+
+```
+sudo dnf install ./heptgon-<version>.x86_64.rpm ./heptgon-ui-<version>.x86_64.rpm
+```
+
+### In containers
+
+The two images are built from the source of Heptgon, and `deploy/containers/compose.yaml` runs them
+together. Put `heptgon.yaml` and `heptgon-ui.yaml` (with `listen`, `hosts` and `tls` as in the next
+chapter) beside it, readable by everybody (mode 0644), then:
+
+```
+docker compose run --rm heptgon-ui user add admin --role engineer
+docker compose run --rm heptgon-ui cert create --host gateway.example
+docker compose up -d
+```
+
+In containers the pages show the state only: there is no first start, and the config is changed in the
+file. After `heptgond` restarted by itself, run `docker compose restart heptgon-ui`.
+
 ## Reach the pages from another computer
 
 By default only the gateway itself can open them. The simplest way is a tunnel from your computer:
@@ -134,6 +166,35 @@ sudo systemctl restart heptgon-ui
 ```
 
 3. Allow TCP port 8443 in the firewall only for the network of the people who need it.
+
+### Check the certificate
+
+The browser warns about a certificate the gateway made itself. Compare its SHA-256 fingerprint with
+this one before you go on:
+
+```
+sudo openssl x509 -in /var/lib/heptgon-ui/tls/cert.pem -noout -fingerprint -sha256
+```
+
+It is valid for 820 days. To renew it, repeat step 2 above.
+
+### Use your own certificate
+
+Put the certificate (PEM, with the chain, yours first) and its key where the web service can read
+them, set `tls.cert` and `tls.key` to these files, and restart `heptgon-ui`. Restart it again after
+each renewal.
+
+```
+sudo install -o root -g heptgon-ui -m 0644 gateway.pem /etc/heptgon-ui/cert.pem
+sudo install -o root -g heptgon-ui -m 0640 gateway.key /etc/heptgon-ui/key.pem
+```
+
+### Behind a reverse proxy
+
+- Leave `listen` on `127.0.0.1` if the proxy is on the same computer, and put the public name into
+  `hosts`.
+- The proxy has to serve HTTPS and pass the `Host` header on unchanged.
+- All users of the proxy count as one address: 20 wrong passwords block the sign-in for all of them.
 
 ## The pages
 
@@ -211,6 +272,15 @@ check and apply. The last values of a removed connection stay on the broker.
 > A test is a second session to the device. A device that allows only one (IEC 104, DNP3, some PLCs)
 > may drop the running connection.
 
+### Settings every connection has
+
+- `interval_ms`: how often to read, 10 to 3600000. A point can have its own.
+- `timeout_ms`: longest wait for one read, 5000 unless set. Raise it for a slow device.
+- `max_inflight`: reads at the same time, 1 unless set. Many PLCs allow only one.
+- `max_reads_per_s`: a limit that protects a weak device. Off unless set.
+- `max_batch`: points in one read, 100 unless set.
+- `start_jitter_ms`: spreads the first reads, so that not all connections start at once.
+
 ## Add points
 
 Every point has `path`, `address` and `type`. Select **Columns** to add what a point needs, such as
@@ -221,6 +291,9 @@ Every point has `path`, `address` and `type`. Select **Columns** to add what a p
 In **Points**, select **Add a point** and give `path`, `address` and `type`. **Duplicate** copies a
 row, **Delete** removes it. Data types: `bool`, `int8` to `int64`, `uint8` to `uint64`, `float32`,
 `float64`, `string`, `bytes`, `datetime`, `json`.
+
+Choose the type the device uses, not the one you would like. A value that does not fit is **Bad**
+with the reason `type_mismatch`. To get another unit or type, use `scale` or a calculated point.
 
 ### In a dataset
 
@@ -266,7 +339,13 @@ On the gateway the same is `heptgonctl import --tia-tags tags.sdf` or
 2. Tick the variables you need. Choose a data type where the server gives none.
 3. Add the ticked ones to the points. Browsing stops at 2,000 nodes or 6 levels.
 
-## Addresses by protocol
+## Settings and addresses by protocol
+
+The examples are what a connection looks like on **Config**, without its `id` and `asset`. In the form
+the same names are fields. Addresses with `:`, `|` or `/` stand in quotes.
+
+Most of these protocols have no password and no encryption: keep the machines in a network of their
+own. All were tested with simulators only.
 
 ### Simulator (sim)
 
@@ -276,110 +355,402 @@ Signals without a machine: `sine`, `ramp`, `counter`, `toggle`, `constant`, `ran
 sine:amplitude=1500,offset=1500,period_s=20
 counter:step=1
 toggle:period_s=15
+sine:amplitude=10,fault=bad      always bad, to test what reads the data
 ```
 
 ### Siemens S7 (s7)
 
-Settings: `host`, `rack` (0), `slot` (1). For S7-1200 and S7-1500, allow PUT/GET access in the PLC
-and use data blocks without optimized access.
+1. For S7-1200 and S7-1500, allow PUT/GET access in the PLC, and turn "Optimized block access" off
+   for each data block you read.
+2. Set `host`, `rack` (0 unless set) and `slot` (1 unless set; an S7-300 usually has 2).
+
+```
+connector: s7
+s7: { host: 192.0.2.10, rack: 0, slot: 1 }
+points:
+  - { path: speed, address: DB10.DBD4, type: float32 }
+  - { path: running, address: DB10.DBX4.0, type: bool }
+  - { path: name, address: DB10.DBB20/16, type: string }
+```
 
 ```
 DB10.DBX4.2    bool
+DB10.DBB4      int8 or uint8
 DB10.DBW4      int16 or uint16
 DB10.DBD4      int32, uint32 or float32
-DB10.DBB20/16  string of 16 characters
-M20.0  MW20  I0.1  Q1.3
+DB10.DBB20/16  STRING of 16 characters
+M20.0  MW20  I0.1  Q1.3    flags, inputs, outputs
 ```
+
+64 bit types and `S5Time` are not supported.
 
 ### Modbus TCP and RTU (modbus)
 
-Settings: `transport` (`tcp` or `rtu`), `host` and `port`, or `device` and `baud`; `unit_id`,
-`byte_order`, `word_order`, `address_base` (0 or 1, as the manual of the device counts).
+`byte_order`, `word_order` and `address_base` have no safe default: take them from the manual of the
+device. `address_base` is 0 or 1, as the manual counts.
+
+```
+connector: modbus
+modbus: { transport: tcp, host: 192.0.2.9, unit_id: 1, byte_order: big, word_order: big, address_base: 0 }
+points:
+  - { path: power, address: 'hr:100', type: float32 }
+  - { path: running, address: 'hr:102.3', type: bool }
+```
+
+Over a serial line (see also "Serial lines"):
+
+```
+connector: modbus
+modbus: { transport: rtu, device: /dev/ttyUSB0, baud: 19200, parity: even, stop_bits: 1, unit_id: 1, byte_order: big, word_order: big, address_base: 0 }
+points:
+  - { path: power, address: 'ir:5', type: uint16 }
+```
 
 ```
 co:1          coil (bool)
 di:1          discrete input (bool)
-hr:100        holding register
+hr:100        holding register; 32 bit types use two, 64 bit types four
 hr:100.3      bit 3 of a register (bool)
 hr:300/8      text in 8 registers
 ir:5          input register
 ```
 
-A serial port also needs the service drop-in `modbus-rtu.conf.example` from
-`/usr/share/doc/heptgon/`.
+`max_registers_per_read` (125) and `max_gap` (0) control how neighbouring registers are read together.
 
 ### OPC UA (opcua)
 
-Settings: `endpoint` (`opc.tcp://host:4840`), `security_policy`, `security_mode`, `auth`. For alarms
-add `alarms`.
+```
+connector: opcua
+opcua: { endpoint: 'opc.tcp://192.0.2.8:4840' }
+points:
+  - { path: speed, address: 'ns=2;s=Press1.Speed', type: float64 }
+```
+
+The address is the node id, such as `ns=2;s=Press1.Speed` or `ns=2;i=1234`. Browsing finds it.
+
+With security, a user and alarms:
 
 ```
-ns=2;s=Press1.Speed
-ns=2;i=1234
+opcua:
+  endpoint: opc.tcp://192.0.2.8:4840
+  security_policy: basic256sha256
+  security_mode: sign_and_encrypt
+  auth: user
+  username: heptgon
+  password: ${env:OPCUA_PASSWORD}
+  client_certificate: /etc/heptgon/opcua/client.pem
+  private_key: /etc/heptgon/opcua/client.key
+  trust_store: /etc/heptgon/opcua/trusted
+  application_uri: urn:heptgon:client
+  alarms: { min_severity: 200 }
 ```
+
+1. Put the certificate of the server into the directory `trust_store`. A server that is not there is
+   refused.
+2. Trust the client certificate of the gateway on the server. `application_uri` has to be in it.
+3. The private key has to be a PEM file without a password.
+4. `auth` is `anonymous`, `user` or `certificate`. A user needs a secure mode.
+
+`sampling_ms` and `publishing_ms` (1000) set how fast the server reports changes.
 
 ### Mitsubishi (slmp)
 
-```
-D100  W1F  R10       word
-D200/16              text
-D100.A               bit 10 of a word
-M20  X1F  Y10        bit
-```
-
-`X`, `Y`, `B` and `W` are hexadecimal; on FX5 set `xy_radix: octal`.
-
-### Omron (fins) and EtherNet/IP (eip)
+1. In the engineering tool, open a TCP port for SLMP (MC protocol) with binary code.
+2. Put its number in `port`. One opened port may allow one client only.
 
 ```
-D100  CIO10  W10  H10        fins words
-D100.05                      fins bit
-Speed  Motor.Speed           eip tag
-Line[3].Count                eip array element
-Program:Main.Count           eip program tag
+connector: slmp
+slmp: { host: 192.0.2.11, port: 5007 }
+points:
+  - { path: count, address: D100, type: int16 }
+  - { path: running, address: M20, type: bool }
 ```
+
+```
+D100  W1F  R10  ZR1000    word; 32 bit types use two
+D200/16                   text of 16 bytes
+D100.A                    bit 10 of a word
+M20  X1F  Y10  L5         bit
+TN0  CN0                  timer, counter
+```
+
+`X`, `Y`, `B` and `W` are hexadecimal; on FX5 set `xy_radix: octal`. For a CPU behind another one, set
+`network`, `station` and `module_io`.
+
+### Omron (fins)
+
+```
+connector: fins
+fins: { host: 192.0.2.12 }
+points:
+  - { path: count, address: D100, type: int16 }
+  - { path: alarm, address: D100.05, type: bool }
+```
+
+```
+D100  CIO10  W10  H10  A448    word; 32 bit types use two
+D100.05                        bit 0 to 15
+D200/16                        text of 16 bytes
+T5  C5                         timer, counter
+```
+
+The port is 9600 over TCP; `transport: udp` changes that. BCD values are not converted. For NJ and NX
+use `eip`.
+
+### EtherNet/IP (eip)
+
+Set `slot` (usually 0) for a ControlLogix CPU behind an Ethernet module; leave it out for CompactLogix
+and Omron.
+
+```
+connector: eip
+eip: { host: 192.0.2.13, slot: 0 }
+points:
+  - { path: speed, address: Motor.Speed, type: float32 }
+  - { path: count, address: 'Program:Main.Count', type: int32 }
+```
+
+```
+Speed  Motor.Speed       tag, member of a structure
+Line[3].Count            array element
+Program:Main.Count       program tag
+Status.5                 bit 5 of an integer (bool)
+```
+
+The type has to be that of the controller: `INT` is `int16`, `DINT` is `int32`, `REAL` is `float32`.
 
 ### Beckhoff (ads)
 
-Add a route on the TwinCAT system for the gateway first. Settings: `host`, `target_net_id`.
+1. On the TwinCAT system, add a static route for the gateway: its IP address and its AMS net id, which
+   is the IP address followed by `.1.1` unless you set `source_net_id`.
+2. Set `host` and `target_net_id`. For TwinCAT 2 also `target_port: 801`.
 
 ```
-MAIN.speed
-GVL.motor.temperature
+connector: ads
+ads: { host: 192.0.2.14, target_net_id: 192.0.2.14.1.1 }
+points:
+  - { path: speed, address: MAIN.speed, type: float64 }
 ```
 
-### Keyence (hostlink) and Panasonic (mewtocol)
+The address is the full symbol name: `MAIN.speed`, `GVL.motor.temperature`, `MAIN.values[3]`.
+
+### Keyence (hostlink)
 
 ```
-DM100  DM110.3  MR1201       Keyence
-DT100  DT110.3  R10A         Panasonic
+connector: hostlink
+hostlink: { host: 192.0.2.15, port: 8501 }
+points:
+  - { path: count, address: DM100, type: int16 }
+  - { path: running, address: MR1201, type: bool }
 ```
 
-Host Link, MEWTOCOL, M-Bus and DNP3 also work over a serial line: give `device` (for example
-`/dev/ttyUSB0`), `baud`, `parity` and `stop_bits` instead of `host` and `port`. The service needs
-access to the port, as for Modbus RTU. Serial lines have been tested with simulators only.
+`DM`, `EM`, `FM`, `ZF`, `TM` and `W` are words, `DM110.3` is one bit of a word. `R`, `MR`, `LR`, `CR`,
+`B` and `VB` are bits: `MR1215` is channel 12, bit 15.
 
-### Energy and buildings (iec104, dnp3, mbus, bacnet)
+### Panasonic (mewtocol)
 
-```
-400                IEC 104 information object address
-ai:0  bi:0  counter:1      DNP3
-1:0                M-Bus: primary address and record
-analog-input:1     BACnet
-```
-
-### Other sources
+The port is the one set in the PLC. `station` is 1 to 99.
 
 ```
-1.3.6.1.2.1.1.3.0          snmp: object identifier
-Xposition                  mtconnect: dataItemId
-plant/line1/temp|/value    mqtt: topic and JSON pointer
-press01|Temperature        sparkplug: device and metric
-/press/temp                http: JSON pointer
-temperature                file: column or JSON pointer
+connector: mewtocol
+mewtocol: { host: 192.0.2.16, port: 9094, station: 1 }
+points:
+  - { path: count, address: DT100, type: int16 }
+  - { path: running, address: R10A, type: bool }
 ```
 
-For `sql` use the `plugin` connector with the program `heptgon-plugin-sql`. It only runs a `select`.
+`DT`, `LD`, `FL`, `WX`, `WY`, `WR` and `WL` are words, `DT110.3` is one bit. `X`, `Y`, `R` and `L` are
+contacts: `R10A` is word 10, bit 10.
+
+### IEC 60870-5-104 (iec104)
+
+```
+connector: iec104
+interval_ms: 10000
+iec104: { host: 192.0.2.17, common_address: 1 }
+points:
+  - { path: breaker, address: '100', type: bool }
+  - { path: power, address: '400', type: float32 }
+```
+
+The address is the information object address. Each reading asks the station for all values, so choose
+a long interval. Single and double points are `bool`, scaled values `int16`, normalised and short
+float values `float32`, counters `int32`.
+
+### DNP3 (dnp3), experimental
+
+```
+connector: dnp3
+dnp3: { host: 192.0.2.18, outstation_address: 10, master_address: 1 }
+points:
+  - { path: level, address: 'ai:0', type: float32 }
+  - { path: pump, address: 'bi:0', type: bool }
+```
+
+`bi` and `bo` are binary, `ai` and `ao` analog, `counter` counters. The outstation chooses the number
+format; if fractions are cut off, set a float variation there.
+
+### M-Bus (mbus)
+
+Over a transparent M-Bus to TCP gateway or a serial line. Battery meters may allow few readings a day.
+
+```
+connector: mbus
+interval_ms: 60000
+mbus: { host: 192.0.2.19, port: 10001 }
+points:
+  - { path: energy, address: '1:0', type: float64 }
+```
+
+`1:0` is the meter with primary address 1 and the first record of its answer. Values come in base
+units (Wh, m3, W, degrees C); use `float64`.
+
+### BACnet/IP (bacnet)
+
+```
+connector: bacnet
+bacnet: { host: 192.0.2.20 }
+points:
+  - { path: room, address: 'analog-input:1', type: float32 }
+```
+
+The address is the object type and instance: `analog-input:1` or `ai:1`, also `ao`, `av`, `bi`, `bo`,
+`bv`, `mi`, `mo`, `mv`. Real is `float32`, binary `bool`, multi-state `uint32`.
+
+### SNMP (snmp)
+
+```
+connector: snmp
+snmp: { host: 192.0.2.21, username: heptgon, auth_password: '${env:SNMP_AUTH}', priv_password: '${env:SNMP_PRIV}' }
+points:
+  - { path: uptime, address: 1.3.6.1.2.1.1.3.0, type: uint32 }
+```
+
+The address is the number of the object, not its name. For version 2c set `version: v2c` and
+`community`; it is sent unencrypted. A wrong password shows as a timeout.
+
+### MTConnect (mtconnect)
+
+```
+connector: mtconnect
+mtconnect: { host: 192.0.2.22, port: 5000 }
+points:
+  - { path: x, address: Xposition, type: float64 }
+```
+
+The address is the `dataItemId`. `device` limits it to one device of the agent.
+
+### MQTT (mqtt)
+
+Takes values from messages that others send to a broker.
+
+```
+connector: mqtt
+mqtt: { url: 'mqtt://192.0.2.23:1883' }
+points:
+  - { path: temp, address: 'plant/line1/temp|/value', type: float64 }
+```
+
+The address is the topic, then `|` and the place in the JSON message. Without `|` the whole message is
+the value. `+` and `#` are allowed. Topics of this gateway's own enterprise and `spBv1.0` are refused,
+because that could make a loop.
+
+### Sparkplug B (sparkplug)
+
+```
+connector: sparkplug
+sparkplug: { url: 'mqtt://192.0.2.23:1883', group_id: plant, edge_node_id: node1 }
+points:
+  - { path: temp, address: 'press01|Temperature', type: float64 }
+```
+
+The address is `metric`, or `device|metric`. After a start there are no values until the edge node sends
+its births again: restart it, or ask for a rebirth from its host.
+
+### HTTP (http)
+
+```
+connector: http
+http: { url: 'https://192.0.2.24/api/status', bearer_token: '${env:PRESS_TOKEN}' }
+points:
+  - { path: temp, address: '/press/temp', type: float64 }
+```
+
+Reads a JSON document with `GET`. The address is a JSON pointer: `/press/temp`, `/items/0/count`.
+Passwords and tokens need `https`.
+
+### File (file)
+
+Reads a `.csv` or `.json` file that another program writes.
+
+1. Create the directory once. The gateway reads files only from there.
+
+```
+sudo install -d -o root -g heptgon -m 0750 /var/lib/heptgon-ingest
+```
+
+2. Give the other program the right to write into a directory below it.
+3. Name the file:
+
+```
+connector: file
+file: { name: line1/values.csv }
+points:
+  - { path: temp, address: temperature, type: float64 }
+```
+
+In a `.csv` file the first line names the columns, and the last complete line is read; the address is the
+column. In a `.json` file the address is a JSON pointer. Set `stale_after_s` to notice a writer that
+stopped.
+
+### SQL database (plugin), experimental
+
+Reads one row from PostgreSQL. The package brings the program.
+
+1. Make a database user that may only `select` from the table.
+2. Write a query that gives exactly one row. The address of a point is the name of a column.
+
+```
+connector: plugin
+plugin:
+  path: /usr/lib/heptgon/plugins/heptgon-plugin-sql
+  settings:
+    host: db.example
+    database: plant
+    user: heptgon
+    query: select speed, state from press_status where id = 1
+  secrets: { password: '${env:DB_PASSWORD}' }
+points:
+  - { path: speed, address: speed, type: float64 }
+  - { path: state, address: state, type: string }
+```
+
+### Serial lines
+
+Modbus RTU uses a serial line, and so do Host Link, MEWTOCOL, M-Bus and DNP3 with `device` instead of
+`host` and `port`:
+
+```
+connector: mbus
+interval_ms: 60000
+mbus: { device: /dev/ttyUSB0, baud: 2400, parity: even, stop_bits: 1 }
+points:
+  - { path: energy, address: '1:0', type: float64 }
+```
+
+1. Let the service use the port: install this file, write your device into it, and restart.
+
+```
+sudo install -D -m 644 /usr/share/doc/heptgon/modbus-rtu.conf.example /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudoedit /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudo systemctl daemon-reload && sudo systemctl restart heptgond
+```
+
+2. Prefer a name from `/dev/serial/by-id/`: it stays the same after a restart.
+3. Set `baud`, `parity` and `stop_bits` as on the device. The line has 8 data bits.
+4. Give one port to one connection only.
+
+Serial lines were tested without real devices.
 
 ## Passwords
 
@@ -391,9 +762,34 @@ A config never holds a password, only a reference to it.
 
 Nothing can read a password back. To replace one, save it under a new name and apply.
 
+### Without the pages
+
+In the config file a password is a reference: `${file:/path}` for a file or `${env:NAME}` for a variable
+of the service. A file has to belong to the user `heptgon` with mode 0600:
+
+```
+sudo install -d -o root -g heptgon -m 0750 /etc/heptgon/secrets
+sudo install -o heptgon -g heptgon -m 0600 broker-password /etc/heptgon/secrets/broker-password
+```
+
+Then write `password: ${file:/etc/heptgon/secrets/broker-password}`. A new reference has to be added
+to the file on the gateway by an administrator; the pages accept only those that are there already and
+those they stored. After you change the content of a password file, run
+`sudo systemctl restart heptgond`.
+
 ## Work on the values
 
 Add these to a point in the form or on **Config**.
+
+### Quality and its reason
+
+- `comm_failure`: no link to the device.
+- `timeout`: the device did not answer in time.
+- `type_mismatch`: the value does not fit the `type`.
+- `source_reported`: the device itself says the value is missing or wrong.
+- `non_finite`: the result is no number, for example after a division by zero.
+- `stale`: nothing new from the source for `stale_after_s`. The point is **Uncertain**.
+- `config_error`: the point does not suit the device. Check its address.
 
 ### Scale, bit, deadband
 
@@ -436,44 +832,239 @@ The point becomes `motor/speed`. Its topic moves, and the old retained message s
 - For your own program over several signals, add `processors` to the connection in the config
   file (experimental). The program is installed on the gateway by an administrator.
 
+### Your own program (processors), experimental
+
+For a calculation over several signals that the functions above cannot do. An administrator installs
+the program in `/usr/lib/heptgon/plugins`, owned by root. It runs with the rights of the gateway
+service, so install only what you trust. Then add this to the connection on **Config**:
+
+```
+processors:
+  - id: health
+    path: /usr/lib/heptgon/plugins/health.py
+    settings: { threshold: '80' }
+    interval_ms: 1000
+    inputs: [temp, current, 'meter:power']
+    outputs:
+      - { path: health/score, type: float64 }
+      - { path: health/alert, type: bool }
+```
+
+The program gets the last value of each input once every `interval_ms`. Its outputs are points like all
+others. If it fails or is too slow, they are **Bad** and it is started again. An example in Python is
+`examples/processors/health.py` in the source of Heptgon.
+
 ### Templates
 
-For several equal machines, write the points once under `templates` and let each connection name the
-`template` with its own `params`.
+For several equal machines, write the points once. Each connection names the `template` and fills in
+its `params`:
+
+```
+templates:
+  press:
+    points:
+      - { path: temperature, address: 'D{base}', type: int16, unit: degC }
+      - { path: running, address: 'M{bit}', type: bool }
+connections:
+  - { id: press01, connector: slmp, asset: line1/press01, slmp: { host: 192.0.2.10, port: 5007 }, template: press, params: { base: '100', bit: '10' } }
+  - { id: press02, connector: slmp, asset: line1/press02, slmp: { host: 192.0.2.11, port: 5007 }, template: press, params: { base: '200', bit: '20' } }
+```
+
+`{name}` is replaced in `path`, `address` and `description`. The form of such a connection changes its
+`params`; the template itself is changed on **Config**.
 
 ## Outputs and topics
 
+Several outputs can run at once. Each has its own queue, so one that is away does not hold up the
+others.
+
 1. Open **Outputs** and select **Add an output**.
-2. Choose `type`: `mqtt-json` (JSON with one topic per point), `mqtt-sparkplug` (Sparkplug B) or
-   `http-push` (the JSON messages in HTTPS POST requests). For `http-push` the `url` is
-   `https://host/path`, a `password` without `username` is sent as a bearer token, and
-   [config.md](config.md#https-push-sink-type-http-push) says what the endpoint has to answer.
-   `influxdb` and `postgresql` write the samples into a database: see
-   [config.md](config.md#influxdb-output-type-influxdb). `kafka` writes the JSON messages into one
-   topic of Apache Kafka: the `url` is `kafkas://host:9093`, see
-   [config.md](config.md#kafka-output-type-kafka).
-3. Enter `url` (`mqtt://host:1883`, or `mqtts://host:8883` with TLS), `username`, `password`,
-   `ca_file`, and for mutual TLS `client_cert_file` and `client_key_file`.
+2. Give an `id` and choose the `type`. The types are explained below.
+3. Fill in the address and the sign-in.
 4. Choose `queue.overflow`: `drop_oldest` keeps the newest data, `drop_newest` keeps the oldest.
 5. **Save to the draft**, **Check**, apply.
+6. See on **Outputs** that it is connected and that no values wait.
 
-To send to a cloud broker, follow [aws.md](aws.md) (AWS IoT Core: set `retain` to off) or
-[azure.md](azure.md) (not tested against Azure).
+TLS works the same everywhere: `ca_file` for a certificate authority of your own, `client_cert_file` and
+`client_key_file` if the other side asks for a certificate.
 
-The JSON output publishes these topics:
+### MQTT with JSON (mqtt-json)
+
+```
+- id: uns
+  type: mqtt-json
+  url: mqtts://broker.example:8883
+  username: gateway01
+  password: ${env:MQTT_PASSWORD}
+  queue: { overflow: drop_oldest }
+```
+
+`mqtt://` is without TLS, `mqtts://` with it. More settings: `mqtt_version` (`'3.1.1'` or `'5'`), `qos`
+(0 or 1), `retain`, `client_id`, `heartbeat_s` (30). It publishes these topics:
 
 ```
 enterprise/site/line/asset/data/point      value, retained
 enterprise/site/line/asset/meta/point      unit and description
-enterprise/site/line/asset/event/type      events
+enterprise/site/line/asset/event/type      events and alarms
 enterprise/site/_heptgon/gateway/status    state of the gateway
 ```
 
-A value looks like this. Check `q` before you use `v`.
+A value looks like this:
 
 ```
 {"v":12000.0,"q":"good","ts":"2026-12-12T08:10:01.123Z","seq":48213,"ep":"9f3c2a1b4d5e6f70","replay":false}
 ```
+
+- Check `q` before you use `v`: a bad value is `null`, and `qr` gives the reason.
+- `ts` is the time of the value, in UTC.
+- `replay` is true for a value that waited in the queue. Such a message is not retained.
+- The same message can arrive twice. Topic, `ep` and `seq` together tell copies apart.
+
+### Sparkplug B (mqtt-sparkplug)
+
+For SCADA systems that understand Sparkplug.
+
+```
+- id: scada
+  type: mqtt-sparkplug
+  url: mqtt://broker.example:1883
+  group_id: plant
+  primary_host_id: scada1
+  queue: { overflow: drop_oldest }
+```
+
+- `group_id` is enterprise and site unless set, `edge_node_id` the `id` of the gateway. Each asset is a
+  device, each point a metric.
+- With `primary_host_id` nothing is sent until that host is online. Leave it out if you are not sure.
+- A host may ask for a rebirth. Every other command is ignored.
+- Alarms are not sent over Sparkplug.
+
+### HTTPS (http-push)
+
+Sends the JSON messages in POST requests, as a list of `topic` and `payload`.
+
+```
+- id: ingest
+  type: http-push
+  url: https://ingest.example.com/v1/uns
+  password: ${env:INGEST_TOKEN}
+  queue: { overflow: drop_oldest }
+```
+
+- A `password` without `username` is sent as a bearer token, with `username` as basic sign-in.
+- The other side answers with a 2xx code when it has stored the data. After 400, 413 or 422 the refused
+  message is dropped; after anything else it is sent again.
+
+### Kafka (kafka)
+
+```
+- id: stream
+  type: kafka
+  url: kafkas://broker.example:9093
+  topic: heptgon
+  sasl: scram-sha-512
+  username: heptgon
+  password: ${env:KAFKA_PASSWORD}
+  queue: { overflow: drop_oldest }
+```
+
+- The topic has to exist. The user needs the rights `Write` and `Describe` on it.
+- `sasl` is `plain`, `scram-sha-256` or `scram-sha-512`. `kafka://` is without TLS and sign-in.
+- The key of a record is the MQTT topic, the value the JSON message.
+- Tested with Apache Kafka without TLS only.
+
+### InfluxDB (influxdb)
+
+```
+- id: influx
+  type: influxdb
+  url: https://influx.example:8086/api/v2/write?org=plant&bucket=uns
+  password: ${env:INFLUX_TOKEN}
+  queue: { overflow: drop_oldest }
+```
+
+The measurement is `heptgon` with the tags `asset` and `point`. Numbers are in the field `value`, others
+in `value_bool` or `value_text`. Tested with InfluxDB 2.7.
+
+### PostgreSQL and TimescaleDB (postgresql)
+
+1. Create the table and a user that may only insert:
+
+```
+create table heptgon_samples (
+  time       timestamptz      not null,
+  asset      text             not null,
+  point      text             not null,
+  value      double precision,
+  value_bool boolean,
+  value_text text,
+  quality    text             not null,
+  seq        bigint           not null,
+  epoch      text             not null,
+  unique (asset, point, time, epoch, seq)
+);
+grant insert on heptgon_samples to heptgon;
+```
+
+2. Add the output:
+
+```
+- id: db
+  type: postgresql
+  url: postgresql://db.example:5432/plant
+  username: heptgon
+  password: ${env:DB_PASSWORD}
+  table: heptgon_samples
+  queue: { overflow: drop_oldest }
+```
+
+TLS is required; `?sslmode=disable` at the end of the `url` turns it off. TimescaleDB was not tested.
+
+### AWS IoT Core
+
+1. Create a thing with a certificate in AWS. Its policy has to allow `iot:Connect` for the client id, and
+   `iot:Publish` and `iot:RetainPublish` for your topics.
+2. Copy the certificate and the key to the gateway, readable by the group `heptgon`.
+3. Add the output. `retain` has to be off: AWS takes one retained message a second for each topic.
+
+```
+- id: aws
+  type: mqtt-json
+  url: mqtts://PREFIX-ats.iot.REGION.amazonaws.com:8883
+  client_id: THING_NAME
+  retain: false
+  client_cert_file: /etc/heptgon/aws/client.pem
+  client_key_file: /etc/heptgon/aws/client.key
+  queue: { overflow: drop_oldest }
+```
+
+Recovery after a long loss of the network was not confirmed with AWS.
+
+### Azure
+
+Not tested. For the MQTT broker of Event Grid use `mqtt-json` with `mqtt_version: '5'`, the client name as
+`username` and a client certificate. For Event Hubs use `kafka` with `sasl: plain`, the user
+`$ConnectionString` and the connection string as password. IoT Hub does not work: it takes only
+topics of its own.
+
+### The queue
+
+```
+queue:
+  overflow: drop_oldest
+  max_bytes: 2GiB
+  max_age_s: 86400
+  fsync: interval
+  inflight: 32
+  replay_max_msgs_per_s: 10000
+```
+
+- `max_bytes` (256 MiB) and `max_age_s` (86400, one day): what is over a limit is dropped and counted.
+- `fsync`: `interval` can lose about one second at a power cut, `always` nothing, but it is slow and wears
+  flash storage. `never` leaves it to the system.
+- `inflight`: messages on the way at once. Raise it to 256 if the queue grows while the broker is well.
+- `replay_max_msgs_per_s`: speed of sending stored values. Keep it well above the number of values a
+  second.
 
 ## Check, apply, go back
 
@@ -487,6 +1078,35 @@ A value looks like this. Check `q` before you use `v`.
 
 If the file changed meanwhile, select **Open the new file** and copy your changes over.
 
+### What a config looks like
+
+```
+node:
+  id: edge-01
+  enterprise: acme
+  site: plant1
+  hierarchy: [line, asset]
+sinks:
+  - id: uns
+    type: mqtt-json
+    url: mqtt://192.0.2.20:1883
+    queue: { overflow: drop_oldest }
+connections:
+  - id: press01
+    connector: s7
+    asset: line1/press01
+    interval_ms: 1000
+    s7: { host: 192.0.2.10 }
+    points:
+      - { path: spindle/speed, address: DB10.DBD0, type: float32, unit: rpm }
+```
+
+`node` names the gateway, `sinks` are the outputs, `connections` the sources. A wrong or unknown key is an
+error, and **Check** gives its line.
+
+A draft is only in the browser: it is gone when you close or reload the page. A form that changes an entry
+removes the comments inside it.
+
 ### Go back to an earlier version
 
 1. Open **Versions**. The last 50 are kept.
@@ -499,6 +1119,9 @@ If the file changed meanwhile, select **Open the new file** and copy your change
 2. An administrator runs `sudo systemctl restart heptgond`.
 
 Every topic moves. Old retained messages stay on the broker.
+
+A change of `node.id` or `node.api` is not possible from the pages: edit
+`/etc/heptgon/managed/heptgon.yaml` as root, then restart.
 
 ## How much is kept
 
@@ -529,6 +1152,17 @@ points each second and a 4 hour outage that is about 1.8 GB.
 
 While the gateway or a device is off, nothing is read, and those values are not recovered.
 
+### How long it takes to catch up
+
+Divide the waiting values by the sending speed minus the new values a second. After 4 hours at 500
+values a second, 7.2 million wait; at 10,000 a second that takes about 13 minutes. New values wait
+behind the old ones.
+
+### When the disk is full
+
+New values are lost and counted, the gateway goes on sending what it has. Free some space or lower
+`max_bytes`. Leave as much space free as the queue may use.
+
 ## Clock
 
 Times come from the gateway unless the source sends its own. Keep the gateway and the PLCs on the
@@ -540,6 +1174,24 @@ node:
 ```
 
 Heptgon warns. It never sets a clock.
+
+## Watch the gateway from outside
+
+The gateway gives its numbers in the format of Prometheus, on the gateway only:
+
+```
+sudo sh -c 'curl -s -H "Authorization: Bearer $(cat /var/lib/heptgon/api-token)" http://127.0.0.1:8080/metrics'
+```
+
+Set an alarm on these:
+
+- `heptgon_sink_connected` is 0 for 5 minutes: the broker is away.
+- `heptgon_queue_oldest_age_seconds` rises: data does not get out.
+- `heptgon_queue_dropped_total` rises: data was lost.
+- `heptgon_connection_state` with `state="online"` is 0: a device is away.
+- `heptgon_clock_steps_total` rises: the clock jumped.
+
+The service restarts itself when it hangs for a minute. The queue is kept.
 
 ## Many gateways and standby
 
@@ -556,6 +1208,14 @@ fleet:
 
 2. Open **Gateways**.
 
+Other settings are `ca_file` and `topic_roots`, a list such as `['acme/plant1']`. The broker user only
+needs to read `enterprise/site/_heptgon/#`. A gateway that sends Sparkplug only is not shown.
+
+### Many machines
+
+Run one gateway for each area or line, each with its own `node.id`. If one fails, only its area is
+missing. Two gateways must not publish the same asset, except as a standby.
+
 ### A standby gateway
 
 Give a second gateway the same config, another `node.id`, and:
@@ -571,6 +1231,10 @@ first gateway only loses the broker, both read for a while.
 
 Keep both configs the same by hand. If they differ, **Gateways** says which part under the standby
 (`hierarchy`, `sinks` or `connections`), and the standby logs it.
+
+- It needs an `mqtt-json` output, and its broker user has to be able to read the status of the first one.
+- What waited in the queue of the first gateway is sent when that gateway runs again.
+- When the first gateway is back, the standby stops reading by itself.
 
 ## AI agents
 
@@ -596,6 +1260,16 @@ mcp:
    `Authorization: Bearer <token>`.
 
 To stop an agent, revoke its token on **Agents**.
+
+### What an agent can do
+
+- **Read**: status, connections, outputs, last values, events, a summary of the config, a test reading and
+  browsing. A test is a second session to the device.
+- **Read and propose**: also check a change and propose it.
+- It can never apply, see or set a password, make a user or write to a device.
+- One token may send 60 requests a minute and have 20 open proposals.
+
+Text from a device can try to steer an agent. Read each proposal as if a stranger wrote it.
 
 ### Review a proposal
 
@@ -624,6 +1298,72 @@ sudo heptgon-ui user remove maria
 Forgotten password: another **Engineer** selects **Set password**. With no **Engineer** left who can
 sign in, remove the user on the gateway and add them again.
 
+### Sign in with a directory (LDAP, Active Directory)
+
+1. Make two groups in the directory, one for each role.
+2. Add this to `/etc/heptgon-ui/heptgon-ui.yaml` with your names, then restart `heptgon-ui`.
+
+```
+sso:
+  ldap:
+    url: ldaps://dc.plant.example
+    ca_file: /etc/heptgon-ui/ldap-ca.pem
+    user_dn: '{user}@plant.example'
+    search_base: 'dc=plant,dc=example'
+    user_filter: '(sAMAccountName={user})'
+    engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
+    viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
+```
+
+3. Sign in with a member of a group. Who is in neither group cannot sign in.
+
+For OpenLDAP, `user_dn` is for example `uid={user},ou=people,dc=example` and `user_filter`
+`(uid={user})`. Groups inside groups are not followed. Keep one local **Engineer** for the time when the
+directory is away. Tested with OpenLDAP, not with Active Directory.
+
+### Sign in with SSO (OpenID Connect)
+
+1. At the provider, register a web application with the address in `redirect_url` below.
+2. Let the provider put the groups of a person into the ID token, as `groups`. For another name set
+   `role_claim`.
+3. Save the client secret in a file that only the user `heptgon-ui` can read.
+4. Add this, then restart `heptgon-ui`.
+
+```
+sso:
+  oidc:
+    issuer: https://id.plant.example/realms/plant
+    client_id: heptgon
+    client_secret_file: /etc/heptgon-ui/oidc-secret
+    redirect_url: https://gateway.example:8443/api/oidc/callback
+    engineers: [heptgon-engineers]
+    viewers: [heptgon-viewers]
+```
+
+Tested with Dex. Entra ID, Keycloak and others were not tested.
+
+A role from a directory or SSO holds until the session ends. To stop somebody at once, restart
+`heptgon-ui`.
+
+## Keep it secure
+
+1. Put the machines in a network of their own, and let only the gateway reach them.
+2. Use `mqtts://` and give each gateway its own broker user that may publish only its own topics.
+3. Open port 8443 only for the people who need it. Give the role **Viewer** unless somebody has to change
+   things: an **Engineer** can send data and stored passwords to another address.
+4. Do not add anybody to the group `heptgon` on the gateway.
+5. Protect backups like the gateway. Neither the queue nor the stored passwords are encrypted on disk.
+6. Install new versions soon, and look at **Activity** now and then for sign-ins you do not know.
+
+Who signed in and who changed what is also in the log:
+
+```
+journalctl -u heptgon-ui | grep audit
+```
+
+Found a weakness? Report it in private on GitHub, under "Security" of the Heptgon project, not in a public
+issue.
+
 ## Backup, upgrade, remove
 
 ### Backup and restore
@@ -632,9 +1372,18 @@ sign in, remove the user on the gateway and add them again.
 sudo heptgonctl backup --out /root/heptgon-backup.tar
 ```
 
-The file holds passwords and keys and is not encrypted. Keep it as safe as the gateway. To restore:
-install the same version, stop both services, then
-`sudo tar -C / -xpf /root/heptgon-backup.tar`, run `heptgonctl validate` and start them.
+It holds the config, certificates, settings, users and versions. It does not hold the queue or the
+passwords stored from the pages, which are in `/var/lib/heptgon/secrets`: note those elsewhere. The file
+is not encrypted and holds keys. Keep it as safe as the gateway.
+
+To restore, install the same version first, then:
+
+```
+sudo systemctl stop heptgon-ui heptgond
+sudo tar -C / -xpf /root/heptgon-backup.tar
+heptgonctl validate /etc/heptgon/heptgon.yaml
+sudo systemctl start heptgond heptgon-ui
+```
 
 ### Upgrade
 
@@ -647,6 +1396,19 @@ sudo apt install ./heptgon_<version>_amd64.deb ./heptgon-ui_<version>_amd64.deb
 sudo systemctl restart heptgond
 ```
 
+Use `dnf install` with both `.rpm` files on Fedora and similar. Values are not read between the two
+commands. What waits in the queue stays.
+
+### Be told about new versions
+
+Add this to `/etc/heptgon-ui/heptgon-ui.yaml` and restart `heptgon-ui`. **About** then asks GitHub at most
+every six hours. Nothing is installed by itself.
+
+```
+update:
+  check: true
+```
+
 ### Remove
 
 ```
@@ -654,6 +1416,10 @@ sudo apt remove heptgon-ui
 ```
 
 The gateway service goes on. Settings, users and certificate stay.
+
+To remove everything, also run `sudo apt purge heptgon-ui heptgon`, then delete `/etc/heptgon`,
+`/etc/heptgon-ui`, `/var/lib/heptgon` and `/var/lib/heptgon-ui`. This also deletes values that were not
+sent yet.
 
 ## When something is wrong
 
@@ -663,13 +1429,27 @@ The gateway service goes on. Settings, users and certificate stay.
 2. Check power and cable, then `ping` the device from the gateway.
 3. Check `host`, `port`, and for S7 `rack` and `slot`, for Modbus `unit_id`.
 4. Check that no firewall blocks and the device has a free session.
-5. Run `heptgonctl test-read <connection>` on the gateway.
+5. Read once on the gateway:
+
+```
+sudo heptgonctl test-read press01 -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
+```
+
+The code says where to look:
+
+- `connect_failed`: address, port, firewall, or the device takes no further client.
+- `timeout`: slow network or device. Raise `timeout_ms`.
+- `protocol`: a setting such as `unit_id`, `rack`, `slot`, or the wrong port.
+- `auth`: user, password or certificate.
+- `config`: a setting does not suit the device.
 
 ### A point is bad or wrong
 
 1. Select the point and read its reason.
 2. Check the address and `type` against the manual of the device.
 3. Number far too large or odd: check `byte_order`, `word_order` or `address_base` (Modbus).
+4. All S7 points bad: PUT/GET is off, or the data block has "Optimized block access".
+5. A value that never changes: `deadband` is too wide.
 
 ### Nothing arrives at the broker
 
@@ -678,6 +1458,22 @@ The gateway service goes on. Settings, users and certificate stay.
 3. Sparkplug with a primary host: the host has to be online.
 4. The log says `no acknowledgement from the broker within 30 s`: the broker drops messages over a
    limit. For AWS IoT Core set `retain` to off ([aws.md](aws.md)).
+
+Look at everything the gateway sends with any MQTT client: subscribe to `enterprise/#`, with your own
+name, or to `spBv1.0/#`.
+
+### The gateway does not start
+
+```
+journalctl -u heptgond -n 50
+sudo heptgonctl validate /etc/heptgon/heptgon.yaml
+```
+
+- A key is named: correct it in the config file.
+- "secret ... not set" or "must not be readable by group or others": the variable is missing, or the
+  password file needs mode 0600 and the owner `heptgon`.
+- "Address already in use": another program has the port in `node.api.bind`.
+- "Permission denied": the user `heptgon` cannot read the config or a certificate.
 
 ### The pages do not work
 
@@ -695,12 +1491,19 @@ sudo heptgon-ui health
 ### Ask for help
 
 ```
-sudo heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml
+sudo heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
 ```
 
-The file holds device addresses and names. Read it before you send it.
+The file holds status, config and log, with device addresses and names but no passwords. Read it before
+you send it.
 
 ## Commands
+
+Commands that ask the running gateway need the config and its key file. Add both options to each:
+
+```
+sudo heptgonctl status -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
+```
 
 ```
 heptgonctl status                 state of the gateway
@@ -709,5 +1512,22 @@ heptgonctl sinks [ID]             outputs and queues
 heptgonctl test-read ID [POINT]   one read, nothing is published
 heptgonctl browse ID              variables of an OPC UA server, tags of eip and ads
 heptgonctl reload                 read the config file again
-heptgonctl validate --config F    check a config file
+heptgonctl config                 the config that runs, without passwords
+heptgonctl support-bundle         one file for support
 ```
+
+These work without a running gateway:
+
+```
+heptgonctl validate FILE          check a config file
+heptgonctl import --csv FILE      make points from a CSV file
+heptgonctl backup --out FILE      save config and settings
+heptgonctl schema                 all settings, for an editor
+heptgon-ui user add|list|remove   users of the pages
+heptgon-ui cert create            a new certificate
+heptgon-ui setup [--undo]         let the pages change the config, or stop it
+heptgon-ui health                 does the web service answer?
+```
+
+`--json` gives the answer for a script. `status` ends with 0 if all is well, 3 if something is wrong and
+1 if the gateway does not answer.

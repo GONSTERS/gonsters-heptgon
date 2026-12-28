@@ -16,6 +16,15 @@ mesin  ->  koneksi  ->  titik  ->  antrean di disk  ->  broker  ->  SCADA, histo
 Heptgon tidak menyimpan riwayat dan bukan dashboard. Yang ditampilkan nilai terakhir tiap titik.
 Untuk tren, pakai sistem yang membaca dari broker.
 
+Yang tidak bisa dilakukan:
+
+- Menulis ke perangkat, meng-acknowledge alarm, atau menjalankan apa pun di mesin.
+- Membaca nilai dari waktu saat gateway atau perangkat mati.
+- Berjalan di Windows. Perlu Linux x86_64 atau aarch64.
+
+Halaman butuh Safari 17.5, Firefox 124, Chrome atau Edge 123, atau yang lebih baru. Tidak ada yang
+dimuat dari internet.
+
 > Heptgon baru diuji dengan simulator, belum dengan PLC asli. Cocokkan nilai pertama setiap mesin baru
 > dengan mesinnya.
 
@@ -103,6 +112,29 @@ Kalau gateway sudah berjalan dari file config, lewati langkah pertama kali: kerj
 4, jalankan `sudo heptgon-ui setup`, lalu `sudo systemctl restart heptgond` dan
 `sudo systemctl enable --now heptgon-ui`.
 
+### Di Fedora, Red Hat, dan sejenisnya
+
+Langkah 1 memakai perintah ini; langkah lainnya sama.
+
+```
+sudo dnf install ./heptgon-<version>.x86_64.rpm ./heptgon-ui-<version>.x86_64.rpm
+```
+
+### Di container
+
+Kedua image dibuat dari kode sumber Heptgon, dan `deploy/containers/compose.yaml` menjalankan
+keduanya. Letakkan `heptgon.yaml` dan `heptgon-ui.yaml` (dengan `listen`, `hosts`, dan `tls` seperti di
+bab berikut) di sampingnya, bisa dibaca semua orang (mode 0644), lalu:
+
+```
+docker compose run --rm heptgon-ui user add admin --role engineer
+docker compose run --rm heptgon-ui cert create --host gateway.example
+docker compose up -d
+```
+
+Di container, halaman hanya menampilkan keadaan: tidak ada penyiapan pertama kali, dan config diubah di
+filenya. Setelah `heptgond` mulai ulang sendiri, jalankan `docker compose restart heptgon-ui`.
+
 ## Membuka halaman dari komputer lain
 
 Secara bawaan hanya gateway itu sendiri yang bisa membukanya. Cara termudah adalah tunnel dari
@@ -135,6 +167,35 @@ sudo systemctl restart heptgon-ui
 ```
 
 3. Buka port TCP 8443 di firewall hanya untuk jaringan orang yang memerlukannya.
+
+### Memeriksa sertifikat
+
+Browser memperingatkan sertifikat yang dibuat gateway sendiri. Cocokkan sidik SHA-256-nya dengan yang
+ini sebelum lanjut:
+
+```
+sudo openssl x509 -in /var/lib/heptgon-ui/tls/cert.pem -noout -fingerprint -sha256
+```
+
+Berlaku 820 hari. Untuk memperbarui, ulangi langkah 2 di atas.
+
+### Memakai sertifikat sendiri
+
+Letakkan sertifikat (PEM, beserta rantainya, milikmu paling atas) dan kuncinya di tempat yang bisa
+dibaca layanan web, arahkan `tls.cert` dan `tls.key` ke file itu, lalu nyalakan ulang `heptgon-ui`.
+Nyalakan ulang lagi setiap kali sertifikat diperbarui.
+
+```
+sudo install -o root -g heptgon-ui -m 0644 gateway.pem /etc/heptgon-ui/cert.pem
+sudo install -o root -g heptgon-ui -m 0640 gateway.key /etc/heptgon-ui/key.pem
+```
+
+### Di belakang reverse proxy
+
+- Biarkan `listen` di `127.0.0.1` kalau proxy ada di komputer yang sama, dan isi nama publiknya di
+  `hosts`.
+- Proxy harus melayani HTTPS dan meneruskan header `Host` tanpa diubah.
+- Semua pengguna proxy dihitung satu alamat: 20 kali salah kata sandi menahan masuk untuk semuanya.
 
 ## Halaman-halaman
 
@@ -214,6 +275,15 @@ lalu periksa dan terapkan. Nilai terakhir koneksi yang dihapus tetap ada di brok
 > Uji baca adalah sesi kedua ke perangkat. Perangkat yang hanya menerima satu (IEC 104, DNP3, sebagian
 > PLC) bisa memutus koneksi yang sedang berjalan.
 
+### Pengaturan yang ada di setiap koneksi
+
+- `interval_ms`: seberapa sering dibaca, 10 sampai 3600000. Titik bisa punya sendiri.
+- `timeout_ms`: batas tunggu satu pembacaan, bawaan 5000. Naikkan untuk perangkat lambat.
+- `max_inflight`: jumlah pembacaan bersamaan, bawaan 1. Banyak PLC hanya menerima satu.
+- `max_reads_per_s`: batas untuk melindungi perangkat lemah. Bawaan mati.
+- `max_batch`: jumlah titik dalam satu pembacaan, bawaan 100.
+- `start_jitter_ms`: menyebar pembacaan pertama, supaya koneksi tidak mulai bersamaan.
+
 ## Menambah titik
 
 Tiap titik punya `path`, `address`, dan `type`. Pilih **Kolom** untuk menambah yang dibutuhkan titik,
@@ -224,6 +294,9 @@ misalnya `scale`, `deadband`, atau `unit`. Kolom yang disembunyikan tetap menyim
 Di **Titik**, pilih **Tambah titik** lalu isi `path`, `address`, dan `type`. **Gandakan** menyalin
 baris, **Hapus** membuangnya. Tipe data: `bool`, `int8` sampai `int64`, `uint8` sampai `uint64`,
 `float32`, `float64`, `string`, `bytes`, `datetime`, `json`.
+
+Pilih tipe yang dipakai perangkat, bukan yang kamu inginkan. Nilai yang tidak cocok menjadi **Buruk**
+dengan sebab `type_mismatch`. Untuk satuan atau tipe lain, pakai `scale` atau titik hasil hitungan.
 
 ### Di dalam dataset
 
@@ -268,7 +341,13 @@ Di gateway, hal yang sama: `heptgonctl import --tia-tags tags.sdf` atau
 2. Centang variabel yang diperlukan. Pilih tipe data kalau server tidak memberikannya.
 3. Tambahkan yang dicentang ke titik. Penjelajahan berhenti di 2.000 node atau 6 tingkat.
 
-## Alamat per protokol
+## Pengaturan dan alamat per protokol
+
+Contoh berikut adalah bentuk koneksi di **Konfigurasi**, tanpa `id` dan `asset`. Di form, nama yang sama
+menjadi isian. Alamat yang memuat `:`, `|`, atau `/` ditulis dalam tanda kutip.
+
+Kebanyakan protokol ini tidak punya kata sandi dan enkripsi: tempatkan mesin di jaringan sendiri.
+Semuanya baru diuji dengan simulator.
 
 ### Simulator (sim)
 
@@ -278,109 +357,403 @@ Sinyal tanpa mesin: `sine`, `ramp`, `counter`, `toggle`, `constant`, `random`.
 sine:amplitude=1500,offset=1500,period_s=20
 counter:step=1
 toggle:period_s=15
+sine:amplitude=10,fault=bad      selalu buruk, untuk menguji pembaca data
 ```
 
 ### Siemens S7 (s7)
 
-Pengaturan: `host`, `rack` (0), `slot` (1). Untuk S7-1200 dan S7-1500, izinkan akses PUT/GET di PLC
-dan pakai data block tanpa optimized access.
+1. Untuk S7-1200 dan S7-1500, izinkan akses PUT/GET di PLC, dan matikan "Optimized block access" pada
+   setiap data block yang dibaca.
+2. Isi `host`, `rack` (bawaan 0), dan `slot` (bawaan 1; S7-300 biasanya 2).
+
+```
+connector: s7
+s7: { host: 192.0.2.10, rack: 0, slot: 1 }
+points:
+  - { path: speed, address: DB10.DBD4, type: float32 }
+  - { path: running, address: DB10.DBX4.0, type: bool }
+  - { path: name, address: DB10.DBB20/16, type: string }
+```
 
 ```
 DB10.DBX4.2    bool
+DB10.DBB4      int8 atau uint8
 DB10.DBW4      int16 atau uint16
 DB10.DBD4      int32, uint32, atau float32
-DB10.DBB20/16  teks 16 karakter
-M20.0  MW20  I0.1  Q1.3
+DB10.DBB20/16  STRING 16 karakter
+M20.0  MW20  I0.1  Q1.3    flag, input, output
 ```
+
+Tipe 64 bit dan `S5Time` tidak didukung.
 
 ### Modbus TCP dan RTU (modbus)
 
-Pengaturan: `transport` (`tcp` atau `rtu`), `host` dan `port`, atau `device` dan `baud`; `unit_id`,
-`byte_order`, `word_order`, `address_base` (0 atau 1, sesuai cara manual perangkat menghitung).
+`byte_order`, `word_order`, dan `address_base` tidak punya bawaan yang aman: ambil dari manual
+perangkat. `address_base` diisi 0 atau 1, sesuai cara manual menghitung.
+
+```
+connector: modbus
+modbus: { transport: tcp, host: 192.0.2.9, unit_id: 1, byte_order: big, word_order: big, address_base: 0 }
+points:
+  - { path: power, address: 'hr:100', type: float32 }
+  - { path: running, address: 'hr:102.3', type: bool }
+```
+
+Lewat jalur serial (lihat juga "Jalur serial"):
+
+```
+connector: modbus
+modbus: { transport: rtu, device: /dev/ttyUSB0, baud: 19200, parity: even, stop_bits: 1, unit_id: 1, byte_order: big, word_order: big, address_base: 0 }
+points:
+  - { path: power, address: 'ir:5', type: uint16 }
+```
 
 ```
 co:1          coil (bool)
 di:1          discrete input (bool)
-hr:100        holding register
+hr:100        holding register; tipe 32 bit memakai dua, 64 bit empat
 hr:100.3      bit 3 dari register (bool)
 hr:300/8      teks dalam 8 register
 ir:5          input register
 ```
 
-Port serial juga butuh drop-in layanan `modbus-rtu.conf.example` dari `/usr/share/doc/heptgon/`.
+`max_registers_per_read` (125) dan `max_gap` (0) mengatur cara register berdekatan dibaca sekaligus.
 
 ### OPC UA (opcua)
 
-Pengaturan: `endpoint` (`opc.tcp://host:4840`), `security_policy`, `security_mode`, `auth`. Untuk
-alarm tambahkan `alarms`.
+```
+connector: opcua
+opcua: { endpoint: 'opc.tcp://192.0.2.8:4840' }
+points:
+  - { path: speed, address: 'ns=2;s=Press1.Speed', type: float64 }
+```
+
+Alamatnya adalah node id, misalnya `ns=2;s=Press1.Speed` atau `ns=2;i=1234`. Bisa dicari dengan
+menjelajah.
+
+Dengan keamanan, pengguna, dan alarm:
 
 ```
-ns=2;s=Press1.Speed
-ns=2;i=1234
+opcua:
+  endpoint: opc.tcp://192.0.2.8:4840
+  security_policy: basic256sha256
+  security_mode: sign_and_encrypt
+  auth: user
+  username: heptgon
+  password: ${env:OPCUA_PASSWORD}
+  client_certificate: /etc/heptgon/opcua/client.pem
+  private_key: /etc/heptgon/opcua/client.key
+  trust_store: /etc/heptgon/opcua/trusted
+  application_uri: urn:heptgon:client
+  alarms: { min_severity: 200 }
 ```
+
+1. Letakkan sertifikat server di direktori `trust_store`. Server yang tidak ada di sana ditolak.
+2. Percayai sertifikat klien milik gateway di server. `application_uri` harus tertulis di dalamnya.
+3. Kunci privat harus file PEM tanpa kata sandi.
+4. `auth` diisi `anonymous`, `user`, atau `certificate`. Pengguna butuh mode aman.
+
+`sampling_ms` dan `publishing_ms` (1000) mengatur seberapa cepat server melaporkan perubahan.
 
 ### Mitsubishi (slmp)
 
-```
-D100  W1F  R10       word
-D200/16              teks
-D100.A               bit 10 dari word
-M20  X1F  Y10        bit
-```
-
-`X`, `Y`, `B`, dan `W` heksadesimal; pada FX5 isi `xy_radix: octal`.
-
-### Omron (fins) dan EtherNet/IP (eip)
+1. Di software engineering, buka satu port TCP untuk SLMP (MC protocol) dengan kode binary.
+2. Isi nomornya di `port`. Satu port yang dibuka mungkin hanya menerima satu klien.
 
 ```
-D100  CIO10  W10  H10        word fins
-D100.05                      bit fins
-Speed  Motor.Speed           tag eip
-Line[3].Count                elemen array eip
-Program:Main.Count           tag program eip
+connector: slmp
+slmp: { host: 192.0.2.11, port: 5007 }
+points:
+  - { path: count, address: D100, type: int16 }
+  - { path: running, address: M20, type: bool }
 ```
+
+```
+D100  W1F  R10  ZR1000    word; tipe 32 bit memakai dua
+D200/16                   teks 16 byte
+D100.A                    bit 10 dari word
+M20  X1F  Y10  L5         bit
+TN0  CN0                  timer, counter
+```
+
+`X`, `Y`, `B`, dan `W` heksadesimal; pada FX5 isi `xy_radix: octal`. Untuk CPU di belakang CPU lain, isi
+`network`, `station`, dan `module_io`.
+
+### Omron (fins)
+
+```
+connector: fins
+fins: { host: 192.0.2.12 }
+points:
+  - { path: count, address: D100, type: int16 }
+  - { path: alarm, address: D100.05, type: bool }
+```
+
+```
+D100  CIO10  W10  H10  A448    word; tipe 32 bit memakai dua
+D100.05                        bit 0 sampai 15
+D200/16                        teks 16 byte
+T5  C5                         timer, counter
+```
+
+Port-nya 9600 lewat TCP; `transport: udp` mengubahnya. Nilai BCD tidak dikonversi. Untuk NJ dan NX
+pakai `eip`.
+
+### EtherNet/IP (eip)
+
+Isi `slot` (biasanya 0) untuk CPU ControlLogix di belakang modul Ethernet; kosongkan untuk CompactLogix
+dan Omron.
+
+```
+connector: eip
+eip: { host: 192.0.2.13, slot: 0 }
+points:
+  - { path: speed, address: Motor.Speed, type: float32 }
+  - { path: count, address: 'Program:Main.Count', type: int32 }
+```
+
+```
+Speed  Motor.Speed       tag, anggota struktur
+Line[3].Count            elemen array
+Program:Main.Count       tag program
+Status.5                 bit 5 dari integer (bool)
+```
+
+Tipenya harus sama dengan di kontroler: `INT` adalah `int16`, `DINT` `int32`, `REAL` `float32`.
 
 ### Beckhoff (ads)
 
-Tambahkan dulu route di sistem TwinCAT untuk gateway. Pengaturan: `host`, `target_net_id`.
+1. Di sistem TwinCAT, tambahkan static route untuk gateway: alamat IP dan AMS net id-nya, yaitu alamat
+   IP diikuti `.1.1` kecuali `source_net_id` diisi.
+2. Isi `host` dan `target_net_id`. Untuk TwinCAT 2 juga `target_port: 801`.
 
 ```
-MAIN.speed
-GVL.motor.temperature
+connector: ads
+ads: { host: 192.0.2.14, target_net_id: 192.0.2.14.1.1 }
+points:
+  - { path: speed, address: MAIN.speed, type: float64 }
 ```
 
-### Keyence (hostlink) dan Panasonic (mewtocol)
+Alamatnya nama symbol lengkap: `MAIN.speed`, `GVL.motor.temperature`, `MAIN.values[3]`.
+
+### Keyence (hostlink)
 
 ```
-DM100  DM110.3  MR1201       Keyence
-DT100  DT110.3  R10A         Panasonic
+connector: hostlink
+hostlink: { host: 192.0.2.15, port: 8501 }
+points:
+  - { path: count, address: DM100, type: int16 }
+  - { path: running, address: MR1201, type: bool }
 ```
 
-Host Link, MEWTOCOL, M-Bus, dan DNP3 juga bisa lewat jalur serial: isi `device` (misalnya
-`/dev/ttyUSB0`), `baud`, `parity`, dan `stop_bits` sebagai ganti `host` dan `port`. Layanan perlu
-akses ke port itu, sama seperti Modbus RTU. Jalur serial baru diuji dengan simulator.
+`DM`, `EM`, `FM`, `ZF`, `TM`, dan `W` adalah word, `DM110.3` satu bit dari word. `R`, `MR`, `LR`, `CR`,
+`B`, dan `VB` adalah bit: `MR1215` berarti kanal 12, bit 15.
 
-### Energi dan gedung (iec104, dnp3, mbus, bacnet)
+### Panasonic (mewtocol)
 
-```
-400                alamat information object IEC 104
-ai:0  bi:0  counter:1      DNP3
-1:0                M-Bus: alamat primer dan record
-analog-input:1     BACnet
-```
-
-### Sumber lain
+Port-nya sesuai pengaturan di PLC. `station` 1 sampai 99.
 
 ```
-1.3.6.1.2.1.1.3.0          snmp: object identifier
-Xposition                  mtconnect: dataItemId
-plant/line1/temp|/value    mqtt: topic dan JSON pointer
-press01|Temperature        sparkplug: device dan metric
-/press/temp                http: JSON pointer
-temperature                file: kolom atau JSON pointer
+connector: mewtocol
+mewtocol: { host: 192.0.2.16, port: 9094, station: 1 }
+points:
+  - { path: count, address: DT100, type: int16 }
+  - { path: running, address: R10A, type: bool }
 ```
 
-Untuk `sql` pakai connector `plugin` dengan program `heptgon-plugin-sql`. Hanya menjalankan `select`.
+`DT`, `LD`, `FL`, `WX`, `WY`, `WR`, dan `WL` adalah word, `DT110.3` satu bit. `X`, `Y`, `R`, dan `L`
+adalah kontak: `R10A` berarti word 10, bit 10.
+
+### IEC 60870-5-104 (iec104)
+
+```
+connector: iec104
+interval_ms: 10000
+iec104: { host: 192.0.2.17, common_address: 1 }
+points:
+  - { path: breaker, address: '100', type: bool }
+  - { path: power, address: '400', type: float32 }
+```
+
+Alamatnya adalah information object address. Setiap pembacaan meminta semua nilai dari station, jadi
+pilih interval panjang. Single dan double point adalah `bool`, nilai scaled `int16`, normalised dan
+short float `float32`, counter `int32`.
+
+### DNP3 (dnp3), eksperimental
+
+```
+connector: dnp3
+dnp3: { host: 192.0.2.18, outstation_address: 10, master_address: 1 }
+points:
+  - { path: level, address: 'ai:0', type: float32 }
+  - { path: pump, address: 'bi:0', type: bool }
+```
+
+`bi` dan `bo` biner, `ai` dan `ao` analog, `counter` penghitung. Outstation yang memilih format angka;
+kalau pecahannya terpotong, atur variasi float di sana.
+
+### M-Bus (mbus)
+
+Lewat gateway M-Bus ke TCP yang transparan atau jalur serial. Meter berbaterai mungkin hanya
+mengizinkan sedikit pembacaan per hari.
+
+```
+connector: mbus
+interval_ms: 60000
+mbus: { host: 192.0.2.19, port: 10001 }
+points:
+  - { path: energy, address: '1:0', type: float64 }
+```
+
+`1:0` berarti meter dengan alamat primer 1 dan record pertama jawabannya. Nilai datang dalam satuan
+dasar (Wh, m3, W, derajat C); pakai `float64`.
+
+### BACnet/IP (bacnet)
+
+```
+connector: bacnet
+bacnet: { host: 192.0.2.20 }
+points:
+  - { path: room, address: 'analog-input:1', type: float32 }
+```
+
+Alamatnya tipe objek dan nomornya: `analog-input:1` atau `ai:1`, juga `ao`, `av`, `bi`, `bo`, `bv`, `mi`,
+`mo`, `mv`. Real adalah `float32`, biner `bool`, multi-state `uint32`.
+
+### SNMP (snmp)
+
+```
+connector: snmp
+snmp: { host: 192.0.2.21, username: heptgon, auth_password: '${env:SNMP_AUTH}', priv_password: '${env:SNMP_PRIV}' }
+points:
+  - { path: uptime, address: 1.3.6.1.2.1.1.3.0, type: uint32 }
+```
+
+Alamatnya nomor objek, bukan namanya. Untuk versi 2c isi `version: v2c` dan `community`; dikirim tanpa
+enkripsi. Kata sandi yang salah tampak sebagai timeout.
+
+### MTConnect (mtconnect)
+
+```
+connector: mtconnect
+mtconnect: { host: 192.0.2.22, port: 5000 }
+points:
+  - { path: x, address: Xposition, type: float64 }
+```
+
+Alamatnya `dataItemId`. `device` membatasi ke satu perangkat dari agent itu.
+
+### MQTT (mqtt)
+
+Mengambil nilai dari pesan yang dikirim pihak lain ke broker.
+
+```
+connector: mqtt
+mqtt: { url: 'mqtt://192.0.2.23:1883' }
+points:
+  - { path: temp, address: 'plant/line1/temp|/value', type: float64 }
+```
+
+Alamatnya topic, lalu `|` dan tempatnya di pesan JSON. Tanpa `|`, seluruh pesan menjadi nilainya. `+`
+dan `#` boleh dipakai. Topic dengan enterprise milik gateway ini sendiri dan `spBv1.0` ditolak, karena
+bisa membuat putaran.
+
+### Sparkplug B (sparkplug)
+
+```
+connector: sparkplug
+sparkplug: { url: 'mqtt://192.0.2.23:1883', group_id: plant, edge_node_id: node1 }
+points:
+  - { path: temp, address: 'press01|Temperature', type: float64 }
+```
+
+Alamatnya `metric`, atau `device|metric`. Setelah mulai, belum ada nilai sampai edge node mengirim
+birth-nya lagi: nyalakan ulang, atau minta rebirth dari host-nya.
+
+### HTTP (http)
+
+```
+connector: http
+http: { url: 'https://192.0.2.24/api/status', bearer_token: '${env:PRESS_TOKEN}' }
+points:
+  - { path: temp, address: '/press/temp', type: float64 }
+```
+
+Membaca dokumen JSON dengan `GET`. Alamatnya JSON pointer: `/press/temp`, `/items/0/count`. Kata sandi
+dan token butuh `https`.
+
+### File (file)
+
+Membaca file `.csv` atau `.json` yang ditulis program lain.
+
+1. Buat direktorinya satu kali. Gateway hanya membaca file dari sana.
+
+```
+sudo install -d -o root -g heptgon -m 0750 /var/lib/heptgon-ingest
+```
+
+2. Beri program lain itu hak menulis ke satu direktori di bawahnya.
+3. Sebutkan filenya:
+
+```
+connector: file
+file: { name: line1/values.csv }
+points:
+  - { path: temp, address: temperature, type: float64 }
+```
+
+Pada file `.csv`, baris pertama menamai kolom dan baris lengkap terakhir yang dibaca; alamatnya nama
+kolom. Pada file `.json`, alamatnya JSON pointer. Isi `stale_after_s` supaya ketahuan kalau penulisnya
+berhenti.
+
+### Database SQL (plugin), eksperimental
+
+Membaca satu baris dari PostgreSQL. Programnya sudah ada di paket.
+
+1. Buat pengguna database yang hanya boleh `select` dari tabel itu.
+2. Tulis query yang menghasilkan tepat satu baris. Alamat titik adalah nama kolom.
+
+```
+connector: plugin
+plugin:
+  path: /usr/lib/heptgon/plugins/heptgon-plugin-sql
+  settings:
+    host: db.example
+    database: plant
+    user: heptgon
+    query: select speed, state from press_status where id = 1
+  secrets: { password: '${env:DB_PASSWORD}' }
+points:
+  - { path: speed, address: speed, type: float64 }
+  - { path: state, address: state, type: string }
+```
+
+### Jalur serial
+
+Modbus RTU memakai jalur serial, begitu juga Host Link, MEWTOCOL, M-Bus, dan DNP3 dengan `device`
+sebagai ganti `host` dan `port`:
+
+```
+connector: mbus
+interval_ms: 60000
+mbus: { device: /dev/ttyUSB0, baud: 2400, parity: even, stop_bits: 1 }
+points:
+  - { path: energy, address: '1:0', type: float64 }
+```
+
+1. Izinkan layanan memakai port: pasang file ini, tulis perangkatmu di dalamnya, lalu nyalakan ulang.
+
+```
+sudo install -D -m 644 /usr/share/doc/heptgon/modbus-rtu.conf.example /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudoedit /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudo systemctl daemon-reload && sudo systemctl restart heptgond
+```
+
+2. Sebaiknya pakai nama dari `/dev/serial/by-id/`: tetap sama setelah komputer dinyalakan ulang.
+3. Isi `baud`, `parity`, dan `stop_bits` seperti di perangkat. Jalurnya memakai 8 bit data.
+4. Pakai satu port untuk satu koneksi saja.
+
+Jalur serial belum diuji dengan perangkat asli.
 
 ## Kata sandi
 
@@ -392,9 +765,33 @@ Config tidak pernah berisi kata sandi, hanya rujukannya.
 
 Kata sandi tidak bisa dibaca kembali. Untuk mengganti, simpan dengan nama baru lalu terapkan.
 
+### Tanpa halaman web
+
+Di file config, kata sandi adalah rujukan: `${file:/path}` untuk file atau `${env:NAMA}` untuk variabel
+layanan. Filenya harus milik pengguna `heptgon` dengan mode 0600:
+
+```
+sudo install -d -o root -g heptgon -m 0750 /etc/heptgon/secrets
+sudo install -o heptgon -g heptgon -m 0600 broker-password /etc/heptgon/secrets/broker-password
+```
+
+Lalu tulis `password: ${file:/etc/heptgon/secrets/broker-password}`. Rujukan baru harus ditambahkan ke
+file di gateway oleh administrator; halaman hanya menerima yang sudah ada di sana dan yang disimpan
+lewat halaman. Setelah isi file kata sandi diubah, jalankan `sudo systemctl restart heptgond`.
+
 ## Mengolah nilai
 
 Tambahkan ini pada titik di form atau di **Konfigurasi**.
+
+### Kualitas dan sebabnya
+
+- `comm_failure`: tidak tersambung ke perangkat.
+- `timeout`: perangkat tidak menjawab tepat waktu.
+- `type_mismatch`: nilainya tidak cocok dengan `type`.
+- `source_reported`: perangkat sendiri menyatakan nilainya tidak ada atau salah.
+- `non_finite`: hasilnya bukan angka, misalnya setelah dibagi nol.
+- `stale`: tidak ada yang baru dari sumber selama `stale_after_s`. Titiknya **Tidak pasti**.
+- `config_error`: titiknya tidak cocok dengan perangkat. Periksa alamatnya.
 
 ### Skala, bit, deadband
 
@@ -437,44 +834,239 @@ Titik menjadi `motor/speed`. Topic-nya pindah, dan pesan retained lama tetap ada
 - Untuk program sendiri atas beberapa sinyal, tambahkan `processors` pada koneksi di file
   konfigurasi (eksperimental). Programnya dipasang di gateway oleh administrator.
 
+### Program sendiri (processors), eksperimental
+
+Untuk hitungan atas beberapa sinyal yang tidak bisa dikerjakan fungsi di atas. Administrator memasang
+programnya di `/usr/lib/heptgon/plugins`, milik root. Program berjalan dengan hak layanan gateway, jadi
+pasang hanya yang kamu percaya. Lalu tambahkan ini pada koneksi di **Konfigurasi**:
+
+```
+processors:
+  - id: health
+    path: /usr/lib/heptgon/plugins/health.py
+    settings: { threshold: '80' }
+    interval_ms: 1000
+    inputs: [temp, current, 'meter:power']
+    outputs:
+      - { path: health/score, type: float64 }
+      - { path: health/alert, type: bool }
+```
+
+Program menerima nilai terakhir tiap masukan sekali setiap `interval_ms`. Hasilnya adalah titik seperti
+yang lain. Kalau program gagal atau terlalu lambat, titiknya **Buruk** dan program dijalankan lagi.
+Contoh dalam Python ada di `examples/processors/health.py` pada kode sumber Heptgon.
+
 ### Template
 
-Untuk beberapa mesin yang sama, tulis titik sekali di `templates`, lalu tiap koneksi menyebut
-`template` dengan `params` masing-masing.
+Untuk beberapa mesin yang sama, tulis titiknya sekali. Tiap koneksi menyebut `template` dan mengisi
+`params`-nya:
+
+```
+templates:
+  press:
+    points:
+      - { path: temperature, address: 'D{base}', type: int16, unit: degC }
+      - { path: running, address: 'M{bit}', type: bool }
+connections:
+  - { id: press01, connector: slmp, asset: line1/press01, slmp: { host: 192.0.2.10, port: 5007 }, template: press, params: { base: '100', bit: '10' } }
+  - { id: press02, connector: slmp, asset: line1/press02, slmp: { host: 192.0.2.11, port: 5007 }, template: press, params: { base: '200', bit: '20' } }
+```
+
+`{nama}` diganti di `path`, `address`, dan `description`. Form koneksi seperti ini mengubah
+`params`-nya; template-nya sendiri diubah di **Konfigurasi**.
 
 ## Tujuan dan topic
 
+Beberapa tujuan bisa berjalan bersamaan. Masing-masing punya antrean sendiri, jadi satu yang mati tidak
+menahan yang lain.
+
 1. Buka **Tujuan** dan pilih **Tambah tujuan**.
-2. Pilih `type`: `mqtt-json` (JSON, satu topic per titik), `mqtt-sparkplug` (Sparkplug B) atau
-   `http-push` (pesan JSON lewat HTTPS POST). Untuk `http-push`, `url` berbentuk
-   `https://host/path`, `password` tanpa `username` dikirim sebagai bearer token, dan jawaban yang
-   diharapkan dari penerima ada di [config.md](config.md#https-push-sink-type-http-push).
-   `influxdb` dan `postgresql` menulis sampel ke database: lihat
-   [config.md](config.md#influxdb-output-type-influxdb). `kafka` menulis pesan JSON ke satu topic
-   Apache Kafka: `url` berbentuk `kafkas://host:9093`, lihat
-   [config.md](config.md#kafka-output-type-kafka).
-3. Isi `url` (`mqtt://host:1883`, atau `mqtts://host:8883` dengan TLS), `username`, `password`,
-   `ca_file`, dan untuk mutual TLS `client_cert_file` serta `client_key_file`.
+2. Isi `id` dan pilih `type`. Tiap jenis dijelaskan di bawah.
+3. Isi alamat dan data masuknya.
 4. Pilih `queue.overflow`: `drop_oldest` menyimpan data terbaru, `drop_newest` menyimpan yang lama.
 5. **Simpan ke draf**, **Periksa**, terapkan.
+6. Lihat di **Tujuan** bahwa sudah tersambung dan tidak ada nilai yang menunggu.
 
-Untuk mengirim ke broker cloud, ikuti [aws.md](aws.md) (AWS IoT Core: matikan `retain`) atau
-[azure.md](azure.md) (belum diuji ke Azure).
+TLS sama di semua jenis: `ca_file` untuk certificate authority sendiri, `client_cert_file` dan
+`client_key_file` kalau pihak sana meminta sertifikat.
 
-Tujuan JSON menerbitkan topic berikut:
+### MQTT dengan JSON (mqtt-json)
+
+```
+- id: uns
+  type: mqtt-json
+  url: mqtts://broker.example:8883
+  username: gateway01
+  password: ${env:MQTT_PASSWORD}
+  queue: { overflow: drop_oldest }
+```
+
+`mqtt://` tanpa TLS, `mqtts://` dengan TLS. Pengaturan lain: `mqtt_version` (`'3.1.1'` atau `'5'`), `qos`
+(0 atau 1), `retain`, `client_id`, `heartbeat_s` (30). Topic yang diterbitkan:
 
 ```
 enterprise/site/line/asset/data/point      nilai, retained
 enterprise/site/line/asset/meta/point      satuan dan deskripsi
-enterprise/site/line/asset/event/type      kejadian
+enterprise/site/line/asset/event/type      kejadian dan alarm
 enterprise/site/_heptgon/gateway/status    status gateway
 ```
 
-Bentuk nilai seperti ini. Periksa `q` sebelum memakai `v`.
+Bentuk nilainya:
 
 ```
 {"v":12000.0,"q":"good","ts":"2026-12-12T08:10:01.123Z","seq":48213,"ep":"9f3c2a1b4d5e6f70","replay":false}
 ```
+
+- Periksa `q` sebelum memakai `v`: nilai buruk berisi `null`, dan `qr` memberi sebabnya.
+- `ts` adalah waktu nilai itu, dalam UTC.
+- `replay` bernilai true untuk nilai yang sempat menunggu di antrean. Pesan itu tidak retained.
+- Pesan yang sama bisa datang dua kali. Topic, `ep`, dan `seq` bersama-sama membedakan salinannya.
+
+### Sparkplug B (mqtt-sparkplug)
+
+Untuk sistem SCADA yang mengerti Sparkplug.
+
+```
+- id: scada
+  type: mqtt-sparkplug
+  url: mqtt://broker.example:1883
+  group_id: plant
+  primary_host_id: scada1
+  queue: { overflow: drop_oldest }
+```
+
+- `group_id` bawaannya enterprise dan site, `edge_node_id` bawaannya `id` gateway. Tiap aset menjadi
+  device, tiap titik menjadi metric.
+- Dengan `primary_host_id`, tidak ada yang dikirim sampai host itu online. Kosongkan kalau ragu.
+- Host boleh meminta rebirth. Perintah lain diabaikan.
+- Alarm tidak dikirim lewat Sparkplug.
+
+### HTTPS (http-push)
+
+Mengirim pesan JSON lewat permintaan POST, berupa daftar `topic` dan `payload`.
+
+```
+- id: ingest
+  type: http-push
+  url: https://ingest.example.com/v1/uns
+  password: ${env:INGEST_TOKEN}
+  queue: { overflow: drop_oldest }
+```
+
+- `password` tanpa `username` dikirim sebagai bearer token, dengan `username` sebagai basic.
+- Pihak sana menjawab kode 2xx kalau data sudah disimpan. Setelah 400, 413, atau 422 pesan yang ditolak
+  dibuang; setelah jawaban lain pesannya dikirim lagi.
+
+### Kafka (kafka)
+
+```
+- id: stream
+  type: kafka
+  url: kafkas://broker.example:9093
+  topic: heptgon
+  sasl: scram-sha-512
+  username: heptgon
+  password: ${env:KAFKA_PASSWORD}
+  queue: { overflow: drop_oldest }
+```
+
+- Topic-nya harus sudah ada. Penggunanya butuh hak `Write` dan `Describe` pada topic itu.
+- `sasl` diisi `plain`, `scram-sha-256`, atau `scram-sha-512`. `kafka://` tanpa TLS dan tanpa masuk.
+- Kunci record adalah topic MQTT, isinya pesan JSON.
+- Baru diuji dengan Apache Kafka tanpa TLS.
+
+### InfluxDB (influxdb)
+
+```
+- id: influx
+  type: influxdb
+  url: https://influx.example:8086/api/v2/write?org=plant&bucket=uns
+  password: ${env:INFLUX_TOKEN}
+  queue: { overflow: drop_oldest }
+```
+
+Measurement-nya `heptgon` dengan tag `asset` dan `point`. Angka ada di field `value`, yang lain di
+`value_bool` atau `value_text`. Diuji dengan InfluxDB 2.7.
+
+### PostgreSQL dan TimescaleDB (postgresql)
+
+1. Buat tabel dan pengguna yang hanya boleh menambah data:
+
+```
+create table heptgon_samples (
+  time       timestamptz      not null,
+  asset      text             not null,
+  point      text             not null,
+  value      double precision,
+  value_bool boolean,
+  value_text text,
+  quality    text             not null,
+  seq        bigint           not null,
+  epoch      text             not null,
+  unique (asset, point, time, epoch, seq)
+);
+grant insert on heptgon_samples to heptgon;
+```
+
+2. Tambahkan tujuannya:
+
+```
+- id: db
+  type: postgresql
+  url: postgresql://db.example:5432/plant
+  username: heptgon
+  password: ${env:DB_PASSWORD}
+  table: heptgon_samples
+  queue: { overflow: drop_oldest }
+```
+
+TLS wajib; `?sslmode=disable` di akhir `url` mematikannya. TimescaleDB belum diuji.
+
+### AWS IoT Core
+
+1. Buat thing beserta sertifikat di AWS. Policy-nya harus mengizinkan `iot:Connect` untuk client id itu,
+   serta `iot:Publish` dan `iot:RetainPublish` untuk topic-mu.
+2. Salin sertifikat dan kuncinya ke gateway, bisa dibaca grup `heptgon`.
+3. Tambahkan tujuannya. `retain` harus mati: AWS menerima satu pesan retained per detik untuk tiap topic.
+
+```
+- id: aws
+  type: mqtt-json
+  url: mqtts://PREFIX-ats.iot.REGION.amazonaws.com:8883
+  client_id: THING_NAME
+  retain: false
+  client_cert_file: /etc/heptgon/aws/client.pem
+  client_key_file: /etc/heptgon/aws/client.key
+  queue: { overflow: drop_oldest }
+```
+
+Pemulihan setelah jaringan putus lama belum terbukti dengan AWS.
+
+### Azure
+
+Belum diuji. Untuk broker MQTT di Event Grid pakai `mqtt-json` dengan `mqtt_version: '5'`, nama klien
+sebagai `username`, dan sertifikat klien. Untuk Event Hubs pakai `kafka` dengan `sasl: plain`, pengguna
+`$ConnectionString`, dan connection string sebagai kata sandi. IoT Hub tidak bisa: hanya menerima topic
+miliknya sendiri.
+
+### Antrean
+
+```
+queue:
+  overflow: drop_oldest
+  max_bytes: 2GiB
+  max_age_s: 86400
+  fsync: interval
+  inflight: 32
+  replay_max_msgs_per_s: 10000
+```
+
+- `max_bytes` (256 MiB) dan `max_age_s` (86400, satu hari): yang melewati batas dibuang dan dihitung.
+- `fsync`: `interval` bisa kehilangan sekitar satu detik saat listrik mati, `always` tidak sama sekali,
+  tetapi lambat dan membuat penyimpanan flash cepat aus. `never` menyerahkannya ke sistem.
+- `inflight`: jumlah pesan dalam perjalanan. Naikkan ke 256 kalau antrean tumbuh padahal broker sehat.
+- `replay_max_msgs_per_s`: kecepatan mengirim nilai tersimpan. Jaga jauh di atas jumlah nilai per
+  detik.
 
 ## Periksa, terapkan, kembali
 
@@ -488,6 +1080,35 @@ Bentuk nilai seperti ini. Periksa `q` sebelum memakai `v`.
 
 Kalau file berubah sementara itu, pilih **Buka file baru** lalu salin perubahanmu.
 
+### Bentuk config
+
+```
+node:
+  id: edge-01
+  enterprise: acme
+  site: plant1
+  hierarchy: [line, asset]
+sinks:
+  - id: uns
+    type: mqtt-json
+    url: mqtt://192.0.2.20:1883
+    queue: { overflow: drop_oldest }
+connections:
+  - id: press01
+    connector: s7
+    asset: line1/press01
+    interval_ms: 1000
+    s7: { host: 192.0.2.10 }
+    points:
+      - { path: spindle/speed, address: DB10.DBD0, type: float32, unit: rpm }
+```
+
+`node` menamai gateway, `sinks` adalah tujuan, `connections` sumbernya. Nama yang salah atau tidak dikenal
+adalah error, dan **Periksa** menunjukkan barisnya.
+
+Draf hanya ada di browser: hilang kalau halaman ditutup atau dimuat ulang. Form yang mengubah satu entri
+menghapus komentar di dalamnya.
+
 ### Kembali ke versi lama
 
 1. Buka **Versi**. 50 versi terakhir disimpan.
@@ -500,6 +1121,9 @@ Kalau file berubah sementara itu, pilih **Buka file baru** lalu salin perubahanm
 2. Administrator menjalankan `sudo systemctl restart heptgond`.
 
 Semua topic pindah. Pesan retained lama tetap ada di broker.
+
+`node.id` dan `node.api` tidak bisa diubah dari halaman: ubah `/etc/heptgon/managed/heptgon.yaml` sebagai
+root, lalu nyalakan ulang.
 
 ## Berapa banyak yang disimpan
 
@@ -531,6 +1155,17 @@ titik tiap detik dan gangguan 4 jam, sekitar 1,8 GB.
 Saat gateway atau perangkat mati, tidak ada yang dibaca, dan nilai pada waktu itu tidak bisa
 dipulihkan.
 
+### Berapa lama mengejar ketinggalan
+
+Bagi jumlah nilai yang menunggu dengan kecepatan kirim dikurangi nilai baru per detik. Setelah 4 jam pada
+500 nilai per detik, 7,2 juta menunggu; pada 10.000 per detik perlu sekitar 13 menit. Nilai baru menunggu
+di belakang yang lama.
+
+### Saat disk penuh
+
+Nilai baru hilang dan dihitung, gateway tetap mengirim yang ada. Kosongkan ruang atau kecilkan
+`max_bytes`. Sisakan ruang kosong sebesar yang boleh dipakai antrean.
+
 ## Jam
 
 Waktu berasal dari gateway, kecuali sumber mengirim waktunya sendiri. Samakan gateway dan PLC pada
@@ -542,6 +1177,24 @@ node:
 ```
 
 Heptgon hanya memperingatkan. Ia tidak pernah mengatur jam.
+
+## Memantau gateway dari luar
+
+Gateway menyediakan angkanya dalam format Prometheus, hanya di gateway itu sendiri:
+
+```
+sudo sh -c 'curl -s -H "Authorization: Bearer $(cat /var/lib/heptgon/api-token)" http://127.0.0.1:8080/metrics'
+```
+
+Pasang alarm untuk ini:
+
+- `heptgon_sink_connected` bernilai 0 selama 5 menit: broker tidak terjangkau.
+- `heptgon_queue_oldest_age_seconds` naik: data tidak terkirim.
+- `heptgon_queue_dropped_total` naik: ada data hilang.
+- `heptgon_connection_state` dengan `state="online"` bernilai 0: perangkat tidak terjangkau.
+- `heptgon_clock_steps_total` naik: jamnya melompat.
+
+Layanan mulai ulang sendiri kalau macet satu menit. Antreannya tetap ada.
 
 ## Banyak gateway dan cadangan
 
@@ -558,6 +1211,14 @@ fleet:
 
 2. Buka **Gateway**.
 
+Pengaturan lain: `ca_file` dan `topic_roots`, berupa daftar seperti `['acme/plant1']`. Pengguna broker cukup
+bisa membaca `enterprise/site/_heptgon/#`. Gateway yang hanya mengirim Sparkplug tidak tampil.
+
+### Banyak mesin
+
+Jalankan satu gateway untuk tiap area atau line, masing-masing dengan `node.id` sendiri. Kalau satu mati,
+hanya areanya yang hilang. Dua gateway tidak boleh menerbitkan aset yang sama, kecuali sebagai cadangan.
+
 ### Gateway cadangan
 
 Beri gateway kedua config yang sama, `node.id` berbeda, dan:
@@ -573,6 +1234,10 @@ gateway pertama hanya kehilangan broker, keduanya membaca untuk sementara.
 
 Samakan kedua config secara manual. Jika beda, layar **Gateway** menyebut bagiannya di bawah
 gateway cadangan (`hierarchy`, `sinks` atau `connections`), dan cadangan itu mencatatnya di log.
+
+- Perlu tujuan `mqtt-json`, dan pengguna broker-nya harus bisa membaca status gateway pertama.
+- Yang menunggu di antrean gateway pertama dikirim saat gateway itu berjalan lagi.
+- Saat gateway pertama kembali, cadangan berhenti membaca dengan sendirinya.
 
 ## Agen AI
 
@@ -597,6 +1262,17 @@ mcp:
 4. Di klien AI, isi alamat `https://gateway:8443/mcp` dan header `Authorization: Bearer <token>`.
 
 Untuk menghentikan agen, cabut tokennya di **Agen**.
+
+### Yang bisa dilakukan agen
+
+- **Baca**: status, koneksi, tujuan, nilai terakhir, kejadian, ringkasan config, uji baca, dan
+  menjelajah. Uji adalah sesi kedua ke perangkat.
+- **Baca dan usul**: juga memeriksa perubahan dan mengusulkannya.
+- Agen tidak pernah bisa menerapkan, melihat atau mengisi kata sandi, membuat pengguna, atau menulis ke
+  perangkat.
+- Satu token boleh mengirim 60 permintaan per menit dan punya 20 usulan terbuka.
+
+Teks dari perangkat bisa mencoba mengarahkan agen. Baca tiap usulan seolah ditulis orang asing.
 
 ### Meninjau usulan
 
@@ -625,6 +1301,74 @@ sudo heptgon-ui user remove maria
 Lupa kata sandi: **Engineer** lain memilih **Atur kata sandi**. Kalau tidak ada **Engineer** yang bisa
 masuk, hapus pengguna di gateway lalu tambahkan lagi.
 
+### Masuk dengan direktori (LDAP, Active Directory)
+
+1. Buat dua grup di direktori, satu untuk tiap peran.
+2. Tambahkan ini ke `/etc/heptgon-ui/heptgon-ui.yaml` dengan nama-namamu, lalu nyalakan ulang
+   `heptgon-ui`.
+
+```
+sso:
+  ldap:
+    url: ldaps://dc.plant.example
+    ca_file: /etc/heptgon-ui/ldap-ca.pem
+    user_dn: '{user}@plant.example'
+    search_base: 'dc=plant,dc=example'
+    user_filter: '(sAMAccountName={user})'
+    engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
+    viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
+```
+
+3. Masuk dengan anggota salah satu grup. Yang tidak ada di kedua grup tidak bisa masuk.
+
+Untuk OpenLDAP, `user_dn` misalnya `uid={user},ou=people,dc=example` dan `user_filter` `(uid={user})`. Grup
+di dalam grup tidak diikuti. Simpan satu **Engineer** lokal untuk saat direktori tidak terjangkau. Diuji
+dengan OpenLDAP, belum dengan Active Directory.
+
+### Masuk dengan SSO (OpenID Connect)
+
+1. Di penyedia, daftarkan aplikasi web dengan alamat pada `redirect_url` di bawah.
+2. Minta penyedia memasukkan grup orang itu ke ID token, sebagai `groups`. Untuk nama lain isi
+   `role_claim`.
+3. Simpan client secret di file yang hanya bisa dibaca pengguna `heptgon-ui`.
+4. Tambahkan ini, lalu nyalakan ulang `heptgon-ui`.
+
+```
+sso:
+  oidc:
+    issuer: https://id.plant.example/realms/plant
+    client_id: heptgon
+    client_secret_file: /etc/heptgon-ui/oidc-secret
+    redirect_url: https://gateway.example:8443/api/oidc/callback
+    engineers: [heptgon-engineers]
+    viewers: [heptgon-viewers]
+```
+
+Diuji dengan Dex. Entra ID, Keycloak, dan lainnya belum diuji.
+
+Peran dari direktori atau SSO berlaku sampai sesi berakhir. Untuk menghentikan seseorang seketika,
+nyalakan ulang `heptgon-ui`.
+
+## Menjaga keamanan
+
+1. Tempatkan mesin di jaringan sendiri, dan hanya gateway yang boleh menjangkaunya.
+2. Pakai `mqtts://` dan beri tiap gateway pengguna broker sendiri yang hanya boleh menerbitkan topic-nya.
+3. Buka port 8443 hanya untuk yang memerlukan. Beri peran **Viewer** kecuali orang itu harus mengubah
+   sesuatu: **Engineer** bisa mengirim data dan kata sandi tersimpan ke alamat lain.
+4. Jangan tambahkan siapa pun ke grup `heptgon` di gateway.
+5. Jaga backup seperti gateway-nya. Antrean dan kata sandi tersimpan tidak dienkripsi di disk.
+6. Segera pasang versi baru, dan sesekali lihat **Aktivitas** untuk mencari orang masuk yang tidak kamu
+   kenal.
+
+Siapa yang masuk dan siapa yang mengubah apa juga ada di log:
+
+```
+journalctl -u heptgon-ui | grep audit
+```
+
+Menemukan kelemahan? Laporkan secara tertutup di GitHub, di bagian "Security" proyek Heptgon, bukan di
+issue publik.
+
 ## Cadangan, pembaruan, penghapusan
 
 ### Backup dan pemulihan
@@ -633,9 +1377,18 @@ masuk, hapus pengguna di gateway lalu tambahkan lagi.
 sudo heptgonctl backup --out /root/heptgon-backup.tar
 ```
 
-File ini berisi kata sandi dan kunci, dan tidak dienkripsi. Jaga seaman gateway-nya. Untuk
-memulihkan: pasang versi yang sama, hentikan kedua layanan, lalu
-`sudo tar -C / -xpf /root/heptgon-backup.tar`, jalankan `heptgonctl validate`, dan nyalakan.
+Isinya config, sertifikat, pengaturan, pengguna, dan versi. Antrean dan kata sandi yang disimpan lewat
+halaman, di `/var/lib/heptgon/secrets`, tidak ikut: catat kata sandi itu di tempat lain. File ini tidak
+dienkripsi dan berisi kunci. Jaga seaman gateway-nya.
+
+Untuk memulihkan, pasang dulu versi yang sama, lalu:
+
+```
+sudo systemctl stop heptgon-ui heptgond
+sudo tar -C / -xpf /root/heptgon-backup.tar
+heptgonctl validate /etc/heptgon/heptgon.yaml
+sudo systemctl start heptgond heptgon-ui
+```
 
 ### Memperbarui
 
@@ -648,6 +1401,19 @@ sudo apt install ./heptgon_<version>_amd64.deb ./heptgon-ui_<version>_amd64.deb
 sudo systemctl restart heptgond
 ```
 
+Di Fedora dan sejenisnya, pakai `dnf install` dengan kedua file `.rpm`. Di antara kedua perintah itu tidak
+ada nilai yang dibaca. Yang menunggu di antrean tetap ada.
+
+### Diberi tahu tentang versi baru
+
+Tambahkan ini ke `/etc/heptgon-ui/heptgon-ui.yaml` dan nyalakan ulang `heptgon-ui`. **Tentang** lalu
+bertanya ke GitHub paling sering tiap enam jam. Tidak ada yang dipasang sendiri.
+
+```
+update:
+  check: true
+```
+
 ### Menghapus
 
 ```
@@ -655,6 +1421,10 @@ sudo apt remove heptgon-ui
 ```
 
 Layanan gateway tetap berjalan. Pengaturan, pengguna, dan sertifikat tetap ada.
+
+Untuk menghapus semuanya, jalankan juga `sudo apt purge heptgon-ui heptgon`, lalu hapus `/etc/heptgon`,
+`/etc/heptgon-ui`, `/var/lib/heptgon`, dan `/var/lib/heptgon-ui`. Nilai yang belum terkirim ikut
+terhapus.
 
 ## Kalau ada masalah
 
@@ -664,13 +1434,27 @@ Layanan gateway tetap berjalan. Pengaturan, pengguna, dan sertifikat tetap ada.
 2. Periksa daya dan kabel, lalu `ping` perangkat dari gateway.
 3. Periksa `host`, `port`, untuk S7 `rack` dan `slot`, untuk Modbus `unit_id`.
 4. Pastikan tidak diblokir firewall dan perangkat masih punya sesi kosong.
-5. Jalankan `heptgonctl test-read <koneksi>` di gateway.
+5. Baca sekali di gateway:
+
+```
+sudo heptgonctl test-read press01 -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
+```
+
+Kodenya menunjukkan tempat mencari:
+
+- `connect_failed`: alamat, port, firewall, atau perangkat tidak menerima klien lagi.
+- `timeout`: jaringan atau perangkat lambat. Naikkan `timeout_ms`.
+- `protocol`: pengaturan seperti `unit_id`, `rack`, `slot`, atau port yang salah.
+- `auth`: pengguna, kata sandi, atau sertifikat.
+- `config`: ada pengaturan yang tidak cocok dengan perangkat.
 
 ### Titik buruk atau nilainya salah
 
 1. Pilih titiknya dan baca sebabnya.
 2. Cocokkan alamat dan `type` dengan manual perangkat.
 3. Angka terlalu besar atau aneh: periksa `byte_order`, `word_order`, atau `address_base` (Modbus).
+4. Semua titik S7 buruk: PUT/GET mati, atau data block memakai "Optimized block access".
+5. Nilai yang tidak pernah berubah: `deadband` terlalu lebar.
 
 ### Tidak ada data di broker
 
@@ -679,6 +1463,22 @@ Layanan gateway tetap berjalan. Pengaturan, pengguna, dan sertifikat tetap ada.
 3. Sparkplug dengan primary host: host harus online.
 4. Log berbunyi `no acknowledgement from the broker within 30 s`: broker membuang pesan yang melewati
    batasnya. Untuk AWS IoT Core matikan `retain` ([aws.md](aws.md)).
+
+Lihat semua yang dikirim gateway dengan klien MQTT apa pun: subscribe ke `enterprise/#`, dengan namamu
+sendiri, atau ke `spBv1.0/#`.
+
+### Gateway tidak mau berjalan
+
+```
+journalctl -u heptgond -n 50
+sudo heptgonctl validate /etc/heptgon/heptgon.yaml
+```
+
+- Ada nama pengaturan yang disebut: perbaiki di file config.
+- "secret ... not set" atau "must not be readable by group or others": variabelnya tidak ada, atau file
+  kata sandi perlu mode 0600 dan pemilik `heptgon`.
+- "Address already in use": program lain memakai port di `node.api.bind`.
+- "Permission denied": pengguna `heptgon` tidak bisa membaca config atau sertifikat.
 
 ### Halaman tidak berfungsi
 
@@ -695,12 +1495,19 @@ sudo heptgon-ui health
 ### Minta bantuan
 
 ```
-sudo heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml
+sudo heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
 ```
 
-File berisi alamat dan nama perangkat. Baca dulu sebelum dikirim.
+File ini berisi status, config, dan log, beserta alamat dan nama perangkat tetapi tanpa kata sandi. Baca
+dulu sebelum dikirim.
 
 ## Perintah
+
+Perintah yang bertanya ke gateway yang berjalan butuh config dan file kuncinya. Tambahkan kedua opsi ini:
+
+```
+sudo heptgonctl status -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token
+```
 
 ```
 heptgonctl status                 status gateway
@@ -709,5 +1516,22 @@ heptgonctl sinks [ID]             tujuan dan antrean
 heptgonctl test-read ID [POINT]   sekali baca, tidak diterbitkan
 heptgonctl browse ID              variabel server OPC UA, tag eip dan ads
 heptgonctl reload                 baca ulang file config
-heptgonctl validate --config F    periksa file config
+heptgonctl config                 config yang berjalan, tanpa kata sandi
+heptgonctl support-bundle         satu file untuk bantuan
 ```
+
+Yang ini bekerja tanpa gateway yang berjalan:
+
+```
+heptgonctl validate FILE          periksa file config
+heptgonctl import --csv FILE      buat titik dari file CSV
+heptgonctl backup --out FILE      simpan config dan pengaturan
+heptgonctl schema                 semua pengaturan, untuk editor
+heptgon-ui user add|list|remove   pengguna halaman
+heptgon-ui cert create            sertifikat baru
+heptgon-ui setup [--undo]         izinkan halaman mengubah config, atau hentikan
+heptgon-ui health                 apakah layanan web menjawab?
+```
+
+`--json` memberi jawaban untuk skrip. `status` berakhir dengan 0 kalau semua baik, 3 kalau ada masalah, dan
+1 kalau gateway tidak menjawab.

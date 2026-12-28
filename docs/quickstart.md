@@ -26,7 +26,7 @@ Ports 11883 and 18883 are used on purpose so they do not clash with a broker on 
 ```
 docker compose -f .devcontainer/compose.yml run --rm dev bash
 cargo build --workspace
-target/debug/heptgonctl validate --config examples/sim-demo.yaml
+target/debug/heptgonctl validate examples/sim-demo.yaml
 ```
 
 `validate` exits 0 when the file is valid and 2 when it is not. Every problem is reported
