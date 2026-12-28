@@ -2,7 +2,10 @@
 //! ADR-0006, ADR-0010).
 //!
 //! One task owns the publishing. A second task only drives the MQTT event loop, so a full
-//! request queue can never stop the connection from being serviced.
+//! request queue can never stop the connection from being serviced. The first task never waits
+//! for the client either: what is to be sent stands in a list of its own, and input, the timers
+//! and the shutdown are served while the client takes nothing. Other sinks and the watchdog
+//! depend on that.
 //!
 //! * Every sample is appended to the sink's own durable queue, whether or not the broker is
 //!   reachable. Connectors are never held back by a slow or absent broker.
@@ -224,8 +227,23 @@ struct Inflight {
     sent: Instant,
 }
 
+/// What is to be sent, in order. State is built when its turn comes, so the list stays small.
+enum Out {
+    Node,
+    Connection(Segment),
+    Meta(Box<PointMeta>),
+    /// The latest sample of a point, as state.
+    Latest(PointId),
+    Message(Message),
+    /// A record of the queue, with its id.
+    Record(Message, u64),
+}
+
 struct State<P: Publisher, Q: Queue> {
     setup: Setup,
+    outbox: VecDeque<Out>,
+    /// The first of the outbox, built.
+    next: Option<(Message, Option<u64>)>,
     publisher: P,
     queue: Q,
     own_ep: u64,
@@ -251,10 +269,62 @@ fn now_ms() -> i64 {
 }
 
 impl<P: Publisher, Q: Queue> State<P, Q> {
-    async fn send(&self, message: Message) -> Result<(), SinkError> {
-        self.publisher.publish(&message).await?;
-        self.status.send_modify(|s| s.published += 1);
+    /// Puts the next message of the outbox at `next`.
+    fn load(&mut self) -> Result<(), SinkError> {
+        while self.next.is_none()
+            && let Some(out) = self.outbox.pop_front()
+        {
+            self.next = self.build(out)?;
+        }
         Ok(())
+    }
+
+    fn build(&self, out: Out) -> Result<Option<(Message, Option<u64>)>, SinkError> {
+        let setup = &self.setup;
+        let message = match out {
+            Out::Node => {
+                let payload = node_online_payload(&setup.node, UtcTime::now());
+                node_status_message(&setup.ns, &setup.node, payload, &setup.options)?
+            }
+            Out::Connection(id) => match self.connections.get(&id) {
+                Some(change) => self.connection_status(change)?,
+                None => return Ok(None),
+            },
+            Out::Meta(meta) => meta_message(&setup.ns, &setup.node.node, &meta, &setup.options)?,
+            Out::Latest(point) => match self.latest.get(&point) {
+                // A record of this run that has not been sent yet goes out as live data itself;
+                // sending the state as well would duplicate it.
+                Some((_, Some(id))) if *id >= self.live_from => return Ok(None),
+                // Live state, never a replay (ADR-0006 rule 7).
+                Some((sample, _)) => data_message(&setup.ns, sample, false, &setup.options)?,
+                None => return Ok(None),
+            },
+            Out::Message(message) => message,
+            Out::Record(message, id) => return Ok(Some((message, Some(id)))),
+        };
+        Ok(Some((message, None)))
+    }
+
+    /// The client took the message at `next`, or refused it. `true` if a record was refused, so
+    /// that there is room for another one.
+    fn sent(&mut self, result: Result<(), LinkError>) -> Result<bool, SinkError> {
+        let token = self.next.take().and_then(|(_, token)| token);
+        match (result, token) {
+            (Ok(()), token) => {
+                self.status.send_modify(|s| s.published += 1);
+                if let Some(entry) = self.inflight.iter_mut().find(|e| Some(e.id) == token) {
+                    entry.sent = Instant::now();
+                }
+                Ok(false)
+            }
+            // A device can send a value that no broker takes. It must not stop the rest.
+            (Err(LinkError::TooLarge), Some(id)) => self.on_ack(id, true).map(|()| true),
+            (Err(LinkError::TooLarge), None) => {
+                self.status.send_modify(|s| s.rejected += 1);
+                Ok(false)
+            }
+            (Err(e), _) => Err(e.into()),
+        }
     }
 
     fn refresh_status(&self) {
@@ -291,18 +361,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         });
     }
 
-    async fn node_online(&self) -> Result<(), SinkError> {
-        let payload = node_online_payload(&self.setup.node, UtcTime::now());
-        let m = node_status_message(
-            &self.setup.ns,
-            &self.setup.node,
-            payload,
-            &self.setup.options,
-        )?;
-        self.send(m).await
-    }
-
-    async fn connection_status(&self, change: &StateChange) -> Result<(), SinkError> {
+    fn connection_status(&self, change: &StateChange) -> Result<Message, SinkError> {
         let payload = connection_status_payload(
             &change.connection,
             change.state,
@@ -310,45 +369,26 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             UtcTime::now(),
             change.error_code,
         );
-        let m = connection_status_message(
+        Ok(connection_status_message(
             &self.setup.ns,
             &self.setup.node.node,
             &change.connection,
             payload,
             &self.setup.options,
-        )?;
-        self.send(m).await
+        )?)
     }
 
     /// Everything the broker may have lost, in the order ADR-0005 prescribes.
-    async fn republish_all(&self) -> Result<(), SinkError> {
-        self.node_online().await?;
-        for change in self.connections.values() {
-            self.connection_status(change).await?;
+    fn republish_all(&mut self) {
+        self.outbox.push_back(Out::Node);
+        let connections = self.connections.keys().cloned().map(Out::Connection);
+        self.outbox.extend(connections);
+        let meta = self.setup.points.iter().cloned();
+        self.outbox.extend(meta.map(|m| Out::Meta(Box::new(m))));
+        if self.setup.delivery.republish_state {
+            self.outbox
+                .extend(self.latest.keys().cloned().map(Out::Latest));
         }
-        for meta in &self.setup.points {
-            let m = meta_message(
-                &self.setup.ns,
-                &self.setup.node.node,
-                meta,
-                &self.setup.options,
-            )?;
-            self.send(m).await?;
-        }
-        if !self.setup.delivery.republish_state {
-            return Ok(());
-        }
-        for (sample, id) in self.latest.values() {
-            // A record of this run that has not been sent yet goes out as live data itself;
-            // sending the state as well would duplicate it.
-            if id.is_some_and(|i| i >= self.live_from) {
-                continue;
-            }
-            // Live state, never a replay (ADR-0006 rule 7).
-            let m = data_message(&self.setup.ns, sample, false, &self.setup.options)?;
-            self.send(m).await?;
-        }
-        Ok(())
     }
 
     /// A sample goes into the queue. Whether it can be sent now is decided by `deliver`.
@@ -388,13 +428,14 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(())
     }
 
-    async fn connection_change(&mut self, change: StateChange) -> Result<(), SinkError> {
+    fn connection_change(&mut self, change: StateChange) -> Result<(), SinkError> {
         let from = self
             .connections
             .get(&change.connection)
             .map_or(ConnectionState::Disconnected, |c| c.state);
         if self.connected {
-            self.connection_status(&change).await?;
+            let status = self.connection_status(&change)?;
+            self.outbox.push_back(Out::Message(status));
             if let Some(info) = self
                 .setup
                 .connections
@@ -414,7 +455,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                     payload,
                     &self.setup.options,
                 )?;
-                self.send(m).await?;
+                self.outbox.push_back(Out::Message(m));
             }
         }
         // While the broker is away only the latest state is kept; it is published on connect.
@@ -422,7 +463,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(())
     }
 
-    async fn apply_update(&mut self, update: Update) -> Result<(), SinkError> {
+    fn apply_update(&mut self, update: Update) {
         for id in &update.removed_points {
             self.setup.points.retain(|p| &p.id != id);
             // The point is gone: nothing of it is republished on a reconnect.
@@ -434,13 +475,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 None => self.setup.points.push(meta.clone()),
             }
             if self.connected {
-                let m = meta_message(
-                    &self.setup.ns,
-                    &self.setup.node.node,
-                    &meta,
-                    &self.setup.options,
-                )?;
-                self.send(m).await?;
+                self.outbox.push_back(Out::Meta(Box::new(meta)));
             }
         }
         for id in &update.removed_connections {
@@ -452,7 +487,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         {
             self.setup.node.shared = Some(shared);
             if self.connected {
-                self.node_online().await?;
+                self.outbox.push_back(Out::Node);
             }
         }
         for info in update.connections {
@@ -461,20 +496,22 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 None => self.setup.connections.push(info),
             }
         }
-        Ok(())
     }
 
-    async fn handle(&mut self, input: Input) -> Result<(), SinkError> {
+    fn handle(&mut self, input: Input) -> Result<(), SinkError> {
         match input {
             Input::Sample(sample) => self.append(sample),
-            Input::Connection(change) => self.connection_change(change).await,
+            Input::Connection(change) => self.connection_change(change),
             Input::Alarm(report) => self.append_alarm(&report),
-            Input::Update(update) => self.apply_update(update).await,
+            Input::Update(update) => {
+                self.apply_update(update);
+                Ok(())
+            }
         }
     }
 
     /// The broker connection came up.
-    async fn on_connected(&mut self) -> Result<(), SinkError> {
+    fn on_connected(&mut self) {
         self.connected = true;
         self.status.send_modify(|s| {
             s.connected = true;
@@ -483,6 +520,8 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         });
         let st = self.queue.stats();
         self.inflight.clear();
+        self.outbox.clear();
+        self.next = None;
         self.refresh.clear();
         self.next_read = st.head_id;
         if self.live_from == u64::MAX {
@@ -490,13 +529,15 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             self.live_from = st.next_id;
         }
         self.bucket = Bucket::new(self.setup.delivery.replay_max_msgs_per_s);
-        self.republish_all().await
+        self.republish_all();
     }
 
     fn on_disconnected(&mut self, reason: String) {
         self.connected = false;
         self.live_from = u64::MAX;
         self.inflight.clear();
+        self.outbox.clear();
+        self.next = None;
         self.status.send_modify(|s| {
             s.connected = false;
             s.last_error = Some(reason);
@@ -533,9 +574,9 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(())
     }
 
-    /// Hand records to the client while the window has room. Returns how long to wait before
+    /// Puts records in the outbox while the window has room. Returns how long to wait before
     /// replay records may go on, if the rate limit stopped the loop.
-    async fn deliver(&mut self) -> Result<Option<Duration>, SinkError> {
+    fn deliver(&mut self) -> Result<Option<Duration>, SinkError> {
         if !self.connected {
             return Ok(None);
         }
@@ -570,20 +611,20 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                     retain: self.setup.options.retain_data && !replay && !r.event,
                     qos: self.setup.options.qos,
                 };
-                self.publisher.publish_tracked(&m, rec.id).await?;
-                self.status.send_modify(|s| s.published += 1);
                 self.inflight.push_back(Inflight {
                     id: rec.id,
                     acked: false,
                     sent: Instant::now(),
                 });
                 self.next_read = rec.id + 1;
+                let topic = m.topic.clone();
+                self.outbox.push_back(Out::Record(m, rec.id));
                 if r.event {
                     // An event is no state: there is nothing to refresh.
                 } else if replay {
-                    self.refresh.insert(m.topic, r.live_payload.to_vec());
+                    self.refresh.insert(topic, r.live_payload.to_vec());
                 } else {
-                    self.refresh.remove(&m.topic);
+                    self.refresh.remove(&topic);
                 }
             }
             if exhausted {
@@ -603,7 +644,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             self.queue.ack(u)?;
         }
         if (exhausted || self.next_read >= self.live_from) && !self.refresh.is_empty() {
-            self.flush_refresh().await?;
+            self.flush_refresh();
         }
         self.refresh_status();
         Ok(wait)
@@ -611,30 +652,40 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
 
     /// The backlog has been handed over: put the newest replayed value of each point back as
     /// retained state, unless this run already has a newer one (ADR-0010 section 5).
-    async fn flush_refresh(&mut self) -> Result<(), SinkError> {
+    fn flush_refresh(&mut self) {
         let pending = std::mem::take(&mut self.refresh);
         if !self.setup.options.retain_data {
-            return Ok(());
+            return;
         }
         for (topic, payload) in pending {
             if self.latest_topics.contains(&topic) {
                 continue;
             }
-            self.send(Message {
+            self.outbox.push_back(Out::Message(Message {
                 topic,
                 payload,
                 retain: true,
                 qos: self.setup.options.qos,
-            })
-            .await?;
+            }));
         }
-        Ok(())
     }
 
     fn maintain(&mut self) -> Result<(), SinkError> {
         self.queue.expire(now_ms())?;
         self.refresh_status();
         Ok(())
+    }
+}
+
+/// Hands `next` to the client. Nothing is lost if this is dropped before it ends.
+async fn publish<P: Publisher>(
+    publisher: &P,
+    next: Option<&(Message, Option<u64>)>,
+) -> Result<(), LinkError> {
+    match next {
+        Some((message, Some(id))) => publisher.publish_tracked(message, *id).await,
+        Some((message, None)) => publisher.publish(message).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -709,6 +760,8 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         own_ep: setup.node.epoch.as_u64(),
         bucket: Bucket::new(delivery.replay_max_msgs_per_s),
         setup,
+        outbox: VecDeque::new(),
+        next: None,
         publisher,
         queue,
         latest: HashMap::new(),
@@ -728,13 +781,14 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
 
     let result: Result<(), SinkError> = async {
         loop {
+            state.load()?;
             tokio::select! {
                 biased;
                 () = shutdown_requested(&mut shutdown) => return Ok(()),
                 event = event_rx.recv() => match event {
                     Some(LinkEvent::Connected { .. }) => {
-                        state.on_connected().await?;
-                        throttled = state.deliver().await?.map(|w| Instant::now() + w);
+                        state.on_connected();
+                        throttled = state.deliver()?.map(|w| Instant::now() + w);
                     }
                     Some(LinkEvent::Disconnected { reason }) => {
                         state.on_disconnected(reason);
@@ -742,28 +796,35 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                     }
                     Some(LinkEvent::Delivered { token }) => {
                         state.on_ack(token, false)?;
-                        throttled = state.deliver().await?.map(|w| Instant::now() + w);
+                        throttled = state.deliver()?.map(|w| Instant::now() + w);
                     }
                     Some(LinkEvent::Rejected { token }) => {
                         state.on_ack(token, true)?;
-                        throttled = state.deliver().await?.map(|w| Instant::now() + w);
+                        throttled = state.deliver()?.map(|w| Instant::now() + w);
                     }
                     Some(LinkEvent::Other | LinkEvent::Message { .. }) => {}
                     None => return Ok(()),
                 },
                 () = sleep_or_pending(throttled), if throttled.is_some() => {
-                    throttled = state.deliver().await?.map(|w| Instant::now() + w);
+                    throttled = state.deliver()?.map(|w| Instant::now() + w);
                 }
-                _ = heartbeat.tick(), if state.connected => state.node_online().await?,
+                _ = heartbeat.tick(), if state.connected && state.outbox.is_empty() => {
+                    state.outbox.push_back(Out::Node);
+                }
                 _ = expire.tick() => state.maintain()?,
                 // A failing sync (disk full) shows as `degraded` in the queue status; it is
                 // retried on the next tick and never stops the sink.
                 () = tick_or_pending(&mut sync_timer) => { let _ = state.queue.sync(); }
+                taken = publish(&state.publisher, state.next.as_ref()), if state.next.is_some() => {
+                    if state.sent(taken)? && throttled.is_none() {
+                        throttled = state.deliver()?.map(|w| Instant::now() + w);
+                    }
+                }
                 next = input.recv() => match next {
                     Some(i) => {
-                        state.handle(i).await?;
+                        state.handle(i)?;
                         if throttled.is_none() {
-                            throttled = state.deliver().await?.map(|w| Instant::now() + w);
+                            throttled = state.deliver()?.map(|w| Instant::now() + w);
                         }
                     }
                     None => return Ok(()),
@@ -776,23 +837,31 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
     if result.is_ok() {
         // Whatever the connectors produced last goes into the queue.
         while let Ok(pending) = input.try_recv() {
-            let _ = state.handle(pending).await;
+            let _ = state.handle(pending);
         }
         if state.connected {
             // The broker may be gone already; whatever is not delivered stays queued.
-            let _ = state.deliver().await;
-            // Give the broker a moment to acknowledge what is in flight.
+            let _ = state.deliver();
+            // Give the broker a moment to take and acknowledge what is in flight.
             let _ = tokio::time::timeout(grace, async {
-                while !state.inflight.is_empty() {
-                    match event_rx.recv().await {
-                        Some(LinkEvent::Delivered { token }) => {
-                            let _ = state.on_ack(token, false);
+                while state.load().is_ok() && (state.next.is_some() || !state.inflight.is_empty()) {
+                    tokio::select! {
+                        biased;
+                        event = event_rx.recv() => match event {
+                            Some(LinkEvent::Delivered { token }) => {
+                                let _ = state.on_ack(token, false);
+                            }
+                            Some(LinkEvent::Rejected { token }) => {
+                                let _ = state.on_ack(token, true);
+                            }
+                            Some(LinkEvent::Disconnected { .. }) | None => break,
+                            _ => {}
+                        },
+                        taken = publish(&state.publisher, state.next.as_ref()) => {
+                            if state.sent(taken).is_err() {
+                                break;
+                            }
                         }
-                        Some(LinkEvent::Rejected { token }) => {
-                            let _ = state.on_ack(token, true);
-                        }
-                        Some(LinkEvent::Disconnected { .. }) | None => break,
-                        _ => {}
                     }
                 }
             })
@@ -809,10 +878,12 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                 &state.setup.options,
             )?;
             // If this fails the will message covers it.
-            let _ = state.send(offline).await;
-            let _ = state.publisher.disconnect().await;
-            // Keep servicing the connection until the client reports it is closed.
             let _ = tokio::time::timeout(grace, async {
+                if state.publisher.publish(&offline).await.is_ok() {
+                    state.status.send_modify(|s| s.published += 1);
+                }
+                let _ = state.publisher.disconnect().await;
+                // Keep servicing the connection until the client reports it is closed.
                 while let Some(e) = event_rx.recv().await {
                     if matches!(e, LinkEvent::Disconnected { .. }) {
                         break;

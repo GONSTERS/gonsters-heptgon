@@ -31,14 +31,37 @@ pub struct MockPublisher {
     /// Where tracked publishes are acknowledged. `None` acknowledges nothing.
     pub acks: Option<mpsc::UnboundedSender<LinkEvent>>,
     pub subscriptions: Arc<Mutex<Vec<(String, u8)>>>,
+    /// Largest payload that is taken.
+    pub limit: Arc<Mutex<Option<usize>>>,
+    /// Takes nothing, as a broker that stopped reading.
+    pub stuck: Arc<Mutex<bool>>,
+}
+
+impl MockPublisher {
+    /// Fails or waits as `limit` and `stuck` say.
+    async fn room(&self, m: &Message) -> Result<(), LinkError> {
+        if m.payload.len() > self.max_payload() {
+            return Err(LinkError::TooLarge);
+        }
+        if *self.stuck.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
 }
 
 impl Publisher for MockPublisher {
+    fn max_payload(&self) -> usize {
+        self.limit.lock().unwrap().unwrap_or(usize::MAX)
+    }
+
     async fn publish(&self, m: &Message) -> Result<(), LinkError> {
+        self.room(m).await?;
         self.sent.lock().unwrap().push(m.clone());
         Ok(())
     }
     async fn publish_tracked(&self, m: &Message, token: u64) -> Result<(), LinkError> {
+        self.room(m).await?;
         self.sent.lock().unwrap().push(m.clone());
         if let Some(tx) = &self.acks {
             let _ = tx.send(LinkEvent::Delivered { token });
@@ -136,6 +159,8 @@ pub struct Rig {
     pub subscriptions: Arc<Mutex<Vec<(String, u8)>>>,
     pub wills: Arc<Mutex<Vec<Message>>>,
     pub disconnected: Arc<Mutex<bool>>,
+    pub limit: Arc<Mutex<Option<usize>>>,
+    pub stuck: Arc<Mutex<bool>>,
     pub link: mpsc::UnboundedSender<LinkEvent>,
     pub input: mpsc::Sender<Input>,
     pub stop: watch::Sender<bool>,
@@ -204,6 +229,8 @@ pub fn rig_full<Q: Queue + Send + Sync + 'static>(
     let sent = publisher.sent.clone();
     let subscriptions = publisher.subscriptions.clone();
     let disconnected = publisher.disconnected.clone();
+    let limit = publisher.limit.clone();
+    let stuck = publisher.stuck.clone();
     let task = tokio::spawn(async move {
         run(
             setup, publisher, events, queue, input_rx, stop_rx, status_tx,
@@ -216,6 +243,8 @@ pub fn rig_full<Q: Queue + Send + Sync + 'static>(
         subscriptions,
         wills,
         disconnected,
+        limit,
+        stuck,
         link,
         input,
         stop,

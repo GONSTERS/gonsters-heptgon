@@ -208,6 +208,12 @@ pub trait Publisher: Clone + Send + Sync + 'static {
         async { Err(LinkError::Unsupported) }
     }
 
+    /// The largest payload that can be sent on this connection. A larger one is refused with
+    /// [`LinkError::TooLarge`].
+    fn max_payload(&self) -> usize {
+        usize::MAX
+    }
+
     /// Sends a clean DISCONNECT, so the broker does not publish the will.
     ///
     /// # Errors
@@ -626,6 +632,13 @@ impl RumqttPublisher {
 }
 
 impl Publisher for RumqttPublisher {
+    fn max_payload(&self) -> usize {
+        // A topic is far shorter than this.
+        self.max_packet
+            .load(Ordering::Relaxed)
+            .saturating_sub(PACKET_OVERHEAD + 1024)
+    }
+
     async fn publish(&self, m: &Message) -> Result<(), LinkError> {
         self.send(m, None).await
     }

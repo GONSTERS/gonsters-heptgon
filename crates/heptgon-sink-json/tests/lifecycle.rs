@@ -30,14 +30,37 @@ struct MockPublisher {
     /// Where tracked publishes are acknowledged. `None` acknowledges nothing.
     acks: Option<mpsc::UnboundedSender<LinkEvent>>,
     reject: Arc<Mutex<bool>>,
+    /// Largest payload that is taken.
+    limit: Arc<Mutex<Option<usize>>>,
+    /// Takes nothing, as a broker that stopped reading.
+    stuck: Arc<Mutex<bool>>,
+}
+
+impl MockPublisher {
+    /// Fails or waits as `limit` and `stuck` say.
+    async fn room(&self, m: &Message) -> Result<(), LinkError> {
+        if m.payload.len() > self.max_payload() {
+            return Err(LinkError::TooLarge);
+        }
+        if *self.stuck.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
 }
 
 impl Publisher for MockPublisher {
+    fn max_payload(&self) -> usize {
+        self.limit.lock().unwrap().unwrap_or(usize::MAX)
+    }
+
     async fn publish(&self, m: &Message) -> Result<(), LinkError> {
+        self.room(m).await?;
         self.sent.lock().unwrap().push(m.clone());
         Ok(())
     }
     async fn publish_tracked(&self, m: &Message, token: u64) -> Result<(), LinkError> {
+        self.room(m).await?;
         self.sent.lock().unwrap().push(m.clone());
         if let Some(tx) = &self.acks {
             let _ = tx.send(if *self.reject.lock().unwrap() {
@@ -138,6 +161,8 @@ struct Rig {
     sent: Arc<Mutex<Vec<Message>>>,
     disconnected: Arc<Mutex<bool>>,
     reject: Arc<Mutex<bool>>,
+    limit: Arc<Mutex<Option<usize>>>,
+    stuck: Arc<Mutex<bool>>,
     link: mpsc::UnboundedSender<LinkEvent>,
     input: mpsc::Sender<Input>,
     stop: watch::Sender<bool>,
@@ -221,6 +246,8 @@ fn rig_with<Q: Queue + Send + Sync + 'static>(
     let sent = publisher.sent.clone();
     let disconnected = publisher.disconnected.clone();
     let reject = publisher.reject.clone();
+    let limit = publisher.limit.clone();
+    let stuck = publisher.stuck.clone();
     let task = tokio::spawn(async move {
         run(
             setup,
@@ -238,6 +265,8 @@ fn rig_with<Q: Queue + Send + Sync + 'static>(
         sent,
         disconnected,
         reject,
+        limit,
+        stuck,
         link,
         input,
         stop,
@@ -784,4 +813,61 @@ fn the_will_has_no_timestamp() {
     let doc: Json = serde_json::from_slice(&will.payload).unwrap();
     assert_eq!(doc["reason"], "connection_lost");
     assert!(doc.get("ts").is_none());
+}
+
+/// Another output, and the watchdog, wait for a sink that takes no input.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_takes_nothing_does_not_hold_up_the_input_or_the_stop() {
+    let rig = rig(opts(), 2);
+    *rig.stuck.lock().unwrap() = true;
+    rig.connect().await;
+    for i in 1..=100_u32 {
+        let next = rig
+            .input
+            .send(Input::Sample(sample("a", f64::from(i), u64::from(i))));
+        tokio::time::timeout(Duration::from_secs(1), next)
+            .await
+            .expect("the sink does not read its input")
+            .unwrap();
+    }
+    rig.settle().await;
+    assert_eq!(rig.status.borrow().queue.depth, 100);
+    rig.stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), rig.task)
+        .await
+        .expect("the sink does not stop")
+        .unwrap();
+}
+
+/// A device can send a value that no broker takes.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_is_too_large_is_dropped_and_the_next_one_goes_out() {
+    let rig = rig(opts(), 8);
+    *rig.limit.lock().unwrap() = Some(2_000);
+    rig.connect().await;
+    rig.take();
+    let good = sample("b", 1.0, 1);
+    let large = Sample::new(SampleParts {
+        point: pid("a"),
+        value: Some(Value::String("x".repeat(3_000))),
+        quality: Quality::Good,
+        quality_reason: None,
+        source_ts: None,
+        edge_ts: UtcTime::now(),
+        seq: Seq::new(1).unwrap(),
+        epoch: Epoch::from_u64(EP),
+        source: good.source().clone(),
+    })
+    .unwrap();
+    rig.input.send(Input::Sample(large)).await.unwrap();
+    rig.input.send(Input::Sample(good)).await.unwrap();
+    rig.settle().await;
+    assert_eq!(topics(&rig.take()), ["line1/cnc01/data/b"]);
+    let status = rig.status.borrow().clone();
+    assert_eq!((status.rejected, status.queue.depth), (1, 0));
+    // The last value of the point is sent as state after a reconnect: that goes on too.
+    rig.connect_then_lose().await;
+    rig.connect().await;
+    assert_eq!(rig.take().len(), 4);
+    assert!(rig.status.borrow().connected);
 }

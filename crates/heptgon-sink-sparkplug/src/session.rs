@@ -97,6 +97,8 @@ pub struct NodeSession {
     seq: u64,
     born: bool,
     devices: BTreeMap<String, Device>,
+    /// Room for the metrics of a DBIRTH in bytes.
+    max_birth: usize,
 }
 
 fn alias_of(index: usize) -> u64 {
@@ -154,6 +156,7 @@ impl NodeSession {
                 .into_iter()
                 .map(|d| (d.id.clone(), Device::new(d)))
                 .collect(),
+            max_birth: usize::MAX,
         }
     }
 
@@ -271,12 +274,28 @@ impl NodeSession {
             .devices
             .get(device)
             .ok_or_else(|| SessionError::UnknownDevice(device.to_owned()))?;
-        let metrics = d
+        let mut metrics = d
             .defs
             .iter()
             .enumerate()
             .map(|(i, def)| mapping::birth_metric(def, alias_of(i), d.latest[i].as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
+        // A device can hold values that no broker takes together: the largest ones are left out,
+        // as if they had not been read yet. Without its birth none of its data could be sent.
+        let size = |m: &Metric| m.encoded_len() + 8;
+        let mut total: usize = metrics.iter().map(size).sum();
+        if total > self.max_birth {
+            let mut order: Vec<usize> = (0..metrics.len()).collect();
+            order.sort_by_key(|i| std::cmp::Reverse(size(&metrics[*i])));
+            for i in order {
+                if total <= self.max_birth {
+                    break;
+                }
+                let empty = mapping::birth_metric(&d.defs[i], alias_of(i), None)?;
+                total = total - size(&metrics[i]) + size(&empty);
+                metrics[i] = empty;
+            }
+        }
         let seq = self.next_seq();
         if let Some(d) = self.devices.get_mut(device) {
             d.born = true;
@@ -292,6 +311,11 @@ impl NodeSession {
             &payload,
             self.qos,
         ))
+    }
+
+    /// The largest payload that the broker takes.
+    pub fn set_max_payload(&mut self, bytes: usize) {
+        self.max_birth = bytes.saturating_sub(64);
     }
 
     /// NBIRTH, then a DBIRTH for every device, in device id order.
