@@ -313,7 +313,23 @@ fn info() -> NodeInfo {
         epoch: Epoch::from_u64(EP),
         started: t(-60_000),
         heartbeat_s: 30,
+        standby_of: None,
+        shared: None,
     }
+}
+
+#[test]
+fn a_status_with_the_shared_config_matches_the_schema() {
+    let mut node = info();
+    node.standby_of = Some(Segment::new("edge-00").unwrap());
+    node.shared = Some(SharedConfig {
+        hierarchy: "0".repeat(16),
+        sinks: "1".repeat(16),
+        connections: "a".repeat(16),
+    });
+    let payload = node_online_payload(&node, t(0));
+    assert!(payload.contains(r#""standby_of":"edge-00","config":{"hierarchy":"0000"#));
+    assert_valid("node-status", &payload);
 }
 
 #[test]

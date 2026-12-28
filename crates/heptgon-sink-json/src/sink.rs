@@ -35,7 +35,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::client::{Events, LinkError, LinkEvent, Publisher};
 use crate::encode::{
-    EncodeError, NodeInfo, OfflineReason, Options, PointMeta, alarm_message,
+    EncodeError, NodeInfo, OfflineReason, Options, PointMeta, SharedConfig, alarm_message,
     connection_event_message, connection_event_payload, connection_status_message,
     connection_status_payload, data_message, meta_message, node_offline_payload,
     node_online_payload, node_status_message,
@@ -121,6 +121,8 @@ pub struct Update {
     pub connections: Vec<ConnectionInfo>,
     /// Connections removed.
     pub removed_connections: Vec<Segment>,
+    /// New hashes of the shared config, told in the node status.
+    pub shared: Option<SharedConfig>,
 }
 
 /// The queue, for the status API and metrics.
@@ -437,6 +439,14 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         for id in &update.removed_connections {
             self.setup.connections.retain(|c| &c.id != id);
             self.connections.remove(id);
+        }
+        if let Some(shared) = update.shared
+            && self.setup.node.shared.as_ref() != Some(&shared)
+        {
+            self.setup.node.shared = Some(shared);
+            if self.connected {
+                self.node_online().await?;
+            }
         }
         for info in update.connections {
             match self.setup.connections.iter_mut().find(|c| c.id == info.id) {

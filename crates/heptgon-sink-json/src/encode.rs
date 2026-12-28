@@ -58,6 +58,33 @@ pub struct NodeInfo {
     pub started: UtcTime,
     /// Seconds between heartbeats.
     pub heartbeat_s: u32,
+    /// The gateway this one stands by for (FR-R06).
+    pub standby_of: Option<Segment>,
+    /// Hashes of what a standby has to have the same as its active gateway.
+    pub shared: Option<SharedConfig>,
+}
+
+/// Hashes of the sections of a config that two gateways of a pair share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedConfig {
+    /// Enterprise, site and hierarchy.
+    pub hierarchy: String,
+    /// Where and how data is published.
+    pub sinks: String,
+    /// Connections and their points.
+    pub connections: String,
+}
+
+impl SharedConfig {
+    /// Name and hash of each section.
+    #[must_use]
+    pub fn sections(&self) -> [(&'static str, &str); 3] {
+        [
+            ("hierarchy", &self.hierarchy),
+            ("sinks", &self.sinks),
+            ("connections", &self.connections),
+        ]
+    }
 }
 
 /// What `meta` says about a point.
@@ -281,6 +308,16 @@ pub fn node_online_payload(info: &NodeInfo, now: UtcTime) -> String {
     o.str("started", &info.started.to_rfc3339_millis());
     o.str("ts", &now.to_rfc3339_millis());
     o.raw("heartbeat_s", &info.heartbeat_s.to_string());
+    if let Some(of) = &info.standby_of {
+        o.str("standby_of", of.as_str());
+    }
+    if let Some(shared) = &info.shared {
+        let mut c = Obj::new();
+        for (name, hash) in shared.sections() {
+            c.str(name, hash);
+        }
+        o.raw("config", &c.finish());
+    }
     o.finish()
 }
 

@@ -547,8 +547,10 @@ node:
 ```
 
 Ia tidak membaca apa pun sampai `edge-01` hilang selama itu. Ada jeda saat pergantian, dan kalau
-gateway pertama hanya kehilangan broker, keduanya membaca untuk sementara. Samakan kedua config
-secara manual.
+gateway pertama hanya kehilangan broker, keduanya membaca untuk sementara.
+
+Samakan kedua config secara manual. Jika beda, layar **Gateway** menyebut bagiannya di bawah
+gateway cadangan (`hierarchy`, `sinks` atau `connections`), dan cadangan itu mencatatnya di log.
 
 ## Agen AI
 

@@ -180,6 +180,8 @@ fn rig_with<Q: Queue + Send + Sync + 'static>(
         epoch: Epoch::from_u64(epoch),
         started: UtcTime::now(),
         heartbeat_s: 30,
+        standby_of: None,
+        shared: None,
     };
     let meta = |p: &str| PointMeta {
         id: pid(p),
@@ -766,6 +768,8 @@ fn the_will_has_no_timestamp() {
         epoch: Epoch::from_u64(EP),
         started: UtcTime::now(),
         heartbeat_s: 30,
+        standby_of: None,
+        shared: None,
     };
     let ns = Namespace::new(
         Segment::new("example").unwrap(),

@@ -71,6 +71,8 @@ Read `{ent}/{site}/_heptgon/{node_id}/status`:
 - `online:false` means down. `reason:"shutdown"` is a clean stop (has `ts`).
   `reason:"connection_lost"` is the broker's Last Will (has no `ts`).
 - `online:true` but `ts` older than 3 x `heartbeat_s` means treat as down.
+- `config` holds hashes of the parts of the config that a standby has to share with its active
+  gateway, and `standby_of` names that gateway ([operations.md](operations.md#active-and-standby)).
 - Per-connection state is under `.../connections/{id}/status`: `state` is one of
   `disconnected`, `connecting`, `online`, `degraded`, `retrying`, `stopped`, and
   `error_code` is a code, never free text. The sink also publishes a `connection_state`

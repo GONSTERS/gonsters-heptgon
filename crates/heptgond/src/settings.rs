@@ -58,6 +58,8 @@ pub(crate) fn node_info(
         epoch,
         started,
         heartbeat_s: sink.heartbeat_s,
+        standby_of: config.node.standby.as_ref().map(|s| s.of.clone()),
+        shared: Some(crate::shared::shared_config(config)),
     }
 }
 

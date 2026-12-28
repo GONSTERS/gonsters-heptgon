@@ -253,7 +253,13 @@ Know before relying on it:
 - A standby that cannot reach the broker changes nothing: it does not take over.
 - The clocks of the two gateways are not compared.
 - With a Sparkplug sink, a host sees two edge nodes, the standby one without values.
-- Both configs have to be kept the same by hand. A change of `node.standby` needs a restart.
+- Both configs have to be kept the same by hand. The standby compares them and warns: a log
+  line and an event when they start or stop to differ, `heptgon_standby_config_differs{section}`
+  and a note on the Gateways screen. The sections are `hierarchy` (enterprise, site, hierarchy),
+  `sinks` (address, kind, QoS, retain) and `connections`. Node ids, client ids, broker users and
+  certificates are left out. Only hashes are published, in the node status. An active gateway
+  older than this publishes none, and nothing is compared.
+- A change of `node.standby` needs a restart.
 - Its broker user needs to subscribe to the status topic of the active one.
 
 ## The web UI

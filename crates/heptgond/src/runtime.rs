@@ -20,6 +20,7 @@ use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
 use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
+use heptgon_sink_json::encode::SharedConfig;
 use heptgon_sink_json::sink::{ConnectionInfo, Input, SinkStatus, Update, run as run_sink};
 use heptgon_sink_sparkplug::sink::{
     Input as SparkplugInput, SinkStatus as SparkplugStatus, run as run_sparkplug_sink,
@@ -39,7 +40,7 @@ use crate::settings::{
     sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
-use crate::standby::watch_active;
+use crate::standby::{Compare, watch_active};
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
@@ -132,6 +133,8 @@ struct Daemon<P, E, F> {
     conns: HashMap<String, ConnHandle>,
     /// A standby while the other gateway reads: no connection runs.
     standing_by: bool,
+    /// What a standby compares with its active gateway; follows a reload.
+    shared: watch::Sender<SharedConfig>,
     next_generation: u64,
     exits: mpsc::UnboundedSender<SinkExit>,
     _types: std::marker::PhantomData<fn() -> (P, E)>,
@@ -322,7 +325,16 @@ where
             (self.connect)(&link).map_err(|e| StartError::Other(format!("standby: {e}")))?;
         let after = standby.takeover_after;
         Ok(tokio::spawn(watch_active(
-            publisher, events, topic, after, active,
+            publisher,
+            events,
+            topic,
+            after,
+            active,
+            Compare {
+                mine: self.shared.subscribe(),
+                status: Arc::clone(&self.status),
+                of: standby.of.to_string(),
+            },
         )))
     }
 
@@ -711,7 +723,16 @@ where
         }
 
         // Tell the sinks that kept running which points and connections changed (meta).
-        let mut update = Update::default();
+        let shared = crate::shared::shared_config(&new);
+        let _ = self.shared.send_if_modified(|old| {
+            let changed = *old != shared;
+            old.clone_from(&shared);
+            changed
+        });
+        let mut update = Update {
+            shared: Some(shared),
+            ..Update::default()
+        };
         let touched: Vec<&ConnectionConfig> = new
             .connections
             .iter()
@@ -754,13 +775,7 @@ where
         for warning in new.replay_warnings() {
             tracing::warn!("{warning}");
         }
-        if !(update.points.is_empty()
-            && update.removed_points.is_empty()
-            && update.connections.is_empty()
-            && update.removed_connections.is_empty())
-        {
-            self.broadcast(Input::Update(update)).await;
-        }
+        self.broadcast(Input::Update(update)).await;
 
         (control.applied)(Arc::clone(&new));
         control.initial_hash = after;
@@ -839,6 +854,7 @@ where
         sinks: HashMap::new(),
         conns: HashMap::new(),
         standing_by: config.node.standby.is_some(),
+        shared: watch::channel(crate::shared::shared_config(&config)).0,
         next_generation: 0,
         exits,
         _types: std::marker::PhantomData,

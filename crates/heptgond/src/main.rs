@@ -17,6 +17,7 @@ mod reload;
 mod runtime;
 mod secrets;
 mod settings;
+mod shared;
 mod sparkplug_feed;
 mod standby;
 mod status;

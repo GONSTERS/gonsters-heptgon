@@ -545,7 +545,10 @@ node:
 ```
 
 It reads nothing until `edge-01` is gone for that time. There is a gap during the change, and if the
-first gateway only loses the broker, both read for a while. Keep both configs the same by hand.
+first gateway only loses the broker, both read for a while.
+
+Keep both configs the same by hand. If they differ, **Gateways** says which part under the standby
+(`hierarchy`, `sinks` or `connections`), and the standby logs it.
 
 ## AI agents
 
