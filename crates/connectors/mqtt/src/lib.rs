@@ -200,13 +200,14 @@ impl Shared {
             return;
         };
         let mut matched = false;
+        let parsed = extract::Parsed::new(payload);
         for e in router
             .entries
             .iter()
             .filter(|e| topic::matches(&e.filter, topic))
         {
             matched = true;
-            let reading = match extract::extract(payload, e.pointer.as_deref(), &e.ty) {
+            let reading = match extract::extract(&parsed, e.pointer.as_deref(), &e.ty) {
                 Ok(v) => Reading::good(v, None),
                 Err(reason) => Reading::bad(reason),
             };

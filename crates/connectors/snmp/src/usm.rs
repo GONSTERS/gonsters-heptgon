@@ -110,6 +110,20 @@ pub(crate) struct Engine {
     pub(crate) time: u32,
 }
 
+/// Seconds that a message may be late (RFC 3414, 2.2.3).
+const TIME_WINDOW: u32 = 150;
+
+impl Engine {
+    /// Whether `heard`, from an authentic message, can be from now. `self` is the engine with
+    /// the time it should have by now. An older message is one that somebody sends again.
+    pub(crate) fn accepts(&self, heard: &Self) -> bool {
+        heard.id == self.id
+            && (heard.boots > self.boots
+                || (heard.boots == self.boots
+                    && heard.time.saturating_add(TIME_WINDOW) >= self.time))
+    }
+}
+
 /// Keys of one user for one engine.
 #[derive(Debug, Clone)]
 pub(crate) struct Keys {
@@ -296,6 +310,29 @@ mod tests {
         let last = m.len() - 1;
         m[last] ^= 1;
         assert!(unwrap(&m, Some(&k)).is_none(), "changed ciphertext");
+    }
+
+    #[test]
+    fn an_answer_from_another_time_is_not_timely() {
+        let known = Engine {
+            id: vec![1, 2, 3, 4, 5],
+            boots: 3,
+            time: 1000,
+        };
+        let at = |boots, time| Engine {
+            boots,
+            time,
+            ..known.clone()
+        };
+        assert!(known.accepts(&at(3, 1000)));
+        assert!(known.accepts(&at(3, 850)));
+        assert!(known.accepts(&at(3, 5000)));
+        assert!(known.accepts(&at(4, 0)));
+        assert!(!known.accepts(&at(3, 849)));
+        assert!(!known.accepts(&at(2, 9000)));
+        let mut other = at(3, 1000);
+        other.id = vec![9; 5];
+        assert!(!known.accepts(&other));
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod usm;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_core::epoch::Epoch;
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
 use tokio::net::{UdpSocket, lookup_host};
@@ -92,7 +93,6 @@ pub struct SnmpOptions {
 struct Link {
     socket: UdpSocket,
     wait: Duration,
-    id: i32,
     salt: u64,
     /// SNMPv3 state: the engine as discovered, when its time was read, and the keys.
     v3: Option<(Engine, Instant, Keys)>,
@@ -175,14 +175,17 @@ impl Link {
         ))
     }
 
-    fn next_id(&mut self) -> i32 {
-        self.id = self.id.wrapping_add(1) & i32::MAX;
+    /// A random id: with ids in sequence, answers recorded earlier would fit again some day.
+    fn next_id(&mut self) -> Result<i32, ConnectorError> {
         self.salt = self.salt.wrapping_add(1);
-        self.id
+        let random = Epoch::generate()
+            .map_err(|e| ConnectorError::Connect(e.to_string()))?
+            .as_u64();
+        Ok(i32::try_from(random >> 33).unwrap_or(0))
     }
 
     async fn discover(&mut self) -> Result<Engine, ConnectorError> {
-        let id = self.next_id();
+        let id = self.next_id()?;
         let message = usm::wrap(
             id,
             &Engine::default(),
@@ -201,7 +204,7 @@ impl Link {
     }
 
     async fn get(&mut self, security: &Security, oids: &[&[u8]]) -> Result<Pdu, ConnectorError> {
-        let id = self.next_id();
+        let id = self.next_id()?;
         let request = pdu::get(id, oids);
         let wanted = move |p: &Pdu| p.request_id == i64::from(id) && p.kind == pdu::RESPONSE;
         match security {
@@ -238,7 +241,8 @@ impl Link {
                             let p = pdu::parse(&r.pdu)?;
                             // A response must be as protected as the request; only a report,
                             // which carries no data, may be less.
-                            let trusted = r.authentic && (r.private || !private);
+                            let trusted =
+                                r.authentic && (r.private || !private) && now.accepts(&r.engine);
                             (p.kind == pdu::REPORT || (trusted && wanted(&p))).then_some((r, p))
                         })
                         .await?;
@@ -304,7 +308,6 @@ impl Connector for SnmpConnector {
         let mut link = Link {
             socket,
             wait: o.timeout,
-            id: i32::try_from(seed & 0x3FFF_FFFF).unwrap_or(0),
             salt: seed,
             v3: None,
         };
@@ -373,5 +376,25 @@ impl Connector for SnmpConnector {
         }
         *guard = Some(link);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// An old answer is only of use to somebody who can guess the id of the next request.
+    #[tokio::test]
+    async fn request_ids_do_not_follow_each_other() {
+        let mut link = Link {
+            socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            wait: Duration::from_secs(1),
+            salt: 0,
+            v3: None,
+        };
+        let ids: Vec<i64> = (0..8).map(|_| link.next_id().unwrap().into()).collect();
+        assert!(ids.iter().all(|id| *id >= 0));
+        assert!(ids.windows(2).all(|w| (w[1] - w[0]).abs() > 1), "{ids:?}");
     }
 }

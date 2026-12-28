@@ -30,7 +30,7 @@ pub fn payload(data: &[u8]) {
         return;
     };
     let pointer = [None, Some(""), Some("/a"), Some("/a/0/b")][usize::from(pointer % 4)];
-    let _ = extract::extract(rest, pointer, ty(n));
+    let _ = extract::extract(&extract::Parsed::new(rest), pointer, ty(n));
 }
 
 #[cfg(test)]

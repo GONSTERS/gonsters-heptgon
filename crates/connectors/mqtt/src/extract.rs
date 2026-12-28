@@ -6,6 +6,8 @@
 //! type takes the payload as a JSON scalar or as plain text (`21.5`, `true`, `"x"`).
 //! A value that does not fit the declared type is a bad reading (`type_mismatch`), never a guess.
 
+use std::cell::OnceCell;
+
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::{DataType, Value};
 use serde_json::Value as Json;
@@ -23,12 +25,34 @@ pub(crate) fn supported(ty: &DataType) -> bool {
     !matches!(ty, DataType::DateTime | DataType::Array(_))
 }
 
+/// A payload, parsed at most once: many points can read the same large message.
+pub(crate) struct Parsed<'a> {
+    payload: &'a [u8],
+    json: OnceCell<Option<Json>>,
+}
+
+impl<'a> Parsed<'a> {
+    pub(crate) fn new(payload: &'a [u8]) -> Self {
+        Self {
+            payload,
+            json: OnceCell::new(),
+        }
+    }
+
+    fn json(&self) -> Option<&Json> {
+        self.json
+            .get_or_init(|| serde_json::from_slice(self.payload).ok())
+            .as_ref()
+    }
+}
+
 /// The value for a point, or the reason it is bad.
 pub(crate) fn extract(
-    payload: &[u8],
+    parsed: &Parsed<'_>,
     pointer: Option<&str>,
     ty: &DataType,
 ) -> Result<Value, QualityReason> {
+    let payload = parsed.payload;
     if pointer.is_none() {
         match ty {
             DataType::Bytes => return Ok(Value::Bytes(payload.to_vec())),
@@ -41,17 +65,13 @@ pub(crate) fn extract(
         }
     }
     let text = std::str::from_utf8(payload).map_err(|_| QualityReason::TypeMismatch)?;
-    let json = match serde_json::from_str::<Json>(text) {
-        Ok(j) => j,
+    match (parsed.json(), pointer) {
+        (Some(json), Some(p)) => convert(json.pointer(p).ok_or(QualityReason::TypeMismatch)?, ty),
+        (Some(json), None) => convert(json, ty),
         // Plain text such as `21.5` is JSON already; `hello` is not: keep it as a string.
-        Err(_) if pointer.is_none() => Json::String(text.trim().to_owned()),
-        Err(_) => return Err(QualityReason::TypeMismatch),
-    };
-    let selected = match pointer {
-        Some(p) => json.pointer(p).ok_or(QualityReason::TypeMismatch)?,
-        None => &json,
-    };
-    convert(selected, ty)
+        (None, None) => convert(&Json::String(text.trim().to_owned()), ty),
+        (None, Some(_)) => Err(QualityReason::TypeMismatch),
+    }
 }
 
 fn convert(j: &Json, ty: &DataType) -> Result<Value, QualityReason> {
@@ -118,7 +138,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn x(payload: &str, ptr: Option<&str>, ty: DataType) -> Result<Value, QualityReason> {
-        extract(payload.as_bytes(), ptr, &ty)
+        extract(&Parsed::new(payload.as_bytes()), ptr, &ty)
     }
 
     #[test]
@@ -135,7 +155,7 @@ mod tests {
             Ok(Value::String("\"q\"".into()))
         );
         assert_eq!(
-            extract(&[1, 2, 3], None, &DataType::Bytes),
+            extract(&Parsed::new(&[1, 2, 3]), None, &DataType::Bytes),
             Ok(Value::Bytes(vec![1, 2, 3]))
         );
         assert_eq!(
@@ -183,7 +203,7 @@ mod tests {
             );
         }
         assert_eq!(
-            extract(&[0xFF, 0xFE], None, &DataType::String),
+            extract(&Parsed::new(&[0xFF, 0xFE]), None, &DataType::String),
             Err(QualityReason::TypeMismatch)
         );
         assert_eq!(x("1.0", None, DataType::Int32), Ok(Value::I32(1)));
@@ -202,7 +222,7 @@ mod tests {
         #[test]
         fn arbitrary_bytes_never_panic(payload in proptest::collection::vec(any::<u8>(), 0..200), ptr in proptest::option::of("[/a-z0-9]{0,8}")) {
             for ty in [DataType::Bool, DataType::Int8, DataType::UInt64, DataType::Float32, DataType::String, DataType::Json, DataType::Bytes] {
-                let _ = extract(&payload, ptr.as_deref(), &ty);
+                let _ = extract(&Parsed::new(&payload), ptr.as_deref(), &ty);
             }
         }
     }

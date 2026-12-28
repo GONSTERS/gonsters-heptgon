@@ -122,13 +122,12 @@ pub(crate) fn reading(dv: &DataValue) -> Reading {
 }
 
 /// A failed service call to a connector error.
+/// Never a permanent error: the status comes from the network.
 pub(crate) fn error(status: StatusCode, what: &str) -> ConnectorError {
     let name = status.to_string();
     let text = format!("{what}: {name}");
     if status == StatusCode::BadTimeout || status == StatusCode::BadRequestTimeout {
         ConnectorError::Timeout(text)
-    } else if status == StatusCode::BadNodeIdUnknown || status == StatusCode::BadNodeIdInvalid {
-        ConnectorError::Config(text)
     } else if name.contains("Certificate")
         || name.contains("Identity")
         || name.contains("Security")
@@ -254,7 +253,7 @@ mod tests {
         ));
         assert!(matches!(
             error(StatusCode::BadNodeIdUnknown, "read"),
-            ConnectorError::Config(_)
+            ConnectorError::Protocol(_)
         ));
         assert!(matches!(
             error(StatusCode::BadCertificateUntrusted, "connect"),

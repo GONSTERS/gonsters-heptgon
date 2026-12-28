@@ -1419,6 +1419,7 @@ dependencies = [
  "heptgon-connector-sdk",
  "heptgon-core",
  "proptest",
+ "rustix 1.1.7",
  "serde_json",
  "tokio",
 ]

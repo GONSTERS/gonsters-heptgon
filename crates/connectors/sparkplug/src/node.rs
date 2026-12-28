@@ -171,7 +171,7 @@ impl Node {
             self.devices.clear();
             self.bd_seq = bd_seq(payload);
         } else if let (Some(last), Some(seq)) = (self.seq, payload.seq)
-            && seq != (last + 1) % 256
+            && seq != last.wrapping_add(1) % 256
         {
             self.gap(&mut out);
         }
@@ -184,16 +184,19 @@ impl Node {
             }
             return out;
         }
+        // By name: a message can hold very many metrics that nobody asked for.
+        let mut wanted: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, p) in self.points.iter().enumerate() {
+            if p.key.0 == device {
+                wanted.entry(p.key.1.clone()).or_default().push(index);
+            }
+        }
         let birth = kind.ends_with("BIRTH");
         if birth {
             let mut known = Device::default();
             for m in &payload.metrics {
                 let Some(name) = &m.name else { continue };
-                let wanted = self
-                    .points
-                    .iter()
-                    .any(|p| p.key.0 == device && p.key.1 == *name);
-                if let (true, Some(code)) = (wanted, m.datatype) {
+                if let (true, Some(code)) = (wanted.contains_key(name), m.datatype) {
                     known.types.insert(name.clone(), code);
                     if let Some(alias) = m.alias {
                         known.aliases.insert(alias, name.clone());
@@ -219,12 +222,9 @@ impl Node {
             let Some(code) = m.datatype.or_else(|| known?.types.get(&name).copied()) else {
                 continue;
             };
-            for index in 0..self.points.len() {
-                let p = &self.points[index];
-                if p.key.0 == device && p.key.1 == name {
-                    let r = reading(m, code, &p.ty, payload.timestamp);
-                    self.set(index, r, &mut out);
-                }
+            for index in wanted.get(&name).into_iter().flatten() {
+                let r = reading(m, code, &self.points[*index].ty, payload.timestamp);
+                self.set(*index, r, &mut out);
             }
         }
         out

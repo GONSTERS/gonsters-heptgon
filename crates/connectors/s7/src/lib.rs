@@ -147,7 +147,9 @@ impl Connector for S7Connector {
                 link.pdu()
             );
             link.close().await;
-            return Err(ConnectorError::Config(message));
+            // Not a permanent error: whoever answers once in place of the PLC could stop the
+            // connection for good with it.
+            return Err(ConnectorError::Protocol(message));
         }
         *self.link.get_mut() = Some(link);
         Ok(())
