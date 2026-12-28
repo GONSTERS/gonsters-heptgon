@@ -254,7 +254,8 @@ On the gateway the same is `heptgonctl import --tia-tags tags.sdf` or
 
 ### By browsing (OPC UA)
 
-1. In the form of an `opcua` connection, select **Browse**.
+1. In the form of an `opcua`, `eip` or `ads` connection, select **Browse**. `eip` lists the tags of
+   a Logix controller, `ads` the symbols of the PLC; structures are left out.
 2. Tick the variables you need. Choose a data type where the server gives none.
 3. Add the ticked ones to the points. Browsing stops at 2,000 nodes or 6 levels.
 
@@ -688,7 +689,7 @@ heptgonctl status                 state of the gateway
 heptgonctl connections [ID]       connections and their counters
 heptgonctl sinks [ID]             outputs and queues
 heptgonctl test-read ID [POINT]   one read, nothing is published
-heptgonctl browse ID              variables of an OPC UA server
+heptgonctl browse ID              variables of an OPC UA server, tags of eip and ads
 heptgonctl reload                 read the config file again
 heptgonctl validate --config F    check a config file
 ```

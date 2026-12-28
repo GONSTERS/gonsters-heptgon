@@ -44,8 +44,36 @@ impl Shared {
     fn answer(&self, command: u16, data: &[u8]) -> (u32, Vec<u8>) {
         let (group, offset) = (le(data, 0), le(data, 4));
         self.requests.lock().unwrap().push((command, group));
-        let write = &data[16..];
         let table = symbols();
+        if command == 2 {
+            let mut list = Vec::new();
+            // MAIN.Motor is a structure (type 65).
+            let all = table
+                .iter()
+                .map(|s| (s.0, s.1, s.2.len()))
+                .chain([("MAIN.Motor", 65, 8)]);
+            for (name, kind, size) in all {
+                let entry = 30 + name.len() + 3;
+                for v in [entry as u32, 0x4020, 0, size as u32, kind, 0] {
+                    list.extend(v.to_le_bytes());
+                }
+                for v in [name.len() as u16, 0, 0] {
+                    list.extend(v.to_le_bytes());
+                }
+                list.extend(name.as_bytes());
+                list.extend([0; 3]);
+            }
+            return match group {
+                0xF00C => {
+                    let mut info = 7u32.to_le_bytes().to_vec();
+                    info.extend((list.len() as u32).to_le_bytes());
+                    (0, info)
+                }
+                0xF00B => (0, list),
+                _ => (0x702, Vec::new()),
+            };
+        }
+        let write = &data[16..];
         let mut out = Vec::new();
         match group {
             0xF009 => {

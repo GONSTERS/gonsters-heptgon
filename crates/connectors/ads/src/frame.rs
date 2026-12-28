@@ -1,13 +1,22 @@
 //! AMS/TCP and the ADS requests this connector sends.
 //!
-//! Only two requests can be built: "symbol information by name" and "sum read". Both travel as
-//! the ADS command `ReadWrite` with a fixed read-only index group (`0xF009`, `0xF080`). There is no
-//! builder for the Write command, for any other index group or for Write Control (FR-M07).
+//! Only four requests can be built: "symbol information by name" and "sum read", as the ADS
+//! command `ReadWrite` with a fixed read-only index group (`0xF009`, `0xF080`), and for a browse
+//! the two symbol uploads, as the command `Read` (`0xF00C`, `0xF00B`). There is no builder for the
+//! Write command, for any other index group or for Write Control (FR-M07).
 
 use heptgon_core::value::{DataType, Value};
 
 /// ADS command `ReadWrite`.
-const READ_WRITE: u16 = 9;
+pub(crate) const READ_WRITE: u16 = 9;
+/// ADS command `Read`.
+pub(crate) const READ: u16 = 2;
+/// Index group: how many symbols there are and how long their list is.
+pub(crate) const UPLOAD_INFO: u32 = 0xF00C;
+/// Index group: the list of all symbols.
+pub(crate) const UPLOAD: u32 = 0xF00B;
+/// Largest symbol list accepted.
+pub(crate) const MAX_UPLOAD: usize = 4 * 1024 * 1024;
 /// Index group: symbol information by name.
 const SYMBOL_INFO_BY_NAME: u32 = 0xF009;
 /// Index group: read several values at once.
@@ -55,6 +64,23 @@ fn u32_at(data: &[u8], at: usize) -> Result<u32, FrameError> {
         .ok_or_else(|| bad("short data"))
 }
 
+fn request(route: Route, invoke: u32, command: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER + data.len());
+    out.extend([0, 0]);
+    out.extend(u32::try_from(32 + data.len()).unwrap_or(0).to_le_bytes());
+    out.extend(route.target);
+    out.extend(route.target_port.to_le_bytes());
+    out.extend(route.source);
+    out.extend(route.source_port.to_le_bytes());
+    out.extend(command.to_le_bytes());
+    out.extend(4u16.to_le_bytes()); // state: ADS command, request
+    out.extend(u32::try_from(data.len()).unwrap_or(0).to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out.extend(invoke.to_le_bytes());
+    out.extend(data);
+    out
+}
+
 fn read_write(
     route: Route,
     invoke: u32,
@@ -69,20 +95,16 @@ fn read_write(
     data.extend(read.to_le_bytes());
     data.extend(u32::try_from(write.len()).unwrap_or(0).to_le_bytes());
     data.extend(write);
-    let mut out = Vec::with_capacity(HEADER + data.len());
-    out.extend([0, 0]);
-    out.extend(u32::try_from(32 + data.len()).unwrap_or(0).to_le_bytes());
-    out.extend(route.target);
-    out.extend(route.target_port.to_le_bytes());
-    out.extend(route.source);
-    out.extend(route.source_port.to_le_bytes());
-    out.extend(READ_WRITE.to_le_bytes());
-    out.extend(4u16.to_le_bytes()); // state: ADS command, request
-    out.extend(u32::try_from(data.len()).unwrap_or(0).to_le_bytes());
-    out.extend(0u32.to_le_bytes());
-    out.extend(invoke.to_le_bytes());
-    out.extend(data);
-    out
+    request(route, invoke, READ_WRITE, &data)
+}
+
+/// Reads one of the two symbol uploads: [`UPLOAD_INFO`] or [`UPLOAD`].
+pub(crate) fn upload(route: Route, invoke: u32, group: u32, length: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity(12);
+    data.extend(group.to_le_bytes());
+    data.extend(0u32.to_le_bytes());
+    data.extend(length.to_le_bytes());
+    request(route, invoke, READ, &data)
 }
 
 /// Asks where the symbol `name` lives and what type it is.
@@ -107,16 +129,21 @@ pub(crate) fn sum_read(route: Route, invoke: u32, symbols: &[Symbol]) -> Vec<u8>
 }
 
 /// Checks the two headers and returns how much data follows.
-pub(crate) fn header(head: &[u8; HEADER], invoke: u32) -> Result<usize, FrameError> {
+pub(crate) fn header(
+    head: &[u8; HEADER],
+    invoke: u32,
+    command: u16,
+    most: usize,
+) -> Result<usize, FrameError> {
     let u16_at = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]);
     let data = usize::try_from(u32_at(head, 26)?).map_err(|_| bad("length"))?;
     if head[..2] != [0, 0]
-        || data > MAX_DATA
+        || data > most
         || usize::try_from(u32_at(head, 2)?).ok() != Some(32 + data)
     {
         return Err(bad("not an AMS/TCP message"));
     }
-    if u16_at(22) != READ_WRITE || u16_at(24) & 1 != 1 || u32_at(head, 34)? != invoke {
+    if u16_at(22) != command || u16_at(24) & 1 != 1 || u32_at(head, 34)? != invoke {
         return Err(bad("answer to another request"));
     }
     Ok(data)
@@ -207,6 +234,55 @@ pub(crate) fn decode(kind: u32, ty: &DataType, data: &[u8]) -> Option<Value> {
     })
 }
 
+/// One symbol of the upload: name, size in bytes and ADS type.
+pub(crate) struct Listed {
+    pub(crate) name: String,
+    pub(crate) size: u32,
+    pub(crate) kind: u32,
+}
+
+/// Parses the symbol list: entries of a length, the fields of [`Symbol`] and the name.
+pub(crate) fn parse_upload(mut data: &[u8]) -> Result<Vec<Listed>, FrameError> {
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        let len = usize::try_from(u32_at(data, 0)?).map_err(|_| bad("length"))?;
+        let entry = data.get(..len).ok_or_else(|| bad("short symbol list"))?;
+        let name_len = entry
+            .get(24..26)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+            .ok_or_else(|| bad("short symbol"))?;
+        let name = entry
+            .get(30..30 + name_len)
+            .ok_or_else(|| bad("short symbol name"))?;
+        out.push(Listed {
+            name: String::from_utf8_lossy(name).into_owned(),
+            size: u32_at(entry, 12)?,
+            kind: u32_at(entry, 16)?,
+        });
+        data = &data[len..];
+    }
+    Ok(out)
+}
+
+/// The point type that holds an ADS type, if there is one.
+pub(crate) fn point_type(kind: u32) -> Option<DataType> {
+    Some(match kind {
+        BOOL => DataType::Bool,
+        SINT => DataType::Int8,
+        USINT => DataType::UInt8,
+        INT => DataType::Int16,
+        UINT => DataType::UInt16,
+        DINT => DataType::Int32,
+        UDINT => DataType::UInt32,
+        LINT => DataType::Int64,
+        ULINT => DataType::UInt64,
+        REAL => DataType::Float32,
+        LREAL => DataType::Float64,
+        STRING => DataType::String,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,7 +339,7 @@ mod tests {
         ) {
             let mut h = [0u8; HEADER];
             h.copy_from_slice(&head);
-            let _ = header(&h, 1);
+            let _ = header(&h, 1, READ_WRITE, MAX_DATA);
             let _ = result(&h, &data);
             let _ = parse_symbol(&data);
             let _ = parse_sum(&data, &[Symbol { group: 0, offset: 0, size, kind: 0 }; 3]);

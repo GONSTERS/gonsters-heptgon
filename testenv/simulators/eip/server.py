@@ -1,6 +1,7 @@
 """Minimal EtherNet/IP (CIP) test server with scripted tags and a request log.
 
-Speaks RegisterSession and SendRRData: Read Tag, Multiple Service Packet and Unconnected Send.
+Speaks RegisterSession and SendRRData: Read Tag, Multiple Service Packet, Unconnected Send and
+the symbol list (Get Instance Attribute List of class 0x6B).
 Every CIP service is logged as JSON on stdout; any other service is logged with "WRITE": true, so
 the Heptgon read-only proof can fail on it. Fidelity: written for this project from the protocol
 description, by the same author as the connector. It says nothing about a real controller.
@@ -57,6 +58,16 @@ def tag_of(path):
     return name
 
 
+# Symbol lists by scope: instance, name, type. A struct, a system tag and a program are included.
+SYMBOLS = {
+    "": [(1, "Real", 0x00CA), (2, "Int", 0x00C3), (3, "Name", 0x8FCE), (5, "Line", 0xA123),
+         (8, "Counts", 0x20C4), (9, "__internal", 0x00C4), (12, "Hidden", 0x10C4),
+         (20, "Program:Main", 0x1068), (21, "Flag", 0x00C1)],
+    "Program:Main": [(1, "Speed", 0x00C3)],
+}
+PAGE = 3
+
+
 def cip(msg, depth=0):
     service, words = msg[0], msg[1]
     path, data = msg[2:2 + words * 2], msg[2 + words * 2:]
@@ -76,6 +87,14 @@ def cip(msg, depth=0):
             at += len(r)
         status = 0x1E if any(r[2] for r in replies) else 0
         return reply + bytes([status, 0]) + out + b"".join(replies)
+    if service == 0x55:
+        scope = tag_of(path[:-6]) if len(path) > 6 else ""
+        start = struct.unpack_from("<H", path, len(path) - 2)[0]
+        log({"service": service, "scope": scope, "start": start})
+        entries = [e for e in SYMBOLS.get(scope, []) if e[0] >= start]
+        out = b"".join(struct.pack("<IH", i, len(n)) + n.encode() + struct.pack("<H", t)
+                       for i, n, t in entries[:PAGE])
+        return reply + bytes([6 if len(entries) > PAGE else 0, 0]) + out
     if service == 0x4C:
         name = tag_of(path)
         log({"service": service, "tag": name})

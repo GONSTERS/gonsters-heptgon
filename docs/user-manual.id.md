@@ -256,7 +256,8 @@ Di gateway, hal yang sama: `heptgonctl import --tia-tags tags.sdf` atau
 
 ### Dengan menjelajah (OPC UA)
 
-1. Di form koneksi `opcua`, pilih **Jelajahi**.
+1. Di form koneksi `opcua`, `eip` atau `ads`, pilih **Jelajahi**. `eip` menampilkan tag kontroler
+   Logix, `ads` menampilkan symbol PLC; struktur tidak diikutkan.
 2. Centang variabel yang diperlukan. Pilih tipe data kalau server tidak memberikannya.
 3. Tambahkan yang dicentang ke titik. Penjelajahan berhenti di 2.000 node atau 6 tingkat.
 
@@ -688,7 +689,7 @@ heptgonctl status                 status gateway
 heptgonctl connections [ID]       koneksi dan penghitungnya
 heptgonctl sinks [ID]             tujuan dan antrean
 heptgonctl test-read ID [POINT]   sekali baca, tidak diterbitkan
-heptgonctl browse ID              variabel server OPC UA
+heptgonctl browse ID              variabel server OPC UA, tag eip dan ads
 heptgonctl reload                 baca ulang file config
 heptgonctl validate --config F    periksa file config
 ```

@@ -152,6 +152,38 @@ async fn only_read_services_are_ever_sent() {
 }
 
 #[tokio::test]
+async fn a_browse_lists_the_readable_tags_of_every_scope() {
+    for slot in [None, Some(0)] {
+        let plc = Plc::start().await;
+        let o = EipOptions {
+            slot,
+            ..plc.options()
+        };
+        let mut c = EipConnector::new(o, &[]).unwrap();
+        c.connect().await.unwrap();
+        let found: Vec<_> = c
+            .browse()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|n| (n.address, n.data_type.unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Real".to_owned(), DataType::Float32),
+                ("Name".to_owned(), DataType::String),
+                ("Counts[0]".to_owned(), DataType::Int32),
+                ("Program:Main.Speed".to_owned(), DataType::Int16),
+            ],
+            "slot {slot:?}"
+        );
+        let seen = plc.shared.services.lock().unwrap().clone();
+        assert!(seen.iter().all(|s| [0x55, 0x52].contains(s)), "{seen:?}");
+    }
+}
+
+#[tokio::test]
 async fn bad_tags_stop_the_connector_before_it_starts() {
     let plc = Plc::start().await;
     let e = EipConnector::new(plc.options(), &[spec("a", "1x", DataType::Bool)]).unwrap_err();

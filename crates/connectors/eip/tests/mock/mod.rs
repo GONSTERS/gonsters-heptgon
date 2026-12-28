@@ -101,6 +101,37 @@ impl Shared {
                 Some(v) => r.extend(v),
                 None => r[2] = 0x04,
             },
+            0x55 => {
+                // Instance, name, type, by scope. Three to a page.
+                let program = path.len() > 6;
+                let start = u32::from(u16::from_le_bytes([
+                    path[path.len() - 2],
+                    path[path.len() - 1],
+                ]));
+                let all: &[(u32, &str, u16)] = if program {
+                    &[(1, "Speed", 0x00C3)]
+                } else {
+                    &[
+                        (1, "Real", 0x00CA),
+                        (2, "Name", 0x8FCE),
+                        (3, "Motor", 0x8123),
+                        (5, "Counts", 0x20C4),
+                        (9, "__internal", 0x00C4),
+                        (12, "System", 0x10C4),
+                        (20, "Program:Main", 0x1068),
+                    ]
+                };
+                let left: Vec<_> = all.iter().filter(|e| e.0 >= start).collect();
+                for (instance, name, kind) in left.iter().take(3).copied() {
+                    r.extend(instance.to_le_bytes());
+                    r.extend((name.len() as u16).to_le_bytes());
+                    r.extend(name.as_bytes());
+                    r.extend(kind.to_le_bytes());
+                }
+                if left.len() > 3 {
+                    r[2] = 6;
+                }
+            }
             _ => r[2] = 0x08,
         }
         r

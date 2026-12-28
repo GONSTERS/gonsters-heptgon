@@ -1,6 +1,6 @@
 """Minimal ADS (AMS/TCP) test server with scripted variables and a request log.
 
-Answers "symbol information by name" and "sum read" only. Every request is logged as JSON on
+Answers "symbol information by name", "sum read" and the two symbol uploads only. Every request is logged as JSON on
 stdout; anything else (Write, Write Control, another index group) is logged with "WRITE": true, so
 the Heptgon read-only proof can fail on it. Fidelity: written for this project from the protocol
 description, by the same author as the connector. It says nothing about a real TwinCAT system.
@@ -27,8 +27,27 @@ def log(rec):
     print(json.dumps(rec), flush=True)
 
 
+def symbol_list():
+    out = b""
+    for i, name in enumerate(NAMES + ["MAIN.Motor"]):
+        # MAIN.Motor is a structure (type 65): a browse leaves it out.
+        kind, value = SYMBOLS.get(name, (65, bytes(8)))
+        text = name.encode() + b"\0"
+        out += struct.pack("<IIIIIIHHH", 30 + len(text) + 2, GROUP, i, len(value), kind, 0,
+                           len(text) - 1, 0, 0) + text + b"\0\0"
+    return out
+
+
 def answer(command, data):
-    """Returns the ADS result code and payload of a ReadWrite request."""
+    """Returns the ADS result code and payload of a Read or ReadWrite request."""
+    if command == 2 and len(data) == 12:
+        group = struct.unpack_from("<I", data)[0]
+        if group == 0xF00C:
+            log({"command": command, "group": group})
+            return 0, struct.pack("<II", len(NAMES) + 1, len(symbol_list()))
+        if group == 0xF00B:
+            log({"command": command, "group": group})
+            return 0, symbol_list()
     if command != 9 or len(data) < 16:
         log({"command": command, "WRITE": True})
         return 0x701, b""
