@@ -18,6 +18,7 @@
     'http-push': 'JSON, HTTPS push',
     influxdb: 'InfluxDB',
     postgresql: 'PostgreSQL',
+    kafka: 'Kafka',
   };
 
   const drawn = $derived(

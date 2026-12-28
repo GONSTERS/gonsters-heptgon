@@ -35,8 +35,8 @@ use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
-    StartError, connection_devices, connection_metas, http_options, link_settings, node_info,
-    postgres_options, queue_config, queue_dir, queue_error, queue_fsync, sink_setup,
+    StartError, connection_devices, connection_metas, http_options, kafka_options, link_settings,
+    node_info, postgres_options, queue_config, queue_dir, queue_error, queue_fsync, sink_setup,
     sparkplug_devices, sparkplug_link_settings, sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
@@ -173,6 +173,7 @@ where
             SinkKind::MqttSparkplug => self.open_sparkplug_sink(config, sink),
             SinkKind::HttpPush | SinkKind::InfluxDb => self.open_http_sink(config, sink),
             SinkKind::Postgres => self.open_postgres_sink(config, sink),
+            SinkKind::Kafka => self.open_kafka_sink(config, sink),
         }
     }
 
@@ -269,6 +270,18 @@ where
     ) -> Result<Launch<P, E, F>, RunError> {
         let node = node_info(config, sink, self.epoch, self.started);
         let (publisher, events) = heptgon_sink_postgres::connect(postgres_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// Records of a Kafka topic, with a queue and replay of its own (FR-S06).
+    fn open_kafka_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_kafka::connect(kafka_options(sink)?)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
         self.launch_json(config, sink, node, publisher, events)
     }

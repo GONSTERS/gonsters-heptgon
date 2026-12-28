@@ -1892,7 +1892,7 @@
       "type": "object",
       "properties": {
         "batch_max": {
-          "description": "`http-push`, `influxdb` and `postgresql`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
+          "description": "`http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
             "integer",
             "null"
@@ -2028,8 +2028,24 @@
           ],
           "default": null
         },
+        "sasl": {
+          "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "table": {
           "description": "`postgresql` only: `table` or `schema.table` (default `heptgon_samples`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "topic": {
+          "description": "`kafka` only: an existing topic (default `heptgon`).",
           "type": [
             "string",
             "null"

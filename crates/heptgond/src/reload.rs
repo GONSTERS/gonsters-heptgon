@@ -16,8 +16,8 @@ use tokio::sync::oneshot;
 use crate::control::diagnostics;
 use crate::pipeline::{ConnectionPlan, build_plan};
 use crate::settings::{
-    http_options, link_settings, node_info, postgres_options, queue_dir, queue_error,
-    sparkplug_link_settings, sparkplug_setup,
+    http_options, kafka_options, link_settings, node_info, postgres_options, queue_dir,
+    queue_error, sparkplug_link_settings, sparkplug_setup,
 };
 
 /// A reload asked for by the API or by SIGHUP.
@@ -131,6 +131,10 @@ pub(crate) fn prepare_reload(
                 let options = postgres_options(sink).map_err(|e| invalid(e.to_string()))?;
                 heptgon_sink_postgres::check(options)
                     .map_err(|e| invalid(format!("sink '{id}': {e}")))?;
+            } else if sink.kind == SinkKind::Kafka {
+                let options = kafka_options(sink).map_err(|e| invalid(e.to_string()))?;
+                heptgon_sink_kafka::check(options)
+                    .map_err(|e| invalid(format!("sink '{id}': {e}")))?;
             } else {
                 let options = http_options(sink).map_err(|e| invalid(e.to_string()))?;
                 heptgon_sink_http::check(options)
@@ -140,7 +144,9 @@ pub(crate) fn prepare_reload(
             continue;
         }
         let link = match sink.kind {
-            SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres => continue,
+            SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres | SinkKind::Kafka => {
+                continue;
+            }
             SinkKind::MqttJson => {
                 let node = node_info(&config, sink, epoch, started);
                 link_settings(&config, sink, &node)

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use heptgon_config::Config;
-use heptgon_config::model::{MqttVersion, SinkConfig, SinkKind};
+use heptgon_config::model::{MqttVersion, SaslMechanism, SinkConfig, SinkKind};
 use heptgon_config::secret::SecretError;
 use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
@@ -264,6 +264,42 @@ pub(crate) fn postgres_options(
         password,
         tls,
         batch_max: usize::from(database.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the transport of a `kafka` sink is given.
+pub(crate) fn kafka_options(sink: &SinkConfig) -> Result<heptgon_sink_kafka::Options, StartError> {
+    let kafka = sink
+        .kafka
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no Kafka settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    let login = sink
+        .username
+        .clone()
+        .zip(password)
+        .map(|(username, password)| heptgon_sink_kafka::Login {
+            mechanism: match kafka.sasl {
+                SaslMechanism::Plain => heptgon_sink_kafka::Mechanism::Plain,
+                SaslMechanism::ScramSha256 => heptgon_sink_kafka::Mechanism::ScramSha256,
+                SaslMechanism::ScramSha512 => heptgon_sink_kafka::Mechanism::ScramSha512,
+            },
+            username,
+            password,
+        });
+    let host = &sink.url.host;
+    let broker = if host.contains(':') {
+        format!("[{host}]:{}", sink.url.port)
+    } else {
+        format!("{host}:{}", sink.url.port)
+    };
+    Ok(heptgon_sink_kafka::Options {
+        brokers: vec![broker],
+        topic: kafka.topic.clone(),
+        tls,
+        login,
+        batch_max: usize::from(kafka.batch_max),
         timeout: Duration::from_secs(30),
     })
 }

@@ -15,7 +15,10 @@ use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
 use crate::model::StandbyConfig;
-use crate::model::{AggregateFunction, Derived, Edge, FilterFunction, InputRef, ProcessorSettings};
+use crate::model::{
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
+    SaslMechanism,
+};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -545,12 +548,13 @@ fn validate_sink(
         "http-push" => Some(SinkKind::HttpPush),
         "influxdb" => Some(SinkKind::InfluxDb),
         "postgresql" => Some(SinkKind::Postgres),
+        "kafka" => Some(SinkKind::Kafka),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb or postgresql"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"
                 ),
             );
             None
@@ -571,6 +575,7 @@ fn validate_sink(
                     .into())
                 }
             }),
+            Some(SinkKind::Kafka) => parse_kafka_url(&raw.url.value).map(|url| (url, None)),
             _ if http_kind => parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path))),
             _ => parse_url(&raw.url.value).map(|url| (url, None)),
         };
@@ -643,6 +648,7 @@ fn validate_sink(
             match kind {
                 Some(SinkKind::HttpPush | SinkKind::InfluxDb) => "ca_file needs an https:// URL",
                 Some(SinkKind::Postgres) => "ca_file needs TLS: remove sslmode=disable",
+                Some(SinkKind::Kafka) => "ca_file needs a kafkas:// URL",
                 _ => "ca_file needs an mqtts:// URL",
             },
         );
@@ -729,10 +735,14 @@ fn validate_sink(
             }
             None
         }
-        Some(other @ (SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres)) => {
+        Some(
+            other
+            @ (SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres | SinkKind::Kafka),
+        ) => {
             let type_name = match other {
                 SinkKind::HttpPush => "http-push",
                 SinkKind::InfluxDb => "influxdb",
+                SinkKind::Kafka => "kafka",
                 _ => "postgresql",
             };
             for (key, set) in [
@@ -768,7 +778,11 @@ fn validate_sink(
                 problems.add(
                     format!("{base}.url"),
                     Some(&raw.url),
-                    "credentials are only sent over https://",
+                    if other == SinkKind::Kafka {
+                        "credentials are only sent over kafkas://"
+                    } else {
+                        "credentials are only sent over https://"
+                    },
                 );
                 ok = false;
             }
@@ -805,6 +819,11 @@ fn validate_sink(
             None
         }
     };
+    let (topic, sasl) = validate_kafka(&base, raw, kind, problems);
+    if kind == Some(SinkKind::Kafka) && raw.username.is_some() && raw.password.is_none() {
+        problems.add::<()>(format!("{base}.password"), None, "password is required");
+        ok = false;
+    }
     let batch_max = match raw.batch_max.as_ref() {
         None if kind == Some(SinkKind::HttpPush) => Some(DEFAULT_BATCH_MAX),
         None => Some(DEFAULT_DATABASE_BATCH_MAX),
@@ -858,6 +877,14 @@ fn validate_sink(
         http: match &http_path {
             Some(path) if http_kind => Some(HttpPushSettings {
                 path: path.clone(),
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
+        kafka: match kind {
+            Some(SinkKind::Kafka) => Some(KafkaSettings {
+                topic: topic?,
+                sasl: sasl?,
                 batch_max: batch_max?,
             }),
             _ => None,
@@ -1293,6 +1320,95 @@ fn validate_transform(
         out.bit = Some(bit.value);
     }
     ok.then_some(out)
+}
+
+/// The topic and mechanism of a Kafka sink; both keys are refused elsewhere.
+fn validate_kafka(
+    base: &str,
+    raw: &RawSink,
+    kind: Option<SinkKind>,
+    problems: &mut Problems,
+) -> (Option<String>, Option<SaslMechanism>) {
+    if kind != Some(SinkKind::Kafka) {
+        for (key, set) in [("topic", &raw.topic), ("sasl", &raw.sasl)] {
+            if let Some(value) = set {
+                problems.add(
+                    format!("{base}.{key}"),
+                    Some(value),
+                    format!("{key} is only valid for type kafka"),
+                );
+            }
+        }
+        return (None, None);
+    }
+    let topic = match raw.topic.as_ref() {
+        None => Some("heptgon".to_owned()),
+        Some(t) if topic_name_ok(&t.value) => Some(t.value.clone()),
+        Some(t) => {
+            problems.add(
+                format!("{base}.topic"),
+                Some(t),
+                "expected 1 to 249 letters, digits, '.', '_' or '-'",
+            );
+            None
+        }
+    };
+    let sasl = match raw.sasl.as_ref() {
+        None => Some(SaslMechanism::Plain),
+        Some(m) => {
+            let found = match m.value.as_str() {
+                "plain" => Some(SaslMechanism::Plain),
+                "scram-sha-256" => Some(SaslMechanism::ScramSha256),
+                "scram-sha-512" => Some(SaslMechanism::ScramSha512),
+                _ => None,
+            };
+            if found.is_none() {
+                problems.add(
+                    format!("{base}.sasl"),
+                    Some(m),
+                    "expected plain, scram-sha-256 or scram-sha-512",
+                );
+            } else if raw.username.is_none() {
+                problems.add(format!("{base}.sasl"), Some(m), "sasl needs a username");
+                return (topic, None);
+            }
+            found
+        }
+    };
+    (topic, sasl)
+}
+
+fn topic_name_ok(name: &str) -> bool {
+    (1..=249).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// `kafka://host[:port]` (plain) or `kafkas://host[:port]` (TLS): one bootstrap broker.
+fn parse_kafka_url(text: &str) -> Result<BrokerUrl, String> {
+    let expected = "expected a URL like kafkas://host:9093";
+    let (tls, authority) = if let Some(rest) = text.strip_prefix("kafkas://") {
+        (true, rest)
+    } else {
+        (false, text.strip_prefix("kafka://").ok_or(expected)?)
+    };
+    if authority.contains([',', '/', '?', '@']) {
+        return Err(
+            "give one broker as host:port; the rest of the cluster is found from it".into(),
+        );
+    }
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    url.tls = tls;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = 9092;
+    }
+    Ok(url)
 }
 
 fn table_name_ok(name: &str) -> bool {

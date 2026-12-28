@@ -680,7 +680,7 @@ fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
 fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
-        e.contains("expected mqtt-json, mqtt-sparkplug, http-push, influxdb or postgresql"),
+        e.contains("expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"),
         "{e}"
     );
 }
@@ -1071,4 +1071,62 @@ fn database_outputs_take_their_urls() {
         let e = err(&pg.replace(from, to));
         assert!(e.contains(why), "{from} -> {to}: {e}");
     }
+}
+
+#[test]
+fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
+    let plain = PUSH
+        .replace("type: http-push", "type: kafka")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "kafka://broker",
+        )
+        .replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let sink = &Config::parse(&plain).unwrap().sinks[0];
+    assert_eq!(sink.kind, SinkKind::Kafka);
+    assert_eq!((sink.url.port, sink.url.tls), (9092, false));
+    let kafka = sink.kafka.as_ref().unwrap();
+    assert_eq!((kafka.topic.as_str(), kafka.batch_max), ("heptgon", 500));
+
+    let secure = plain
+        .replace("kafka://broker", "kafkas://broker:9093")
+        .replace(
+            "    queue:",
+            "    topic: plant.uns\n    sasl: scram-sha-512\n    username: u\n    \
+         password: ${env:HOME}\n    queue:",
+        );
+    let sink = &Config::parse(&secure).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (9093, true));
+    assert_eq!(
+        sink.kafka.as_ref().unwrap().sasl,
+        heptgon_config::model::SaslMechanism::ScramSha512
+    );
+
+    for (from, to, why) in [
+        (
+            "kafkas://broker:9093",
+            "kafka://broker",
+            "only sent over kafkas://",
+        ),
+        ("broker:9093", "a:9092,b:9092", "one broker"),
+        ("plant.uns", "a/b", "letters, digits"),
+        ("scram-sha-512", "gssapi", "expected plain"),
+        ("    password: ${env:HOME}\n", "", "password is required"),
+        ("    username: u\n", "", "sasl needs a username"),
+        (
+            "    queue:",
+            "    qos: 1\n    queue:",
+            "qos is not used by type kafka",
+        ),
+        (
+            "    queue:",
+            "    table: x\n    queue:",
+            "only valid for type postgresql",
+        ),
+    ] {
+        let e = err(&secure.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    topic: x\n"));
+    assert!(e.contains("topic is only valid for type kafka"), "{e}");
 }

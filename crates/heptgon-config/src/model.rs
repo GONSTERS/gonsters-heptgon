@@ -124,6 +124,8 @@ pub enum SinkKind {
     InfluxDb,
     /// Samples as rows of a PostgreSQL or TimescaleDB table.
     Postgres,
+    /// JSON UNS messages as records of a Kafka topic.
+    Kafka,
 }
 
 impl SinkKind {
@@ -193,6 +195,30 @@ pub struct SinkConfig {
     pub http: Option<HttpPushSettings>,
     /// Table settings. `Some` exactly for [`SinkKind::Postgres`].
     pub database: Option<DatabaseSettings>,
+    /// Topic settings. `Some` exactly for [`SinkKind::Kafka`].
+    pub kafka: Option<KafkaSettings>,
+}
+
+/// How a Kafka login is shown to the broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaslMechanism {
+    /// `plain`.
+    Plain,
+    /// `scram-sha-256`.
+    ScramSha256,
+    /// `scram-sha-512`.
+    ScramSha512,
+}
+
+/// Settings only the Kafka output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaSettings {
+    /// Topic to produce to. It must exist.
+    pub topic: String,
+    /// Used when a user name is set (default `plain`).
+    pub sasl: SaslMechanism,
+    /// Most records in one request (default 500).
+    pub batch_max: u16,
 }
 
 /// Settings only the PostgreSQL output has.

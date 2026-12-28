@@ -176,6 +176,31 @@ The unique key makes a replayed sample harmless (`on conflict do nothing`). A ro
 refuses for its data (SQLSTATE 22 or 23) is dropped alone and counted; any other error keeps the
 data in the queue. Tested with PostgreSQL only, not with TimescaleDB.
 
+### Kafka output (`type: kafka`)
+
+```yaml
+sinks:
+  - id: kafka
+    type: kafka
+    url: kafkas://broker.local:9093   # kafka:// is without TLS and takes no login
+    topic: heptgon                    # default heptgon; it must exist
+    sasl: scram-sha-512               # plain (default), scram-sha-256 or scram-sha-512
+    username: heptgon
+    password: ${env:KAFKA_PASSWORD}
+    queue: { overflow: drop_oldest }
+```
+
+Every message of JSON UNS becomes one record: the key is the UNS topic and the value its JSON
+payload. Records of one key go to the same partition, chosen as the Java client does, so the order
+of one point is kept. Delivery is at least once: after a lost connection a record can arrive twice,
+and `epoch` and `seq` tell the copies apart. A record the broker refuses for its size or content is
+dropped alone and counted; any other error keeps the data in the queue.
+
+`url` names one bootstrap broker; the others are found from it. The login needs `Write` and
+`Describe` on the topic. The output creates no topic. `ca_file`, `client_cert_file` and
+`client_key_file` work as for MQTT. `batch_max` is 1 to 1000 (default 500). No compression.
+Tested against Apache Kafka 4.1.0 without TLS; TLS, SCRAM and managed services are not tested.
+
 ### `sinks[].queue`
 
 Every sink has its own queue (FR-S06). While the broker is unreachable, or slow, data is stored
