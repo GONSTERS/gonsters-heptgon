@@ -175,6 +175,7 @@ impl Ui {
             update_url: None,
             fleet: None,
             ldap: None,
+            oidc: None,
         };
         let mut ui = Self {
             app: app(AppState::new(&settings, users).unwrap()),

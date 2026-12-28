@@ -261,6 +261,7 @@ mod tests {
             update_url: None,
             fleet: None,
             ldap: None,
+            oidc: None,
         };
         let users = UserStore::open(dir.path()).unwrap();
         let state = AppState::new(&settings, users).unwrap();

@@ -9,6 +9,7 @@ mod first_run;
 pub mod fleet;
 mod limiter;
 mod mcp;
+pub mod oidc;
 mod proposals;
 pub mod server;
 mod sessions;

@@ -94,6 +94,7 @@ impl Ui {
             update_url: None,
             fleet: None,
             ldap: None,
+            oidc: None,
         };
         change(&mut settings);
         if with_tls {
@@ -173,8 +174,16 @@ fn wrong() -> String {
 async fn every_api_route_except_login_and_session_needs_a_session() {
     let ui = Ui::new(true);
     let open: Vec<_> = ROUTES.iter().filter(|r| !r.session).collect();
-    assert_eq!(open.len(), 1);
-    assert_eq!((open[0].method, open[0].path), ("POST", "/api/login"));
+    let open: Vec<_> = open.iter().map(|r| (r.method, r.path)).collect();
+    assert_eq!(
+        open,
+        [
+            ("POST", "/api/login"),
+            ("GET", "/api/oidc"),
+            ("GET", "/api/oidc/start"),
+            ("GET", "/api/oidc/callback"),
+        ]
+    );
     for route in ROUTES.iter().filter(|r| r.session) {
         for cookie in ["", "__Host-heptgon_session=0123"] {
             let method: Method = route.method.parse().unwrap();

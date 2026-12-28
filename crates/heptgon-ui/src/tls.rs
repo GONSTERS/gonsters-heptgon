@@ -178,6 +178,30 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// For a connection to another server: the certificates of `ca_file`, else those of the system.
+/// `None` if they cannot be used.
+pub(crate) fn verifying(
+    ca_file: Option<&std::path::Path>,
+) -> Option<Arc<tokio_rustls::rustls::ClientConfig>> {
+    let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+    match ca_file {
+        Some(path) => {
+            for cert in CertificateDer::pem_file_iter(path).ok()? {
+                roots.add(cert.ok()?).ok()?;
+            }
+        }
+        None => {
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        }
+    }
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Some(Arc::new(config))
+}
+
 fn read_chain(cert: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
     let text = fs::read(cert).map_err(io_error(cert))?;
     CertificateDer::pem_slice_iter(&text)

@@ -51,6 +51,9 @@ Kalau pabrikmu sudah menyambungkan direktori (LDAP atau Active Directory), masuk
 kata sandi direktori di formulir yang sama. Namamu tampil sebagai `ldap:nama`. Kata sandi itu diganti
 di direktori, bukan di sini. Akun seperti ini tidak bisa membuat token agen.
 
+Kalau ada tombol **Masuk dengan SSO**, pilih tombol itu untuk masuk lewat halaman masuk
+perusahaanmu. Namamu tampil sebagai `oidc:nama`. **Keluar** tidak mengeluarkanmu dari halaman itu.
+
 ## Pertama kali pada gateway baru
 
 Administrator memasang dua paket dan menyiapkan halaman web satu kali.

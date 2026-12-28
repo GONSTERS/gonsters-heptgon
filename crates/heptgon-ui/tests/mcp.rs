@@ -126,6 +126,7 @@ impl Ui {
             update_url: None,
             fleet: None,
             ldap: None,
+            oidc: None,
         };
         let users = UserStore::open(dir.path()).unwrap();
         users.add("eng", Role::Engineer, PASSWORD).unwrap();

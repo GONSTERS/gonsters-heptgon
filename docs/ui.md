@@ -308,6 +308,43 @@ How it works:
 Tested against OpenLDAP 2.4 ([testenv/ldap/run.sh](../testenv/ldap/run.sh)). Active Directory has not
 been tested.
 
+## Sign-in with single sign-on (OpenID Connect)
+
+With an OpenID Connect provider (Microsoft Entra ID, Keycloak, Dex and others) the sign-in page shows
+**Sign in with SSO**. It can be set up beside the directory above or alone. Local accounts keep working.
+
+At the provider, register a web application with the redirect address
+`https://<a name of hosts>:8443/api/oidc/callback`, then:
+
+```yaml
+sso:
+  oidc:
+    issuer: https://id.plant.example/realms/plant   # exactly as the provider names itself
+    client_id: heptgon
+    client_secret_file: /etc/heptgon-ui/oidc-secret # leave out for a public client
+    redirect_url: https://gateway.plant.example:8443/api/oidc/callback
+    # ca_file: /etc/heptgon-ui/oidc-ca.pem          # default: the certificates of the system
+    # scopes: [openid, profile]                     # the default
+    # user_claim: preferred_username                # the default; `sub` if it is missing
+    # role_claim: groups                            # the default
+    engineers: [heptgon-engineers]
+    viewers: [heptgon-viewers]
+```
+
+The provider must put the groups or roles of the person into the ID token, in the claim
+`role_claim`. Many providers need this turned on, or a further scope. The values are compared exactly.
+The secret file must be readable by the user `heptgon-ui` and by nobody else.
+
+- The flow is authorization code with PKCE. Heptgon stores no token of the provider.
+- The audit and the screen show the account as `oidc:name`. Choose a `user_claim` that people cannot
+  change themselves and that is not given to someone else later.
+- The role holds until the session ends, as with a directory. **Sign out** ends the session of Heptgon
+  only: if the person is still signed in at the provider, **Sign in with SSO** lets them in again.
+- Such an account has no password to change here and cannot create agent tokens.
+
+Tested against Dex 2.41 ([testenv/oidc/run.sh](../testenv/oidc/run.sh)). Other providers have not been
+tested.
+
 ## Reach it from another machine
 
 On any address except loopback, the UI needs a certificate, or it does not start.

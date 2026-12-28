@@ -5,14 +5,10 @@
 //! account is used and no directory password is stored.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, dn_escape, ldap_escape};
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject as _;
-
 use crate::users::Role;
+use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, dn_escape, ldap_escape};
 
 const WAIT: Duration = Duration::from_secs(10);
 /// The sign-in name in `user_dn` and `user_filter`.
@@ -68,10 +64,10 @@ pub fn account_name(typed: &str) -> Option<String> {
     ok.then(|| format!("ldap:{}", typed.to_ascii_lowercase()))
 }
 
-/// `true` for a name that [`account_name`] made.
+/// `true` for a name of the directory or of the `OpenID` provider, which no local account can have.
 #[must_use]
-pub fn is_directory(user: &str) -> bool {
-    user.starts_with("ldap:")
+pub fn is_external(user: &str) -> bool {
+    user.starts_with("ldap:") || user.starts_with("oidc:")
 }
 
 fn role_of(settings: &LdapSettings, groups: &[String]) -> Option<Role> {
@@ -86,23 +82,6 @@ fn role_of(settings: &LdapSettings, groups: &[String]) -> Option<Role> {
     } else {
         member(&settings.viewers).then_some(Role::Viewer)
     }
-}
-
-fn tls_config(settings: &LdapSettings) -> Result<Option<Arc<rustls::ClientConfig>>, SsoError> {
-    let Some(path) = &settings.ca_file else {
-        return Ok(None);
-    };
-    let bad = || SsoError::Unavailable("ca_file is not a readable PEM certificate file".into());
-    let mut roots = rustls::RootCertStore::empty();
-    for cert in CertificateDer::pem_file_iter(path).map_err(|_| bad())? {
-        roots.add(cert.map_err(|_| bad())?).map_err(|_| bad())?;
-    }
-    let config = rustls::ClientConfig::builder_with_provider(crate::tls::provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|_| bad())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Some(Arc::new(config)))
 }
 
 fn unavailable(e: &ldap3::LdapError) -> SsoError {
@@ -158,7 +137,10 @@ pub async fn sign_in(
     let mut conn = LdapConnSettings::new()
         .set_conn_timeout(WAIT)
         .set_starttls(settings.starttls);
-    if let Some(config) = tls_config(settings)? {
+    if let Some(path) = &settings.ca_file {
+        let config = crate::tls::verifying(Some(path)).ok_or_else(|| {
+            SsoError::Unavailable("ca_file is not a readable PEM certificate file".into())
+        })?;
         conn = conn.set_config(config);
     }
     let (driver, mut ldap) = LdapConnAsync::with_settings(conn, &settings.url)

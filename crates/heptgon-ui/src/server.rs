@@ -48,6 +48,7 @@ use crate::first_run::{self, FirstRun};
 use crate::fleet::{Fleet, View as FleetView};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::mcp;
+use crate::oidc::{self, Oidc};
 use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
 use crate::sessions::{Proof, Sessions};
 use crate::settings::Settings;
@@ -128,6 +129,24 @@ pub const ROUTES: &[Route] = &[
         path: "/api/login",
         session: false,
         handler: || post(login),
+    },
+    Route {
+        method: "GET",
+        path: "/api/oidc",
+        session: false,
+        handler: || get(oidc_enabled),
+    },
+    Route {
+        method: "GET",
+        path: "/api/oidc/start",
+        session: false,
+        handler: || get(oidc_start),
+    },
+    Route {
+        method: "GET",
+        path: oidc::CALLBACK_PATH,
+        session: false,
+        handler: || get(oidc_callback),
     },
     Route {
         method: "POST",
@@ -362,6 +381,7 @@ struct Shared {
     tls: bool,
     users: UserStore,
     ldap: Option<LdapSettings>,
+    oidc: Option<Oidc>,
     agents: AgentStore,
     proposals: Arc<ProposalStore>,
     mcp: bool,
@@ -509,6 +529,7 @@ impl AppState {
             fleet: Fleet::new(settings.fleet.clone()),
             users,
             ldap: settings.ldap.clone(),
+            oidc: settings.oidc.clone().map(Oidc::new),
             agents: AgentStore::new(&settings.state_dir),
             proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
             mcp: settings.mcp_enabled,
@@ -690,6 +711,22 @@ impl AppState {
             header::SET_COOKIE,
             format!("{name}={id}; HttpOnly; SameSite=Strict; Path=/{secure}{more}"),
         )]
+    }
+
+    fn oidc_cookie_name(&self) -> &'static str {
+        if self.0.tls {
+            "__Host-heptgon_oidc"
+        } else {
+            "heptgon_oidc"
+        }
+    }
+
+    /// Ties a sign-in to the browser that started it. `Lax`, because it comes back from the
+    /// provider's site.
+    fn oidc_cookie(&self, value: &str, seconds: u64) -> String {
+        let name = self.oidc_cookie_name();
+        let secure = if self.0.tls { "; Secure" } else { "" };
+        format!("{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={seconds}{secure}")
     }
 
     /// The session id that was sent. Several different ones count as none.
@@ -959,6 +996,104 @@ async fn login(
         id.map_err(internal)?
     };
     Ok((StatusCode::NO_CONTENT, state.set_cookie(&id, "")).into_response())
+}
+
+#[derive(Serialize)]
+struct OidcEnabled {
+    enabled: bool,
+}
+
+async fn oidc_enabled(State(state): State<AppState>) -> Json<OidcEnabled> {
+    Json(OidcEnabled {
+        enabled: state.0.oidc.is_some(),
+    })
+}
+
+/// A redirect with cookies.
+fn go(location: &str, cookies: &[String]) -> Result<Response, Failure> {
+    let mut answer = StatusCode::SEE_OTHER.into_response();
+    let value = |text: &str| HeaderValue::from_str(text).map_err(internal);
+    answer
+        .headers_mut()
+        .insert(header::LOCATION, value(location)?);
+    for cookie in cookies {
+        answer
+            .headers_mut()
+            .append(header::SET_COOKIE, value(cookie)?);
+    }
+    Ok(answer)
+}
+
+async fn oidc_start(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Result<Response, Failure> {
+    let provider = state.0.oidc.as_ref().ok_or(Failure::NotFound)?;
+    match provider.start(peer.ip()).await {
+        Ok((url, asked)) => {
+            let seconds = oidc::PENDING_FOR.as_secs();
+            go(&url, &[state.oidc_cookie(&asked, seconds)])
+        }
+        Err(e) => {
+            tracing::error!("sign-in: {e}");
+            go("/?sso=unavailable", &[])
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    state: Option<String>,
+    code: Option<String>,
+}
+
+async fn oidc_callback(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    query: Result<Query<Callback>, QueryRejection>,
+) -> Result<Response, Failure> {
+    let provider = state.0.oidc.as_ref().ok_or(Failure::NotFound)?;
+    let done = state.oidc_cookie("", 0);
+    let back = |why: &str| go(&format!("/?sso={why}"), std::slice::from_ref(&done));
+    let Ok(Query(Callback {
+        state: Some(brought),
+        code: Some(code),
+    })) = query
+    else {
+        return back("denied");
+    };
+    // The browser that comes back has to be the one that left, or a link could sign somebody
+    // into an account of another person.
+    let name = format!("{}=", state.oidc_cookie_name());
+    let same = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .any(|pair| pair.trim().strip_prefix(&name) == Some(brought.as_str()));
+    if !same {
+        return back("denied");
+    }
+    match provider.finish(&brought, &code).await {
+        Ok((user, role)) => {
+            let id = lock(&state.0.sessions)
+                .start(&user, Proof::Directory(role), Instant::now())
+                .map_err(internal)?;
+            state.audit(&user, "login", "ok", peer);
+            let [(_, session)] = state.set_cookie(&id, "");
+            go("/", &[session, done.clone()])
+        }
+        Err(e @ (SsoError::Refused | SsoError::NoRole)) => {
+            tracing::warn!("sign-in through the provider: {e}");
+            state.audit(UNKNOWN, "login", "denied", peer);
+            back("denied")
+        }
+        Err(e) => {
+            tracing::error!("sign-in: {e}");
+            back("unavailable")
+        }
+    }
 }
 
 async fn logout(
@@ -1277,7 +1412,7 @@ async fn own_password(
     }
     let name = signed_in.user;
     // The directory keeps that password.
-    if sso::is_directory(&name) {
+    if sso::is_external(&name) {
         return Err(Failure::Forbidden);
     }
     let attempt = lock(&state.0.limiter)
@@ -1866,7 +2001,7 @@ async fn agent_create(
 ) -> Result<Response, Failure> {
     let action = agent_action("agent-create", &name);
     // A token lasts only as long as the local account of its maker.
-    if sso::is_directory(&writer.user) {
+    if sso::is_external(&writer.user) {
         return Err(Failure::Forbidden);
     }
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
@@ -2305,6 +2440,7 @@ mod tests {
             tls: true,
             users,
             ldap: None,
+            oidc: None,
             agents: AgentStore::new(dir.path()),
             proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,

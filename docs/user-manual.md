@@ -51,6 +51,9 @@ If your plant has connected a directory (LDAP or Active Directory), sign in with
 name and password in the same form. Your name is shown as `ldap:name`. Change that password in the
 directory, not here. These accounts cannot create agent tokens.
 
+If you see **Sign in with SSO**, select it to sign in at your company's sign-in page. Your name is
+shown as `oidc:name`. **Sign out** does not sign you out of that page.
+
 ## First start on a new gateway
 
 An administrator installs the two packages and prepares the web pages once.

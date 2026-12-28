@@ -1,4 +1,4 @@
-# ADR-0051: Sign-in with a directory (LDAP)
+# ADR-0051: Sign-in with a directory (LDAP) or an OpenID provider
 
 - **Status:** Accepted
 - **Date:** 2026-12-28
@@ -36,11 +36,20 @@ which no local account can have.
 - No agent tokens for directory accounts: a token must end with its owner, and the UI cannot see that
   a directory account is gone.
 - No nested groups, no referrals, one server.
-- OIDC is not part of this decision.
+
+### OpenID Connect
+
+Authorization code with PKCE (S256), written on the HTTPS client the UI already has. The
+`openidconnect` crate was not used: it brings `rsa`, which has an open advisory. The ID token is taken
+from the token endpoint over TLS, so its signature is not checked (OpenID Connect Core 3.1.3.7);
+`iss`, `aud`/`azp`, `exp` and `nonce` are. `state` is kept in memory for 10 minutes, works once and
+must come back with the cookie of the browser that started (`SameSite=Lax`). Pending sign-ins are
+limited to 20 per address and 1000 in all. No UserInfo call, no refresh token, no logout at the
+provider.
 
 ## Compatibility and licensing impact
 
-New optional `sso.ldap` in the settings of `heptgon-ui`; without it nothing changes. `ldap3` 0.12 is
+New optional `sso.ldap` and `sso.oidc` in the settings of `heptgon-ui`; without it nothing changes. `ldap3` 0.12 is
 MIT/Apache-2.0; `cargo deny check bans licenses sources` passes.
 
 ## Evidence
@@ -49,3 +58,7 @@ MIT/Apache-2.0; `cargo deny check bans licenses sources` passes.
 engineer, viewer, no group, wrong password, unknown name; a certificate of another authority is
 refused; a session through the web server cannot change a password or create a token. Active
 Directory was not tested.
+
+`sh testenv/oidc/run.sh` (Dex v2.41.1, mock connector): a whole sign-in. The same file tests wrong
+`nonce`, `aud`, `iss`, `exp` and group, a reused `state` and another browser against a provider in the
+test. Entra ID and Keycloak were not tested.

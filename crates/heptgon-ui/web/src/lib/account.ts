@@ -12,8 +12,8 @@ const ERRORS = {
   not_active: 'agents_not_active',
 } as const;
 
-/** An account of the directory (the server names it `ldap:…`). */
-export const fromDirectory = (user: string) => user.startsWith('ldap:');
+/** An account of a directory or sign-in service (the server names it `ldap:…` or `oidc:…`). */
+export const fromDirectory = (user: string) => /^(ldap|oidc):/.test(user);
 
 /** What the server said against a change of an account. */
 export function accountError(error: ApiError): string {
