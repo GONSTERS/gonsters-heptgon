@@ -20,6 +20,9 @@ For the web UI see [ui.md](ui.md#when-it-does-not-start).
 
 1. `heptgonctl sinks`: is `connected` true? If not, the broker URL, TLS (`ca_file`), user and password, or a firewall.
 2. `queue.depth` rising and `oldest_age` growing: the broker is unreachable or refuses publishes (check the broker's ACL and its log: a user without publish rights on the topic tree is refused).
+   The log line `no acknowledgement from the broker within 30 s` means the broker took a publish and
+   never answered: it drops messages over a limit ([AWS IoT Core](aws.md)). The gateway connects again
+   and sends them as replay.
 3. The queue is empty and nothing arrives: the connections are not producing. `heptgonctl connections`.
 4. Topics: the JSON topic starts with `{enterprise}/{site}/...`, Sparkplug with `spBv1.0/{group}/...`. Subscribe to `{enterprise}/#` and `spBv1.0/#` first.
 5. After an outage the backlog arrives with `"replay": true` and without the retained flag; that is expected ([operations.md](operations.md)).

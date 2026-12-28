@@ -18,8 +18,9 @@ sinks:
 
 AWS IoT Core takes one retained publish per second per topic
 ([quotas](https://docs.aws.amazon.com/general/latest/gr/iot-core.html)). With `retain: true` a point
-that changes faster than that is not acknowledged, and **the queue of the output stops**: it keeps
-filling and sends nothing more. `meta` and status are still retained; they are sent rarely.
+that changes faster than that is not acknowledged. The gateway then waits 30 seconds, connects again
+and sends what is waiting as replay, over and over, so data arrives late and in bursts (release 1.3.0
+and earlier stop sending for good). `meta` and status are still retained; they are sent rarely.
 
 ## Policy
 
@@ -76,7 +77,8 @@ The role is assumed by `iot.amazonaws.com` and allows `iotsitewise:BatchPutAsset
 On 2026-12-28, in `ap-southeast-2`, with the simulator (4 points, one of them every 0.5 s):
 
 - `retain: false` sends; with the default the queue stopped after some 30 messages, also while the
-  network was healthy.
+  network was healthy. This was before the 30-second limit on acknowledgements existed; the limit is
+  tested against a broker in the tests, not against AWS.
 - A backlog of about 900 messages, built while the broker address was unreachable, was sent in less
   than 30 seconds.
 - Sparkplug B connects, subscribes to its commands and sends. No command was sent to it.

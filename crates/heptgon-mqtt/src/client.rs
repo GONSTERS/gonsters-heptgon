@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use rumqttc::{TlsConfiguration, Transport};
 use thiserror::Error;
+use tokio::time::Instant;
 
 use crate::message::{CONTENT_TYPE, Message};
 
@@ -234,8 +235,8 @@ pub(crate) struct Tracker {
     next_seq: u64,
     /// Publishes handed to the client and not yet sent: `(seq, token)`.
     queued: VecDeque<(u64, Option<u64>)>,
-    /// QoS 1 publishes sent and not yet acknowledged, by packet id.
-    inflight: HashMap<u16, Option<u64>>,
+    /// QoS 1 publishes sent and not yet acknowledged, by packet id, with the time they were sent.
+    inflight: HashMap<u16, (Option<u64>, Instant)>,
 }
 
 impl Tracker {
@@ -257,18 +258,23 @@ impl Tracker {
         if pkid == 0 {
             return token.map(|token| LinkEvent::Delivered { token });
         }
-        self.inflight.insert(pkid, token);
+        self.inflight.insert(pkid, (token, Instant::now()));
         None
     }
 
     /// The broker acknowledged packet `pkid`.
     pub(crate) fn acked(&mut self, pkid: u16, accepted: bool) -> Option<LinkEvent> {
-        let token = self.inflight.remove(&pkid)??;
+        let token = self.inflight.remove(&pkid)?.0?;
         Some(if accepted {
             LinkEvent::Delivered { token }
         } else {
             LinkEvent::Rejected { token }
         })
+    }
+
+    /// When the publish that waits longest for its acknowledgement was sent.
+    fn oldest_sent(&self) -> Option<Instant> {
+        self.inflight.values().map(|(_, sent)| *sent).min()
     }
 
     /// A session ended or a new one started: nothing in flight can be acknowledged any more.
@@ -325,7 +331,13 @@ pub struct RumqttEvents {
     owed: Option<Duration>,
     tracker: Arc<Mutex<Tracker>>,
     kind: PayloadKind,
+    ack_timeout: Duration,
 }
+
+/// How long a publish may stay without its acknowledgement. A broker answers in milliseconds;
+/// one that stays silent (AWS IoT Core does, for a retained message over its rate) would
+/// otherwise stop the queue of an output for good, with the connection still up.
+pub const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Reconnect delay: 1 s, doubling to 30 s, reset on a successful connection.
 #[derive(Debug, Default)]
@@ -481,6 +493,7 @@ fn pair(client: ClientKind, inner: LoopKind, kind: PayloadKind) -> (RumqttPublis
             owed: None,
             tracker,
             kind,
+            ack_timeout: ACK_TIMEOUT,
         },
     )
 }
@@ -614,6 +627,30 @@ impl Publisher for RumqttPublisher {
     }
 }
 
+impl RumqttEvents {
+    /// How long a publish may stay without its acknowledgement ([`ACK_TIMEOUT`]).
+    pub fn set_ack_timeout(&mut self, limit: Duration) {
+        self.ack_timeout = limit;
+    }
+
+    /// Drops the connection without a DISCONNECT, so the broker publishes the will.
+    fn give_up(&mut self) -> LinkEvent {
+        match &mut self.inner {
+            LoopKind::V4(el) => el.clean(),
+            LoopKind::V5(el) => el.clean(),
+        }
+        lock(&self.tracker).reset();
+        self.owed = Some(self.retry.delay());
+        self.retry.failures = self.retry.failures.saturating_add(1);
+        LinkEvent::Disconnected {
+            reason: format!(
+                "no acknowledgement from the broker within {} s",
+                self.ack_timeout.as_secs()
+            ),
+        }
+    }
+}
+
 impl Events for RumqttEvents {
     fn set_will(&mut self, will: &Message) {
         match &mut self.inner {
@@ -630,12 +667,31 @@ impl Events for RumqttEvents {
         if let Some(delay) = self.owed.take() {
             tokio::time::sleep(delay).await;
         }
+        let waiting = lock(&self.tracker).oldest_sent();
+        let Some(deadline) = waiting.map(|sent| sent + self.ack_timeout) else {
+            return self.poll().await;
+        };
+        // Looked at first: a busy connection always has an event ready.
+        if Instant::now() >= deadline {
+            return self.give_up();
+        }
+        // Cut off only when the connection is given up right after.
+        match tokio::time::timeout_at(deadline, self.poll()).await {
+            Ok(event) => event,
+            Err(_) => self.give_up(),
+        }
+    }
+}
+
+impl RumqttEvents {
+    /// The next event of the connection, without the limit on acknowledgements.
+    async fn poll(&mut self) -> LinkEvent {
         let Self {
             inner,
             retry,
             owed,
             tracker,
-            kind: _,
+            ..
         } = self;
         match inner {
             LoopKind::V4(el) => {
