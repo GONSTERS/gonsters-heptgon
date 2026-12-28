@@ -12,6 +12,7 @@ mod events;
 mod log_noise;
 mod notify;
 mod pipeline;
+mod processors;
 mod reload;
 mod runtime;
 mod secrets;

@@ -46,11 +46,12 @@ use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::sample::{Sample, SampleError, SampleParts, SourceRef};
 use heptgon_core::time::UtcTime;
 use heptgon_core::value::{DataType, Value};
-use heptgon_plugin_host::{PluginConnector, PluginOptions};
+use heptgon_plugin_host::{PluginConnector, PluginOptions, Processor};
 use thiserror::Error;
 
 use crate::connectors::AnyConnector;
 use crate::derived::{DerivedPoint, Source};
+use crate::processors::ProcessorPlan;
 use crate::transform::PointTransform;
 
 /// A connection ready to be supervised.
@@ -63,6 +64,8 @@ pub(crate) struct ConnectionPlan {
     /// The points that are computed and not read (FR-D07).
     pub(crate) derived: Vec<(PointSpec, TransformSettings, DerivedPoint)>,
     pub(crate) connector: AnyConnector,
+    /// The programs that compute points of this connection (FR-D14).
+    pub(crate) processors: Vec<ProcessorPlan>,
     /// Scheduling of this connection (FR-C03).
     pub(crate) schedule: heptgon_config::model::ScheduleSettings,
     /// The connection's default polling interval, the default start jitter window.
@@ -896,6 +899,43 @@ fn build_plugin(
     Ok(PluginConnector::new(options, specs))
 }
 
+/// The program is only looked at when it is started.
+fn build_processor(
+    conn: &heptgon_config::model::ConnectionConfig,
+    p: &heptgon_config::model::ProcessorSettings,
+) -> ProcessorPlan {
+    let outputs: Vec<PointSpec> = p
+        .outputs
+        .iter()
+        .filter_map(|path| conn.points.iter().find(|q| q.path == *path))
+        .map(|q| spec(conn, q))
+        .collect();
+    let inputs: Vec<Source> = p
+        .inputs
+        .iter()
+        .map(|i| {
+            let of = i.connection.as_ref().unwrap_or(&conn.id);
+            (of.clone(), i.path.clone())
+        })
+        .collect();
+    let names = p.inputs.iter().map(ToString::to_string).collect();
+    let options = PluginOptions {
+        path: p.path.clone(),
+        plugin_dir: heptgon_plugin_host::plugin_dir(),
+        sha256: p.sha256.clone(),
+        settings: p.settings.clone(),
+        secrets: std::collections::BTreeMap::new(),
+        timeout: std::time::Duration::from_secs(10),
+    };
+    ProcessorPlan {
+        id: p.id.clone(),
+        processor: Processor::new(options, names, &outputs, p.interval),
+        inputs,
+        outputs: outputs.into_iter().map(|p| p.id).collect(),
+        interval: p.interval,
+    }
+}
+
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
@@ -920,6 +960,11 @@ pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, Connect
                 })
                 .collect(),
             connector,
+            processors: conn
+                .processors
+                .iter()
+                .map(|p| build_processor(conn, p))
+                .collect(),
             schedule: conn.schedule,
             interval: conn.interval,
         });
@@ -1155,6 +1200,22 @@ impl Mapper {
     /// The last reading of a point, or `None` if it was never read.
     pub(crate) fn last(&self, id: &PointId) -> Option<&LastReading> {
         self.points.get(*self.slots.get(id)?)?.last.as_ref()
+    }
+
+    /// The slot of a point, if it has one.
+    pub(crate) fn slot(&self, id: &PointId) -> Option<usize> {
+        self.slots.get(id).copied()
+    }
+
+    /// The last reading of a point as an input of a processor, `None` if it was never read.
+    pub(crate) fn input(&self, source: &Source) -> Option<Reading> {
+        let l = self.points.get(*self.names.get(source)?)?.last.as_ref()?;
+        Some(Reading {
+            value: l.value.clone().filter(|_| l.quality != Quality::Bad),
+            quality: l.quality,
+            reason: l.reason,
+            source_ts: l.source_ts,
+        })
     }
 
     /// The points of a connection by the quality of their last reading.

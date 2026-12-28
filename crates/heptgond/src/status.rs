@@ -168,6 +168,8 @@ pub(crate) struct DaemonStatus {
     ntp_lost: AtomicBool,
     /// The latest state of the alarms (FR-C10).
     alarm_list: Mutex<crate::alarms::Alarms>,
+    /// Failed calls of the processors, by connection and processor (FR-D14).
+    processor_errors: Mutex<BTreeMap<(String, String), u64>>,
     /// Per connection: source time offset and whether it is too large.
     source_offsets: Mutex<BTreeMap<String, (f64, bool)>>,
 }
@@ -191,6 +193,7 @@ impl DaemonStatus {
             clock_last_step: Mutex::new(0.0),
             clock_offset: Mutex::new(None),
             ntp_lost: AtomicBool::new(false),
+            processor_errors: Mutex::default(),
             source_offsets: Mutex::new(BTreeMap::new()),
             alarm_list: Mutex::new(crate::alarms::Alarms::default()),
         }
@@ -244,12 +247,22 @@ impl DaemonStatus {
     }
 
     /// Forgets a removed connection.
+    pub(crate) fn processor_failed(&self, connection: &str, processor: &str) {
+        if let Ok(mut errors) = self.processor_errors.lock() {
+            let key = (connection.to_owned(), processor.to_owned());
+            *errors.entry(key).or_default() += 1;
+        }
+    }
+
     pub(crate) fn unregister_connection(&self, id: &str) {
         if let Ok(mut alarms) = self.alarm_list.lock() {
             alarms.forget(id);
         }
         if let Ok(mut offsets) = self.source_offsets.lock() {
             offsets.remove(id);
+        }
+        if let Ok(mut errors) = self.processor_errors.lock() {
+            errors.retain(|(connection, _), _| connection != id);
         }
         if let Ok(mut m) = self.connections.lock()
             && m.remove(id).is_some()
@@ -677,6 +690,25 @@ impl DaemonStatus {
                         vec![("connection", id.as_str()), ("code", code.as_str())],
                         *n,
                     )
+                })
+                .collect::<Vec<_>>(),
+        );
+        let processors = self
+            .processor_errors
+            .lock()
+            .map(|errors| errors.clone())
+            .unwrap_or_default();
+        page.counter(
+            "heptgon_processor_errors_total",
+            "Calls of a processor plugin that failed.",
+            &processors
+                .iter()
+                .map(|((connection, processor), n)| {
+                    let labels = vec![
+                        ("connection", connection.as_str()),
+                        ("processor", processor.as_str()),
+                    ];
+                    (labels, *n)
                 })
                 .collect::<Vec<_>>(),
         );

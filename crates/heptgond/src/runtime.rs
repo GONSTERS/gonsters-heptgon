@@ -327,8 +327,17 @@ where
     }
 
     fn start_connection(&mut self, plan: ConnectionPlan) {
-        let slots = match self.mapper.lock() {
-            Ok(mut m) => m.register(&plan),
+        // The outputs of the processors come in as readings too, after those of the connector.
+        let (slots, outputs) = match self.mapper.lock() {
+            Ok(mut m) => {
+                let mut slots = m.register(&plan);
+                let mut outputs = Vec::new();
+                for p in &plan.processors {
+                    outputs.push(slots.len());
+                    slots.extend(p.outputs.iter().filter_map(|id| m.slot(id)));
+                }
+                (slots, outputs)
+            }
             Err(_) => return,
         };
         let points = plan.specs.len() + plan.derived.len();
@@ -338,6 +347,7 @@ where
             connector,
             schedule,
             interval,
+            processors,
             ..
         } = plan;
         let conn_metrics = self.status.register_connection(id.as_str(), points);
@@ -346,6 +356,17 @@ where
         let mut settings =
             crate::settings::connection_settings(&self.supervisor, &schedule, interval);
         settings.metrics = Some(Arc::clone(&conn_metrics.read));
+        for (processor, first) in processors.into_iter().zip(outputs) {
+            tokio::spawn(crate::processors::run(
+                processor,
+                first,
+                id.clone(),
+                Arc::clone(&self.mapper),
+                Arc::clone(&self.status),
+                tx.clone(),
+                stop_rx.clone(),
+            ));
+        }
         let supervisor = tokio::spawn(supervise(
             connector,
             id.clone(),
