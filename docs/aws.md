@@ -19,8 +19,7 @@ sinks:
 AWS IoT Core takes one retained publish per second per topic
 ([quotas](https://docs.aws.amazon.com/general/latest/gr/iot-core.html)). With `retain: true` a point
 that changes faster than that is not acknowledged. The gateway then waits 30 seconds, connects again
-and sends what is waiting as replay, over and over, so data arrives late and in bursts (release 1.3.0
-and earlier stop sending for good). `meta` and status are still retained; they are sent rarely.
+and sends what is waiting as replay, over and over, so data arrives late and in bursts. `meta` and status are still retained; they are sent rarely.
 
 ## Policy
 
