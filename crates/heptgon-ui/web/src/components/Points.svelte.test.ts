@@ -92,3 +92,18 @@ test('a column is shown when a point has it, and when it is chosen', () => {
   expect(JSON.parse(localStorage.getItem('heptgon.point-columns')!)).toEqual({ bit: true, unit: false });
   localStorage.clear();
 });
+
+test('filter is offered with the other preprocessing, one column for each of its fields', () => {
+  const sub = ['of', 'function', 'samples', 'tau_s'].map(text);
+  const fields = [...['path', 'address', 'type', 'unit'].map(text), { ...text('filter'), kind: 'object' as const, fields: sub }];
+  const props = $state({ fields, points: [{ path: 'a', type: 'float64' }] as unknown, onchange: () => {} });
+  app = mount(Points, { target: document.body, props });
+  flushSync();
+  const first = document.querySelector('.choose fieldset')!;
+  expect([...first.querySelectorAll('button')].map((b) => b.textContent!.trim())).toEqual(['filter']);
+  button('filter').click();
+  flushSync();
+  const heads = [...document.querySelectorAll('thead th')].map((th) => th.textContent!.trim());
+  expect(heads).toEqual(expect.arrayContaining(['filter.of', 'filter.function', 'filter.samples', 'filter.tau_s']));
+  localStorage.clear();
+});

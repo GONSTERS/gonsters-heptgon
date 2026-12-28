@@ -406,15 +406,21 @@ The point becomes `motor/speed`. Its topic moves, and the old retained message s
 ```
 - { path: temp_f, type: float64, expression: 'temp_c * 9 / 5 + 32' }
 - { path: temp_avg, type: float64, aggregate: { of: temp_c, function: mean, window_s: 60 } }
+- { path: temp_smooth, type: float64, filter: { of: temp_c, function: lowpass, tau_s: 10 } }
 - { path: cycle/force, type: float32, sample: { of: force, on: cycle_done, edge: rising } }
 - { path: energy_per_part, type: float64, expression: '[meter:power] / parts' }
 ```
 
 - `expression` can use `+ - * / %`, comparisons, `&& || !`, `abs`, `min`, `max`, `round`.
-- `aggregate` can use `min`, `max`, `mean`, `count`.
+- `aggregate` can use `min`, `max`, `mean`, `count`, `stddev`, `rms`, `range`, `delta` over a
+  time window.
+- `filter` smooths one point at every reading: `lowpass` (with `tau_s`), `mean` or `median` (with
+  `samples`), or `rate` for the change per second.
 - `sample` takes a value at the moment a trigger changes (`rising`, `falling`, `change`).
 - `[connection:point]` uses a point of another connection.
-- A calculated point cannot use another calculated point. A bad input gives a bad result.
+- A calculated point can use another calculated point, but not in a circle. A bad input gives a
+  bad result.
+- In the points table, **Columns** adds `filter`, `aggregate`, `expression` and `sample`.
 
 ### Templates
 

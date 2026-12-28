@@ -407,15 +407,21 @@ Titik menjadi `motor/speed`. Topic-nya pindah, dan pesan retained lama tetap ada
 ```
 - { path: temp_f, type: float64, expression: 'temp_c * 9 / 5 + 32' }
 - { path: temp_avg, type: float64, aggregate: { of: temp_c, function: mean, window_s: 60 } }
+- { path: temp_smooth, type: float64, filter: { of: temp_c, function: lowpass, tau_s: 10 } }
 - { path: cycle/force, type: float32, sample: { of: force, on: cycle_done, edge: rising } }
 - { path: energy_per_part, type: float64, expression: '[meter:power] / parts' }
 ```
 
 - `expression` bisa memakai `+ - * / %`, perbandingan, `&& || !`, `abs`, `min`, `max`, `round`.
-- `aggregate` bisa memakai `min`, `max`, `mean`, `count`.
+- `aggregate` bisa memakai `min`, `max`, `mean`, `count`, `stddev`, `rms`, `range`, `delta` atas
+  satu jendela waktu.
+- `filter` menghaluskan satu titik di setiap pembacaan: `lowpass` (dengan `tau_s`), `mean` atau
+  `median` (dengan `samples`), atau `rate` untuk perubahan per detik.
 - `sample` mengambil nilai saat pemicu berubah (`rising`, `falling`, `change`).
 - `[koneksi:titik]` memakai titik dari koneksi lain.
-- Titik hitungan tidak bisa memakai titik hitungan lain. Masukan buruk memberi hasil buruk.
+- Titik hitungan bisa memakai titik hitungan lain, asal tidak melingkar. Masukan buruk memberi
+  hasil buruk.
+- Di tabel titik, **Kolom** menambahkan `filter`, `aggregate`, `expression`, dan `sample`.
 
 ### Template
 
