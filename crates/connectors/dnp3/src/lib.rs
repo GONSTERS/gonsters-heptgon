@@ -9,6 +9,9 @@
 
 mod app;
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 use std::collections::HashMap;
 use std::time::Duration;

@@ -7,6 +7,9 @@
 //! meter or gateway (`docs/connectors/mbus.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 
 use std::collections::BTreeSet;
 use std::time::Duration;

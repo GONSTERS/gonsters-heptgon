@@ -12,6 +12,9 @@
 
 mod address;
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 mod plan;
 

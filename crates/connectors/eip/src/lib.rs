@@ -8,6 +8,9 @@
 //! compatibility with a real Rockwell, Omron or Keyence device (`docs/connectors/eip.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 mod tag;
 

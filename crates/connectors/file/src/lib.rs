@@ -7,6 +7,9 @@
 //! address is a column name. A `.json` file is one document and a point address is a JSON Pointer.
 //! Files live under one directory that the operator of the host chooses, never the configuration.
 
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod source;
 mod values;
 

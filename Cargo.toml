@@ -43,7 +43,7 @@ members = [
     "crates/connectors/sparkplug",
 ]
 # Vendored third-party crates are built as dependencies only (not linted as our code).
-exclude = ["third_party"]
+exclude = ["third_party", "fuzz"]
 
 [workspace.package]
 version = "1.3.0"
@@ -120,6 +120,7 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-
 unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 # Expected runtime failures must be errors, not panics.

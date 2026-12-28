@@ -8,6 +8,9 @@
 //! TwinCAT system (`docs/connectors/ads.md`).
 
 mod frame;
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod link;
 
 use std::time::Duration;

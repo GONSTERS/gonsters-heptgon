@@ -9,6 +9,9 @@
 //! **Fidelity:** tested with messages built by this project. Nothing here shows compatibility with
 //! a third party edge node.
 
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+pub mod fuzz;
 mod node;
 
 use std::collections::HashSet;
