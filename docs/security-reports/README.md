@@ -1,0 +1,25 @@
+# Security records
+
+Every security audit, review, scan or fuzzing run is written down here, also when nothing was found,
+and so is every vulnerability once it is fixed. How to report one: [SECURITY.md](../../SECURITY.md).
+
+**The repository is public: a vulnerability that is not fixed yet does not belong here.** Keep it in
+`docs/security-private/` (not tracked) and in a draft GitHub Security Advisory, and add it here when a
+fixed release is out.
+
+## One file per record
+
+`YYYY-MM-DD-<short-name>.md` with:
+
+- **What:** audit, scan, fuzzing run or vulnerability; who did it.
+- **Version:** release or commit.
+- **How:** the exact commands.
+- **Result:** findings, or "none". For a vulnerability: impact, affected versions, fixed version,
+  advisory or CVE, and the dates it was reported, acknowledged, fixed and published.
+- **Not checked.**
+
+## Records
+
+| Date | Record | Result |
+|---|---|---|
+| 2026-12-28 | [Checks of the phase 9 work](2026-12-28-phase-9-checks.md) | no findings; `cargo audit` not run |

@@ -42,3 +42,6 @@ node_modules/
 /fuzz/corpus/
 /fuzz/artifacts/
 /fuzz/coverage/
+
+# Vulnerabilities that are not fixed yet: never in the public repository.
+/docs/security-private/
