@@ -40,7 +40,10 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `enterprise`, `site` | yes | First two topic levels. |
 | `hierarchy` | no | Names of the levels below `site`, in order, ending with `asset` (for example `[line, asset]`). Allowed: `area`, `line`, `cell`, `asset`. |
 | `api.bind` | no | Loopback `host:port` for the status API. Non-loopback is rejected. |
+| `time.ntp_server` | no | `host` or `host:port` (default port 123). Compare the clock with it; unset, no request is made. See [Clock](operations.md#clock). |
+| `time.max_offset_ms`, `time.interval_s`, `time.max_source_offset_s` | no | 500, 300, 60 |
 | `api.token_file` | no | Token file. Default `$STATE_DIRECTORY/api-token`, else `./heptgon-api-token`. Written with mode `0600`. If the environment variable `HEPTGON_SHARED_TOKEN_FILE` holds an absolute path, the daemon also writes a `0640` copy there; every member of that file's group can then manage the daemon. Only the daemon's user and root may have write permission for its directory: whoever can write there can replace the copy. The daemon does not start if the path is relative, if it is the main token file, or if the copy cannot be written. |
+| `standby` | no | `{ of: <node id>, takeover_after_s: 30 }`: read the devices only while that gateway is away ([operations.md](operations.md#active-and-standby)). |
 
 ## `sinks[]`
 
@@ -56,6 +59,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `include_source_mapping` | `false` | `mqtt-json` only. Add connector name and address to `meta`. Off because addresses reveal plant internals. |
 | `username`, `password` | none | `password` must be a secret reference. |
 | `ca_file` | system roots | Extra CA for `mqtts://`. Requires `mqtts`. |
+| `client_cert_file`, `client_key_file` | none | Mutual TLS: a PEM certificate (with any intermediates) and its key, not encrypted. Both or neither; `mqtts` only. Read when the daemon starts or the entry restarts. |
 | `client_id` | `heptgon-{node}-{sink}` | MQTT client id. Must be unique per broker. |
 | `queue` | required | Durable queue in front of the sink, see below. |
 
@@ -138,11 +142,27 @@ acknowledged it. `overflow` has no default: you must choose what happens when th
 
 The scheduler and transform fields take effect. Order: `scale` or `bit` on the raw value, then conversion to the declared type, then `deadband`. A suppressed sample takes no `seq`. `heartbeat_s` and `stale_after_s` only run while the connection is online.
 
+### Datasets
+
+`dataset` groups signals under one name. It is one level, and it is put before `path`:
+
+```yaml
+points:
+  - { dataset: motor, path: speed,   address: 'DT100', type: int16 }
+  - { dataset: motor, path: current, address: 'DT101', type: float32 }
+  - { dataset: tank,  path: level,   address: 'DT200', type: int16 }
+```
+
+The points are `motor/speed`, `motor/current` and `tank/level`, so their topics end in
+`data/motor/speed` and so on, and **Assets** shows them as groups. Adding a dataset to a point moves its topic; the retained message of the old
+topic stays on the broker. The names after the dataset are part of the point: an `expression` or
+`aggregate` names it as `[motor/speed]`, and Sparkplug B uses `motor/speed` as the metric name.
+
 ### Derived points (FR-D07)
 
-A point can be computed from other points of the same connection instead of being read
-([ADR-0037](adr/0037-derived-points.md)). It has `expression` or `aggregate` instead of `address`,
-and its type is a number or `bool`.
+A point can be computed from other points instead of being read
+([ADR-0037](adr/0037-derived-points.md)). It has `expression`, `aggregate` or `sample` instead of
+`address`. An expression or aggregate is a number or `bool`.
 
 ```yaml
 points:
@@ -165,8 +185,26 @@ result. Division by zero and other results that are not finite are bad. A window
 value is bad; a window with some values that were not good is uncertain over the good ones. An open
 window is lost when the daemon stops or reloads the connection.
 
-`deadband` and `heartbeat_s` work on a derived point; `scale`, `bit` and `stale_after_s` do not.
+**`sample`** (FR-D10): the value of one point at the moment another one says so, for example the
+press force when the cycle is done.
+
+```yaml
+  - { path: cycle/force, type: float32, sample: { of: force, on: cycle_done, edge: rising } }
+```
+
+`of` has the same type, any type. `on` is a bool or a number. `edge` is `rising` (default), `falling`
+or `change` (for a counter). The first reading of the trigger, and the first after a bad one, is no
+edge. The sample is published up to 0.5 s after the edge was read; a point polled faster than that can
+give a later value. A pulse shorter than the poll interval of the trigger is not seen, so hold it in
+the PLC or use a cycle counter. `deadband` and `heartbeat_s` are refused.
+
+`deadband` and `heartbeat_s` work on an expression or aggregate; `scale`, `bit` and `stale_after_s` do not.
 An input must be a point that is read, not another derived point.
+
+**Another connection** (FR-D11): an input is a path on the same connection, or
+`<connection>:<path>` on another one, for example `expression: '[meter:power] / parts'` or
+`aggregate: { of: 'meter:power', function: mean, window_s: 60 }`. The two are polled on their own, so
+their values are not from the same instant.
 
 ### Asset templates
 
@@ -229,6 +267,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `url` | required | `mqtt://` or `mqtts://` |
 | `mqtt_version`, `qos`, `client_id` | `3.1.1`, 1, generated | |
 | `username`, `password`, `ca_file` | none | `password` is a reference; `ca_file` needs `mqtts://` |
+| `client_cert_file`, `client_key_file` | none | Mutual TLS, as for a sink |
 | `allow_own_namespace` | false | Topics that can match `<enterprise>/...` or `spBv1.0/...` (also `#` and `+` at the first level) are refused to prevent loops |
 
 **`opcua`** (Read, Browse, Subscribe only)
@@ -241,6 +280,7 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `client_certificate`, `private_key`, `trust_store` | none | required for a secure mode or certificate login. Certificates may be PEM or DER; the key is an unencrypted PEM file (restrict its permissions). `trust_store` is a directory (or one file) of the server certificates you trust; a server certificate not in it is refused |
 | `application_uri` | `urn:heptgon:client` | must be in the client certificate's subject alternative names |
 | `sampling_ms`, `publishing_ms`, `queue_size` | 1000, 1000, 1 | 10 to 3600000; 1 to 1000 |
+| `alarms` | off | `{ node, min_severity }`: publish the server's [alarms and events](connectors/opcua.md#alarms-and-events). `node` defaults to `i=2253`, `min_severity` (1 to 1000) to 1 |
 
 **`s7`** (reads only)
 
@@ -377,6 +417,7 @@ daemon. The configuration cannot change it.
 | `client_id` | `heptgon-<node>-<connection>-ingest` | |
 | `username`, `password` | none | the password is a reference |
 | `ca_file` | system roots | `mqtts` only |
+| `client_cert_file`, `client_key_file` | none | Mutual TLS, as for a sink |
 | `group_id`, `edge_node_id` | required | the edge node to read |
 
 **`plugin`** (experimental, see [plugins.md](plugins.md); addresses are those of the plugin)
@@ -418,7 +459,7 @@ What happens to each part, matched by `id`:
 | Removed connection or sink | Stopped. A removed connection publishes a final `stopped` state. Retained messages of removed points stay on the broker. |
 | Unchanged | Not touched. |
 
-`node.id`, `node.enterprise`, `node.site`, `node.hierarchy` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
+`node.id`, `node.enterprise`, `node.site`, `node.hierarchy`, `node.standby` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
 
 If a new or changed sink cannot be set up, the whole reload is undone and fails with `reload_undone` (500): the old config runs. If an old sink then does not start again, the code is `internal` (500) and `heptgond` needs a restart.
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -159,6 +160,16 @@ pub(crate) struct DaemonStatus {
     pub(crate) reload_ok: Counter,
     /// Configuration reloads that were refused or failed.
     pub(crate) reload_failed: Counter,
+    /// Steps of the gateway clock, and the size of the last one (FR-R08).
+    clock_steps: Counter,
+    clock_last_step: Mutex<f64>,
+    /// NTP offset and whether it is too large; `None` before the first answer.
+    clock_offset: Mutex<Option<(f64, bool)>>,
+    ntp_lost: AtomicBool,
+    /// The latest state of the alarms (FR-C10).
+    alarm_list: Mutex<crate::alarms::Alarms>,
+    /// Per connection: source time offset and whether it is too large.
+    source_offsets: Mutex<BTreeMap<String, (f64, bool)>>,
 }
 
 impl DaemonStatus {
@@ -176,6 +187,12 @@ impl DaemonStatus {
             sink_latency: Mutex::new(BTreeMap::new()),
             reload_ok: Counter::default(),
             reload_failed: Counter::default(),
+            clock_steps: Counter::default(),
+            clock_last_step: Mutex::new(0.0),
+            clock_offset: Mutex::new(None),
+            ntp_lost: AtomicBool::new(false),
+            source_offsets: Mutex::new(BTreeMap::new()),
+            alarm_list: Mutex::new(crate::alarms::Alarms::default()),
         }
     }
 
@@ -216,8 +233,24 @@ impl DaemonStatus {
         }
     }
 
+    pub(crate) fn alarm(&self, report: &heptgon_connector_sdk::AlarmReport) {
+        if let Ok(mut alarms) = self.alarm_list.lock() {
+            alarms.put(report);
+        }
+    }
+
+    pub(crate) fn alarms(&self) -> Vec<heptgon_api::AlarmEntry> {
+        self.alarm_list.lock().map(|a| a.list()).unwrap_or_default()
+    }
+
     /// Forgets a removed connection.
     pub(crate) fn unregister_connection(&self, id: &str) {
+        if let Ok(mut alarms) = self.alarm_list.lock() {
+            alarms.forget(id);
+        }
+        if let Ok(mut offsets) = self.source_offsets.lock() {
+            offsets.remove(id);
+        }
         if let Ok(mut m) = self.connections.lock()
             && m.remove(id).is_some()
         {
@@ -280,6 +313,72 @@ impl DaemonStatus {
     pub(crate) fn event(&self, kind: &str, target: &str, state: Option<&str>, code: Option<&str>) {
         if let Ok(mut log) = self.events.lock() {
             log.push(kind, target, state, code);
+        }
+    }
+
+    /// The wall clock was stepped by `seconds` (FR-R08).
+    pub(crate) fn clock_step(&self, seconds: f64) {
+        tracing::warn!(seconds, "the clock of the gateway was stepped");
+        self.clock_steps.inc();
+        if let Ok(mut last) = self.clock_last_step.lock() {
+            *last = seconds;
+        }
+        self.event("clock", &self.node, Some("stepped"), None);
+    }
+
+    /// The wall clock shows a time before this software existed (FR-R08).
+    pub(crate) fn clock_unset(&self) {
+        tracing::warn!("the clock of the gateway is not set: sample times are wrong");
+        self.event("clock", &self.node, Some("not_set"), None);
+    }
+
+    /// The NTP server answered: the clock is `seconds` behind it (negative: ahead).
+    pub(crate) fn ntp_answered(&self, seconds: f64, max: f64) {
+        self.ntp_lost.store(false, Ordering::Relaxed);
+        let off = seconds.abs() > max;
+        let was = self
+            .clock_offset
+            .lock()
+            .ok()
+            .and_then(|mut o| o.replace((seconds, off)))
+            .is_some_and(|(_, off)| off);
+        if off && !was {
+            tracing::warn!(
+                seconds,
+                "the clock of the gateway differs from the NTP server"
+            );
+            self.event("clock", &self.node, Some("offset"), None);
+        } else if was && !off {
+            self.event("clock", &self.node, Some("in_sync"), None);
+        }
+    }
+
+    /// The NTP server did not answer; reported once until it does.
+    pub(crate) fn ntp_failed(&self, error: &std::io::Error) {
+        if !self.ntp_lost.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, "the NTP server cannot be asked: the clock is not checked");
+            self.event("clock", &self.node, Some("ntp_unreachable"), None);
+        }
+    }
+
+    /// The source time of a changed value of `connection` is `seconds` behind the gateway time.
+    pub(crate) fn source_offset(&self, connection: &str, seconds: f64, max: f64) {
+        let off = seconds.abs() > max;
+        let was = self
+            .source_offsets
+            .lock()
+            .ok()
+            .and_then(|mut m| m.insert(connection.to_owned(), (seconds, off)))
+            .is_some_and(|(_, off)| off);
+        if off && !was {
+            tracing::warn!(
+                connection,
+                seconds,
+                "source time differs from gateway time: check the clock of the device"
+            );
+            self.event("source_clock", connection, Some("offset"), None);
+        } else if was && !off {
+            self.event("source_clock", connection, Some("in_sync"), None);
         }
     }
 
@@ -715,6 +814,45 @@ impl DaemonStatus {
                 (vec![("result", "failed")], self.reload_failed.get()),
             ],
         );
+        page.counter(
+            "heptgon_clock_steps_total",
+            "Steps of the gateway clock of more than 2 seconds.",
+            &[(vec![], self.clock_steps.get())],
+        );
+        page.gauge(
+            "heptgon_clock_last_step_seconds",
+            "Size of the last step, 0 if there was none.",
+            &[(
+                vec![],
+                self.clock_last_step.lock().map(|s| *s).unwrap_or_default(),
+            )],
+        );
+        let plausible = crate::clock::plausible(UtcTime::now().unix_nanos());
+        page.gauge(
+            "heptgon_clock_plausible",
+            "0 if the clock shows a time before 2026.",
+            &[(vec![], f64::from(u8::from(plausible)))],
+        );
+        if let Some((offset, _)) = self.clock_offset.lock().ok().and_then(|o| *o) {
+            page.gauge(
+                "heptgon_clock_offset_seconds",
+                "NTP server time minus gateway time, at the last answer.",
+                &[(vec![], offset)],
+            );
+        }
+        if let Ok(offsets) = self.source_offsets.lock()
+            && !offsets.is_empty()
+        {
+            let series: Vec<_> = offsets
+                .iter()
+                .map(|(c, (s, _))| (vec![("connection", c.as_str())], *s))
+                .collect();
+            page.gauge(
+                "heptgon_source_clock_offset_seconds",
+                "Gateway time minus source time of the last changed value.",
+                &series,
+            );
+        }
         if let Some(rss) = heptgon_obs::resident_bytes() {
             page.gauge(
                 "heptgon_process_resident_memory_bytes",
@@ -1238,6 +1376,9 @@ mod tests {
             "heptgon_sink_publish_duration_seconds_count{sink=\"json\"} 1",
             "heptgon_config_reloads_total{result=\"failed\"} 1",
             "heptgon_uptime_seconds",
+            "heptgon_clock_steps_total 0",
+            "heptgon_clock_last_step_seconds 0",
+            "heptgon_clock_plausible 1",
             "heptgon_build_info{version=",
         ] {
             assert!(page.contains(needle), "missing {needle}\n{page}");

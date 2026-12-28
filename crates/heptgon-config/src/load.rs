@@ -14,7 +14,8 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
-use crate::model::{AggregateFunction, Derived};
+use crate::model::StandbyConfig;
+use crate::model::{AggregateFunction, Derived, Edge, InputRef};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -22,10 +23,10 @@ use crate::model::{
     DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, MAX_INTERVAL_MS,
     MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy, PointConfig,
     QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
-    SparkplugSettings, TransformSettings,
+    SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawNode, RawPoint, RawQueue, RawSample, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -153,6 +154,10 @@ impl Problems {
 
 fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigError> {
     let node = validate_node(&raw.node, &mut problems);
+    if raw.node.standby.is_some() && !raw.sinks.iter().any(|s| s.kind.value == "mqtt-json") {
+        let why = "a standby watches the broker of an 'mqtt-json' sink: there is none";
+        problems.add::<()>("node.standby".into(), None, why);
+    }
 
     if raw.sinks.is_empty() {
         problems.add::<()>("sinks".into(), None, "at least one sink is required");
@@ -191,6 +196,7 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
         })
         .collect();
 
+    check_inputs(&raw.connections, &connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
@@ -370,12 +376,93 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
     };
 
     let api = validate_api(raw, problems);
+    let time = validate_time(raw, problems);
     Some(NodeConfig {
         id: id?,
         enterprise: enterprise?,
         site: site?,
         hierarchy: hierarchy?,
         api: api?,
+        time: time?,
+        standby: validate_standby(raw, problems),
+    })
+}
+
+fn validate_time(raw: &RawNode, problems: &mut Problems) -> Option<TimeConfig> {
+    let t = raw.time.as_ref();
+    let mut ok = true;
+    let mut ranged = |name: &str, value: Option<u64>, default: u64, min: u64, max: u64| {
+        let v = value.unwrap_or(default);
+        if !(min..=max).contains(&v) {
+            ok = false;
+            problems.add::<()>(
+                format!("node.time.{name}"),
+                None,
+                format!("{v} is out of range {min} to {max}"),
+            );
+        }
+        v
+    };
+    let max_offset_ms = ranged(
+        "max_offset_ms",
+        t.and_then(|t| t.max_offset_ms),
+        500,
+        10,
+        3_600_000,
+    );
+    let interval_s = ranged("interval_s", t.and_then(|t| t.interval_s), 300, 60, 86_400);
+    let max_source_offset_s = ranged(
+        "max_source_offset_s",
+        t.and_then(|t| t.max_source_offset_s),
+        60,
+        5,
+        86_400,
+    );
+    let ntp_server = match t.and_then(|t| t.ntp_server.as_deref()) {
+        None => None,
+        Some(s) => {
+            let bad = s.is_empty() || s.len() > 255 || s.contains(['/', '@', ' ']);
+            let (host, port) = match s.rsplit_once(':') {
+                Some((h, p)) => (h, p.parse::<u16>().ok().filter(|p| *p != 0)),
+                None => (s, Some(123)),
+            };
+            match port {
+                Some(port) if !bad && !host.is_empty() => Some(format!("{host}:{port}")),
+                _ => {
+                    ok = false;
+                    problems.add::<()>(
+                        "node.time.ntp_server".into(),
+                        None,
+                        "expected host or host:port",
+                    );
+                    None
+                }
+            }
+        }
+    };
+    ok.then_some(TimeConfig {
+        ntp_server,
+        max_offset_ms,
+        interval_s,
+        max_source_offset_s,
+    })
+}
+
+fn validate_standby(raw: &RawNode, problems: &mut Problems) -> Option<StandbyConfig> {
+    let standby = raw.standby.as_ref()?;
+    let of = segment(&standby.of, "node.standby.of".into(), problems)?;
+    if standby.of.value == raw.id.value {
+        let why = "a gateway cannot stand by for itself";
+        problems.add("node.standby.of".into(), Some(&standby.of), why);
+    }
+    let after = standby.takeover_after_s.unwrap_or(30);
+    if !(10..=3600).contains(&after) {
+        let why = "expected 10 to 3600 seconds";
+        problems.add::<()>("node.standby.takeover_after_s".into(), None, why);
+    }
+    Some(StandbyConfig {
+        of,
+        takeover_after: Duration::from_secs(after),
     })
 }
 
@@ -523,6 +610,15 @@ fn validate_sink(
         ok = false;
     }
 
+    if let Some(problem) = client_identity_problem(
+        raw.client_cert_file.as_ref(),
+        raw.client_key_file.as_ref(),
+        url.as_ref().is_some_and(|u| !u.tls),
+    ) {
+        problems.add(format!("{base}.client_cert_file"), Some(&raw.url), problem);
+        ok = false;
+    }
+
     if let Some(c) = &raw.client_id
         && (c.value.is_empty() || c.value.len() > 128 || c.value.contains(['\0', '/']))
     {
@@ -625,6 +721,8 @@ fn validate_sink(
         username: raw.username.clone(),
         password,
         ca_file: raw.ca_file.as_ref().map(PathBuf::from),
+        client_cert_file: raw.client_cert_file.as_ref().map(PathBuf::from),
+        client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
         retain: raw.retain.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
@@ -1263,7 +1361,6 @@ fn validate_connection(
         }
     }
 
-    ok &= check_inputs(&base, &points, problems);
     if !ok {
         return None;
     }
@@ -1300,19 +1397,34 @@ fn validate_connection(
     })
 }
 
+/// `path`, with the dataset of the point before it.
+fn point_path(base: &str, raw: &RawPoint, problems: &mut Problems) -> Option<PointPath> {
+    let mut parse = |at: &str, value: &str, spanned: &Spanned<String>| {
+        let parsed = PointPath::parse(value);
+        parsed
+            .inspect_err(|e| problems.add(format!("{base}.{at}"), Some(spanned), e.to_string()))
+            .ok()
+    };
+    let Some(dataset) = &raw.dataset else {
+        return parse("path", &raw.path.value, &raw.path);
+    };
+    if dataset.value.contains('/') {
+        let why = "a dataset is one level: it cannot hold '/'";
+        problems.add(format!("{base}.dataset"), Some(dataset), why);
+        return None;
+    }
+    parse("dataset", &dataset.value, dataset)?;
+    let joined = format!("{}/{}", dataset.value, raw.path.value);
+    parse("path", &joined, &raw.path)
+}
+
 fn validate_point(
     base: &str,
     raw: &RawPoint,
     default_interval: Option<Duration>,
     problems: &mut Problems,
 ) -> Option<PointConfig> {
-    let path = match PointPath::parse(&raw.path.value) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            problems.add(format!("{base}.path"), Some(&raw.path), e.to_string());
-            None
-        }
-    };
+    let path = point_path(base, raw, problems);
     let data_type = match raw.data_type.value.parse::<DataType>() {
         Ok(t) => Some(t),
         Err(e) => {
@@ -1379,7 +1491,7 @@ fn validate_source(
     raw: &RawPoint,
     problems: &mut Problems,
 ) -> Option<(String, Option<Derived>)> {
-    let derived = raw.expression.is_some() || raw.aggregate.is_some();
+    let derived = raw.expression.is_some() || raw.aggregate.is_some() || raw.sample.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -1396,12 +1508,13 @@ fn validate_source(
     let mut ok = true;
     let sources = usize::from(raw.address.is_some())
         + usize::from(raw.expression.is_some())
-        + usize::from(raw.aggregate.is_some());
+        + usize::from(raw.aggregate.is_some())
+        + usize::from(raw.sample.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression and aggregate",
+            "a point has one of address, expression, aggregate and sample",
         );
         ok = false;
     }
@@ -1413,26 +1526,51 @@ fn validate_source(
         );
         ok = false;
     }
-    let source = match (&raw.expression, &raw.aggregate) {
-        (Some(e), _) => validate_expression(base, e, problems),
-        (None, Some(a)) => validate_aggregate(base, a, problems),
-        (None, None) => None,
+    // Both would hide a cycle, or make one up.
+    if raw.sample.is_some() && (raw.deadband.is_some() || raw.heartbeat_s.is_some()) {
+        problems.add::<()>(
+            base.to_owned(),
+            None,
+            "a sample point cannot have deadband or heartbeat_s",
+        );
+        ok = false;
+    }
+    let source = match (&raw.expression, &raw.aggregate, &raw.sample) {
+        (Some(e), ..) => validate_expression(base, e, problems),
+        (None, Some(a), _) => validate_aggregate(base, a, problems),
+        (None, None, Some(t)) => validate_sample(base, t, problems),
+        (None, None, None) => None,
     };
     source
         .filter(|_| ok)
         .map(|(text, derived)| (text, Some(derived)))
 }
 
-fn input_path(
+/// `<path>` or `<connection>:<path>`.
+fn input_ref(
     here: &str,
     name: &str,
     at: &Spanned<String>,
     problems: &mut Problems,
-) -> Option<PointPath> {
-    match PointPath::parse(name) {
-        Ok(p) => Some(p),
+) -> Option<InputRef> {
+    let (connection, path) = match name.split_once(':') {
+        Some((id, path)) => (Some(id), path),
+        None => (None, name),
+    };
+    let mut wrong = |why: String| {
+        problems.add(here.to_owned(), Some(at), format!("'{name}': {why}"));
+    };
+    let connection = match connection.map(Segment::new).transpose() {
+        Ok(c) => c,
         Err(e) => {
-            problems.add(here.to_owned(), Some(at), format!("'{name}': {e}"));
+            wrong(e.to_string());
+            return None;
+        }
+    };
+    match PointPath::parse(path) {
+        Ok(path) => Some(InputRef { connection, path }),
+        Err(e) => {
+            wrong(e.to_string());
             None
         }
     }
@@ -1453,7 +1591,7 @@ fn validate_expression(
     };
     let inputs = names
         .iter()
-        .map(|n| input_path(&here, n, raw, problems))
+        .map(|n| input_ref(&here, n, raw, problems))
         .collect::<Vec<_>>();
     let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
     Some((raw.value.clone(), Derived::Expression { expr, inputs }))
@@ -1465,7 +1603,7 @@ fn validate_aggregate(
     problems: &mut Problems,
 ) -> Option<(String, Derived)> {
     let base = format!("{base}.aggregate");
-    let of = input_path(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let of = input_ref(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
     let function = match raw.function.value.as_str() {
         "min" => Some(AggregateFunction::Min),
         "max" => Some(AggregateFunction::Max),
@@ -1500,39 +1638,106 @@ fn validate_aggregate(
     ))
 }
 
-/// Every input of a derived point must be a point of the connection that is read and has a number
-/// or a bool.
-fn check_inputs(base: &str, points: &[PointConfig], problems: &mut Problems) -> bool {
-    let mut ok = true;
-    for p in points {
-        let inputs = match &p.derived {
-            None => continue,
-            Some(Derived::Expression { inputs, .. }) => inputs.as_slice(),
-            Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
-        };
-        let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
-        let mut wrong = |message: String| {
-            problems.add::<()>(format!("{base}.points"), None, message);
-            ok = false;
-        };
-        if !fits(&p.data_type) {
-            wrong(format!(
-                "derived point '{}' must be a number or a bool",
-                p.path
-            ));
+fn validate_sample(
+    base: &str,
+    raw: &RawSample,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.sample");
+    let of = input_ref(&format!("{base}.of"), &raw.of.value, &raw.of, problems);
+    let on = input_ref(&format!("{base}.on"), &raw.on.value, &raw.on, problems);
+    let edge = match raw.edge.as_ref().map(|e| (e, e.value.as_str())) {
+        None | Some((_, "rising")) => Some(Edge::Rising),
+        Some((_, "falling")) => Some(Edge::Falling),
+        Some((_, "change")) => Some(Edge::Change),
+        Some((at, other)) => {
+            problems.add(
+                format!("{base}.edge"),
+                Some(at),
+                format!("unknown edge '{other}'; expected rising, falling or change"),
+            );
+            None
         }
-        for input in inputs {
-            let found = points.iter().find(|q| q.path == *input);
-            if !found.is_some_and(|q| q.derived.is_none() && fits(&q.data_type)) {
+    };
+    let text = format!("sample({} on {})", raw.of.value, raw.on.value);
+    Some((
+        text,
+        Derived::Sample {
+            of: of?,
+            on: on?,
+            edge: edge?,
+        },
+    ))
+}
+
+/// Every input of a derived point must be a point that is read, here or on another connection,
+/// with a number or a bool. A sample takes any type, unchanged.
+fn check_inputs(
+    raw: &[RawConnection],
+    connections: &[Option<ConnectionConfig>],
+    problems: &mut Problems,
+) {
+    for (i, connection) in connections.iter().enumerate() {
+        let Some(connection) = connection else {
+            continue;
+        };
+        for p in &connection.points {
+            let inputs: &[InputRef] = match &p.derived {
+                None => continue,
+                Some(Derived::Expression { inputs, .. }) => inputs,
+                Some(Derived::Aggregate { of, .. }) => std::slice::from_ref(of),
+                Some(Derived::Sample { on, .. }) => std::slice::from_ref(on),
+            };
+            let mut wrong = |message: String| {
+                problems.add::<()>(format!("connections[{i}].points"), None, message);
+            };
+            // `Err` when the connection is in the file but has problems of its own.
+            let find = |input: &InputRef| -> Result<Option<&PointConfig>, ()> {
+                let at = match &input.connection {
+                    None => Some(connection),
+                    Some(id) => connections.iter().flatten().find(|c| c.id == *id),
+                };
+                let Some(at) = at else {
+                    let listed = raw.iter().any(|r| {
+                        Some(r.id.value.as_str()) == input.connection.as_ref().map(Segment::as_str)
+                    });
+                    return if listed { Err(()) } else { Ok(None) };
+                };
+                Ok(at
+                    .points
+                    .iter()
+                    .find(|q| q.path == input.path && q.derived.is_none()))
+            };
+            let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
+            let here = |input: &InputRef| match input.connection {
+                None => "this connection reads",
+                Some(_) => "that connection reads",
+            };
+            if let Some(Derived::Sample { of, .. }) = &p.derived {
+                if find(of).is_ok_and(|q| q.is_none_or(|q| q.data_type != p.data_type)) {
+                    wrong(format!(
+                        "sample point '{}': '{of}' is not a point of the same type that {}",
+                        p.path,
+                        here(of)
+                    ));
+                }
+            } else if !fits(&p.data_type) {
                 wrong(format!(
-                    "derived point '{}': '{input}' is not a number or bool point that this \
-                     connection reads",
+                    "derived point '{}' must be a number or a bool",
                     p.path
                 ));
             }
+            for input in inputs {
+                if find(input).is_ok_and(|q| q.is_none_or(|q| !fits(&q.data_type))) {
+                    wrong(format!(
+                        "derived point '{}': '{input}' is not a number or bool point that {}",
+                        p.path,
+                        here(input)
+                    ));
+                }
+            }
         }
     }
-    ok
 }
 
 fn window(
@@ -1594,4 +1799,16 @@ fn validate_sim(base: &str, raw: &RawSim, problems: &mut Problems) -> Option<Sim
         disconnect: disconnect.ok()?,
         read_timeout: read_timeout.ok()?,
     })
+}
+/// Why `client_cert_file` and `client_key_file` cannot be used, if they cannot.
+pub(crate) fn client_identity_problem(
+    cert: Option<&String>,
+    key: Option<&String>,
+    plain: bool,
+) -> Option<&'static str> {
+    match (cert, key) {
+        (None, None) => None,
+        (Some(_), Some(_)) => plain.then_some("a client certificate needs an mqtts:// URL"),
+        _ => Some("client_cert_file and client_key_file go together"),
+    }
 }

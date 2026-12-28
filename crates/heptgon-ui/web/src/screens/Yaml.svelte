@@ -68,7 +68,9 @@
       ? d.checked.result
       : null,
   );
-  const valid = $derived(!!current && !current.diagnostics.length && current.refused === null);
+  const valid = $derived(
+    !!current && !current.diagnostics.length && (current.refused === null || !!current.restart_only),
+  );
   const dirty = $derived(isDirty(d));
   const differs = $derived(file?.running.state === 'differs');
   const noteLong = $derived(new TextEncoder().encode(d.note).length > MAX_NOTE);
@@ -231,7 +233,9 @@
       <div class="said">
         <p class="w"><Mark state="warn" />{t('yaml_differs')}</p>
         {#if file.running.check}
-          {#if file.running.check.refused !== null}
+          {#if file.running.check.restart_only}
+            <p>{t('yaml_saved_restart')}</p>
+          {:else if file.running.check.refused !== null}
             <p>{t('yaml_refused', { reason: file.running.check.refused })}</p>
           {/if}
           {@render diagnostics(file.running.check.diagnostics, false)}
@@ -288,6 +292,8 @@
         {t('yaml_checking')}
       {:else if d.busy === 'apply'}
         {t('yaml_applying')}
+      {:else if d.done === 'restart'}
+        <Mark state="warn" />{t('yaml_saved_restart')}
       {:else if d.done}
         <Mark state="ok" />{t(d.done === 'applied' ? 'yaml_applied' : 'yaml_unchanged')}
       {/if}
@@ -310,13 +316,15 @@
         <h2><Mark state="fault" />{t('yaml_problems')}</h2>
         {@render diagnostics(current.diagnostics, true)}
       {/if}
-      {#if current.refused !== null}
+      {#if current.refused !== null && !current.restart_only}
         <p class="f"><Mark state="fault" />{t('yaml_refused', { reason: current.refused })}</p>
       {/if}
       {#if valid}
         <p><Mark state="ok" />{t('yaml_valid')}</p>
         {@render effects(current)}
-        {#if !changes}<p>{t('yaml_no_parts')}</p>{/if}
+        {#if current.restart_only}
+          <p class="w"><Mark state="warn" />{t('yaml_restart_only')}</p>
+        {:else if !changes}<p>{t('yaml_no_parts')}</p>{/if}
       {/if}
     {/if}
   </div>

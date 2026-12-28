@@ -7,8 +7,8 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 |---|---|---|---|---|
 | `modbus` (TCP and RTU) | [modbus.md](modbus.md) | read (poll) | own code | `pymodbus`, an in-process server, a pseudo-terminal |
 | `mqtt` (ingest) | [mqtt.md](mqtt.md) | subscribe (push) | the shared `heptgon-mqtt` client | Mosquitto and a scripted publisher |
-| `opcua` | [opcua.md](opcua.md) | read, browse, subscribe | `async-opcua` ([ADR-0017](../adr/0017-opc-ua-library.md)) | `asyncua` |
-| `s7` | [s7.md](s7.md) | read (poll) | own code ([ADR-0018](../adr/0018-s7-client.md)) | Snap7 server, an in-process server |
+| `opcua` | [opcua.md](opcua.md) | read, browse, subscribe | `async-opcua` ([ADR-0017](../adr/0017-opcua-client-library.md)) | `asyncua` |
+| `s7` | [s7.md](s7.md) | read (poll) | own code ([ADR-0018](../adr/0018-s7-client-library.md)) | Snap7 server, an in-process server |
 | `slmp` (Mitsubishi) | [slmp.md](slmp.md) | read (poll) | own code ([ADR-0019](../adr/0019-slmp-client.md)) | a Python test server, an in-process server |
 | `fins` (Omron) | [fins.md](fins.md) | read (poll) | own code ([ADR-0020](../adr/0020-fins-client.md)) | a Python test server, an in-process server |
 | `eip` (EtherNet/IP) | [eip.md](eip.md) | read (poll) | own code ([ADR-0021](../adr/0021-ethernet-ip-client.md)) | a Python test server, an in-process server |

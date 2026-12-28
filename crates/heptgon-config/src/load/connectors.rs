@@ -10,9 +10,9 @@ use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
-    ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAuth, OpcUaMode,
-    OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings, SnmpSecurity,
-    SnmpSettings, SparkplugIngestSettings,
+    ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAlarms, OpcUaAuth,
+    OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SlmpSettings,
+    SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
 };
 use crate::model::{HttpCredentials, HttpSettings};
 use crate::raw::RawFile;
@@ -506,6 +506,14 @@ fn mqtt_block(
         );
         ok = false;
     }
+    if let Some(problem) = super::client_identity_problem(
+        m.client_cert_file.as_ref(),
+        m.client_key_file.as_ref(),
+        url.as_ref().is_some_and(|u| !u.tls),
+    ) {
+        add(problems, format!("{b}.client_cert_file"), problem);
+        ok = false;
+    }
     if m.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
         add(
             problems,
@@ -548,6 +556,8 @@ fn mqtt_block(
         username: m.username.clone(),
         password: password?,
         ca_file: m.ca_file.as_ref().map(PathBuf::from),
+        client_cert_file: m.client_cert_file.as_ref().map(PathBuf::from),
+        client_key_file: m.client_key_file.as_ref().map(PathBuf::from),
         topics,
         allow_own_namespace: m.allow_own_namespace.unwrap_or(false),
     };
@@ -589,6 +599,14 @@ fn sparkplug(
             format!("{b}.username"),
             "password is set but username is missing",
         );
+        ok = false;
+    }
+    if let Some(problem) = super::client_identity_problem(
+        s.client_cert_file.as_ref(),
+        s.client_key_file.as_ref(),
+        url.as_ref().is_some_and(|u| !u.tls),
+    ) {
+        add(problems, format!("{b}.client_cert_file"), problem);
         ok = false;
     }
     if s.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
@@ -638,6 +656,8 @@ fn sparkplug(
         username: s.username.clone(),
         password: password?,
         ca_file: s.ca_file.as_ref().map(PathBuf::from),
+        client_cert_file: s.client_cert_file.as_ref().map(PathBuf::from),
+        client_key_file: s.client_key_file.as_ref().map(PathBuf::from),
         group_id: group_id?,
         edge_node_id: edge_node_id?,
     };
@@ -852,6 +872,20 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         );
         ok = false;
     }
+    let alarms = raw.alarms.as_ref().map(|a| OpcUaAlarms {
+        node: a.node.clone().unwrap_or_else(|| "i=2253".to_owned()),
+        min_severity: a.min_severity.unwrap_or(1),
+    });
+    if let Some(a) = &alarms
+        && !(1..=1000).contains(&a.min_severity)
+    {
+        add(
+            problems,
+            format!("{b}.alarms.min_severity"),
+            format!("{} is out of range 1 to 1000", a.min_severity),
+        );
+        ok = false;
+    }
     let settings = OpcUaSettings {
         endpoint: endpoint?.to_owned(),
         security_policy: policy?,
@@ -864,6 +898,7 @@ fn opcua(base: &str, raw: Option<&RawOpcUa>, problems: &mut Problems) -> Option<
         sampling_ms: raw.sampling_ms.unwrap_or(1000),
         publishing_ms: raw.publishing_ms.unwrap_or(1000),
         queue_size,
+        alarms,
     };
     ok.then_some(settings)
 }

@@ -27,7 +27,7 @@ fn passes(check: &heptgon_api::ConfigCheck) -> bool {
 }
 
 async fn checked(state: &AppState, raw: &Value) -> Result<Checked, Code> {
-    let change = proposals::change(raw).ok_or("bad_arguments")?;
+    let changes = proposals::changes(raw).ok_or("bad_arguments")?;
     let store = state.store();
     let managed = apply::blocking(store, crate::store::Store::is_managed).await;
     if !managed.map_err(|e| e.code())? {
@@ -38,7 +38,7 @@ async fn checked(state: &AppState, raw: &Value) -> Result<Checked, Code> {
         .in_a_turn(move || {
             // What the daemon says about a broken file may quote any part of it.
             Config::parse(&old).map_err(|_| "file_unparsable")?;
-            let edited = proposals::edited(&old, &change);
+            let edited = proposals::edited(&old, &changes);
             Ok::<_, Code>((old, edited?))
         })
         .await
@@ -69,6 +69,16 @@ fn entry(text: &str, change: &Value, id: &str) -> Option<Value> {
     list.into_iter().find(|i| i.id == id).map(|i| i.value)
 }
 
+/// Takes `change`, one object, or `changes`, a list, out of the arguments. `None` if not exactly
+/// one of them is there with its type.
+fn requested(arguments: &mut Map<String, Value>) -> Option<Value> {
+    match (arguments.remove("change"), arguments.remove("changes")) {
+        (Some(change @ Value::Object(_)), None) => Some(change),
+        (None, Some(changes @ Value::Array(_))) => Some(changes),
+        _ => None,
+    }
+}
+
 async fn check(
     state: &AppState,
     caller: &Caller,
@@ -77,11 +87,12 @@ async fn check(
     if caller.scope != Scope::Propose {
         return Err("scope");
     }
-    let raw = match arguments.get("change") {
-        Some(change) if arguments.len() == 1 => change,
+    let mut arguments = arguments;
+    let raw = match requested(&mut arguments) {
+        Some(raw) if arguments.is_empty() => raw,
         _ => return Err("bad_arguments"),
     };
-    let done = checked(state, raw).await?;
+    let done = checked(state, &raw).await?;
     let ok = passes(&done.check);
     let mut budget = Budget::new();
     let mut truncated = false;
@@ -91,12 +102,26 @@ async fn check(
         truncated |= !fits;
         if fits { value } else { Value::Null }
     };
-    let id = raw["id"].as_str().filter(|_| raw["op"] != "add");
-    let before = id.and_then(|id| entry(&done.old, raw, id));
-    let before = fit(before.unwrap_or_default());
-    let id = raw.pointer("/value/id").and_then(Value::as_str);
-    let after = id.and_then(|id| entry(&done.new, raw, id));
-    let after = fit(after.unwrap_or_default());
+    let before_of = |change: &Value| {
+        let id = change["id"].as_str().filter(|_| change["op"] != "add");
+        let entry = id.and_then(|id| entry(&done.old, change, id));
+        entry.unwrap_or_default()
+    };
+    let after_of = |change: &Value| {
+        let id = change.pointer("/value/id").and_then(Value::as_str);
+        let entry = id.and_then(|id| entry(&done.new, change, id));
+        entry.unwrap_or_default()
+    };
+    // One change gives one entry, a list gives a list in its order.
+    let (before, after) = match raw.as_array() {
+        Some(list) => (
+            list.iter().map(before_of).collect(),
+            list.iter().map(after_of).collect(),
+        ),
+        None => (before_of(&raw), after_of(&raw)),
+    };
+    let before = fit(before);
+    let after = fit(after);
     let check = done.check;
     let diagnostics = fit(json!(check.diagnostics));
     let refused = fit(json!(check.refused));
@@ -125,13 +150,14 @@ async fn propose(
     if caller.scope != Scope::Propose {
         return Err("scope");
     }
-    let (Some(change), Some(Value::String(reason)), 2) = (
-        arguments.remove("change"),
-        arguments.remove("reason"),
-        arguments.len() + 2,
-    ) else {
+    let (Some(change), Some(Value::String(reason))) =
+        (requested(&mut arguments), arguments.remove("reason"))
+    else {
         return Err("bad_arguments");
     };
+    if !arguments.is_empty() {
+        return Err("bad_arguments");
+    }
     if !proposals::valid_reason(&reason) {
         return Err("bad_arguments");
     }
@@ -232,6 +258,8 @@ mod tests {
             state_dir_from_env: false,
             config_file: dir.path().join("heptgon.yaml"),
             mcp_enabled: true,
+            update_url: None,
+            fleet: None,
         };
         let users = UserStore::open(dir.path()).unwrap();
         let state = AppState::new(&settings, users).unwrap();

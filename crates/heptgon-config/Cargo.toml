@@ -20,6 +20,8 @@ serde_json.workspace = true
 serde-saphyr.workspace = true
 serde_path_to_error.workspace = true
 thiserror.workspace = true
+calamine = { version = "0.41.0", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 proptest.workspace = true

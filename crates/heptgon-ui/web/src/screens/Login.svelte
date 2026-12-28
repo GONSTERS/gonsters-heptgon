@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import Language from '../components/Language.svelte';
   import { ApiError, signIn } from '../lib/api';
   import { duration, t } from '../lib/i18n';
   import { session } from '../lib/session.svelte';
@@ -59,6 +60,7 @@
   }
 </script>
 
+<div class="login">
 <h1>{t('sign_in')}</h1>
 {#if draft}<p>{t('yaml_kept_session', { user: name })}</p>{/if}
 <form onsubmit={submit}>
@@ -89,12 +91,32 @@
   </label>
   <button class="b p" disabled={busy}>{t('sign_in')}</button>
 </form>
+<div class="language"><Language /></div>
+</div>
 
 <style>
+  .login {
+    max-width: 360px;
+    margin: 0 auto;
+    padding: 28px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    /* In the middle of the room below the header. */
+    position: relative;
+    top: max(0px, calc(50vh - 280px));
+  }
   form {
     display: grid;
     gap: 18px;
-    max-width: 340px;
     margin-top: 24px;
+  }
+  .language {
+    margin-top: 24px;
+  }
+  @media (max-width: 760px) {
+    .login {
+      padding: 16px;
+      top: 0;
+    }
   }
 </style>

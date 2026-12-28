@@ -9,7 +9,7 @@ body {
   margin: 0;
   background: var(--field);
   color: var(--ink);
-  font: 16px/1.5 var(--text);
+  font: 14px/1.5 var(--text);
   overflow-x: clip;
 }
 
@@ -23,14 +23,14 @@ p {
   overflow-wrap: anywhere;
 }
 h1 {
-  font-size: 30px;
-  line-height: 1.15;
+  font-size: 24px;
+  line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.01em;
   max-width: 46ch;
 }
 h2 {
-  font-size: 20px;
+  font-size: 15px;
   line-height: 1.3;
   font-weight: 650;
 }
@@ -91,14 +91,15 @@ main:focus {
 .b {
   min-height: 44px;
   padding: 0 16px;
-  border-radius: 4px;
-  border: 1.5px solid var(--act);
+  border-radius: 6px;
+  border: 1px solid var(--line2);
   background: none;
-  color: var(--act);
+  color: var(--ink);
   font-weight: 600;
   cursor: pointer;
 }
 .b.p {
+  border-color: var(--act);
   background: var(--act);
   color: var(--onact);
 }
@@ -150,7 +151,7 @@ select {
   padding: 0 10px;
   background: var(--well);
   border: 1px solid var(--pipe);
-  border-radius: 3px;
+  border-radius: 6px;
 }
 
 /* The button of a file input must not touch the border. */
@@ -167,23 +168,38 @@ td .l {
   display: inline-block;
 }
 table {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   width: 100%;
-  background: var(--plate);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
 }
 th {
   text-align: start;
   font-weight: 600;
   color: var(--soft);
-  font-size: 15px;
-  padding: 10px 12px;
+  font-size: 12px;
+  padding: 7px 12px;
+  background: var(--plate);
   border-bottom: 1px solid var(--rule);
 }
+thead tr:first-child th:first-child {
+  border-start-start-radius: 7px;
+}
+thead tr:first-child th:last-child {
+  border-start-end-radius: 7px;
+}
 td {
-  padding: 9px 12px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--rule);
   vertical-align: middle;
   overflow-wrap: anywhere;
+}
+tbody:last-child tr:last-child > * {
+  border-bottom: 0;
+}
+tbody tr:hover {
+  background: var(--plate);
 }
 .num {
   text-align: end;
@@ -207,44 +223,260 @@ header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 28px;
-  padding: 0 max(3vw, 16px);
+  gap: 0 20px;
+  padding: 0 16px;
   background: var(--plate);
   border-bottom: 1px solid var(--rule);
 }
-header b,
-header > .m {
-  padding-block: 10px;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
 }
-header b {
+.brand b {
   font-weight: 700;
-  font-size: 18px;
+  font-size: 16px;
+}
+.brand .m {
+  color: var(--soft);
+  font-size: 12px;
 }
 nav {
   display: flex;
   flex-wrap: wrap;
   flex: 1 1 auto;
-  gap: 0 4px;
+  gap: 0 8px;
+}
+/* Not `.group` alone: tables have rows of that name. */
+nav .group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+nav .group > span {
+  font-weight: 700;
+  padding: 0 8px 0 4px;
+}
+nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 nav a {
-  padding: 14px 12px 11px;
-  border-bottom: 3px solid transparent;
-  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  color: var(--soft);
+  border-radius: 6px;
   text-decoration: none;
   white-space: nowrap;
 }
-nav a[aria-current] {
-  border-color: var(--act);
-  font-weight: 650;
+nav a[data-n]::after {
+  content: attr(data-n) / '';
+  margin-inline-start: auto;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: var(--del);
+  color: var(--fault);
+  font-size: 11px;
+  font-weight: 700;
 }
 nav a:hover {
-  text-decoration: underline;
-  text-underline-offset: 4px;
+  background: var(--add);
+  color: var(--ink);
+}
+nav a[aria-current] {
+  background: var(--add);
+  color: var(--act);
+  font-weight: 700;
+}
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 52px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--rule);
+}
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--soft);
+}
+.crumbs b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.topbar .find svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+.topbar .find kbd {
+  margin-inline-start: auto;
+}
+.topbar .find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 320px;
+  min-height: 32px;
+  margin-inline-start: auto;
+  padding: 0 8px;
+  color: var(--soft);
+  background: var(--well);
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  text-align: start;
+  cursor: pointer;
+}
+kbd {
+  font: 11px var(--mono);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+/* A list on the left, what is chosen in it on the right. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.panel-side {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.panel-side dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+.panel-side dt {
+  color: var(--soft);
+}
+.panel-side dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+tr[aria-selected='true'],
+tr[aria-selected='true']:hover {
+  background: var(--add);
+}
+/* A state in words, with a sign of its own shape. */
+.ok-dot::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+@media (min-width: 1100px) {
+  .split.open {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+  .split.open > .panel-side {
+    position: sticky;
+    top: 16px;
+  }
+}
+@media (min-width: 961px) {
+  /* The navigation stands on the left and stays. */
+  .app {
+    display: grid;
+    grid-template-columns: 252px minmax(0, 1fr);
+    min-height: 100vh;
+  }
+  .app > header {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 0;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 0;
+    border: 0;
+  }
+  .app .brand {
+    flex: none;
+    height: 52px;
+    padding: 0 16px;
+  }
+  .app .brand .m {
+    margin-inline-start: auto;
+  }
+  .app nav {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    flex: 1 0 auto;
+    padding: 10px 8px;
+  }
+  .app .group {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  nav .parent {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  nav .parent::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 4px;
+    border-right: 1.6px solid var(--soft);
+    border-bottom: 1.6px solid var(--soft);
+    rotate: 45deg;
+  }
+  nav .parent[aria-expanded='false']::after {
+    rotate: -45deg;
+  }
+  /* The children stand in from their parent. */
+  .app nav ul {
+    display: block;
+    margin: 2px 0 10px 16px;
+  }
+  .app nav ul[hidden] {
+    display: none;
+  }
+  .app nav a {
+    position: relative;
+    padding: 5px 10px;
+    white-space: normal;
+  }
+  .b,
+  input,
+  select {
+    min-height: 32px;
+  }
 }
 main {
-  padding: 28px max(3vw, 16px) 72px;
-  max-width: 1360px;
-  margin: 0 auto;
+  padding: 24px 24px 72px;
 }
 .top {
   display: flex;
@@ -252,7 +484,7 @@ main {
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px 32px;
-  margin-bottom: 28px;
+  margin-bottom: 18px;
 }
 .top p {
   margin-top: 8px;
@@ -262,10 +494,6 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-}
-.language {
-  max-width: 340px;
-  margin-top: 36px;
 }
 @media (max-width: 960px) {
   /* The menu stays in the first row; the navigation gets its own. */
@@ -298,6 +526,19 @@ main {
     column-gap: 16px;
   }
   h1 {
-    font-size: 25px;
+    font-size: 22px;
+  }
+  main,
+  .topbar {
+    padding-inline: 16px;
+  }
+  /* Smaller text in a field makes a phone zoom in. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  .crumbs {
+    display: none;
   }
 }

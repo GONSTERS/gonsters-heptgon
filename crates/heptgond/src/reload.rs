@@ -144,6 +144,26 @@ pub(crate) fn prepare_reload(
     })
 }
 
+/// Whether a reload of `bytes` is refused only because the names at the top of every topic
+/// differ, and a restart would take the file.
+pub(crate) fn restart_only(
+    running: &Config,
+    bytes: &[u8],
+    state_dir: &Path,
+    epoch: Epoch,
+    started: UtcTime,
+) -> bool {
+    let Ok(new) = Config::parse(&String::from_utf8_lossy(bytes)) else {
+        return false;
+    };
+    // As if the daemon ran with the new names already: every other check still has to pass.
+    let mut renamed = running.clone();
+    renamed.node.enterprise = new.node.enterprise;
+    renamed.node.site = new.node.site;
+    renamed.node.hierarchy = new.node.hierarchy;
+    prepare_reload(&renamed, bytes, state_dir, epoch, started).is_ok()
+}
+
 /// Two sinks on one queue directory: the second could not open it, after other parts of the
 /// reload were already applied.
 fn check_shared_queues(config: &Config, state_dir: &Path) -> Result<(), String> {
@@ -268,6 +288,9 @@ pub(crate) fn diff(old: &Config, new: &Config) -> Result<Diff, String> {
     if old.node.hierarchy != new.node.hierarchy {
         fixed.push("node.hierarchy");
     }
+    if old.node.standby != new.node.standby {
+        fixed.push("node.standby");
+    }
     if old.node.api != new.node.api {
         fixed.push("node.api");
     }
@@ -331,6 +354,21 @@ connections:
         assert_eq!(d.connections.added, ["c3"]);
         assert_eq!(d.connections.removed, ["c2"]);
         assert!(!d.is_empty());
+    }
+
+    #[test]
+    fn only_new_topic_names_wait_for_a_restart() {
+        let dir = std::env::temp_dir();
+        let ask = |text: &str| {
+            let epoch = Epoch::generate().unwrap();
+            restart_only(&cfg(BASE), text.as_bytes(), &dir, epoch, UtcTime::now())
+        };
+        assert!(ask(&BASE.replace("enterprise: e", "enterprise: f")));
+        assert!(ask(&BASE.replace("site: s", "site: t")));
+        // The same file, a new node id, and a file that is not a config.
+        assert!(ask(BASE));
+        assert!(!ask(&BASE.replace("id: n1", "id: n2")));
+        assert!(!ask("node: 1"));
     }
 
     #[test]

@@ -43,6 +43,10 @@ test('each state says what happened', () => {
   expect(says('reload', 'failed', 'reload_refused')).toBe(
     'The new config was not loaded. It changes a setting that needs a restart of the gateway service.',
   );
+  expect(says('clock', 'stepped')).toBe(
+    'The clock of the gateway jumped. Sample times around this moment can be wrong',
+  );
+  expect(says('clock', 'not_set')).toBe('The clock of the gateway is not set. Sample times are wrong');
   // `internal` of the daemon is not that of the web service.
   expect(says('reload', 'failed', 'internal')).toBe(
     'The new config was not loaded. The log of the gateway service says why.',
@@ -82,6 +86,7 @@ test('an event has the mark of the fault that begins with it', () => {
   expect(state('connection', 'stopped')).toBe('ok');
   expect(state('sink', 'disconnected')).toBe('fault');
   expect(state('reload', 'failed', 'reload_invalid')).toBe('warn');
+  expect(state('clock', 'stepped')).toBe('warn');
   expect(state('login', 'denied', '10.0.0.7')).toBe('warn');
   for (const [kind, name] of [['connection', 'online'], ['connection', 'removed'], ['sink', 'connected'], ['started', null], ['reload', 'applied'], ['login', 'ok'], ['disk', 'full']] as const) {
     expect(state(kind, name), `${kind} ${name}`).toBe('ok');
@@ -132,16 +137,24 @@ test('a test or browse names its connection, and a refused secret without a name
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  // 14 more calls get the action or the result from a variable, or end in `writer.peer`.
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 14);
+  // 16 more calls get the action or the result from a variable, or end in `writer.peer`.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 16);
   const actions = new Set([...code.matchAll(/"(config-[a-z-]+)"/g)].map(([, action]) => action!));
-  expect(actions.size).toBe(11);
+  expect(actions.size).toBe(12);
   expect(code).toContain('"secret-list"');
   expect(code).toContain('"secret-set:{name}"');
   expect(code).toContain('"first-run"');
   for (const action of [...actions, 'first-run', 'secret-list', 'secret-set:plc']) {
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action, result);
+      expect(en, action).not.toBe(id);
+      expect(en, action).not.toContain(action);
+    }
+  }
+  for (const action of ['user-list', 'user-add', 'user-change', 'user-remove', 'password-change']) {
+    expect(code).toContain(`"${action}"`);
+    for (const result of ['ok', 'forbidden']) {
+      const [en, id] = audit(action === 'password-change' || action === 'user-list' ? action : `${action}:ana`, result);
       expect(en, action).not.toBe(id);
       expect(en, action).not.toContain(action);
     }

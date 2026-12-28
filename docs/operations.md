@@ -18,6 +18,16 @@ into the queue first and leave it only after the broker acknowledged them (MQTT 
 - A `kill -9` loses nothing that was appended: the data is in the operating system before the
   daemon moves on. A power cut can lose the records of the last `fsync_interval_ms` (see below).
 
+### What the queue does not cover
+
+The queue sits between `heptgond` and the broker. It holds only what was already read.
+
+- While `heptgond` or its host is down, nothing is read, and those values are gone.
+- While a source is unreachable its points are published `bad`; the values of that time are gone.
+- Nothing is backfilled: `heptgond` reads current values and does not ask a device for its history.
+  The `mqtt` ingest subscribes with a clean session, so it gets retained messages after a
+  reconnect, not the ones it missed.
+
 ## Sizing the queue
 
 Two limits apply, whichever is hit first: `max_bytes` and `max_age_s`. Defaults are 256 MiB and
@@ -52,6 +62,23 @@ and about 34,000 samples/s at an offered 50,000: the QoS 1 window is the limit, 
 oldest records. With `inflight: 256` it delivered 50,000 samples/s with a p95 latency of 19 ms. If `heptgon_queue_depth` keeps growing
 while the broker is healthy, raise `inflight` (check the broker's own limits).
 
+### How long a backlog takes
+
+The queue is one, in order: live records wait behind the backlog.
+
+```
+seconds to drain  =  records queued  /  (delivery rate  -  records added per second)
+```
+
+The delivery rate is at most `queue.replay_max_msgs_per_s` (default 10,000, `0` for no limit). With
+QoS 1 it is also roughly at most `queue.inflight` divided by the round trip time to the broker:
+at 20 ms, about 1,600/s with `inflight: 32` and 12,800/s with `inflight: 256`.
+
+Example: 500 records/s and a 4 hour outage queue 7.2 million records. At 10,000/s they drain in
+about 13 minutes. These figures are arithmetic, not a measurement: watch `heptgon_queue_depth`
+on your network. The broker and the consumers must take the burst too; if they cannot, lower the
+limit, but keep it above the rate at which records are added.
+
 ## Durability (`fsync`)
 
 | `fsync` | Power cut loses | Cost |
@@ -76,6 +103,28 @@ A process crash or `kill -9` loses nothing in any mode. On flash storage keep `i
   A damaged record in the open segment also costs the records after it in that segment.
 - **Missing queue directory.** It is created again, empty. Records that were in it are gone.
 
+## Availability and many assets
+
+`heptgond` has no high availability of its own: no cluster, no standby instance, no failover
+between brokers.
+
+With many assets, run one gateway per area or line:
+
+```
+devices of area A  --  gateway A  --\
+devices of area B  --  gateway B  ---+--  broker  --  historian, SCADA, MES
+devices of area C  --  gateway C  --/
+```
+
+- One gateway that fails then affects its own area only.
+- Give every gateway its own `node.id`, and do not let two of them publish the same assets.
+- Availability of the broker is the broker's job (for example a broker cluster behind one address).
+- A spare gateway stays stopped, with the configuration and the secrets already on it. Two that
+  read the same devices at once publish everything twice and take two of the device's connection
+  slots. Switching over is manual, and the queue of the failed gateway stays on its disk.
+- Start with the areas you have, measure CPU, memory and `heptgon_queue_depth`, and add a gateway
+  when one is not enough. The limit is often how fast the devices answer.
+
 ## Metrics
 
 `GET /metrics` (needs the API token) returns Prometheus text. The full list is in ADR-0012.
@@ -96,6 +145,59 @@ What to alert on:
 
 `GET /readyz` is true when the config loaded, the queues work and the sinks run. It stays true
 during a broker outage: use the metrics above for that.
+
+## Watchdog
+
+Under systemd, `heptgond` reports when it is ready and then pings the watchdog only while its data path
+moves: the 250 ms timer gets the point state and every output has room for one more sample. After
+60 s without a ping systemd restarts it (`Restart=on-failure`). Samples already in the queue are kept.
+
+A broker outage does not cause a restart: the queue still takes the samples. To change the time,
+add a drop-in with `[Service]` and `WatchdogSec=`; `0` turns the watchdog off.
+
+Not detected: a reload that never ends, and one connection that hangs (its own timeouts handle that).
+Without systemd, for example in a container, there is no watchdog; check `/healthz`.
+
+## Clock
+
+Every `ets`, and every `ts` of a source without time stamps, comes from the clock of the gateway. Run
+NTP or PTP on the host. `heptgond` reports, as events and metrics:
+
+- a step of more than 2 s (`heptgon_clock_steps_total`, `heptgon_clock_last_step_seconds`). Alert on
+  an increase.
+- a clock before 2026, for example after a dead RTC battery (`heptgon_clock_plausible` is 0).
+
+With `node.time.ntp_server` set, `heptgond` also asks that server every `interval_s` (300 s) and
+reports a difference of more than `max_offset_ms` (500 ms) as `clock offset`, with
+`heptgon_clock_offset_seconds`. A server that does not answer is reported once. Use the server your
+host synchronises with; the request is plain SNTP (UDP 123), is not authenticated and is off unless
+configured.
+
+It also watches the clocks of the devices: when a source time stamp moves, it should be close to the
+gateway time. A difference of more than `node.time.max_source_offset_s` (60 s) is reported as
+`source_clock offset` for the connection, with `heptgon_source_clock_offset_seconds{connection}`.
+Only sources that send time stamps can be checked (for example OPC UA; not S7 or Modbus). A source
+that replays old data, such as file ingestion, is reported too.
+
+`heptgond` never sets a clock. Keep the gateway and the devices on the same time server with the
+tools of the host and of the PLC.
+
+## Support bundle and backup
+
+`heptgonctl support-bundle -c /etc/heptgon/heptgon.yaml` writes one JSON file: versions, status,
+running config, events, metrics, config problems and the last 1000 log lines. It asks for no point
+value, and the API gives secrets as references only. It does hold device addresses and names, so read
+it before you send it. Run it as a user who can read the API token.
+
+`sudo heptgonctl backup --out /root/heptgon-backup.tar` writes `/etc/heptgon/` (config and
+certificates) and, with the web UI, `/etc/heptgon-ui/` and `/var/lib/heptgon-ui/` to one archive
+with owners and modes. It holds secrets and keys: the file is readable by its owner only; keep every
+copy as safe as the gateway. It is not encrypted. `--dir` takes other directories instead. Secret
+files that the config names outside these directories are not included, nor are environment
+variables. The queue in `/var/lib/heptgon/` is data in transit and is not backed up.
+
+To restore, install the same version, stop the services, run
+`sudo tar -C / -xpf heptgon-backup.tar`, check with `heptgonctl validate` and start them again.
 
 ## Reloading the config
 
@@ -118,6 +220,40 @@ heptgonctl config                    # secrets are shown as references
 
 All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
 `--json`. They only talk to loopback addresses.
+
+## Active and standby
+
+A second gateway can stand by for one that reads the same devices (FR-R06). Give it the same
+`enterprise`, `site`, `sinks` and `connections`, its own `node.id`, and:
+
+```yaml
+node:
+  id: edge-02
+  standby:
+    of: edge-01            # node id of the active gateway
+    takeover_after_s: 30   # 10 to 3600, default 30
+```
+
+The standby connects to the broker of its first `mqtt-json` sink, subscribes to
+`{enterprise}/{site}/_heptgon/edge-01/status`, and reads no device. It starts its connections when
+that status has been offline, or silent, for `takeover_after_s` (never less than three heartbeats
+of the active one), and stops them when the active one publishes a new status. Data goes to the
+same topics, with another `seq` and epoch, which consumers must expect as after a restart. The
+standby publishes its own node status all the time.
+
+Know before relying on it:
+
+- There is a gap: from the failure to the takeover, plus the time to connect to the devices.
+- The queue of the failed gateway stays on its disk. It is sent, marked as replayed, when that
+  gateway runs again.
+- If the active gateway loses only the broker, it goes on reading while the standby reads too.
+  Both collect; the devices carry the load of both; consumers get the values twice, the older
+  ones marked as replayed.
+- A standby that cannot reach the broker changes nothing: it does not take over.
+- The clocks of the two gateways are not compared.
+- With a Sparkplug sink, a host sees two edge nodes, the standby one without values.
+- Both configs have to be kept the same by hand. A change of `node.standby` needs a restart.
+- Its broker user needs to subscribe to the status topic of the active one.
 
 ## The web UI
 
@@ -229,6 +365,24 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on. `M
   names it restarts.
 - **Read-only.** There is no write path. If you need to be sure on the wire, point the connector at
   a test server that logs requests (`testenv/check-no-writes.sh`).
+
+### Serial ports (Modbus RTU)
+
+Modbus RTU is the only connector that opens a serial device. The packaged `heptgond.service` sets
+`PrivateDevices=true`, so the service does not see the host's serial ports. The package ships a
+drop-in that opens them ([packaging.md](packaging.md)):
+
+```
+sudo install -D -m 644 /usr/share/doc/heptgon/modbus-rtu.conf.example \
+  /etc/systemd/system/heptgond.service.d/modbus-rtu.conf
+sudoedit /etc/systemd/system/heptgond.service.d/modbus-rtu.conf   # name your device
+sudo systemctl daemon-reload && sudo systemctl restart heptgond
+```
+
+This loosens the sandbox: the service gets the devices the drop-in lists, and the `dialout` group.
+Prefer a stable name such as `/dev/serial/by-id/...` for `device`. The drop-in has not been tested
+on hardware, and RTU itself only against a pseudo-terminal
+([modbus.md](connectors/modbus.md#simulator-gaps)).
 
 ### Connector chaos tests
 

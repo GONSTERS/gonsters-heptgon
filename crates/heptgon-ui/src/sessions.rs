@@ -75,6 +75,13 @@ impl Sessions {
         self.by_id.len()
     }
 
+    /// The user of this session has a new password, and this session goes on with it.
+    pub(crate) fn rehash(&mut self, id: &[u8], hash: &str) {
+        if let Some(session) = self.by_id.get_mut(&key(id)) {
+            hash.clone_into(&mut session.hash);
+        }
+    }
+
     pub(crate) fn end(&mut self, id: &[u8]) {
         self.by_id.remove(&key(id));
     }

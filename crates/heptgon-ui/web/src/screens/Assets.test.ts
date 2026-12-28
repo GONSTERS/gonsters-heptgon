@@ -19,9 +19,9 @@ afterEach(async () => {
 const $ = <T extends Element>(selector: string) => document.querySelector<T>(selector);
 const $$ = <T extends Element>(selector: string) => [...document.querySelectorAll<T>(selector)];
 const words = (e?: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim();
-const branch = (name: string) =>
-  $$<HTMLButtonElement>('button[aria-expanded]').find((b) => words(b)!.startsWith(`${name} `))!;
 const button = (name: string) => $$<HTMLButtonElement>('button').find((b) => words(b) === name);
+const branches = () => $$('tr.branch .twist').map(words);
+const points = () => $$('tr.point button').map(words);
 
 async function settle() {
   await new Promise((done) => setTimeout(done, 5));
@@ -31,92 +31,98 @@ async function press(b: HTMLElement) {
   b.click();
   await settle();
 }
+async function find(text: string) {
+  const input = $<HTMLInputElement>('input[type=search]')!;
+  input.value = text;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+}
 
-const connection = (id: string, asset: string, points: number) => ({
+const connection = (id: string, asset: string, count: number) => ({
   id,
   connector: 'sim',
   asset,
-  points: Array.from({ length: points }, (_, i) => ({ path: `g/p${i + 1}`, topic: `e/s/${asset}/data/g/p${i + 1}` })),
+  points: Array.from({ length: count }, (_, i) => ({ path: `g/p${i + 1}`, topic: `e/s/${asset}/data/g/p${i + 1}` })),
 });
-const config = (...connections: Config['connections']): Config => ({ sinks: [], connections });
+const config = (...connections: Config['connections']): Config => ({
+  node: { enterprise: 'e', site: 's' },
+  sinks: [],
+  connections,
+});
 
-async function open(c?: Config, name: Parameters<typeof status>[0] = 'allFine') {
+let asked: string[] = [];
+
+async function open(c?: Config) {
+  asked = [];
+  vi.stubGlobal('fetch', async (path: string) => {
+    asked.push(path);
+    const id = decodeURIComponent(path.split('/')[3]!);
+    const value = {
+      point: 'g/p1', topic: '', address: 'sine', data_type: 'float64', unit: 'rpm', value: '12.5',
+      quality: 'good', reason: null, value_ts: '2026-12-27T00:00:00Z',
+    };
+    return new Response(JSON.stringify({ connection: id, now: '2026-12-27T00:00:01Z', total: 1, values: [value] }));
+  });
   if (c) {
-    gateway.take(status(name));
+    gateway.take(status('allFine'));
     gateway.config = c;
   }
   app = mount(Assets, { target: document.body });
   await settle();
 }
 
-test('a small tree has its top level open; points link to their connection and have a topic', async () => {
+test('points stand under their hierarchy and datasets, with their values and details', async () => {
   await open(config(connection('press-01', 'line1/press01', 2), connection('oven-02', 'line2/oven02', 1)));
-  expect(words($('h1'))).toBe('Assets');
-  expect($$('button[aria-expanded]').map((b) => [words(b), b.getAttribute('aria-expanded')])).toEqual([
-    ['line1 2 points', 'true'],
-    ['press01 2 points', 'false'],
-    ['line2 1 point', 'true'],
-    ['oven02 1 point', 'false'],
+  expect(branches()).toEqual(['e', 's', 'line1', 'press01', 'g', 'line2', 'oven02', 'g']);
+  expect(points()).toEqual(['p1', 'p2', 'p1']);
+  await vi.waitFor(() => expect(asked).toHaveLength(2));
+  expect(asked).toEqual([
+    '/api/connections/press-01/values?q=&offset=0&limit=2',
+    '/api/connections/oven-02/values?q=&offset=0&limit=1',
   ]);
-  expect($('.topic')).toBeNull();
-  await press(branch('press01'));
-  expect(branch('press01').getAttribute('aria-expanded')).toBe('true');
-  // Lists in lists, so that a screen reader knows the level.
-  expect($('ul ul ul .topic')).not.toBeNull();
-  expect($$('.topic').map(words)).toEqual(['e/s/line1/press01/data/g/p1', 'e/s/line1/press01/data/g/p2']);
-  expect($$('li li li a').map((a) => [words(a), a.getAttribute('href')])).toEqual([
-    ['g/p1', '#connection/press-01?q=g%2Fp1'],
-    ['g/p2', '#connection/press-01?q=g%2Fp2'],
-  ]);
-  expect(button('Copy topic')!.getAttribute('aria-label')).toBe('Copy topic of g/p1');
-  await press(branch('press01'));
-  expect($('.topic')).toBeNull();
-  await press(branch('line1'));
-  expect(branch('press01')).toBeUndefined();
+  expect(words($('tr.point'))).toContain('12.5');
+  expect(words($('tr.point'))).toContain('rpm');
+  const panel = $('.panel-side')!;
+  expect(words(panel)).toContain('line1/press01');
+  expect(words(panel)).toContain('sine');
+  expect(panel.querySelector('a')!.getAttribute('href')).toBe('#connection/press-01?q=g%2Fp1');
 });
 
-test('20,000 points: closed branches are not in the page, an open one shows 200 at a time', async () => {
-  const lines = Array.from({ length: 20 }, (_, l) =>
-    Array.from({ length: 5 }, (_, a) => connection(`c-${l}-${a}`, `line${l + 1}/asset${a + 1}`, 200)),
-  ).flat();
-  lines[0] = connection('c-0-0', 'line1/asset1', 450);
-  await open(config(...lines));
-  const size = () => $$('*').length;
-  // 100 assets are too many to open them all.
-  expect($$('button[aria-expanded]')).toHaveLength(20);
-  expect(size()).toBeLessThan(200);
-  await press(branch('line1'));
-  await press(branch('asset1'));
-  expect($$('.topic')).toHaveLength(200);
-  await press(button('Show 200 more')!);
-  expect($$('.topic')).toHaveLength(400);
-  expect(words(document.activeElement)).toBe('g/p201');
-  await press(button('Show 50 more')!);
-  expect($$('.topic')).toHaveLength(450);
-  expect(button('Show 50 more')).toBeUndefined();
-  expect(words(document.activeElement)).toBe('g/p401');
+test('a branch hides what is below it, and all can be closed and opened', async () => {
+  await open(config(connection('press-01', 'line1/press01', 2)));
+  const branch = $$<HTMLButtonElement>('.twist').find((b) => words(b) === 'press01')!;
+  await press(branch);
+  expect(points()).toEqual([]);
+  expect(branches()).toEqual(['e', 's', 'line1', 'press01']);
+  await press(button('Collapse')!);
+  expect(branches()).toEqual(['e']);
+  await press(button('Expand')!);
+  expect(points()).toEqual(['p1', 'p2']);
 });
 
-test('more than 200 names at the top level are added in steps too', async () => {
-  const names = Array.from({ length: 250 }, (_, i) => connection(`c-${i + 1}`, `asset${i + 1}`, 1));
-  await open(config(...names));
-  expect($$('button[aria-expanded]')).toHaveLength(200);
-  await press(button('Show 50 more')!);
-  expect($$('button[aria-expanded]')).toHaveLength(250);
-  expect(words(document.activeElement)).toBe('asset201 1 point');
-  expect(button('Show 50 more')).toBeUndefined();
+test('a search keeps the matching points and what is above them', async () => {
+  await open(config(connection('press-01', 'line1/press01', 3), connection('oven-02', 'line2/oven02', 2)));
+  await press(button('Collapse')!);
+  await find('OVEN');
+  expect(branches()).toEqual(['e', 's', 'line2', 'oven02', 'g']);
+  expect(points()).toEqual(['p1', 'p2']);
+  await find('press01/g/p3');
+  expect(points()).toEqual(['p3']);
+  await find('nothing-here');
+  expect(words($('[role=status]'))).toBe('Nothing found');
+  expect($('table')).toBeNull();
 });
 
-test('a new config keeps what is open', async () => {
-  await open(config(connection('press-01', 'line1/press01', 1)));
-  await press(branch('press01'));
-  branch('press01').focus();
-  const same = branch('press01');
-  gateway.config = config(connection('new', 'line1/new', 1), connection('press-01', 'line1/press01', 2));
-  await settle();
-  expect($$('.topic')).toHaveLength(2);
-  expect(branch('press01')).toBe(same);
-  expect(document.activeElement).toBe(same);
+test('many points are shown 200 at a time and only their values are asked for', async () => {
+  await open(config(connection('press-01', 'line1/press01', 450)));
+  await press(button('Expand')!);
+  expect(points()).toHaveLength(200);
+  asked = [];
+  await press(button('Next page')!);
+  expect(points()[0]).toBe('p201');
+  expect(branches()).toEqual(['e', 's', 'line1', 'press01', 'g']);
+  await vi.waitFor(() => expect(asked).not.toEqual([]));
+  expect(asked).toEqual(['/api/connections/press-01/values?q=&offset=200&limit=200']);
 });
 
 test('without a JSON output there are no topics, and it says why', async () => {
@@ -124,45 +130,24 @@ test('without a JSON output there are no topics, and it says why', async () => {
   const s = status('allFine');
   s.sinks.shift();
   gateway.take(s);
-  await press(branch('press01'));
-  expect($$('li li li a').map(words)).toEqual(['g/p1']);
-  expect($('.topic')).toBeNull();
-  expect(button('Copy topic')).toBeUndefined();
-  expect(words(document.body)).toContain('No JSON output is set up, so points have no topic.');
-  // The gateway starts: its status has no output yet, but the config has one.
-  s.sinks = [];
-  gateway.take({ ...s });
-  const sinks = [{ id: 'json-uns', type: 'mqtt-json', url: 'mqtt://uns.plant.example:1883', sparkplug: null }];
-  gateway.config = { ...gateway.config!, sinks };
   await settle();
-  expect($$('.topic')).toHaveLength(1);
-  expect(words(document.body)).not.toContain('No JSON output');
+  expect($('.topic')).toBeNull();
+  expect(words(document.body)).toContain('No JSON output is set up, so points have no topic.');
 });
 
-test('loading, a config that does not come, and an empty one', async () => {
+test('loading and an empty config', async () => {
   await open();
-  expect(words(document.body)).toBe('Assets Loading …');
-  vi.stubGlobal('fetch', async () => new Response('{"code":"daemon_refused"}', { status: 502 }));
+  expect(words(document.body)).toBe('Assets The hierarchy with live values. Loading …');
   gateway.take(status('allFine'));
-  gateway.keepConfig(gateway.status!);
-  await settle();
-  vi.unstubAllGlobals();
-  expect(words(document.body)).toContain('The service heptgond on the gateway refused to answer');
-  expect(words(document.body)).not.toContain('Loading');
   gateway.config = config();
   await settle();
   expect(words(document.body)).toContain('No connection is set up, so nothing is read.');
-  gateway.fail('daemon_unreachable');
-  await settle();
-  expect(words($('.notice strong'))).toBe('The gateway service is not answering');
 });
 
 test('names are only text', async () => {
   const c = connection('press-01', 'line1/<img src=x>\u202e', 1);
   c.points[0]!.path = '<b>x</b>\u202e';
   await open(config(c));
-  await press($$<HTMLButtonElement>('button[aria-expanded]')[1]!);
-  expect($('img, li b')).toBeNull();
+  expect($('img, td b, th b')).toBeNull();
   expect(document.body.textContent).not.toContain('\u202e');
-  expect(words($('li li li a bdi'))).toBe('<b>x</b>�');
 });

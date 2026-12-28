@@ -168,7 +168,7 @@ test('the first visit asks for a sign-in without a reason', async () => {
     path: '/api/login',
     body: { user: 'ana', password: ' correct horse battery ' },
   });
-  expect(text('h1')).toBe(FINE);
+  expect(text('.headline')).toBe(FINE);
 });
 
 test.each<[Answer | null, string, string]>([
@@ -217,7 +217,7 @@ test('the frame shows the gateway, the user and where one is', async () => {
   expect(text('header')).toContain('edge-01');
   expect(text('summary')).toBe('ana, Viewer');
   const entries = [...document.querySelectorAll('nav a')].map((a) => a.textContent);
-  expect(entries).toEqual(['Overview', 'Connections', 'Assets', 'Outputs', 'Activity']);
+  expect(entries).toEqual(['Overview', 'Connections', 'Assets', 'Outputs', 'Alarms', 'Activity', 'Gateways', 'Manual', 'About']);
   expect(text('nav [aria-current]')).toBe('Overview');
   // Nobody moved yet, so the focus stays at the top.
   expect(document.activeElement).toBe(document.body);
@@ -236,7 +236,7 @@ test('an unknown address leads to the overview', async () => {
   expect(location.hash).toBe('#overview');
   await go('#connection/%');
   expect(location.hash).toBe('#overview');
-  expect(text('h1')).toBe(FINE);
+  expect(text('.headline')).toBe(FINE);
 });
 
 test('without an answer of the daemon the frame has no gateway name', async () => {
@@ -286,7 +286,7 @@ test('the frame asks for the status on every screen, and that notices the end of
     expect(document.activeElement).toBe(heading);
     answer([200, status('allFine')]);
     await later(100);
-    expect(text('h1')).toBe(FINE);
+    expect(text('.headline')).toBe(FINE);
     expect(document.activeElement).toBe(heading);
   } finally {
     vi.useRealTimers();
@@ -399,7 +399,7 @@ test('each screen shows its own content', async () => {
   await open('#connections');
   expect(document.querySelectorAll('tbody tr')).toHaveLength(3);
   await go('#assets');
-  expect(text('main button[aria-expanded]')).toContain('line1');
+  expect(text('main tr.branch')).toContain('line1');
   await go('#connection/press-01');
   await settle();
   expect(document.querySelectorAll('tbody tr')).toHaveLength(15);
@@ -407,7 +407,7 @@ test('each screen shows its own content', async () => {
   expect($<HTMLInputElement>('input[type=search]')!.value).toBe('oil/level');
   expect(document.title).toBe('press-01 - Heptgon');
   await settle();
-  expect(requests.at(-1)!.path).toContain('q=oil%2Flevel');
+  expect(requests.findLast((r) => r.path.includes('/values'))!.path).toContain('q=oil%2Flevel');
   expect(requests.every((r) => r.method === 'GET')).toBe(true);
 });
 
@@ -419,7 +419,7 @@ test('events are asked for by number, the last 500 are kept, and a restart begin
   };
   const { later, asked } = await clocked('#assets');
   await visit('#overview', later);
-  const rows = () => [...document.querySelectorAll('#log li span')].map((e) => e.textContent);
+  const rows = () => [...document.querySelectorAll('#log .what')].map((e) => e.textContent);
   expect(rows()).toHaveLength(4);
   const sink = { ts: page.now, kind: 'sink', target: 'json-uns', state: 'connected', code: null };
   page.events.push({ ...sink, id: 5 });
@@ -554,7 +554,7 @@ test('after a pause of the page the old picture is marked until the next answer'
   hidden = false;
   document.dispatchEvent(new Event('visibilitychange'));
   await later(1);
-  expect(text('h1')).toBe(FINE);
+  expect(text('.headline')).toBe(FINE);
   expect($('#path')!.closest('.old')).not.toBeNull();
   answer[0]!();
   await later(1);
@@ -565,7 +565,7 @@ test('after a pause of the page the old picture is marked until the next answer'
 test('an answer that is no status is said so, and the page goes on', async () => {
   answers['GET /api/status'] = () => [200, { node: 'edge-01' }];
   await open();
-  expect(text('h1')).toBe('This page gets no data from the gateway');
+  expect(text('.headline')).toBe('This page gets no data from the gateway');
   expect($('nav')).not.toBeNull();
 });
 

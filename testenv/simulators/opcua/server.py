@@ -6,7 +6,8 @@ Endpoints:
                                         client certificates must be in --trusted-dir
 
 Address space (namespace "urn:heptgon:test"): Folder Plant -> Temp (Double, ramps every second),
-Counter (Int32), Flag (Boolean), Name (String), Array (Int16[3]), Fixed (Float 3.5). A point the
+Counter (Int32), Flag (Boolean), Name (String), Array (Int16[3]), Fixed (Float 3.5). Every second the
+server object reports an alarm (severity 600, source Plant, condition TempHigh). A point the
 server refuses is a node id that does not exist (BadNodeIdUnknown). Writes and method calls from clients are logged as
 {"WRITE": true}; Heptgon must never produce one (read-only proof).
 Keys and certificates come from testenv/simulators/gen-opcua-certs.sh and are never committed.
@@ -81,6 +82,10 @@ async def serve(port, secure, certs):
     else:
         server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
     temp, counter = await populate(server)
+    alarm = await server.get_event_generator(ua.ObjectIds.AlarmConditionType)
+    alarm.event.ConditionName = "TempHigh"
+    alarm.event.SourceName = "Plant"
+    alarm.event.Severity = 600
     async with server:
         log(event="start", port=port, secure=secure)
         n = 0
@@ -88,6 +93,9 @@ async def serve(port, secure, certs):
             n += 1
             await temp.write_value(20.0 + (n % 10) / 2)
             await counter.write_value(ua.Variant(n, ua.VariantType.Int32))
+            # An alarm that comes and goes, for the event subscription (FR-C10).
+            setattr(alarm.event, "ActiveState/Id", ua.Variant(n % 2 == 1, ua.VariantType.Boolean))
+            await alarm.trigger(message="Temperature high")
             await asyncio.sleep(1)
 
 

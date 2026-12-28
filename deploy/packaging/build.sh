@@ -19,8 +19,9 @@ docker run --rm ${DOCKER_RUN_ARGS:-} -v "$root:/src" -w /src -e CARGO_TARGET_DIR
   cargo build --release --locked -p heptgond -p heptgonctl
   # on its own: in one build, cargo would give heptgond the features that only heptgon-ui needs
   HEPTGON_UI_REQUIRE_WEB=1 cargo build --release --locked -p heptgon-ui
+  cargo build --release --locked -p heptgon-plugin-sql
   # the asset paths are relative to the workspace root and to the crate; point both at the shared target dir
-  mkdir -p target/release && cp /tmp/target/release/heptgond /tmp/target/release/heptgonctl /tmp/target/release/heptgon-ui target/release/
+  mkdir -p target/release && cp /tmp/target/release/{heptgond,heptgonctl,heptgon-ui,heptgon-plugin-sql} target/release/
   for crate in heptgond heptgon-ui; do
     cargo deb --no-build --no-strip -p "$crate" -o dist/
     cargo generate-rpm -p "crates/$crate" -o dist/

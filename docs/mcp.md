@@ -116,7 +116,9 @@ neither was the cost of an agent that calls tools.
 ## Proposals
 
 A change is **one entry**: `{op: add|replace|remove, kind: connection|sink, id, value}`, where `value` is the whole entry. `node` and
-templates cannot be changed. An entry too large for the request body, such as one with a long point list, cannot be proposed.
+templates cannot be changed. Both tools take one as `change`, or a list of at most 50 as `changes`. A list is applied in its order,
+checked as one file and applied with one action. The secret rule below holds for every step. Applying a proposal makes the other
+open ones outdated, so put what belongs together in one list. An entry too large for the request body, such as one with a long point list, cannot be proposed.
 
 A change may add no `${...}` reference, and may not change the settings (address, user, TLS) of a connection or output that holds one.
 Its points may change, and it may be removed. This is stricter than for a person, because an agent can be steered by text from a

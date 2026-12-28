@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use heptgon_buffer::{AppendOutcome, DropReason, Queue};
-use heptgon_connector_sdk::{ConnectionState, StateChange};
+use heptgon_connector_sdk::{AlarmReport, ConnectionState, StateChange};
 use heptgon_core::hierarchy::{AssetPath, PointId};
 use heptgon_core::names::Segment;
 use heptgon_core::sample::Sample;
@@ -35,9 +35,10 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::client::{Events, LinkError, LinkEvent, Publisher};
 use crate::encode::{
-    EncodeError, NodeInfo, OfflineReason, Options, PointMeta, connection_event_message,
-    connection_event_payload, connection_status_message, connection_status_payload, data_message,
-    meta_message, node_offline_payload, node_online_payload, node_status_message,
+    EncodeError, NodeInfo, OfflineReason, Options, PointMeta, alarm_message,
+    connection_event_message, connection_event_payload, connection_status_message,
+    connection_status_payload, data_message, meta_message, node_offline_payload,
+    node_online_payload, node_status_message,
 };
 use crate::message::Message;
 use crate::record;
@@ -103,6 +104,8 @@ pub enum Input {
     Sample(Sample),
     /// A connection changed state.
     Connection(StateChange),
+    /// An alarm of a source (FR-C10). Queued like a sample, never retained.
+    Alarm(Box<AlarmReport>),
     /// The set of points or connections changed (hot reload, ADR-0011).
     Update(Update),
 }
@@ -356,6 +359,26 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(())
     }
 
+    fn append_alarm(&mut self, report: &AlarmReport) -> Result<(), SinkError> {
+        let Some(info) = self
+            .setup
+            .connections
+            .iter()
+            .find(|c| c.id == report.connection)
+        else {
+            return Ok(());
+        };
+        let bytes = record::encode_event(
+            &alarm_message(&self.setup.ns, &info.asset, report, &self.setup.options)?,
+            self.own_ep,
+        );
+        let ts = i64::try_from(report.edge_ts.unix_nanos() / 1_000_000).unwrap_or(i64::MAX);
+        // A rejected record is counted by the queue and shows in the status.
+        self.queue.append(ts, &bytes)?;
+        self.refresh_status();
+        Ok(())
+    }
+
     async fn connection_change(&mut self, change: StateChange) -> Result<(), SinkError> {
         let from = self
             .connections
@@ -428,6 +451,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         match input {
             Input::Sample(sample) => self.append(sample),
             Input::Connection(change) => self.connection_change(change).await,
+            Input::Alarm(report) => self.append_alarm(&report),
             Input::Update(update) => self.apply_update(update).await,
         }
     }
@@ -526,7 +550,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 let m = Message {
                     topic: r.topic.to_owned(),
                     payload: record::payload(&r, replay),
-                    retain: self.setup.options.retain_data && !replay,
+                    retain: self.setup.options.retain_data && !replay && !r.event,
                     qos: self.setup.options.qos,
                 };
                 self.publisher.publish_tracked(&m, rec.id).await?;
@@ -537,7 +561,9 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                     sent: Instant::now(),
                 });
                 self.next_read = rec.id + 1;
-                if replay {
+                if r.event {
+                    // An event is no state: there is nothing to refresh.
+                } else if replay {
                     self.refresh.insert(m.topic, r.live_payload.to_vec());
                 } else {
                     self.refresh.remove(&m.topic);

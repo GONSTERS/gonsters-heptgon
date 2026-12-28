@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://heptgon.dev/schemas/json-uns/v1/alarm-event.schema.json",
+  "title": "Heptgon JSON UNS v1: alarm event",
+  "type": "object",
+  "required": ["type", "connection", "id", "source", "condition", "message", "severity", "active", "acked", "ts", "ets", "replay"],
+  "properties": {
+    "type": { "const": "alarm" },
+    "connection": { "type": "string" },
+    "id": { "type": "string" },
+    "source": { "type": "string" },
+    "condition": { "type": ["string", "null"] },
+    "message": { "type": "string" },
+    "severity": { "type": "integer", "minimum": 1, "maximum": 1000 },
+    "active": { "type": ["boolean", "null"] },
+    "acked": { "type": ["boolean", "null"] },
+    "ts": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "ets": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "replay": { "type": "boolean" }
+  }
+}

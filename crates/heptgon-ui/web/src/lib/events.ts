@@ -17,6 +17,13 @@ const TEXTS = new Map<string, Key>([
   ['sink removed', 'event_sink_removed'],
   ['reload applied', 'event_reloaded'],
   ['reload failed', 'event_not_reloaded'],
+  ['clock stepped', 'event_clock_step'],
+  ['clock not_set', 'event_clock_unset'],
+  ['clock offset', 'event_clock_offset'],
+  ['clock in_sync', 'event_clock_in_sync'],
+  ['clock ntp_unreachable', 'event_ntp_unreachable'],
+  ['source_clock offset', 'event_source_offset'],
+  ['source_clock in_sync', 'event_source_in_sync'],
 ]);
 
 /** What begins with an event, so that it has the same mark here as there. */
@@ -46,10 +53,16 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['config-items', ['audit_items', 'audit_items_not']],
   ['config-change', ['audit_change', 'audit_change_not']],
   ['config-csv', ['audit_csv', 'audit_csv_not']],
+  ['config-tia', ['audit_tia', 'audit_tia_not']],
   ['config-test-read', ['audit_test_read', 'audit_test_read_not']],
   ['config-browse', ['audit_browse', 'audit_browse_not']],
   ['secret-list', ['audit_secrets', 'audit_secrets_not']],
   ['secret-set', ['audit_secret_set', 'audit_secret_set_not']],
+  ['user-list', ['audit_users', 'audit_users_not']],
+  ['user-add', ['audit_user_add', 'audit_user_add_not']],
+  ['user-change', ['audit_user_change', 'audit_user_change_not']],
+  ['user-remove', ['audit_user_remove', 'audit_user_remove_not']],
+  ['password-change', ['audit_password', 'audit_password_not']],
   ['agent-auth', ['audit_agent_auth', 'audit_agent_auth']],
   ['agent-list', ['audit_agent_list', 'audit_agent_list_not']],
   ['agent-create', ['audit_agent_create', 'audit_agent_create_not']],
@@ -68,6 +81,9 @@ const CONFIG = new Map<string, [Key, Key]>([
 const ON_CONNECTION = new Map<string, [Key, Key]>([
   ['config-test-read', ['audit_test_read_of', 'audit_test_read_not_of']],
   ['config-browse', ['audit_browse_of', 'audit_browse_not_of']],
+  ['user-add', ['audit_user_add_of', 'audit_user_add_not_of']],
+  ['user-change', ['audit_user_change_of', 'audit_user_change_not_of']],
+  ['user-remove', ['audit_user_remove_of', 'audit_user_remove_not_of']],
   ['agent-test-read', ['audit_test_read_of', 'audit_test_read_not_of']],
   ['agent-browse', ['audit_browse_of', 'audit_browse_not_of']],
   ['agent-create', ['audit_agent_create_of', 'audit_agent_create_not_of']],
@@ -136,6 +152,9 @@ export function auditParts(entry: EventRecord, lang: Lang): Parts {
   return what.name ? { ...what, after: what.after + from } : { ...what, before: what.before + from };
 }
 
+/** Events without a fault of their own that still ask for a look. */
+const WARNED = new Set(['reload failed', 'login denied', 'clock stepped', 'clock not_set', 'clock offset', 'clock ntp_unreachable', 'source_clock offset']);
+
 /** How bad an event was, for its mark. */
 export function eventState(event: EventRecord): State {
   const name = nameOf(event);
@@ -143,5 +162,5 @@ export function eventState(event: EventRecord): State {
   if (name === 'connection stopped' && !event.code) return 'ok';
   const kind = BEGINS.get(name);
   if (kind) return stateOf(kind);
-  return name === 'reload failed' || name === 'login denied' ? 'warn' : 'ok';
+  return WARNED.has(name) ? 'warn' : 'ok';
 }

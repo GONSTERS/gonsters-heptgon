@@ -51,7 +51,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
-         unknown field `adress`, expected one of `path`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`"
+         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `sample`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -387,6 +387,23 @@ fn sink_and_point_options_for_the_contract() {
 }
 
 #[test]
+fn a_client_certificate_needs_its_key_and_tls() {
+    let both = "    qos: 1\n    client_cert_file: /etc/c.pem\n    client_key_file: /etc/k.pem\n";
+    let c = Config::parse(&with("    qos: 1\n", both)).unwrap();
+    assert!(c.sinks[0].client_cert_file.is_some() && c.sinks[0].client_key_file.is_some());
+    for one in [
+        "client_cert_file: /etc/c.pem",
+        "client_key_file: /etc/k.pem",
+    ] {
+        let e = err(&with("    qos: 1\n", &format!("    qos: 1\n    {one}\n")));
+        assert!(e.contains("go together"), "{e}");
+    }
+    let plain = with("    qos: 1\n", both).replace("mqtts://broker.local:8883", "mqtt://b:1883");
+    let e = err(&plain);
+    assert!(e.contains("needs an mqtts:// URL"), "{e}");
+}
+
+#[test]
 fn ca_file_needs_tls() {
     let e = err(&with(
         "mqtts://broker.local:8883",
@@ -707,4 +724,31 @@ fn a_replay_limit_below_the_point_rate_is_warned_about() {
     assert!(with("replay_max_msgs_per_s: 10000").is_empty());
     assert!(with("replay_max_msgs_per_s: 0").is_empty());
     assert!(with("replay_max_msgs_per_s: 1")[0].contains("is below"));
+}
+
+#[test]
+fn a_dataset_is_the_first_level_of_the_point() {
+    let c = Config::parse(&with("path: counter", "dataset: motor, path: counter")).unwrap();
+    let path = c.connections[0].points[1].path.to_string();
+    assert_eq!(path, "motor/counter");
+    for bad in ["a/b", "''", "'+'"] {
+        let e = err(&with(
+            "path: counter",
+            &format!("dataset: {bad}, path: counter"),
+        ));
+        assert!(e.contains(".dataset"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn a_standby_names_another_gateway_and_a_sane_time() {
+    let with_standby = |s: &str| with("node:\n", &format!("node:\n  standby: {s}\n"));
+    let c = Config::parse(&with_standby("{ of: other }")).unwrap();
+    let standby = c.node.standby.unwrap();
+    assert_eq!(standby.takeover_after.as_secs(), 30);
+    for bad in ["{ of: other, takeover_after_s: 5 }", "{ of: '+' }"] {
+        assert!(err(&with_standby(bad)).contains("node.standby"), "{bad}");
+    }
+    let own = format!("{{ of: {} }}", c.node.id);
+    assert!(err(&with_standby(&own)).contains("for itself"));
 }

@@ -69,6 +69,7 @@ fn settings(version: Version, tls: bool, will: Message) -> LinkSettings {
         username: None,
         password: None,
         tls: tls.then(|| TlsSettings {
+            identity: None,
             ca_pem: Some(std::fs::read(ca_path()).unwrap()),
         }),
         keep_alive: Duration::from_secs(5),
@@ -218,7 +219,7 @@ async fn tls_rejects_an_untrusted_broker() {
     }
     let mut s = settings(Version::V311, true, msg(&unique("will"), "x", false));
     // System roots do not include the throwaway test CA.
-    s.tls = Some(TlsSettings { ca_pem: None });
+    s.tls = Some(TlsSettings::default());
     let (_p, mut events) = connect(&s).unwrap();
     let verdict = tokio::time::timeout(Duration::from_secs(40), async {
         loop {

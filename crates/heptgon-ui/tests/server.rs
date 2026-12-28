@@ -87,6 +87,8 @@ impl Ui {
             state_dir_from_env: false,
             config_file: "/etc/heptgon/heptgon.yaml".into(),
             mcp_enabled: false,
+            update_url: None,
+            fleet: None,
         };
         if with_tls {
             let created = tls::create(&settings, &["gw.example".into()]).unwrap();
@@ -851,4 +853,76 @@ async fn open_requests_get_five_seconds_to_finish_at_the_end() {
     let after = closed_after(stuck).await.as_secs();
     assert!((4..=5).contains(&after), "{after}");
     running.server.await.unwrap();
+}
+
+#[tokio::test]
+async fn accounts_are_managed_by_an_engineer_over_tls() {
+    let ui = Ui::new(true);
+    ui.users.add("eve", Role::Engineer, PASSWORD).unwrap();
+    let cookie_of = async |user: &str| ui.login_from(PEER, user, PASSWORD).await.cookie();
+    let ask = async |method: &str, path: &str, cookie: &str, body: Value| {
+        let request = post(path)
+            .method(method.parse::<Method>().unwrap())
+            .header("cookie", cookie)
+            .header("x-heptgon-active", "1")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        ui.send(PEER, request).await
+    };
+    let (viewer, engineer) = (cookie_of("ana").await, cookie_of("eve").await);
+    let bo = json!({"user": "bo", "role": "viewer", "password": PASSWORD});
+
+    ask("POST", "/api/users", &viewer, bo.clone())
+        .await
+        .is(403, "forbidden");
+    assert_eq!(
+        ask("POST", "/api/users", &engineer, bo.clone())
+            .await
+            .status,
+        201
+    );
+    ask("POST", "/api/users", &engineer, bo)
+        .await
+        .is(409, "user_exists");
+    let short = json!({"user": "cy", "role": "viewer", "password": "short"});
+    ask("POST", "/api/users", &engineer, short)
+        .await
+        .is(400, "password_length");
+    let listed = ask("GET", "/api/users", &engineer, json!({})).await;
+    assert!(!listed.text.contains("argon2"), "{}", listed.text);
+    assert!(listed.text.contains("\"bo\""), "{}", listed.text);
+
+    ask("DELETE", "/api/users/eve", &engineer, json!({}))
+        .await
+        .is(409, "own_account");
+    let answer = ask(
+        "PUT",
+        "/api/users/bo",
+        &engineer,
+        json!({"role": "engineer"}),
+    )
+    .await;
+    assert_eq!(answer.status, 204, "{}", answer.text);
+    assert_eq!(
+        ask("DELETE", "/api/users/bo", &engineer, json!({}))
+            .await
+            .status,
+        204
+    );
+
+    // The own password needs the current one; this session goes on, another one ends.
+    let other = cookie_of("ana").await;
+    let new = "another long password";
+    let wrong = json!({"current": "wrong horse battery", "new": new});
+    ask("POST", "/api/password", &viewer, wrong)
+        .await
+        .is(401, "bad_credentials");
+    let right = json!({"current": PASSWORD, "new": new});
+    assert_eq!(
+        ask("POST", "/api/password", &viewer, right).await.status,
+        204
+    );
+    assert_eq!(ui.session(&viewer, false).await.status, 200);
+    ui.session(&other, false).await.is(401, "signed_out");
+    assert!(ui.users.verify("ana", new).unwrap().is_some());
 }

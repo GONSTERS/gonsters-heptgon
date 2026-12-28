@@ -288,6 +288,39 @@
 
   const settings = $derived(JSON.stringify({ ...value, points: undefined }));
   const own = $derived(Array.isArray(value.points) ? (value.points as Values[]) : []);
+
+  // A connection is long to fill in: one step at a time, in any order. Every step stays in the
+  // page, so that nothing typed is lost and Save is always there.
+  const STEPS = ['identity', 'device', 'points', 'test'] as const;
+  const ALL = 'heptgon.form-all';
+  /** Rarely changed: closed until asked for. */
+  const TUNING = ['timeout_ms', 'max_batch', 'max_inflight', 'max_reads_per_s', 'start_jitter_ms'];
+  let step = $state(0);
+  let all = $state(remembered());
+  function remembered() {
+    try {
+      return localStorage.getItem(ALL) === '1';
+    } catch {
+      return false;
+    }
+  }
+  function showAll(on: boolean) {
+    all = on;
+    try {
+      localStorage.setItem(ALL, on ? '1' : '0');
+    } catch {
+      // Only for this visit.
+    }
+  }
+  const device = $derived(shape.filter((f) => f.key === connector || f.key === 'interval_ms'));
+  const tuning = $derived(shape.filter((f) => TUNING.includes(f.key)));
+  const identity = $derived(shape.filter((f) => !device.includes(f) && !tuning.includes(f)));
+  const last = STEPS.length - 1;
+  async function go(to: number) {
+    step = to;
+    await tick();
+    form?.querySelector<HTMLElement>(`[data-step="${to}"]`)?.focus();
+  }
   // What runs is of the loaded template, not of one that was chosen here.
   const running = $derived(
     value.template == null || value.template !== ready?.start.template
@@ -312,9 +345,38 @@
   <p class="soft intro">{t('edit_intro')}</p>
   {#if d.stale}<p class="w"><Mark state="warn" />{t('edit_stale')}</p>{/if}
   <form bind:this={form} onsubmit={save} oninput={() => (typing = true)} onchange={() => (typing = false)} novalidate>
-    <SchemaFields fields={shape} {value} onchange={edit} />
+    {#if which !== 'connection'}
+      <SchemaFields fields={shape} {value} onchange={edit} />
+    {:else}
+      {#if !all}
+        <ol class="steps">
+          {#each STEPS as name, i (name)}
+            <li>
+              <button type="button" aria-current={step === i ? 'step' : undefined} onclick={() => (step = i)}
+                ><span class="no">{i + 1}</span> {t(`step_${name}`)}</button
+              >
+            </li>
+          {/each}
+        </ol>
+      {/if}
+      <button class="l all" type="button" aria-pressed={all} onclick={() => showAll(!all)}>
+        {t(all ? 'form_steps' : 'form_all')}
+      </button>
 
-    {#if which === 'connection'}
+      <div class="step" data-step="0" tabindex="-1" hidden={!all && step !== 0}>
+        <h2>{t('step_identity')}</h2>
+        <SchemaFields fields={identity} {value} onchange={edit} />
+      </div>
+      <div class="step" data-step="1" tabindex="-1" hidden={!all && step !== 1}>
+        <h2>{t('step_device')}</h2>
+        {#if !connector}<p class="soft">{t('step_no_connector')}</p>{/if}
+        <SchemaFields fields={device} {value} onchange={edit} />
+        <details>
+          <summary>{t('more_settings')}</summary>
+          <SchemaFields fields={tuning} {value} onchange={edit} />
+        </details>
+      </div>
+      <div class="step" data-step="2" tabindex="-1" hidden={!all && step !== 2}>
       <section aria-labelledby="points">
         <h2 id="points">{t('edit_points')}</h2>
         {#if value.template == null}
@@ -362,8 +424,20 @@
             <p class="soft">{t('browse_none')}</p>
           {/if}
         {/if}
-        <TestRead draft={drafted} of={value} mqtt={connector === 'mqtt'} />
       </section>
+      </div>
+      <div class="step" data-step="3" tabindex="-1" hidden={!all && step !== 3}>
+        <h2>{t('step_test')}</h2>
+        <TestRead draft={drafted} of={value} mqtt={connector === 'mqtt'} />
+      </div>
+      {#if !all}
+        <div class="acts turn">
+          <button class="b" type="button" disabled={step === 0} onclick={() => go(step - 1)}>{t('step_back')}</button>
+          {#if step < last}
+            <button class="b" type="button" onclick={() => go(step + 1)}>{t('step_next')}</button>
+          {/if}
+        </div>
+      {/if}
     {/if}
 
     {#if said?.fault}
@@ -404,5 +478,59 @@
   }
   .acts {
     margin-top: 10px;
+  }
+  .steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .steps button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 0 14px 0 8px;
+    border: 1px solid var(--rule);
+    border-radius: 17px;
+    background: none;
+    cursor: pointer;
+  }
+  .steps .no {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--plate);
+    font-size: 12px;
+  }
+  .steps [aria-current] {
+    border-color: var(--act);
+    font-weight: 600;
+  }
+  .steps [aria-current] .no {
+    background: var(--act);
+    color: var(--onact);
+  }
+  .all {
+    justify-self: start;
+  }
+  .step {
+    display: grid;
+    gap: 14px;
+    outline: none;
+  }
+  .step[hidden] {
+    display: none;
+  }
+  details {
+    max-width: 66ch;
+  }
+  details > summary {
+    cursor: pointer;
+    margin-bottom: 12px;
   }
 </style>

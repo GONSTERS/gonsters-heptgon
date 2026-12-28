@@ -39,6 +39,40 @@ pub(crate) struct RawNode {
     pub(crate) hierarchy: Option<Spanned<Vec<String>>>,
     #[serde(default)]
     pub(crate) api: Option<RawApi>,
+    /// Clock checks (FR-R08).
+    #[serde(default)]
+    pub(crate) time: Option<RawTime>,
+    /// Warm standby: read the devices only while another gateway is away.
+    #[serde(default)]
+    pub(crate) standby: Option<RawStandby>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTime {
+    /// NTP server to compare the clock with, `host` or `host:port`. Not set: no request is made.
+    #[serde(default)]
+    pub(crate) ntp_server: Option<String>,
+    /// Difference to the NTP server that is warned about, in milliseconds (default 500).
+    #[serde(default)]
+    pub(crate) max_offset_ms: Option<u64>,
+    /// Time between two questions to the server, in seconds (default 300).
+    #[serde(default)]
+    pub(crate) interval_s: Option<u64>,
+    /// Difference of source time and gateway time that is warned about, in seconds (default 60).
+    #[serde(default)]
+    pub(crate) max_source_offset_s: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawStandby {
+    /// Node id of the active gateway, with the same enterprise and site.
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// Seconds without the active gateway before this one takes over: 10 to 3600, default 30.
+    #[serde(default)]
+    pub(crate) takeover_after_s: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -78,6 +112,13 @@ pub(crate) struct RawSink {
     pub(crate) password: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// PEM certificate (with any intermediates) that the client shows the broker. Needs
+    /// `client_key_file` and an `mqtts://` URL.
+    #[serde(default)]
+    pub(crate) client_cert_file: Option<String>,
+    /// PEM private key of that certificate, not encrypted.
+    #[serde(default)]
+    pub(crate) client_key_file: Option<String>,
     #[serde(default)]
     pub(crate) retain: Option<bool>,
     #[serde(default)]
@@ -300,6 +341,13 @@ pub(crate) struct RawSparkplugIngest {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// PEM certificate (with any intermediates) that the client shows the broker. Needs
+    /// `client_key_file` and an `mqtts://` URL.
+    #[serde(default)]
+    pub(crate) client_cert_file: Option<String>,
+    /// PEM private key of that certificate, not encrypted.
+    #[serde(default)]
+    pub(crate) client_key_file: Option<String>,
     /// Group id of the edge node to read.
     pub(crate) group_id: Option<String>,
     /// Edge node id to read.
@@ -346,6 +394,13 @@ pub(crate) struct RawMqttIngest {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// PEM certificate (with any intermediates) that the client shows the broker. Needs
+    /// `client_key_file` and an `mqtts://` URL.
+    #[serde(default)]
+    pub(crate) client_cert_file: Option<String>,
+    /// PEM private key of that certificate, not encrypted.
+    #[serde(default)]
+    pub(crate) client_key_file: Option<String>,
     /// Allow topics in the namespace of Heptgon's own sinks (loop risk). Default false.
     #[serde(default)]
     pub(crate) allow_own_namespace: Option<bool>,
@@ -391,6 +446,20 @@ pub(crate) struct RawOpcUa {
     /// Queue size of each monitored item (default 1).
     #[serde(default)]
     pub(crate) queue_size: Option<u32>,
+    /// Publish alarms and events of the server (FR-C10). Off without this block.
+    #[serde(default)]
+    pub(crate) alarms: Option<RawOpcUaAlarms>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOpcUaAlarms {
+    /// Node id of the object whose events are taken (default `i=2253`, the server).
+    #[serde(default)]
+    pub(crate) node: Option<String>,
+    /// 1 to 1000; events below are left out (default 1).
+    #[serde(default)]
+    pub(crate) min_severity: Option<u16>,
 }
 
 /// Mitsubishi MELSEC over SLMP (MC protocol 3E, binary).
@@ -654,6 +723,10 @@ pub(crate) struct RawSim {
 pub(crate) struct RawPoint {
     #[schemars(with = "String")]
     pub(crate) path: Spanned<String>,
+    /// A named group of signals. It is put before `path`, so it is a level of the topic.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) dataset: Option<Spanned<String>>,
     /// Required, except for a derived point.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
@@ -690,6 +763,24 @@ pub(crate) struct RawPoint {
     /// Computes the point over time windows of another point of the connection (FR-D07).
     #[serde(default)]
     pub(crate) aggregate: Option<RawAggregate>,
+    /// Takes the value of another point of the connection when a trigger changes (FR-D10).
+    #[serde(default)]
+    pub(crate) sample: Option<RawSample>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawSample {
+    /// Path of the point whose value is taken.
+    #[schemars(with = "String")]
+    pub(crate) of: Spanned<String>,
+    /// Path of the trigger point, a bool or a number.
+    #[schemars(with = "String")]
+    pub(crate) on: Spanned<String>,
+    /// `rising` (default), `falling` or `change`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) edge: Option<Spanned<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

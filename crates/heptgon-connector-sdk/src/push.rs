@@ -9,13 +9,18 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use heptgon_core::alarm::Alarm;
 use tokio::sync::Notify;
 
 use crate::connector::{ConnectorError, Reading};
 
+/// Most alarms that wait. A source that floods loses the oldest ones, counted.
+const MAX_ALARMS: usize = 1000;
+
 struct State {
     pending: Vec<Option<Reading>>,
     order: VecDeque<usize>,
+    alarms: VecDeque<Alarm>,
     closed: Option<ConnectorError>,
 }
 
@@ -79,6 +84,20 @@ impl PushSender {
         true
     }
 
+    /// Reports an alarm. Never blocks. Returns `false` if the oldest waiting one was dropped for
+    /// it, because more than 1000 wait.
+    pub fn alarm(&self, alarm: Alarm) -> bool {
+        let mut s = self.shared.lock();
+        let full = s.alarms.len() == MAX_ALARMS;
+        if full {
+            s.alarms.pop_front();
+        }
+        s.alarms.push_back(alarm);
+        drop(s);
+        self.shared.notify.notify_one();
+        !full
+    }
+
     /// Ends the subscription with a reason. The supervisor treats it as a lost connection.
     pub fn close(&self, error: ConnectorError) {
         self.shared.close(error);
@@ -107,6 +126,8 @@ pub enum Update {
         /// The reading.
         reading: Reading,
     },
+    /// An alarm of the source.
+    Alarm(Alarm),
     /// The subscription ended. Pending changes were delivered first.
     Closed(ConnectorError),
 }
@@ -122,6 +143,10 @@ impl Subscription {
         loop {
             {
                 let mut s = self.shared.lock();
+                // Alarms first: values replace each other while they wait, alarms do not.
+                if let Some(alarm) = s.alarms.pop_front() {
+                    return Update::Alarm(alarm);
+                }
                 while let Some(index) = s.order.pop_front() {
                     if let Some(reading) = s.pending.get_mut(index).and_then(Option::take) {
                         return Update::Change { index, reading };
@@ -149,6 +174,7 @@ pub fn channel(points: usize) -> (PushSender, Subscription) {
         state: Mutex::new(State {
             pending: vec![None; points],
             order: VecDeque::new(),
+            alarms: VecDeque::new(),
             closed: None,
         }),
         notify: Notify::new(),
@@ -171,6 +197,26 @@ mod tests {
 
     fn r(v: i64) -> Reading {
         Reading::good(Value::I64(v), None)
+    }
+
+    #[tokio::test]
+    async fn every_alarm_arrives_until_too_many_wait() {
+        let (tx, mut rx) = channel(1);
+        let alarm = |id: usize| Alarm {
+            id: id.to_string(),
+            source: "press".into(),
+            condition: None,
+            message: "m".into(),
+            severity: 500,
+            active: None,
+            acked: None,
+            ts: None,
+        };
+        for i in 0..MAX_ALARMS {
+            assert!(tx.alarm(alarm(i)));
+        }
+        assert!(!tx.alarm(alarm(MAX_ALARMS)), "the oldest went");
+        assert_eq!(rx.recv().await, Update::Alarm(alarm(1)));
     }
 
     #[tokio::test]

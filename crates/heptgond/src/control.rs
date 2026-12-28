@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{
-    ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues, DiagnosticReport,
-    EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report, SecretList,
-    StatusSource, TestReadResult, TestReading, ValuesQuery,
+    AlarmPage, ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues,
+    DiagnosticReport, EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report,
+    SecretList, StatusSource, TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{
@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::connectors::AnyConnector;
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
-use crate::reload::{Lists, ReloadRequest, prepare_reload};
+use crate::reload::{Lists, ReloadRequest, prepare_reload, restart_only};
 use crate::secrets::Store;
 use crate::status::DaemonStatus;
 
@@ -141,6 +141,8 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "username": s.username,
                 "password": s.password.as_ref().map(|p| format!("{p:?}")),
                 "ca_file": s.ca_file.as_ref().map(|p| p.display().to_string()),
+                "client_cert_file": s.client_cert_file.as_ref().map(|p| p.display().to_string()),
+                "client_key_file": s.client_key_file.as_ref().map(|p| p.display().to_string()),
                 "retain": s.retain,
                 "heartbeat_s": s.heartbeat_s,
                 "include_source_mapping": s.include_source_mapping,
@@ -588,6 +590,12 @@ impl StatusSource for Backend {
         report
     }
 
+    fn alarms(&self) -> AlarmPage {
+        AlarmPage {
+            alarms: self.status.alarms(),
+        }
+    }
+
     fn events(&self, after: u64) -> EventPage {
         self.status.events(after)
     }
@@ -698,6 +706,7 @@ impl StatusSource for Backend {
             }
             Err(e) if e.code == "reload_refused" => ConfigCheck {
                 refused: Some(e.message),
+                restart_only: restart_only(&running, yaml, &self.state_dir, epoch, started),
                 ..ConfigCheck::default()
             },
             Err(e) => invalid_check(e),

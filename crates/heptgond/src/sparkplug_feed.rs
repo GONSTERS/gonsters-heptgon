@@ -96,6 +96,8 @@ impl Model {
     pub(crate) fn translate(&mut self, input: Input) -> Vec<SparkplugInput> {
         match input {
             Input::Sample(s) => vec![SparkplugInput::Sample(s)],
+            // Sparkplug B has no alarm message of its own: alarms are on the JSON UNS only.
+            Input::Alarm(_) => Vec::new(),
             Input::Connection(change) => {
                 let conn = change.connection.to_string();
                 let Some(device) = self.connections.get(&conn).cloned() else {

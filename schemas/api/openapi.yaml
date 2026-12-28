@@ -163,6 +163,17 @@ paths:
               schema: { $ref: "#/components/schemas/EventPage" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+  /v1/alarms:
+    get:
+      summary: Latest state of the alarms
+      description: One entry per connection, source and condition (an event without a condition by its message), from what the sources reported since the daemon started, kept in memory, at most 500. Active first, then the newest first. Alarms that were active before and did not change are missing.
+      responses:
+        "200":
+          description: The alarms.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AlarmPage" }
+        "401": { $ref: "#/components/responses/Error" }
   /v1/sinks:
     get:
       summary: All sinks
@@ -488,6 +499,25 @@ components:
         replaying: { type: boolean }
         max_bytes: { type: integer, description: "Configured size limit." }
         max_age_s: { type: integer, description: "Configured age limit of a record." }
+    AlarmPage:
+      type: object
+      required: [alarms]
+      properties:
+        alarms:
+          type: array
+          items:
+            type: object
+            required: [connection, source, condition, message, severity, active, acked, ts, ets]
+            properties:
+              connection: { type: string }
+              source: { type: string }
+              condition: { type: [string, "null"] }
+              message: { type: string }
+              severity: { type: integer, minimum: 0, maximum: 65535 }
+              active: { type: [boolean, "null"] }
+              acked: { type: [boolean, "null"] }
+              ts: { type: [string, "null"] }
+              ets: { type: string }
     EventPage:
       type: object
       required: [epoch, now, oldest, events]

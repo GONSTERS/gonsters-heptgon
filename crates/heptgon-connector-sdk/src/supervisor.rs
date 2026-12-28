@@ -92,6 +92,19 @@ pub enum Event {
     State(StateChange),
     /// A reading.
     Reading(PointReading),
+    /// An alarm of the source.
+    Alarm(Box<AlarmReport>),
+}
+
+/// An alarm and where it came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlarmReport {
+    /// The connection that reported it.
+    pub connection: Segment,
+    /// The alarm.
+    pub alarm: heptgon_core::alarm::Alarm,
+    /// When Heptgon got it.
+    pub edge_ts: UtcTime,
 }
 
 /// Exponential backoff with +-20 % jitter.
@@ -382,6 +395,16 @@ async fn run_subscribed<C: Connector + Sync>(
             crate::push::Update::Change { index, reading } => {
                 ctx.all_bad = false;
                 if !ctx.emit(index, reading).await {
+                    return Exit::Shutdown;
+                }
+            }
+            crate::push::Update::Alarm(alarm) => {
+                let report = AlarmReport {
+                    connection: ctx.id.clone(),
+                    alarm,
+                    edge_ts: UtcTime::now(),
+                };
+                if ctx.tx.send(Event::Alarm(Box::new(report))).await.is_err() {
                     return Exit::Shutdown;
                 }
             }
@@ -820,7 +843,7 @@ mod scheduler_tests {
             match rx.recv().await.unwrap() {
                 Event::State(s) => states.push((s.state, s.error_code)),
                 Event::Reading(r) if r.reading.value.is_some() => good += 1,
-                Event::Reading(_) => {}
+                Event::Reading(_) | Event::Alarm(_) => {}
             }
         }
         assert!(

@@ -986,7 +986,23 @@
           ],
           "default": null
         },
+        "client_cert_file": {
+          "description": "PEM certificate (with any intermediates) that the client shows the broker. Needs\n`client_key_file` and an `mqtts://` URL.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_key_file": {
+          "description": "PEM private key of that certificate, not encrypted.",
           "type": [
             "string",
             "null"
@@ -1100,6 +1116,28 @@
         },
         "site": {
           "type": "string"
+        },
+        "standby": {
+          "description": "Warm standby: read the devices only while another gateway is away.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawStandby"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "time": {
+          "description": "Clock checks (FR-R08).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1113,6 +1151,17 @@
       "description": "OPC UA client.",
       "type": "object",
       "properties": {
+        "alarms": {
+          "description": "Publish alarms and events of the server (FR-C10). Off without this block.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawOpcUaAlarms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "application_uri": {
           "description": "URI of this client; the client certificate must contain it (default `urn:heptgon:client`).",
           "type": [
@@ -1223,6 +1272,31 @@
       },
       "additionalProperties": false
     },
+    "RawOpcUaAlarms": {
+      "type": "object",
+      "properties": {
+        "min_severity": {
+          "description": "1 to 1000; events below are left out (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "node": {
+          "description": "Node id of the object whose events are taken (default `i=2253`, the server).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
     "RawPlugin": {
       "description": "An out-of-process plugin (experimental). Point addresses are those of the plugin.",
       "type": "object",
@@ -1300,6 +1374,14 @@
           "maximum": 255,
           "minimum": 0
         },
+        "dataset": {
+          "description": "A named group of signals. It is put before `path`, so it is a level of the topic.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "deadband": {
           "anyOf": [
             {
@@ -1350,6 +1432,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sample": {
+          "description": "Takes the value of another point of the connection when a trigger changes (FR-D10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawSample"
             },
             {
               "type": "null"
@@ -1541,6 +1634,32 @@
       },
       "additionalProperties": false
     },
+    "RawSample": {
+      "type": "object",
+      "properties": {
+        "edge": {
+          "description": "`rising` (default), `falling` or `change`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "of": {
+          "description": "Path of the point whose value is taken.",
+          "type": "string"
+        },
+        "on": {
+          "description": "Path of the trigger point, a bool or a number.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "on"
+      ]
+    },
     "RawScale": {
       "type": "object",
       "properties": {
@@ -1631,7 +1750,23 @@
           ],
           "default": null
         },
+        "client_cert_file": {
+          "description": "PEM certificate (with any intermediates) that the client shows the broker. Needs\n`client_key_file` and an `mqtts://` URL.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_key_file": {
+          "description": "PEM private key of that certificate, not encrypted.",
           "type": [
             "string",
             "null"
@@ -1906,7 +2041,23 @@
           ],
           "default": null
         },
+        "client_cert_file": {
+          "description": "PEM certificate (with any intermediates) that the client shows the broker. Needs\n`client_key_file` and an `mqtts://` URL.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "client_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "client_key_file": {
+          "description": "PEM private key of that certificate, not encrypted.",
           "type": [
             "string",
             "null"
@@ -1961,6 +2112,29 @@
       },
       "additionalProperties": false
     },
+    "RawStandby": {
+      "type": "object",
+      "properties": {
+        "of": {
+          "description": "Node id of the active gateway, with the same enterprise and site.",
+          "type": "string"
+        },
+        "takeover_after_s": {
+          "description": "Seconds without the active gateway before this one takes over: 10 to 3600, default 30.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of"
+      ]
+    },
     "RawTemplate": {
       "type": "object",
       "properties": {
@@ -1976,6 +2150,50 @@
       "required": [
         "points"
       ]
+    },
+    "RawTime": {
+      "type": "object",
+      "properties": {
+        "interval_s": {
+          "description": "Time between two questions to the server, in seconds (default 300).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "max_offset_ms": {
+          "description": "Difference to the NTP server that is warned about, in milliseconds (default 500).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "max_source_offset_s": {
+          "description": "Difference of source time and gateway time that is warned about, in seconds (default 60).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "ntp_server": {
+          "description": "NTP server to compare the clock with, `host` or `host:port`. Not set: no request is made.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

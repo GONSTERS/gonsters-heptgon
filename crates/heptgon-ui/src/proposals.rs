@@ -22,6 +22,8 @@ const MAX_OPEN: usize = 100;
 const KEEP_CLOSED: usize = 100;
 /// Characters of a reason.
 const MAX_REASON: usize = 1000;
+/// Changes of one proposal.
+pub(crate) const MAX_CHANGES: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -169,14 +171,24 @@ pub(crate) fn valid_reason(reason: &str) -> bool {
     !reason.trim().is_empty() && reason.chars().count() <= MAX_REASON && plain(reason)
 }
 
-/// The change of an agent, with no field that a person would not see.
-pub(crate) fn change(value: &Value) -> Option<Change> {
-    let known = |k: &String| matches!(k.as_str(), "op" | "kind" | "id" | "value");
-    let fields = value.as_object()?;
-    if !fields.keys().all(known) || !plain_value(value) {
-        return None;
+/// The changes of an agent: one, or a list of at most [`MAX_CHANGES`], with no field that a person
+/// would not see.
+pub(crate) fn changes(value: &Value) -> Option<Vec<Change>> {
+    let one = |value: &Value| {
+        let known = |k: &String| matches!(k.as_str(), "op" | "kind" | "id" | "value");
+        let fields = value.as_object()?;
+        if !fields.keys().all(known) || !plain_value(value) {
+            return None;
+        }
+        Change::deserialize(value).ok()
+    };
+    match value {
+        Value::Array(list) if (1..=MAX_CHANGES).contains(&list.len()) => {
+            list.iter().map(one).collect()
+        }
+        Value::Array(_) => None,
+        value => one(value).map(|change| vec![change]),
     }
-    Change::deserialize(value).ok()
 }
 
 /// The references of an entry. `None` if it cannot be known, which is refused.
@@ -220,15 +232,25 @@ pub(crate) struct Edited {
     pub(crate) allowed: bool,
 }
 
-/// `old` with `change`, or the code of why not.
-pub(crate) fn edited(old: &str, change: &Change) -> Result<Edited, &'static str> {
-    let text = heptgon_config::change(old, change).map_err(|e| Unusable::edit(e).code)?;
-    let lists = |text| items(text).map_err(|_| "unparsable");
-    let (old_connections, old_sinks, _) = lists(old)?;
-    let (connections, sinks, _) = lists(&text)?;
-    let removal = matches!(change, Change::Remove { .. });
-    let allowed = keeps_secrets(&old_connections, &connections, removal)
-        && keeps_secrets(&old_sinks, &sinks, removal);
+fn lists(text: &str) -> Result<(Vec<Item>, Vec<Item>), &'static str> {
+    let (connections, sinks, _) = items(text).map_err(|_| "unparsable")?;
+    Ok((connections, sinks))
+}
+
+/// `old` with `changes`, one after the other, or the code of why not. The secret rule holds for
+/// every step, so that a list can do nothing that the same changes cannot do one by one.
+pub(crate) fn edited(old: &str, changes: &[Change]) -> Result<Edited, &'static str> {
+    let mut text = old.to_owned();
+    let mut allowed = true;
+    for change in changes {
+        let next = heptgon_config::change(&text, change).map_err(|e| Unusable::edit(e).code)?;
+        let (old_connections, old_sinks) = lists(&text)?;
+        let (connections, sinks) = lists(&next)?;
+        let removal = matches!(change, Change::Remove { .. });
+        allowed &= keeps_secrets(&old_connections, &connections, removal)
+            && keeps_secrets(&old_sinks, &sinks, removal);
+        text = next;
+    }
     Ok(Edited { text, allowed })
 }
 

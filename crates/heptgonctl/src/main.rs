@@ -3,6 +3,9 @@
 //! `validate`, `schema` and `import` work offline (FR-M01). The other commands call the daemon's local
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
+mod backup;
+mod support;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -32,11 +35,13 @@ enum Command {
     },
     /// Print the JSON Schema of the config file.
     Schema,
-    /// Turn a CSV point list into the `points:` block of a connection, on standard output.
+    /// Turn a point list into the `points:` block of a connection, on standard output.
     Import {
-        /// CSV file with a header row: path, address, type and optional columns (docs/config.md).
-        #[arg(long, value_name = "FILE")]
-        csv: PathBuf,
+        #[command(flatten)]
+        source: ImportSource,
+        /// Number of the data block, with --tia-db.
+        #[arg(long, value_name = "N", requires = "tia_db")]
+        db_number: Option<u16>,
     },
     /// Ask the running daemon for its status. Exit 0 if ok, 3 if degraded, 1 if unreachable.
     Status {
@@ -78,11 +83,97 @@ enum Command {
         #[command(flatten)]
         api: Api,
     },
+    /// Write the state of the gateway to one file for support. No secrets, no point values.
+    SupportBundle {
+        /// File to write. It must not exist. Default: heptgon-support-<time>.json.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Leave the log of heptgond out.
+        #[arg(long)]
+        no_logs: bool,
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Write the config and the web UI files to one tar archive, keys and passwords included.
+    Backup {
+        /// Archive to write. It must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// Directory to take, instead of /etc/heptgon, /etc/heptgon-ui and /var/lib/heptgon-ui.
+        #[arg(long = "dir", value_name = "DIR")]
+        dirs: Vec<PathBuf>,
+    },
     /// Show the config the daemon runs with. Secrets appear as references, never as values.
     Config {
         #[command(flatten)]
         api: Api,
     },
+}
+
+/// Where `import` reads from.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+struct ImportSource {
+    /// CSV file with a header row: path, address, type and optional columns (docs/config.md).
+    #[arg(long, value_name = "FILE")]
+    csv: Option<PathBuf>,
+    /// PLC tag table exported from TIA Portal as .sdf or .xlsx (S7).
+    #[arg(long, value_name = "FILE")]
+    tia_tags: Option<PathBuf>,
+    /// Source of a data block with standard access, from TIA Portal (S7). Needs --db-number.
+    #[arg(long, value_name = "FILE", requires = "db_number")]
+    tia_db: Option<PathBuf>,
+}
+
+/// The `points:` block of an import. What was left out goes to `err`.
+fn import(
+    source: &ImportSource,
+    db_number: Option<u16>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let Some(path) = [&source.csv, &source.tia_tags, &source.tia_db]
+        .into_iter()
+        .find_map(Option::as_ref)
+    else {
+        return EXIT_CONFIG;
+    };
+    let excel = source.tia_tags.is_some()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    let block = std::fs::read(path)
+        .map_err(|e| e.kind().to_string())
+        .and_then(|bytes| {
+            let text = if excel {
+                String::new()
+            } else {
+                String::from_utf8(bytes.clone()).map_err(|_| "not a UTF-8 text".to_owned())?
+            };
+            let found = if excel {
+                heptgon_config::tia::workbook(&bytes)?
+            } else if source.tia_tags.is_some() {
+                heptgon_config::tia::tags(&text)?
+            } else if source.tia_db.is_some() {
+                heptgon_config::tia::data_block(&text, db_number.unwrap_or_default())?
+            } else {
+                return heptgon_config::csv::points_yaml(&text);
+            };
+            for skipped in &found.skipped {
+                let _ = writeln!(err, "skipped: {skipped}");
+            }
+            heptgon_config::csv::points_yaml(&found.csv)
+        });
+    match block {
+        Ok(block) => {
+            let _ = out.write_all(block.as_bytes());
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "{}: {e}", path.display());
+            EXIT_CONFIG
+        }
+    }
 }
 
 /// How to reach the daemon's API.
@@ -542,23 +633,17 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::Browse { id, api } => browse(api, id, out, err),
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
+        Command::Backup { out: file, dirs } => backup::backup(file, dirs, out, err),
+        Command::SupportBundle {
+            out: file,
+            no_logs,
+            api,
+        } => support::bundle(api, file.as_deref(), !no_logs, out, err),
         Command::Schema => {
             let _ = out.write_all(heptgon_config::json_schema().as_bytes());
             0
         }
-        Command::Import { csv } => match std::fs::read_to_string(csv)
-            .map_err(|e| e.kind().to_string())
-            .and_then(|text| heptgon_config::csv::points_yaml(&text))
-        {
-            Ok(block) => {
-                let _ = out.write_all(block.as_bytes());
-                0
-            }
-            Err(e) => {
-                let _ = writeln!(err, "{}: {e}", csv.display());
-                EXIT_CONFIG
-            }
-        },
+        Command::Import { source, db_number } => import(source, *db_number, out, err),
         Command::Validate {
             file,
             check_secrets,

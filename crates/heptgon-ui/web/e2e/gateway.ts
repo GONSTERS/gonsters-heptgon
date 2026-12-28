@@ -266,6 +266,8 @@ connections:${connections}
   }
 
   async signIn(page: Page) {
+    // The forms with every step on one page.
+    await page.addInitScript(() => localStorage.setItem('heptgon.form-all', '1'));
     await page.goto(this.url);
     await page.getByLabel('User name').fill(this.user);
     await page.getByLabel('Password').fill(this.password);

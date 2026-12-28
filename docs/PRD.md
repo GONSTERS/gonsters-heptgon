@@ -77,6 +77,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-C07 P1:** Versioned out-of-process plugin protocol, plugin manifest, supervision and sample plugin.
 - **FR-C08 P1:** Sparkplug B ingest, HTTP polling, SQL polling and file ingestion.
 - **FR-C09 P2:** Read-only vendor protocol connectors: Mitsubishi MC/SLMP (also Keyence KV), Omron FINS, EtherNet/IP, Beckhoff ADS; others by demand. No compatibility claim without real-hardware tests.
+- **FR-C10 P2:** Alarms and events of a source are published as non-retained, buffered events; OPC UA Alarms and Conditions first. Subscription only: no acknowledge, no method call.
 
 ### 5.2 Canonical data and mapping
 - **FR-D01 P0:** Types: bool, signed/unsigned integers, float32/64, string, bytes, datetime, JSON and arrays where connector supports them.
@@ -86,6 +87,10 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-D05 P0:** Configurable point mapping (source address -> asset/point, type, unit, scale, deadband, metadata).
 - **FR-D06 P0:** Transform scaling, type coercion, bit extraction, deadband, max-silence heartbeat and stale timeout.
 - **FR-D07 P1:** Asset templates, CSV mapping import, aggregation and safe expression rules.
+- **FR-D08 P1:** Datasets: a point may name a one-level group, which is put before its path in topics, metric names and expressions.
+- **FR-D09 P1:** `heptgonctl import` makes S7 points from a TIA Portal PLC tag export (`.sdf`) and from the source of a data block with standard access. It never guesses an offset.
+- **FR-D10 P1:** A derived point publishes the value of a point each time a trigger point of the same connection changes as configured.
+- **FR-D11 P1:** An input of a derived point can name a point of another connection.
 
 ### 5.3 JSON UNS publication
 - **FR-J01 P0:** MQTT 3.1.1/5 client; QoS 0/1 configurable (default 1); TLS, authentication, reconnect.
@@ -113,6 +118,9 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-R03 P0:** Bound memory and control replay rate; preserve per-point ordering and detect gaps via sequence.
 - **FR-R04 P0:** Surface disk full, overflow, corrupt queue and broker outages as metrics/events.
 - **FR-R05 P0:** Configurable fsync/durability trade-off, documented loss window.
+- **FR-R06 P2:** Warm standby: a gateway reads the devices only while the named active gateway's status on the broker is offline or silent, and stops when it is back. A split network may make both publish; the guide says so.
+- **FR-R07 P1:** Under systemd the daemon reports when it is ready, and is restarted when its data path stops moving.
+- **FR-R08 P1:** A step of the gateway clock and a clock that was never set are reported as events and metrics. Optionally the clock is compared with an NTP server, and source time stamps that differ from the gateway time are reported. No clock is ever set.
 
 ### 5.6 Configuration, API and security
 - **FR-M01 P0:** YAML files for node, connections, mappings and sinks; generated JSON Schema; `heptgonctl validate`.
@@ -123,6 +131,7 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-M06 P0:** Structured logs, Prometheus metrics, liveness/readiness, per-connection error/latency, queue utilization and dropped samples.
 - **FR-M07 P0:** No PLC writes in v1.0; all connectors operate read-only by default.
 - **FR-M08 P1:** Write-back is not authorized for development until explicitly reprioritized. The web UI was authorized by the maintainer on 2026-12-23 as an optional, separate component (sections 5.7 and 5.8).
+- **FR-M09 P1:** `heptgonctl support-bundle` writes the state of a gateway to one file without secrets or point values. The operations guide says what to back up.
 
 ### 5.7 Web UI (optional component `heptgon-ui`)
 - **FR-U01 P1:** Separate, optional service and package. A fault or crash of it never interrupts acquisition or delivery. The daemon needs no write access to its config.
@@ -134,6 +143,9 @@ Priority: P0 = v1.0, P1 = next release, P2 = future.
 - **FR-U07 P1:** Create the first config on a new installation.
 - **FR-U08 P1:** English and Indonesian; light and dark; WCAG 2.2 AA; usable offline without external resources.
 - **FR-U09 P1:** Audit entry with the user name for logins, tests, changes and secret updates.
+- **FR-U10 P2:** A change of `node.enterprise`, `site` or `hierarchy` can be saved from the UI. It takes effect when an administrator restarts `heptgond`; the UI says so and shows the command.
+- **FR-U11 P2:** The UI can check for a newer release and tell. It is off by default, sends nothing about the gateway, and installs nothing.
+- **FR-U12 P2:** One screen shows many gateways from their retained status topics on a broker: state, version and connections. It is off by default and only subscribes.
 
 ### 5.8 AI agent access (MCP, part of `heptgon-ui`)
 - **FR-A01 P1:** MCP server, off by default, with read-only tools for status, values, events, config and diagnosis.

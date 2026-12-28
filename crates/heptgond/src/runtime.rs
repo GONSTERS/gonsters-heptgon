@@ -8,13 +8,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use heptgon_api::{ApiError, ReloadResult};
 use heptgon_buffer::{DiskOptions, DiskQueue};
 use heptgon_config::Config;
-use heptgon_config::model::{ConnectionConfig, SinkConfig, SinkKind};
+use heptgon_config::model::{ConnectionConfig, SinkConfig, SinkKind, StandbyConfig};
 use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
 use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
@@ -27,7 +28,9 @@ use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::clock::{ClockWatch, SourceClock, ntp_offset, plausible};
 use crate::control::sha256_hex;
+use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
@@ -36,6 +39,7 @@ use crate::settings::{
     sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
+use crate::standby::watch_active;
 use crate::status::DaemonStatus;
 
 /// Capacity of every channel between stages.
@@ -103,6 +107,8 @@ struct ConnHandle {
     stop: watch::Sender<bool>,
     supervisor: JoinHandle<()>,
     forwarder: JoinHandle<()>,
+    /// Set when another gateway reads again: its samples are the ones that count.
+    muted: Arc<AtomicBool>,
 }
 
 type SinkExit = (String, u64, Result<(), String>);
@@ -124,6 +130,8 @@ struct Daemon<P, E, F> {
     fanout: watch::Sender<Arc<Vec<mpsc::Sender<Input>>>>,
     sinks: HashMap<String, SinkHandle>,
     conns: HashMap<String, ConnHandle>,
+    /// A standby while the other gateway reads: no connection runs.
+    standing_by: bool,
     next_generation: u64,
     exits: mpsc::UnboundedSender<SinkExit>,
     _types: std::marker::PhantomData<fn() -> (P, E)>,
@@ -285,6 +293,39 @@ where
         }
     }
 
+    /// The client that watches the other gateway, on the broker of the first JSON sink.
+    fn watch_standby(
+        &self,
+        standby: &StandbyConfig,
+        active: watch::Sender<bool>,
+    ) -> Result<JoinHandle<()>, RunError>
+    where
+        P: 'static,
+        E: 'static,
+    {
+        let config = &self.config;
+        let sink = config
+            .sinks
+            .iter()
+            .find(|s| s.kind == SinkKind::MqttJson)
+            .ok_or_else(|| RunError::Internal("a standby without a JSON sink".into()))?;
+        let node = node_info(config, sink, self.epoch, self.started);
+        let mut link = link_settings(config, sink, &node)?;
+        link.client_id.push_str("-standby");
+        // It only reads: no will, and nothing is ever published.
+        link.will.topic.clear();
+        let topic = config
+            .namespace()
+            .node_status_topic(&standby.of)
+            .map_err(|e| RunError::Internal(e.to_string()))?;
+        let (publisher, events) =
+            (self.connect)(&link).map_err(|e| StartError::Other(format!("standby: {e}")))?;
+        let after = standby.takeover_after;
+        Ok(tokio::spawn(watch_active(
+            publisher, events, topic, after, active,
+        )))
+    }
+
     fn start_connection(&mut self, plan: ConnectionPlan) {
         let slots = match self.mapper.lock() {
             Ok(mut m) => m.register(&plan),
@@ -316,7 +357,12 @@ where
         let mapper = Arc::clone(&self.mapper);
         let mut sinks_rx = self.fanout.subscribe();
         let status = Arc::clone(&self.status);
+        let status_id = id.clone();
+        let max_source_offset = self.config.node.time.max_source_offset_s as f64;
+        let muted = Arc::new(AtomicBool::new(false));
+        let mute = Arc::clone(&muted);
         let forwarder = tokio::spawn(async move {
+            let mut source_clock = SourceClock::default();
             while let Some(event) = rx.recv().await {
                 let input = match event {
                     Event::State(change) => {
@@ -336,10 +382,27 @@ where
                         }
                         Input::Connection(change)
                     }
+                    Event::Alarm(report) => {
+                        status.alarm(&report);
+                        Input::Alarm(report)
+                    }
                     Event::Reading(r) => {
+                        if mute.load(Ordering::Relaxed) {
+                            continue;
+                        }
                         let Some(&slot) = slots.get(r.index) else {
                             continue;
                         };
+                        if let Some(source) = r.reading.source_ts
+                            && r.reading.quality == Quality::Good
+                            && let Some(offset) = source_clock.observe(
+                                r.index,
+                                source.unix_nanos(),
+                                r.edge_ts.unix_nanos(),
+                            )
+                        {
+                            status.source_offset(status_id.as_str(), offset, max_source_offset);
+                        }
                         let mapped = match mapper.lock() {
                             Ok(mut m) => m.map(slot, r.reading, r.edge_ts, Instant::now()),
                             Err(_) => return,
@@ -383,6 +446,7 @@ where
                 stop,
                 supervisor,
                 forwarder,
+                muted,
             },
         );
     }
@@ -393,6 +457,39 @@ where
             let _ = handle.stop.send(true);
             let _ = handle.supervisor.await;
             let _ = handle.forwarder.await;
+        }
+    }
+
+    /// Starts every connection of the running config.
+    fn take_over(&mut self) {
+        self.standing_by = false;
+        match build_plan(&self.config) {
+            Ok(plan) => {
+                for p in plan {
+                    self.start_connection(p);
+                }
+            }
+            Err(e) => tracing::error!(error = %e, "the connections cannot be started"),
+        }
+    }
+
+    /// Stops every connection without a bad or stale value after it: those would replace the
+    /// values of the gateway that reads again.
+    async fn stand_by(&mut self) {
+        self.standing_by = true;
+        let ids: Vec<String> = self.conns.keys().cloned().collect();
+        for id in &ids {
+            if let Some(handle) = self.conns.get(id) {
+                handle.muted.store(true, Ordering::Relaxed);
+            }
+        }
+        for c in &self.config.connections {
+            if let Ok(mut m) = self.mapper.lock() {
+                m.unregister(&c.id);
+            }
+        }
+        for id in ids {
+            self.stop_connection(&id).await;
         }
     }
 
@@ -567,6 +664,9 @@ where
             .await
             .map_err(|e| fail(&self.status, e))?;
         // 2. Added connections.
+        if self.standing_by {
+            plan.clear();
+        }
         for id in &changes.connections.added {
             if let Some(p) = plan.remove(id) {
                 self.start_connection(p);
@@ -669,6 +769,14 @@ async fn stopped(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
+/// Waits until every sink can take one more input. A sink that stops draining holds this for
+/// good; a stopped one does not.
+async fn make_room(targets: &[mpsc::Sender<Input>]) {
+    for tx in targets {
+        let _ = tx.reserve().await;
+    }
+}
+
 /// Runs the daemon until `shutdown` turns `true`.
 ///
 /// `connect` creates the MQTT client for a sink. The real one is
@@ -709,6 +817,7 @@ where
         fanout,
         sinks: HashMap::new(),
         conns: HashMap::new(),
+        standing_by: config.node.standby.is_some(),
         next_generation: 0,
         exits,
         _types: std::marker::PhantomData,
@@ -721,16 +830,34 @@ where
     let mut plans: HashMap<String, ConnectionPlan> =
         plan.into_iter().map(|p| (p.id.to_string(), p)).collect();
     for cfg in &config.connections {
-        if let Some(p) = plans.remove(cfg.id.as_str()) {
+        if daemon.standing_by {
+            if let Ok(mut m) = daemon.mapper.lock() {
+                m.unregister(&cfg.id);
+            }
+        } else if let Some(p) = plans.remove(cfg.id.as_str()) {
             daemon.start_connection(p);
         }
     }
+    let (active_tx, mut active_rx) = watch::channel(false);
+    let watcher = match &config.node.standby {
+        Some(standby) => Some(daemon.watch_standby(standby, active_tx)?),
+        None => None,
+    };
 
     // Heartbeat and stale samples come from a timer, not from a reading.
+    // Each round of it that gets through is one beat for the watchdog (FR-R07).
+    let beats = Arc::new(AtomicU64::new(0));
     let (tick_stop, mut tick_stop_rx) = watch::channel(false);
     let ticker = {
         let mapper = Arc::clone(&daemon.mapper);
         let mut sinks_rx = daemon.fanout.subscribe();
+        let beats = Arc::clone(&beats);
+        let status = Arc::clone(&daemon.status);
+        let now = UtcTime::now().unix_nanos();
+        if !plausible(now) {
+            status.clock_unset();
+        }
+        let mut clock = ClockWatch::new(now, Instant::now());
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(TICK);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -738,6 +865,9 @@ where
                 tokio::select! {
                     () = stopped(&mut tick_stop_rx) => return,
                     _ = timer.tick() => {}
+                }
+                if let Some(step) = clock.observe(UtcTime::now().unix_nanos(), Instant::now()) {
+                    status.clock_step(step);
                 }
                 let due = match mapper.lock() {
                     Ok(mut m) => m.tick(Instant::now(), UtcTime::now()),
@@ -754,9 +884,33 @@ where
                     }
                     Err(e) => tracing::error!(error = %e, "dropping a heartbeat"),
                 }
+                let targets = sinks_rx.borrow_and_update().clone();
+                make_room(&targets).await;
+                beats.fetch_add(1, Ordering::Relaxed);
             }
         })
     };
+
+    if let Some(server) = config.node.time.ntp_server.clone() {
+        let status = Arc::clone(&daemon.status);
+        let max = config.node.time.max_offset_ms as f64 / 1000.0;
+        let every = Duration::from_secs(config.node.time.interval_s);
+        let mut stop = tick_stop.subscribe();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(every);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = stopped(&mut stop) => return,
+                    _ = timer.tick() => {}
+                }
+                match ntp_offset(&server).await {
+                    Ok(seconds) => status.ntp_answered(seconds, max),
+                    Err(e) => status.ntp_failed(&e),
+                }
+            }
+        });
+    }
 
     tracing::info!(
         node = %config.node.id,
@@ -765,6 +919,14 @@ where
         sinks = config.sinks.len(),
         "heptgond running"
     );
+    let notifier = Arc::new(Notifier::from_env());
+    notifier.send("READY=1");
+    let pings = watchdog_interval(
+        std::env::var_os("WATCHDOG_USEC").as_deref(),
+        std::env::var_os("WATCHDOG_PID").as_deref(),
+        std::process::id(),
+    )
+    .map(|every| tokio::spawn(watchdog(Arc::clone(&notifier), every, beats)));
 
     // Wait for a stop request, a sink failure, or reload requests.
     let mut stop = shutdown;
@@ -779,6 +941,15 @@ where
         };
         tokio::select! {
             () = stopped(&mut stop) => break,
+            Ok(()) = active_rx.changed() => {
+                if *active_rx.borrow_and_update() {
+                    tracing::warn!("the active gateway is away: reading the devices");
+                    daemon.take_over();
+                } else {
+                    tracing::warn!("the active gateway is back: standing by");
+                    daemon.stand_by().await;
+                }
+            }
             Some((id, generation, result)) = exits_rx.recv() => {
                 // Only a sink that is still the current one failing is a problem; a sink that
                 // was stopped for a reload reports here too and is ignored.
@@ -819,6 +990,13 @@ where
     }
 
     tracing::info!("stopping");
+    notifier.send("STOPPING=1");
+    if let Some(pings) = pings {
+        pings.abort();
+    }
+    if let Some(watcher) = watcher {
+        watcher.abort();
+    }
     // Connections first, so the sinks still flush the final states.
     let ids: Vec<String> = daemon.conns.keys().cloned().collect();
     for id in ids {
@@ -932,6 +1110,8 @@ connections:
             "data"
         } else if topic.contains("/meta/") {
             "meta"
+        } else if topic.ends_with("/event/alarm") {
+            "alarm-event"
         } else {
             "event"
         }
@@ -1023,6 +1203,20 @@ connections:
 
     fn doc(m: &Message) -> Json {
         serde_json::from_slice(&m.payload).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_sink_channel_holds_the_beat_until_there_is_room() {
+        let (tx, mut rx) = mpsc::channel::<Input>(1);
+        let targets = [tx.clone()];
+        make_room(&targets).await;
+        let permit = tx.reserve_owned().await.unwrap();
+        let waits = tokio::time::timeout(Duration::from_secs(1), make_room(&targets)).await;
+        assert!(waits.is_err(), "the channel is full");
+        drop(permit);
+        make_room(&targets).await;
+        rx.close();
+        make_room(&targets).await;
     }
 
     #[tokio::test(start_paused = true)]

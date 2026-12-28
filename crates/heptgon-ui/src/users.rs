@@ -81,6 +81,9 @@ pub enum UserError {
         /// The cause.
         source: io::Error,
     },
+    /// The change would leave nobody who can manage the gateway.
+    #[error("the last engineer cannot be removed or made a viewer")]
+    LastEngineer,
     /// A password could not be hashed.
     #[error("cannot hash the password: {0}")]
     Hash(String),
@@ -90,6 +93,29 @@ pub enum UserError {
 #[serde(deny_unknown_fields)]
 struct Users {
     users: BTreeMap<String, User>,
+}
+
+impl Users {
+    fn is_last_engineer(&self, name: &str) -> bool {
+        let mut engineers = self.users.iter().filter(|(_, u)| u.role == Role::Engineer);
+        engineers.next().is_some_and(|(first, _)| first == name) && engineers.next().is_none()
+    }
+}
+
+/// The Argon2id hash of a password that is allowed, with a random salt.
+fn hash(password: &str) -> Result<String, UserError> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(UserError::TooShort);
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(UserError::TooLong);
+    }
+    let mut salt = [0; 16];
+    getrandom::fill(&mut salt).map_err(|e| UserError::Hash(e.to_string()))?;
+    Argon2::default()
+        .hash_password_with_salt(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| UserError::Hash(e.to_string()))
 }
 
 /// A user as stored.
@@ -104,8 +130,8 @@ pub struct User {
 
 impl User {
     /// Tells this account apart from a later one of the same name: a digest of the random salt,
-    /// so nothing of the password is in it. There is no change of a password but to remove the
-    /// user and add them again, which gives another one.
+    /// so nothing of the password is in it. A new password has a new salt, so it gives another
+    /// one, as removing the user and adding them again does.
     #[must_use]
     pub fn instance(&self) -> String {
         // `load` has seen that the salt is there: the field before the hash.
@@ -234,23 +260,44 @@ impl UserStore {
     /// The name or password is not allowed, the user exists, or the file cannot be written.
     pub fn add(&self, name: &str, role: Role, password: &str) -> Result<(), UserError> {
         check_name(name)?;
-        if password.chars().count() < MIN_PASSWORD_CHARS {
-            return Err(UserError::TooShort);
-        }
-        if password.len() > MAX_PASSWORD_BYTES {
-            return Err(UserError::TooLong);
-        }
-        let mut salt = [0; 16];
-        getrandom::fill(&mut salt).map_err(|e| UserError::Hash(e.to_string()))?;
-        let hash = Argon2::default()
-            .hash_password_with_salt(password.as_bytes(), &salt)
-            .map_err(|e| UserError::Hash(e.to_string()))?
-            .to_string();
+        let hash = hash(password)?;
         self.change(|users| {
             if users.users.contains_key(name) {
                 return Err(UserError::Exists(name.to_owned()));
             }
             users.users.insert(name.to_owned(), User { role, hash });
+            Ok(())
+        })
+    }
+
+    /// Gives a user another password and returns the stored hash. Their sessions and the agent
+    /// tokens they made end, because the salt changes.
+    ///
+    /// # Errors
+    /// The password is not allowed, there is no such user, or the file cannot be written.
+    pub fn set_password(&self, name: &str, password: &str) -> Result<String, UserError> {
+        let hash = hash(password)?;
+        self.change(|users| {
+            let user = users.users.get_mut(name);
+            let user = user.ok_or_else(|| UserError::Unknown(name.to_owned()))?;
+            user.hash.clone_from(&hash);
+            Ok(())
+        })?;
+        Ok(hash)
+    }
+
+    /// Changes what a user may do.
+    ///
+    /// # Errors
+    /// There is no such user, they are the last engineer, or the file cannot be written.
+    pub fn set_role(&self, name: &str, role: Role) -> Result<(), UserError> {
+        self.change(|users| {
+            if role != Role::Engineer && users.is_last_engineer(name) {
+                return Err(UserError::LastEngineer);
+            }
+            let user = users.users.get_mut(name);
+            let user = user.ok_or_else(|| UserError::Unknown(name.to_owned()))?;
+            user.role = role;
             Ok(())
         })
     }
@@ -263,6 +310,20 @@ impl UserStore {
         self.change(|users| match users.users.remove(name) {
             Some(_) => Ok(()),
             None => Err(UserError::Unknown(name.to_owned())),
+        })
+    }
+
+    /// Removes a user, but not the last engineer: for the web pages, which cannot add one back.
+    ///
+    /// # Errors
+    /// There is no such user, they are the last engineer, or the file cannot be written.
+    pub fn remove_but_keep_an_engineer(&self, name: &str) -> Result<(), UserError> {
+        self.change(|users| {
+            if users.is_last_engineer(name) {
+                return Err(UserError::LastEngineer);
+            }
+            let found = users.users.remove(name).map(|_| ());
+            found.ok_or_else(|| UserError::Unknown(name.to_owned()))
         })
     }
 
@@ -346,6 +407,51 @@ mod tests {
             runs(|| assert!(store.verify("ana", &"x".repeat(1025)).unwrap().is_none())),
             0
         );
+    }
+
+    #[test]
+    fn a_password_and_a_role_change_but_one_engineer_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UserStore::open(dir.path()).unwrap();
+        store
+            .add("ana", Role::Engineer, "correct horse battery")
+            .unwrap();
+        let before = store.get("ana").unwrap().unwrap().instance();
+        store.set_password("ana", "another long password").unwrap();
+        assert!(
+            store
+                .verify("ana", "correct horse battery")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .verify("ana", "another long password")
+                .unwrap()
+                .is_some()
+        );
+        assert_ne!(store.get("ana").unwrap().unwrap().instance(), before);
+        assert!(matches!(
+            store.set_password("ana", "short"),
+            Err(UserError::TooShort)
+        ));
+        assert!(matches!(
+            store.set_role("ana", Role::Viewer),
+            Err(UserError::LastEngineer)
+        ));
+        assert!(matches!(
+            store.remove_but_keep_an_engineer("ana"),
+            Err(UserError::LastEngineer)
+        ));
+        store
+            .add("bo", Role::Engineer, "correct horse battery")
+            .unwrap();
+        store.set_role("ana", Role::Viewer).unwrap();
+        store.remove_but_keep_an_engineer("ana").unwrap();
+        assert!(matches!(
+            store.set_role("ana", Role::Viewer),
+            Err(UserError::Unknown(_))
+        ));
     }
 
     #[test]

@@ -5,8 +5,9 @@ database driver stays out of the daemon ([ADR-0042](../adr/0042-sql-polling-plug
 
 ## Install
 
-It is **not in the packages yet**. Build it and put it in the plugin directory, owned by root and
-not writable by others:
+The `heptgon` package installs it as `/usr/lib/heptgon/plugins/heptgon-plugin-sql`. The release
+tarball holds it next to `heptgond`; the container image does not hold it. From source, build it and
+put it in the plugin directory, owned by root and not writable by others:
 
 ```
 cargo build --release -p heptgon-plugin-sql

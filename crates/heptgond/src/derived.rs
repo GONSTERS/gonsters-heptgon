@@ -7,13 +7,17 @@
 
 use std::time::{Duration, Instant};
 
-use heptgon_config::model::{AggregateFunction, Derived, PointConfig};
+use heptgon_config::model::{AggregateFunction, Derived, Edge, InputRef, PointConfig};
 use heptgon_connector_sdk::Reading;
-use heptgon_core::hierarchy::{AssetPath, PointId};
+use heptgon_core::hierarchy::PointPath;
+use heptgon_core::names::Segment;
 use heptgon_core::quality::{Quality, QualityReason};
 use heptgon_core::value::{DataType, Value};
 
 use crate::pipeline::LastReading;
+
+/// An input: the connection that reads it and its path there.
+pub(crate) type Source = (Segment, PointPath);
 
 /// The good values of one window. Constant size, whatever the rate.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -31,13 +35,29 @@ struct Window {
 enum Rule {
     Expression {
         expr: heptgon_config::expression::Expr,
-        inputs: Vec<PointId>,
+        inputs: Vec<Source>,
     },
     Aggregate {
-        of: PointId,
+        of: Source,
         function: AggregateFunction,
         window: Window,
     },
+    Sample {
+        of: Source,
+        on: Source,
+        edge: Edge,
+        /// The trigger as read last, `None` before the first good reading.
+        trigger: Option<f64>,
+        fired: Fired,
+    },
+}
+
+/// An edge waits one tick before its sample, so that the rest of the poll is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fired {
+    No,
+    Now,
+    Waited,
 }
 
 /// The state of one derived point.
@@ -51,9 +71,11 @@ pub(crate) struct DerivedPoint {
 
 impl DerivedPoint {
     /// `None` for a point that is read.
-    pub(crate) fn new(asset: &AssetPath, point: &PointConfig) -> Option<Self> {
-        let id =
-            |path: &heptgon_core::hierarchy::PointPath| PointId::new(asset.clone(), path.clone());
+    pub(crate) fn new(connection: &Segment, point: &PointConfig) -> Option<Self> {
+        let id = |input: &InputRef| {
+            let of = input.connection.as_ref().unwrap_or(connection);
+            (of.clone(), input.path.clone())
+        };
         let (rule, every) = match point.derived.as_ref()? {
             Derived::Expression { expr, inputs } => (
                 Rule::Expression {
@@ -74,6 +96,16 @@ impl DerivedPoint {
                 },
                 *window,
             ),
+            Derived::Sample { of, on, edge } => (
+                Rule::Sample {
+                    of: id(of),
+                    on: id(on),
+                    edge: *edge,
+                    trigger: None,
+                    fired: Fired::No,
+                },
+                point.interval,
+            ),
         };
         Some(Self {
             rule,
@@ -84,9 +116,10 @@ impl DerivedPoint {
     }
 
     /// The input whose readings this point collects.
-    pub(crate) fn collects(&self) -> Option<&PointId> {
+    pub(crate) fn collects(&self) -> Option<&Source> {
         match &self.rule {
             Rule::Aggregate { of, .. } => Some(of),
+            Rule::Sample { on, .. } => Some(on),
             Rule::Expression { .. } => None,
         }
     }
@@ -98,8 +131,31 @@ impl DerivedPoint {
         quality: Quality,
         reason: Option<QualityReason>,
     ) {
-        let Rule::Aggregate { window: w, .. } = &mut self.rule else {
-            return;
+        let w = match &mut self.rule {
+            Rule::Aggregate { window, .. } => window,
+            Rule::Sample {
+                edge,
+                trigger,
+                fired,
+                ..
+            } => {
+                // A reading that is not good forgets the trigger: what comes back is no edge.
+                let now = value.and_then(number).filter(|_| quality == Quality::Good);
+                let edged = match (*trigger, now) {
+                    (Some(a), Some(b)) => match edge {
+                        Edge::Rising => b > a,
+                        Edge::Falling => b < a,
+                        Edge::Change => (b - a).abs() > 0.0,
+                    },
+                    _ => false,
+                };
+                *trigger = now;
+                if edged {
+                    *fired = Fired::Now;
+                }
+                return;
+            }
+            Rule::Expression { .. } => return,
         };
         match value.and_then(number).filter(|_| quality == Quality::Good) {
             Some(x) => {
@@ -119,8 +175,26 @@ impl DerivedPoint {
     pub(crate) fn due<'a>(
         &mut self,
         now: Instant,
-        last: impl Fn(&PointId) -> Option<&'a LastReading>,
+        last: impl Fn(&Source) -> Option<&'a LastReading>,
     ) -> Option<Reading> {
+        if let Rule::Sample { of, fired, .. } = &mut self.rule {
+            return match fired {
+                Fired::No => None,
+                Fired::Now => {
+                    *fired = Fired::Waited;
+                    None
+                }
+                Fired::Waited => {
+                    *fired = Fired::No;
+                    last(of).map(|l| Reading {
+                        value: l.value.clone().filter(|_| l.quality != Quality::Bad),
+                        quality: l.quality,
+                        reason: l.reason,
+                        source_ts: l.source_ts,
+                    })
+                }
+            };
+        }
         let due = *self.due.get_or_insert(now + self.every);
         if now < due {
             return None;
@@ -144,6 +218,8 @@ impl DerivedPoint {
                 }
                 (expr.eval(&values), worst.0, worst.1)
             }
+            // Answered above.
+            Rule::Sample { .. } => return None,
             Rule::Aggregate {
                 of,
                 function,
@@ -316,6 +392,125 @@ connections:
         );
         let due = tick(&mut m, at(121));
         assert_eq!(of(&due, "mean"), (&None, Quality::Bad));
+    }
+
+    const TRIGGERED: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: force, address: 'counter', type: int16 }
+      - { path: done, address: 'counter', type: int16 }
+      - { path: cycle, type: int16, sample: { of: force, on: done } }
+";
+
+    #[test]
+    fn a_sample_is_taken_one_tick_after_each_rising_edge() {
+        let config = Config::parse(TRIGGERED).unwrap();
+        let mut m = Mapper::new(&build_plan(&config).unwrap()).unwrap();
+        let now = Instant::now();
+        let step = |m: &mut Mapper, force: i64, done: i64, quality: Quality| {
+            put(m, 0, force, Quality::Good, now);
+            put(m, 1, done, quality, now);
+            let first = tick(m, now).len();
+            let due = tick(m, now);
+            assert_eq!(first, 0, "it waits one tick");
+            due.first().map(|d| d.1.clone())
+        };
+        assert_eq!(step(&mut m, 10, 1, Quality::Good), None, "first reading");
+        assert_eq!(step(&mut m, 11, 0, Quality::Good), None, "falling");
+        assert_eq!(
+            step(&mut m, 12, 1, Quality::Good),
+            Some(Some(Value::I16(12)))
+        );
+        assert_eq!(step(&mut m, 13, 1, Quality::Good), None, "no change");
+        assert_eq!(step(&mut m, 14, 0, Quality::Bad), None);
+        assert_eq!(step(&mut m, 15, 1, Quality::Good), None, "back from bad");
+        assert_eq!(step(&mut m, 16, 0, Quality::Good), None);
+        assert_eq!(
+            step(&mut m, 12, 1, Quality::Good),
+            Some(Some(Value::I16(12)))
+        );
+    }
+
+    const ACROSS: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: line
+    connector: sim
+    asset: a
+    points:
+      - { path: per_part, type: float64, expression: '[meter:power] / parts' }
+      - { path: mean, type: float64, aggregate: { of: 'meter:power', function: mean, window_s: 60 } }
+      - { path: parts, address: 'counter', type: int16 }
+  - id: meter
+    connector: sim
+    asset: m
+    points:
+      - { path: power, address: 'counter', type: int16 }
+";
+
+    #[test]
+    fn inputs_of_another_connection_survive_its_restart() {
+        let plan = build_plan(&Config::parse(ACROSS).unwrap()).unwrap();
+        // The connection that uses the input is registered before the one that reads it.
+        let mut m = Mapper::new(&plan).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        put(&mut m, 0, 2, Quality::Good, at(0));
+        put(&mut m, 3, 10, Quality::Good, at(0));
+        let due = tick(&mut m, at(2));
+        assert_eq!(
+            of(&due, "per_part"),
+            (&Some(Value::F64(5.0)), Quality::Good)
+        );
+        m.register(&plan[1]);
+        assert!(
+            !tick(&mut m, at(4)).iter().any(|d| d.0 == "per_part"),
+            "not read again yet"
+        );
+        put(&mut m, 3, 30, Quality::Good, at(4));
+        let due = tick(&mut m, at(61));
+        assert_eq!(of(&due, "mean"), (&Some(Value::F64(20.0)), Quality::Good));
+        assert_eq!(
+            of(&due, "per_part"),
+            (&Some(Value::F64(15.0)), Quality::Good)
+        );
+    }
+
+    #[test]
+    fn an_input_of_another_connection_must_exist_there() {
+        for (from, to) in [
+            ("[meter:power] / parts", "[meter:nothing] / parts"),
+            ("[meter:power] / parts", "[other:power] / parts"),
+            ("of: 'meter:power'", "of: 'meter:'"),
+            ("of: 'meter:power'", "of: ':power'"),
+        ] {
+            let yaml = ACROSS.replacen(from, to, 1);
+            assert_ne!(yaml, ACROSS, "{from}");
+            assert!(Config::parse(&yaml).is_err(), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_sample_that_cannot_work_is_refused() {
+        for (from, to) in [
+            ("on: done }", "on: nothing }"),
+            ("on: done }", "on: done, edge: up }"),
+            ("of: force,", "of: cycle,"),
+            ("path: cycle, type: int16", "path: cycle, type: int32"),
+            ("on: done } }", "on: done }, deadband: { abs: 1 } }"),
+            ("on: done } }", "on: done }, heartbeat_s: 5 }"),
+        ] {
+            let yaml = TRIGGERED.replacen(from, to, 1);
+            assert_ne!(yaml, TRIGGERED, "{from}");
+            assert!(Config::parse(&yaml).is_err(), "{to}");
+        }
     }
 
     #[test]

@@ -6,7 +6,11 @@ Wants=network-online.target
 ConditionPathExists=/etc/heptgon/heptgon.yaml
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+# Restarted when the data path stops moving (FR-R07). Opening a large queue may take a while.
+WatchdogSec=60s
+TimeoutStartSec=300s
 User=heptgon
 Group=heptgon
 ExecStart=/usr/bin/heptgond --config /etc/heptgon/heptgon.yaml --log-format json

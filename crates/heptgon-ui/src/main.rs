@@ -293,6 +293,8 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
     };
     let comparing = state.clone();
     tokio::spawn(async move { comparing.report_running().await });
+    let watching = state.clone();
+    tokio::spawn(async move { watching.watch_fleet().await });
     server::serve(listener, tls, server::app(state.clone()), stop).await;
     // Killed between writing and putting back, the file would differ from what runs.
     if tokio::time::timeout(heptgon_ui::SETTLE_LIMIT, state.settle())

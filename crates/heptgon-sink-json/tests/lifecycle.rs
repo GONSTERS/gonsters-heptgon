@@ -74,6 +74,8 @@ fn schema_for(topic: &str) -> &'static str {
         "data"
     } else if topic.contains("/meta/") {
         "meta"
+    } else if topic.ends_with("/event/alarm") {
+        "alarm-event"
     } else {
         "event"
     }

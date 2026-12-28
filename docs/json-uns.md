@@ -76,6 +76,22 @@ Read `{ent}/{site}/_heptgon/{node_id}/status`:
   `error_code` is a code, never free text. The sink also publishes a `connection_state`
   event under the asset on every change.
 
+## Alarms and events
+
+A connection that is told to (today OPC UA with an [`alarms` block](connectors/opcua.md#alarms-and-events))
+publishes each event of its server on `{asset}/event/alarm`, `qos` as configured, never retained
+([schema](../schemas/json-uns/v1/alarm-event.schema.json)):
+
+```json
+{"type":"alarm","connection":"cnc01","id":"ab01","source":"Press1","condition":"OilTemp","message":"Oil hot","severity":600,"active":true,"acked":false,"ts":"2025-12-12T08:00:00.125Z","ets":"2025-12-12T08:00:01.125Z","replay":false}
+```
+
+`severity` runs from 1 to 1000 (higher is worse). `condition`, `active`, `acked` and `ts` are `null`
+when the server does not say. Alarms are buffered like samples: after a broker outage they arrive
+late with `replay:true`. A consumer must not treat this as the list of active alarms: an alarm that
+was active before Heptgon connected is only reported when it changes. The Sparkplug sink does not
+carry alarms.
+
 ## Versioning
 
 The topic layout and the required fields of `uns-json/1` are frozen once Phase 1 is

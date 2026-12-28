@@ -77,6 +77,7 @@ export type SparkplugReport = {
 
 /** `GET /api/config`: only what the pages use of it. */
 export type Config = {
+  node?: { enterprise: string; site: string };
   sinks: {
     id: string;
     /** The `kind` of the status. */
@@ -139,6 +140,8 @@ export type Diagnostic = { path: string; line: number | null; column: number | n
 export type ConfigCheck = {
   diagnostics: Diagnostic[];
   refused: string | null;
+  /** Refused only until heptgond restarts: it can be written now. */
+  restart_only?: boolean;
   added: string[];
   removed: string[];
   restarted: string[];
@@ -179,4 +182,33 @@ export type ProposalDetail = Proposal & {
   before: string | null;
   after: string | null;
   problem: string | null;
+};
+
+export interface Alarm {
+  connection: string;
+  source: string;
+  condition: string | null;
+  message: string;
+  severity: number;
+  active: boolean | null;
+  acked: boolean | null;
+  ts: string | null;
+  ets: string;
+}
+
+/** The answer of `GET /api/update`. */
+export type Update = { enabled: boolean; current: string; latest: string | null; newer: boolean; failed: boolean };
+/** The answer of `GET /api/fleet`. Its texts are what gateways published. */
+export type Fleet = {
+  enabled: boolean;
+  connected: boolean;
+  gateways: {
+    root: string;
+    node: string;
+    state: 'online' | 'offline' | 'stale' | 'unknown';
+    reason: string | null;
+    version: string | null;
+    ts: string | null;
+    connections: { id: string; state: string; error_code: string | null }[];
+  }[];
 };

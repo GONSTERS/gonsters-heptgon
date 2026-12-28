@@ -55,6 +55,32 @@ pub struct NodeConfig {
     pub hierarchy: Hierarchy,
     /// Management API settings.
     pub api: ApiConfig,
+    /// Clock checks (FR-R08).
+    pub time: TimeConfig,
+    /// Warm standby of another gateway. `None`: this one always reads.
+    pub standby: Option<StandbyConfig>,
+}
+
+/// What the gateway and source clocks are compared with (FR-R08).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeConfig {
+    /// NTP server as `host:port`; `None` makes no request.
+    pub ntp_server: Option<String>,
+    /// Difference to the NTP server that is warned about.
+    pub max_offset_ms: u64,
+    /// Time between two questions to the server.
+    pub interval_s: u64,
+    /// Difference of source time and gateway time that is warned about.
+    pub max_source_offset_s: u64,
+}
+
+/// The gateway that this one stands by for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandbyConfig {
+    /// Its node id.
+    pub of: Segment,
+    /// How long it has to be away before this one takes over.
+    pub takeover_after: Duration,
 }
 
 /// Management API settings (FR-M04). The API only listens on a loopback address.
@@ -135,6 +161,10 @@ pub struct SinkConfig {
     pub password: Option<SecretRef>,
     /// PEM file with the CA certificates that verify the broker.
     pub ca_file: Option<PathBuf>,
+    /// PEM client certificate for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key of the client certificate.
+    pub client_key_file: Option<PathBuf>,
     /// Publish `data` messages retained (default `true`). `meta` and status are always retained.
     pub retain: bool,
     /// Seconds between node status heartbeats (default 30).
@@ -376,6 +406,10 @@ pub struct MqttIngestSettings {
     pub password: Option<SecretRef>,
     /// CA file for `mqtts`.
     pub ca_file: Option<PathBuf>,
+    /// PEM client certificate for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key of the client certificate.
+    pub client_key_file: Option<PathBuf>,
     /// Topic filters taken from the point addresses, without duplicates, in file order.
     pub topics: Vec<String>,
     /// Topics in the namespace of Heptgon's own sinks are allowed.
@@ -397,6 +431,10 @@ pub struct SparkplugIngestSettings {
     pub password: Option<SecretRef>,
     /// CA file for `mqtts`.
     pub ca_file: Option<PathBuf>,
+    /// PEM client certificate for mutual TLS.
+    pub client_cert_file: Option<PathBuf>,
+    /// PEM private key of the client certificate.
+    pub client_key_file: Option<PathBuf>,
     /// Group id of the edge node to read.
     pub group_id: String,
     /// Edge node id to read.
@@ -481,6 +519,17 @@ pub struct OpcUaSettings {
     pub publishing_ms: u32,
     /// Queue size of a monitored item.
     pub queue_size: u32,
+    /// Events taken from the server (FR-C10).
+    pub alarms: Option<OpcUaAlarms>,
+}
+
+/// Which alarms and events of an OPC UA server are published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcUaAlarms {
+    /// The object whose events are taken.
+    pub node: String,
+    /// Events below this severity are left out.
+    pub min_severity: u16,
 }
 
 /// Settings of an S7 connection.
@@ -851,18 +900,54 @@ pub enum Derived {
     Expression {
         /// The expression.
         expr: crate::expression::Expr,
-        /// Paths of the inputs, in the numbering of the expression.
-        inputs: Vec<PointPath>,
+        /// The inputs, in the numbering of the expression.
+        inputs: Vec<InputRef>,
     },
     /// Over consecutive time windows of one point.
     Aggregate {
-        /// Path of the input.
-        of: PointPath,
+        /// The input.
+        of: InputRef,
         /// What is computed.
         function: AggregateFunction,
         /// Length of a window.
         window: Duration,
     },
+    /// The value of one point each time another one changes.
+    Sample {
+        /// The point whose value is taken.
+        of: InputRef,
+        /// The trigger.
+        on: InputRef,
+        /// Which change of the trigger counts.
+        edge: Edge,
+    },
+}
+
+/// A point that a derived point uses (FR-D11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputRef {
+    /// Another connection, or `None` for the one of the derived point.
+    pub connection: Option<Segment>,
+    /// Path of the point there.
+    pub path: PointPath,
+}
+
+impl std::fmt::Display for InputRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(connection) = &self.connection {
+            write!(f, "{connection}:")?;
+        }
+        write!(f, "{}", self.path)
+    }
+}
+
+/// Which change of a trigger takes a sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Edge {
+    Rising,
+    Falling,
+    Change,
 }
 
 /// What an aggregate computes over the good values of a window.

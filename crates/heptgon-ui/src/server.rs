@@ -19,6 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::serve::Listener;
 use axum::{Extension, Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use heptgon_api::{
     DiagnosticReport, EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name,
 };
@@ -43,6 +45,7 @@ use crate::apply::{self, Refused};
 use crate::assets;
 use crate::daemon::{Answer, DaemonClient, DaemonError};
 use crate::first_run::{self, FirstRun};
+use crate::fleet::{Fleet, View as FleetView};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::mcp;
 use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
@@ -50,7 +53,8 @@ use crate::sessions::Sessions;
 use crate::settings::Settings;
 use crate::store::{Store, StoreError, Version};
 use crate::stream::WriteLimit;
-use crate::users::{Role, UNKNOWN, User, UserStore};
+use crate::update::{Checker, Update};
+use crate::users::{Role, UNKNOWN, User, UserError, UserStore};
 
 const MAX_BODY: usize = 16 * 1024;
 /// A config as a JSON string: at most 6 bytes for one (`\u0000`), and the rest of the body.
@@ -144,6 +148,18 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/fleet",
+        session: true,
+        handler: || get(fleet),
+    },
+    Route {
+        method: "GET",
+        path: "/api/update",
+        session: true,
+        handler: || get(update),
+    },
+    Route {
+        method: "GET",
         path: "/api/connections/{id}/values",
         session: true,
         handler: || get(values),
@@ -153,6 +169,12 @@ pub const ROUTES: &[Route] = &[
         path: "/api/events",
         session: true,
         handler: || get(events),
+    },
+    Route {
+        method: "GET",
+        path: "/api/alarms",
+        session: true,
+        handler: || get(alarms),
     },
     Route {
         method: "GET",
@@ -216,6 +238,12 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/config/tia",
+        session: true,
+        handler: || post(config_tia).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
         path: "/api/config/test-read",
         session: true,
         handler: || post(config_test_read).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
@@ -249,6 +277,36 @@ pub const ROUTES: &[Route] = &[
         path: "/api/config/versions/{id}",
         session: true,
         handler: || get(config_version),
+    },
+    Route {
+        method: "GET",
+        path: "/api/users",
+        session: true,
+        handler: || get(user_list),
+    },
+    Route {
+        method: "POST",
+        path: "/api/users",
+        session: true,
+        handler: || post(user_add),
+    },
+    Route {
+        method: "PUT",
+        path: "/api/users/{name}",
+        session: true,
+        handler: || put(user_change),
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/users/{name}",
+        session: true,
+        handler: || delete(user_remove),
+    },
+    Route {
+        method: "POST",
+        path: "/api/password",
+        session: true,
+        handler: || post(own_password),
     },
     Route {
         method: "GET",
@@ -305,6 +363,8 @@ struct Shared {
     agents: AgentStore,
     proposals: Arc<ProposalStore>,
     mcp: bool,
+    updates: Checker,
+    fleet: Fleet,
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
@@ -348,6 +408,12 @@ enum Failure {
     TooManyAgents,
     /// As the daemon's answer to a second draft test.
     DraftBusy,
+    UserExists,
+    UserName,
+    PasswordLength,
+    LastEngineer,
+    /// The own account is not removed or changed here: it would lock the person out.
+    OwnAccount,
 }
 
 impl IntoResponse for Failure {
@@ -370,6 +436,11 @@ impl IntoResponse for Failure {
             Self::AgentExists => (StatusCode::CONFLICT, "agent_exists"),
             Self::TooManyAgents => (StatusCode::CONFLICT, "too_many_agents"),
             Self::DraftBusy => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            Self::UserExists => (StatusCode::CONFLICT, "user_exists"),
+            Self::UserName => (StatusCode::BAD_REQUEST, "user_name_invalid"),
+            Self::PasswordLength => (StatusCode::BAD_REQUEST, "password_length"),
+            Self::LastEngineer => (StatusCode::CONFLICT, "last_engineer"),
+            Self::OwnAccount => (StatusCode::CONFLICT, "own_account"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
                 StatusCode::BAD_GATEWAY,
@@ -428,6 +499,8 @@ impl AppState {
         Ok(Self(Arc::new(Shared {
             hosts: settings.hosts.clone(),
             tls: settings.tls.is_some(),
+            updates: Checker::new(settings.update_url.clone()),
+            fleet: Fleet::new(settings.fleet.clone()),
             users,
             agents: AgentStore::new(&settings.state_dir),
             proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
@@ -491,6 +564,11 @@ impl AppState {
     ) -> Option<T> {
         let store = Arc::clone(&self.0.proposals);
         task::spawn_blocking(move || work(&store)).await.ok()
+    }
+
+    /// Reads the status of other gateways from the broker, if `fleet:` names one.
+    pub async fn watch_fleet(&self) {
+        self.0.fleet.run().await;
     }
 
     /// Logs a config file that differs from what the daemon runs, as after a death between
@@ -830,6 +908,14 @@ async fn session(signed_in: SignedIn) -> Json<SignedIn> {
     Json(signed_in)
 }
 
+async fn fleet(State(state): State<AppState>, _: SignedIn) -> Json<FleetView> {
+    Json(state.0.fleet.view())
+}
+
+async fn update(State(state): State<AppState>, _: SignedIn) -> Json<Update> {
+    Json(state.0.updates.get().await)
+}
+
 async fn status(State(state): State<AppState>) -> Result<Response, Failure> {
     state.forward("/v1/status").await
 }
@@ -868,6 +954,10 @@ pub(crate) fn values_path(id: &str, query: &ValuesQuery) -> Option<String> {
     Some(format!(
         "/v1/connections/{id}/values?offset={offset}&limit={limit}&q={q}"
     ))
+}
+
+async fn alarms(State(state): State<AppState>) -> Result<Response, Failure> {
+    state.forward("/v1/alarms").await
 }
 
 async fn events(
@@ -921,10 +1011,15 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/items" => "config-items",
             "/api/config/change" => "config-change",
             "/api/config/csv" => "config-csv",
+            "/api/config/tia" => "config-tia",
             "/api/config/test-read" => "config-test-read",
             "/api/config/browse" => "config-browse",
             "/api/secrets" => "secret-list",
             "/api/secrets/{name}" => "secret-set",
+            "/api/users" if parts.method == Method::POST => "user-add",
+            "/api/users" => "user-list",
+            "/api/users/{name}" if parts.method == Method::DELETE => "user-remove",
+            "/api/users/{name}" => "user-change",
             "/api/agents" if parts.method == Method::POST => "agent-create",
             "/api/agents" => "agent-list",
             "/api/agents/{name}" => "agent-revoke",
@@ -956,6 +1051,179 @@ impl FromRequestParts<AppState> for Writer {
         state.audit(&signed_in.user, action, result, peer);
         Err(refused.into_response())
     }
+}
+
+/// The answer for what the users file refused.
+fn refused_user(e: UserError) -> Failure {
+    match e {
+        UserError::Name | UserError::Reserved => Failure::UserName,
+        UserError::TooShort | UserError::TooLong => Failure::PasswordLength,
+        UserError::Exists(_) => Failure::UserExists,
+        UserError::Unknown(_) => Failure::NotFound,
+        UserError::LastEngineer => Failure::LastEngineer,
+        e => internal(e),
+    }
+}
+
+/// Changes the users file off the async threads, as one of the few password works at a time, and
+/// audits the result. `name` is logged only if it is allowed as a name.
+async fn on_users<T: Send + 'static>(
+    state: &AppState,
+    actor: &str,
+    peer: SocketAddr,
+    action: &str,
+    work: impl FnOnce(&UserStore) -> Result<T, UserError> + Send + 'static,
+) -> Result<T, Failure> {
+    let turn = Arc::clone(&state.0.password_checks).acquire_owned();
+    let Ok(Ok(turn)) = timeout(PASSWORD_QUEUE_LIMIT, turn).await else {
+        return Err(Failure::Busy);
+    };
+    let users = state.0.users.clone();
+    let done = task::spawn_blocking(move || {
+        let _turn = turn;
+        work(&users)
+    });
+    let outcome = done.await.map_err(internal)?.map_err(refused_user);
+    let result = if outcome.is_ok() { "ok" } else { "failed" };
+    state.audit(actor, action, result, peer);
+    outcome
+}
+
+/// The action with its target, as far as the target may be logged.
+fn user_action(action: &str, name: &str) -> String {
+    match crate::users::check_name(name) {
+        Ok(()) => format!("{action} {name}"),
+        Err(_) => action.to_owned(),
+    }
+}
+
+#[derive(Serialize)]
+struct ShownUser {
+    user: String,
+    role: Role,
+}
+
+async fn user_list(
+    State(state): State<AppState>,
+    writer: Writer,
+) -> Result<Json<Vec<ShownUser>>, Failure> {
+    let users = state.0.users.list().map_err(internal)?;
+    state.audit(&writer.user, "user-list", "ok", writer.peer);
+    let shown = users
+        .into_iter()
+        .map(|(user, role)| ShownUser { user, role });
+    Ok(Json(shown.collect()))
+}
+
+#[derive(Deserialize)]
+struct NewUser {
+    user: String,
+    role: Role,
+    password: String,
+}
+
+async fn user_add(
+    State(state): State<AppState>,
+    writer: Writer,
+    Body(NewUser {
+        user,
+        role,
+        password,
+    }): Body<NewUser>,
+) -> Result<StatusCode, Failure> {
+    let action = user_action("user-add", &user);
+    let work = move |users: &UserStore| users.add(&user, role, &password);
+    on_users(&state, &writer.user, writer.peer, &action, work).await?;
+    Ok(StatusCode::CREATED)
+}
+
+#[derive(Deserialize)]
+struct UserChange {
+    role: Option<Role>,
+    password: Option<String>,
+}
+
+async fn user_change(
+    State(state): State<AppState>,
+    writer: Writer,
+    name: Result<Path<String>, PathRejection>,
+    Body(UserChange { role, password }): Body<UserChange>,
+) -> Result<StatusCode, Failure> {
+    let name = name.ok().map(|Path(name)| name).unwrap_or_default();
+    // The own password is changed with the old one, and the own role by somebody else.
+    if name == writer.user {
+        return Err(Failure::OwnAccount);
+    }
+    let action = user_action("user-change", &name);
+    let work = move |users: &UserStore| {
+        if let Some(role) = role {
+            users.set_role(&name, role)?;
+        }
+        if let Some(password) = password {
+            users.set_password(&name, &password)?;
+        }
+        Ok(())
+    };
+    on_users(&state, &writer.user, writer.peer, &action, work).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn user_remove(
+    State(state): State<AppState>,
+    writer: Writer,
+    name: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, Failure> {
+    let name = name.ok().map(|Path(name)| name).unwrap_or_default();
+    if name == writer.user {
+        return Err(Failure::OwnAccount);
+    }
+    let action = user_action("user-remove", &name);
+    let work = move |users: &UserStore| users.remove_but_keep_an_engineer(&name);
+    on_users(&state, &writer.user, writer.peer, &action, work).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct OwnPassword {
+    current: String,
+    new: String,
+}
+
+/// Anyone signed in, over TLS and at work, with the current password. Wrong ones count as failed
+/// sign-ins, so a session that was left open cannot be used to guess.
+async fn own_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    signed_in: SignedIn,
+    headers: HeaderMap,
+    Body(OwnPassword { current, new }): Body<OwnPassword>,
+) -> Result<StatusCode, Failure> {
+    if !state.0.tls {
+        return Err(Failure::TlsRequired);
+    }
+    if single(&headers, HeaderName::from_static(ACTIVE_HEADER)) != Some("1") {
+        return Err(Failure::NotActive);
+    }
+    let name = signed_in.user;
+    let attempt = lock(&state.0.limiter)
+        .begin(&name, peer.ip(), Instant::now())
+        .map_err(Failure::TooManyAttempts)?;
+    let user = name.clone();
+    let work = move |users: &UserStore| {
+        Ok(match users.verify(&user, &current)? {
+            Some(_) => Some(users.set_password(&user, &new)?),
+            None => None,
+        })
+    };
+    let changed = on_users(&state, &name, peer, "password-change", work).await;
+    if !matches!(changed, Ok(None)) {
+        lock(&state.0.limiter).take_back(&attempt);
+    }
+    let hash = changed?.ok_or(Failure::BadCredentials)?;
+    if let Some(id) = state.session_id(&headers) {
+        lock(&state.0.sessions).rehash(id, &hash);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Audits what became of a check or an apply.
@@ -1217,6 +1485,58 @@ async fn config_csv(
     from_text(&state, csv, |csv| {
         let points = heptgon_config::csv::points(csv).map_err(Unusable::csv)?;
         Ok(serde_json::json!({ "points": points }))
+    })
+    .await
+}
+
+/// A file of TIA Portal, as the browser read it.
+#[derive(Deserialize)]
+struct Tia {
+    kind: TiaKind,
+    /// The bytes of the file in base64.
+    data: String,
+    /// Number of the data block, for `db`.
+    db_number: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TiaKind {
+    Sdf,
+    Xlsx,
+    Db,
+}
+
+/// Turns the file into the CSV of [`config_csv`], which the person sees before using it.
+async fn config_tia(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Tia {
+        kind,
+        data,
+        db_number,
+    }): Body<Tia>,
+) -> Result<Response, Failure> {
+    let bytes = BASE64
+        .decode(data)
+        .map_err(|_| Failure::BadRequest(StatusCode::BAD_REQUEST))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    in_turn(&state, move || {
+        let found = match kind {
+            TiaKind::Xlsx => heptgon_config::tia::workbook(&bytes),
+            TiaKind::Sdf | TiaKind::Db => match std::str::from_utf8(&bytes) {
+                Err(_) => Err("not a UTF-8 text".to_owned()),
+                Ok(text) if matches!(kind, TiaKind::Sdf) => heptgon_config::tia::tags(text),
+                Ok(text) => db_number
+                    .ok_or_else(|| "the number of the data block is missing".to_owned())
+                    .and_then(|n| heptgon_config::tia::data_block(text, n)),
+            },
+        };
+        Ok(found
+            .map(|found| serde_json::json!({ "csv": found.csv, "skipped": found.skipped }))
+            .map_err(Unusable::csv))
     })
     .await
 }
@@ -1634,8 +1954,8 @@ async fn proposal_detail(
     if let (true, Some(old)) = (open, before) {
         let change = detail.change.clone();
         let done = state.in_a_turn(move || {
-            let change = proposals::change(&change).ok_or("bad_arguments");
-            let edited = change.and_then(|c| proposals::edited(&old, &c));
+            let changes = proposals::changes(&change).ok_or("bad_arguments");
+            let edited = changes.and_then(|c| proposals::edited(&old, &c));
             (old, edited)
         });
         let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
@@ -1669,9 +1989,9 @@ async fn apply_proposal(
     if seen != proposal.base_sha256 || sha256 != proposal.base_sha256 {
         return Err(Refused::Changed);
     }
-    let change = proposals::change(&proposal.change).ok_or(Refused::Proposal("bad_arguments"))?;
+    let changes = proposals::changes(&proposal.change).ok_or(Refused::Proposal("bad_arguments"))?;
     let edited = state
-        .in_a_turn(move || proposals::edited(&old, &change))
+        .in_a_turn(move || proposals::edited(&old, &changes))
         .await
         .ok_or(Refused::Proposal("busy"))?
         .map_err(Refused::Proposal)?;
@@ -1908,6 +2228,8 @@ mod tests {
             agents: AgentStore::new(dir.path()),
             proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,
+            updates: Checker::new(None),
+            fleet: Fleet::new(None),
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),

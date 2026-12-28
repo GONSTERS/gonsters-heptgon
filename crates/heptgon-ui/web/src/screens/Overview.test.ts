@@ -67,6 +67,12 @@ async function open() {
   await settle();
 }
 
+/** What needs attention after the first finding: what is said, and where it leads. */
+const also = () =>
+  $$('.also tbody tr')
+    .slice(1)
+    .map((tr) => [words(tr.lastElementChild), tr.querySelector('a')!.getAttribute('href')]);
+
 /** How the pipes are drawn: from the machines, the one that collects, into the tanks, to the outputs. */
 const pipes = () => $$('#path > svg path').map((p) => p.classList[0]).join(' ');
 const nodes = (kind: string) => $$(`.${kind}`).map(words);
@@ -74,8 +80,8 @@ const nodes = (kind: string) => $$(`.${kind}`).map(words);
 test('everything works: no button, no mark, the path with its rates', async () => {
   watch('allFine');
   await open();
-  expect(words($('h1'))).toBe('All values are reaching both outputs');
-  expect(words($('.top p'))).toBe(
+  expect(words($('.headline'))).toBe('All values are reaching both outputs');
+  expect(words($('.now p.soft'))).toBe(
     '3 connections send 47 values per second. Every value leaves within seconds.',
   );
   expect($('.acts')).toBeNull();
@@ -104,8 +110,8 @@ test('everything works: no button, no mark, the path with its rates', async () =
 test('a broker that is away: its output is cut, the tank says how much waits and for how long', async () => {
   watch('brokerDown', (s, second) => (s.sinks[0]!.queue.bytes += 9000 * second));
   await open();
-  expect(words($('h1'))).toBe('Output json-uns has not reached its broker for 3 hours 10 minutes');
-  expect($('h1 svg.mark')).not.toBeNull();
+  expect(words($('.headline'))).toBe('Output json-uns has not reached its broker for 3 hours 10 minutes');
+  expect($('.headline svg.mark')).not.toBeNull();
   const button = $<HTMLAnchorElement>('.acts a')!;
   expect([words(button), button.getAttribute('href')]).toEqual(['Open Outputs', '#outputs']);
   expect(nodes('dst')[0]).toBe(
@@ -145,8 +151,8 @@ test('a machine that does not answer: its page is one step away', async () => {
 test('further faults are listed below the first, each with its own link', async () => {
   watch('bothDown', (s) => (s.connections[1]!.state = 'degraded'));
   await open();
-  expect(words($('h1'))).toMatch(/^Output json-uns/);
-  expect($$('.also a').map((a) => [words(a), a.getAttribute('href')])).toEqual([
+  expect(words($('.headline'))).toMatch(/^Output json-uns/);
+  expect(also()).toEqual([
     ['press-01 has not answered for 6 minutes', '#connection/press-01'],
     ['Some reads from oven-02 are failing', '#connection/oven-02'],
   ]);
@@ -160,9 +166,8 @@ test('a long list of faults stays short and leads to the connections', async () 
     }
   });
   await open();
-  expect($$('.also li')).toHaveLength(4);
-  const last = $$('.also a').at(-1)!;
-  expect([words(last), last.getAttribute('href')]).toEqual(['8 more in Connections', '#connections']);
+  expect(also()).toHaveLength(4);
+  expect(also().at(-1)).toEqual(['8 more in Connections', '#connections']);
   expect($$('.src')).toHaveLength(8);
   const more = $('.more')!;
   expect([words(more), more.getAttribute('href')]).toEqual(['and 6 more connections', '#connections']);
@@ -206,7 +211,7 @@ test('no connections, no outputs: the path says so and names the config file', a
   gateway.config = { sinks: [], connections: [] };
   watch('allFine', (s) => (s.connections = []));
   await open();
-  expect(words($('h1'))).toBe('No connection is set up, so nothing is read');
+  expect(words($('.headline'))).toBe('No connection is set up, so nothing is read');
   expect(words($('#path'))).toContain('No connection in the config file');
   const s = status('deviceDown');
   s.now = new Date(START + 2000).toISOString();
@@ -214,14 +219,14 @@ test('no connections, no outputs: the path says so and names the config file', a
   gateway.take(s);
   await settle();
   // The title is about the machine, so the sentence has to stand in the path.
-  expect(words($('h1'))).toMatch(/^press-01/);
+  expect(words($('.headline'))).toMatch(/^press-01/);
   expect(words($('#path'))).toContain('No output in the config file');
 });
 
 test('a gateway that starts has not registered its connections and outputs yet', async () => {
   watch('allFine', (s) => (s.connections = s.sinks = []));
   await open();
-  expect(words($('h1'))).toBe('No connection is running yet');
+  expect(words($('.headline'))).toBe('No connection is running yet');
   expect(words($('#path'))).not.toMatch(/config file|Nothing waiting/);
   expect(words($('#path'))).toBe(
     'Machines No connection is running yet Waiting on this gateway Not known yet Outputs No output is running yet',
@@ -231,7 +236,7 @@ test('a gateway that starts has not registered its connections and outputs yet',
 test('when the clock of the gateway was set back, no duration is made up', async () => {
   watch('deviceDown', (s) => (s.connections[2]!.down_since = '2026-12-24T08:00:00.000Z'));
   await open();
-  expect(words($('h1'))).toBe('press-01 is not answering');
+  expect(words($('.headline'))).toBe('press-01 is not answering');
   expect(words($('.src.fault'))).toBe('press-01 No answer Modbus line1/press01');
 });
 
@@ -243,7 +248,7 @@ test('before the first answer there is a heading and one word, then the same hea
   watch('allFine');
   await settle();
   expect($('h1')).toBe(heading);
-  expect(words(heading)).toBe('All values are reaching both outputs');
+  expect(words($('.headline'))).toBe('All values are reaching both outputs');
 });
 
 test('no answer: the last picture stays, grey, with its time, and nothing is drawn as working', async () => {
@@ -251,7 +256,7 @@ test('no answer: the last picture stays, grey, with its time, and nothing is dra
   await open();
   gateway.fail('daemon_unreachable');
   await settle();
-  expect(words($('h1'))).toBe('The gateway service is not answering');
+  expect(words($('.headline'))).toBe('The gateway service is not answering');
   expect($('.acts')).toBeNull();
   expect(words($('.seen'))).toMatch(/^Last seen Dec 24, 2026, \d\d:\d0:00$/);
   expect($('#path')!.closest('.old')).not.toBeNull();
@@ -269,8 +274,8 @@ test('no answer: the last picture stays, grey, with its time, and nothing is dra
 test('no answer from the start: title and what to do, no empty picture', async () => {
   gateway.fail('no_connection');
   await open();
-  expect(words($('h1'))).toBe('No connection to the gateway');
-  expect(words($('.top p'))).toContain('Check the network of this device.');
+  expect(words($('.headline'))).toBe('No connection to the gateway');
+  expect(words($('.now p.soft'))).toContain('Check the network of this device.');
   expect($('#path')).toBeNull();
 });
 
@@ -280,7 +285,7 @@ test('a fault of an output is never behind the link to the connections', async (
     for (let n = 4; n <= 6; n++) s.connections.push({ ...structuredClone(s.connections[2]!), id: `m-${n}` });
   });
   await open();
-  expect($$('.also a').map((a) => [words(a), a.getAttribute('href')])).toEqual([
+  expect(also()).toEqual([
     ['oven-02 is not being read', '#connection/oven-02'],
     ['press-01 is not being read', '#connection/press-01'],
     ['Output scada-spb is waiting for its primary host', '#outputs'],
@@ -293,7 +298,7 @@ test('a fault of an output is never behind the link to the connections', async (
     s.connections[0]!.state = 'degraded';
   });
   await settle();
-  expect($$('.also a').slice(3).map((a) => [words(a), a.getAttribute('href')])).toEqual([
+  expect(also().slice(3)).toEqual([
     ['2 more in Outputs', '#outputs'],
     ['1 more in Connections', '#connections'],
   ]);
@@ -391,8 +396,8 @@ test('an answer from before a pause of the page is shown as old, without a claim
   vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_001);
   gateway.checkAge();
   await settle();
-  expect(words($('h1'))).toBe('press-01 has not answered for 6 minutes');
-  expect($('h1')!.closest('.old')).not.toBeNull();
+  expect(words($('.headline'))).toBe('press-01 has not answered for 6 minutes');
+  expect($('.headline')!.closest('.old')).not.toBeNull();
   expect($('#path')!.closest('.old')).not.toBeNull();
   expect(words($('.seen'))).toMatch(/^Last seen /);
   expect(pipes()).not.toMatch(/pipe|mark/);
@@ -408,8 +413,8 @@ test('the last events, the newest first, with a link to the others', async () =>
   const six = [first, first, ...events.events].map((e, i) => ({ ...e, id: i + 1 }));
   gateway.takeEvents({ ...events, epoch: 'next', events: six });
   await open();
-  expect($$('#log li')).toHaveLength(5);
-  expect(words($('#log li span'))).toBe(
+  expect($$('#log tbody tr')).toHaveLength(5);
+  expect(words($('#log .what'))).toBe(
     'No answer from press-01. The gateway could not connect to the device.',
   );
   const time = $('#log time')!;
@@ -421,13 +426,13 @@ test('the last events, the newest first, with a link to the others', async () =>
 test('a tank says in words that values are lost or late', async () => {
   watch('allFine', (s, second) => (s.sinks[0]!.rejected = 100 + second));
   await open();
-  expect(words($('h1'))).toBe('Output json-uns is losing values');
+  expect(words($('.headline'))).toBe('Output json-uns is losing values');
   expect(nodes('tank')[0]).toBe('Nothing waiting For json-uns losing values');
   expect(nodes('dst')[0]).toMatch(/^json-uns Connected /);
 
   gateway.reset();
   watch('allFine', (s) => (s.sinks[0]!.queue.oldest_age_ms = 20_000));
   await settle();
-  expect(words($('h1'))).toBe('Values are waiting in output json-uns');
+  expect(words($('.headline'))).toBe('Values are waiting in output json-uns');
   expect(nodes('tank')[0]).toBe('3 values For json-uns < 0.1 of 256 MiB waiting longer than normal');
 });

@@ -29,39 +29,99 @@
   const LIMIT = 1_048_576;
 
   /** The schema has them in the order of the alphabet. */
-  const FIRST = ['path', 'address', 'type'];
+  const FIRST = ['path', 'address', 'type', 'dataset'];
   const rank = (f: Field) => FIRST.indexOf(f.key) + 1 || FIRST.length + 1;
-  const columns = untrack(() => fields)
+  const every = untrack(() => fields)
     .toSorted((a, b) => rank(a) - rank(b))
     .flatMap((f) =>
       f.fields
         ? f.fields.map((sub) => ({ name: `${f.key}.${sub.key}`, group: f.key, f: sub }))
         : [{ name: f.key, group: '', f }],
     );
+  /** Every point has these. The others are chosen. */
+  const CORE = ['path', 'address', 'type'];
+  /** Change a value on its way, before it is published. */
+  const PROCESS = ['bit', 'scale', 'deadband', 'range', 'sample', 'aggregate', 'expression'];
+  const optional = untrack(() => fields)
+    .map((f) => f.key)
+    .filter((key) => !CORE.includes(key));
+  const groups = [
+    { label: 'columns_process' as const, keys: optional.filter((k) => PROCESS.includes(k)) },
+    { label: 'columns_other' as const, keys: optional.filter((k) => !PROCESS.includes(k)) },
+  ].filter((g) => g.keys.length);
+  const COLUMNS = 'heptgon.point-columns';
+  let picked = $state.raw<Record<string, boolean>>(remembered());
+  function remembered(): Record<string, boolean> {
+    try {
+      const kept: unknown = JSON.parse(localStorage.getItem(COLUMNS) ?? '{}');
+      return typeof kept === 'object' && kept !== null ? (kept as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  }
+  function pick(key: string, on: boolean) {
+    picked = { ...picked, [key]: on };
+    try {
+      localStorage.setItem(COLUMNS, JSON.stringify(picked));
+    } catch {
+      // Only for this visit.
+    }
+  }
   const block = (v: unknown): Values => (object(v) ? v : {});
-  const pathOf = (p: unknown) => String(block(p).path ?? '');
+  /** As the gateway names the point: its dataset is the first level. */
+  const pathOf = (p: unknown) => [block(p).dataset, block(p).path ?? ''].filter((part) => part !== undefined).join('/');
   const own = $derived(Array.isArray(points) ? (points as unknown[]) : []);
 
   /** What a changed point was when it was loaded. */
   const origins = new WeakMap<object, unknown>();
+
+  const datasetOf = (p: unknown) => String(block(p).dataset ?? '');
+  /** Named here and, so far, without a point: the config cannot hold such a dataset. */
+  let made = $state.raw<string[]>([]);
+  let datasetName = $state('');
+  const names = $derived([...new Set([...own.map(datasetOf).filter(Boolean), ...made])]);
+  const empty = $derived(names.filter((name) => !own.some((p) => datasetOf(p) === name)));
 
   let query = $state('');
   let page = $state(0);
   /** Goes up when rows are added, removed or replaced. */
   let revision = $state(0);
   const count = $derived(own.length);
+  /** Keys that a point has, and so are shown unless they were hidden. Not per edit of a cell. */
+  const filled = $derived.by(() => {
+    void [revision, count];
+    return untrack(
+      () =>
+        new Set([...own.flatMap((p) => Object.keys(block(p))), ...(made.length ? ['dataset'] : [])]),
+    );
+  });
+  const chosen = (key: string) => CORE.includes(key) || (picked[key] ?? filled.has(key));
+  const columns = $derived(every.filter((c) => chosen(c.group || c.f.key)));
   // Not per edit of a cell: a row does not vanish while its path is being changed.
-  const matches = $derived.by(() => {
+  const listed = $derived.by(() => {
     void [revision, count];
     const needle = query.toLowerCase();
     return untrack(() => {
+      const groups = new Map<number, string>();
       const out: number[] = [];
       own.forEach((p, i) => {
-        if (!needle || pathOf(p).toLowerCase().includes(needle)) out.push(i);
+        if (needle && !pathOf(p).toLowerCase().includes(needle)) return;
+        groups.set(i, datasetOf(p));
+        out.push(i);
       });
-      return out;
+      // Points without a dataset first, then one block for each dataset.
+      const order = ['', ...names];
+      out.sort((a, b) => order.indexOf(groups.get(a)!) - order.indexOf(groups.get(b)!));
+      return { out, groups };
     });
   });
+  const matches = $derived(listed.out);
+  /** The heading above the row at `r`, when a new block starts there. */
+  const heading = (r: number) => {
+    if (!names.length) return undefined;
+    const group = listed.groups.get(rows[r]!)!;
+    return r === 0 || group !== listed.groups.get(rows[r - 1]!) ? group : undefined;
+  };
   const pages = $derived(Math.max(1, Math.ceil(matches.length / ROWS)));
   const current = $derived(Math.min(page, pages - 1));
   const rows = $derived(matches.slice(current * ROWS, (current + 1) * ROWS));
@@ -88,6 +148,8 @@
     const kept = keep(origin, next) as Values;
     if (kept !== origin) origins.set(kept, origin);
     put(own.with(i, kept));
+    // The row moves to the block of its new dataset.
+    if (f.key === 'dataset') revision++;
   }
 
   /** Shows the row and gives its control the focus. */
@@ -111,13 +173,29 @@
     insert(own.length, { path: '', address: '', type: '' });
   }
 
+  function addTo(dataset: string) {
+    query = '';
+    const last = own.findLastIndex((p) => datasetOf(p) === dataset);
+    insert(last < 0 ? own.length : last + 1, { dataset, path: '', address: '', type: '' });
+  }
+
+  function addDataset() {
+    const name = datasetName.trim();
+    said = undefined;
+    if (!name || /[/+#]/.test(name)) return void fault(() => t('points_dataset_bad'));
+    if (names.includes(name)) return void fault(() => t('points_dataset_taken'));
+    made = [...made, name];
+    datasetName = '';
+    revision++;
+  }
+
   function duplicate(i: number) {
     // The copy has to be seen.
     query = '';
     const paths = new Set(own.map(pathOf));
-    const base = `${pathOf(own[i])}_copy`;
+    const base = `${String(block(own[i]).path ?? '')}_copy`;
     let path = base;
-    for (let n = 2; paths.has(path); n++) path = base + n;
+    for (let n = 2; paths.has(pathOf({ ...block(own[i]), path })); n++) path = base + n;
     insert(i + 1, { ...block(own[i]), path });
   }
 
@@ -170,6 +248,8 @@
     said = undefined;
     try {
       if (file.size > LIMIT) return void fault(() => formMessage('too_large'));
+      const kind = /\.(sdf|xlsx|db)$/i.exec(file.name)?.[1]?.toLowerCase();
+      if (kind) return await takeTia(kind, file);
       text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
     } catch {
       fault(() => t('points_not_text'));
@@ -177,6 +257,45 @@
       // The same file can be chosen again.
       input.value = '';
     }
+  }
+
+  let dbNumber = $state('');
+
+  /** A file of TIA Portal is turned into CSV, which is then added like any other. */
+  async function takeTia(kind: string, file: File) {
+    const db_number = Number(dbNumber);
+    if (kind === 'db' && !(Number.isInteger(db_number) && db_number > 0 && db_number < 65536))
+      return void fault(() => t('points_db_number_missing'));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    try {
+      const answer = await post<{ csv: string; skipped: string[] }>('/api/config/tia', {
+        kind,
+        data: btoa(binary),
+        ...(kind === 'db' ? { db_number } : {}),
+      });
+      if (gone) return;
+      text = answer.csv;
+      const n = String(answer.skipped.length);
+      const first = plain(answer.skipped[0] ?? '');
+      said = {
+        text: () =>
+          t('points_tia_read') + (answer.skipped.length ? ` ${t('points_tia_skipped', { n, first })}` : ''),
+        fault: false,
+        warn: answer.skipped.length > 0,
+      };
+    } catch (e) {
+      fault(refusal(e));
+    }
+  }
+
+  /** What the server said against a list of points. */
+  function refusal(e: unknown): () => string {
+    const { code, body } = e as ApiError;
+    const message = (body as { message?: string } | undefined)?.message;
+    return () =>
+      code === 'csv' ? t('points_csv_error', { message: plain(message ?? '') }) : formMessage(code);
   }
 
   async function take(replace: boolean) {
@@ -209,12 +328,8 @@
         warn: same > 0,
       };
     } catch (e) {
-      const { code, body } = e as ApiError;
-      const message = (body as { message?: string } | undefined)?.message;
       busy = false;
-      fault(() =>
-        code === 'csv' ? t('points_csv_error', { message: plain(message ?? '') }) : formMessage(code),
-      );
+      fault(refusal(e));
     } finally {
       busy = false;
     }
@@ -227,7 +342,20 @@
   };
 </script>
 
-{#if own.length}
+<details class="choose" oninput={quiet} onchange={quiet}>
+  <summary>{t('columns')}</summary>
+  <p class="soft">{t('columns_hint')}</p>
+  {#each groups as g (g.label)}
+    <fieldset>
+      <legend>{t(g.label)}</legend>
+      {#each g.keys as key (key)}
+        <button type="button" class="b m" aria-pressed={chosen(key)} onclick={() => pick(key, !chosen(key))}>{key}</button>
+      {/each}
+    </fieldset>
+  {/each}
+</details>
+
+{#if own.length || made.length}
   <div class="bar" oninput={quiet} onchange={quiet}>
     <div class="field">
       <label for="points-filter">{t('points_filter')}</label>
@@ -300,6 +428,19 @@
       <tbody>
         {#each rows as i, r (i)}
           {const point = $derived(block(own[i]))}
+          {const group = $derived(heading(r))}
+          {#if group !== undefined}
+            <tr class="group">
+              <th scope="rowgroup" colspan={columns.length + 2}>
+                {group || t('points_dataset_none')}
+                {#if group}
+                  <button type="button" class="l" onclick={() => addTo(group)}>
+                    {t('points_dataset_add_point', { name: group })}
+                  </button>
+                {/if}
+              </th>
+            </tr>
+          {/if}
           <tr data-row={i}>
             <th scope="row" class="n">{i + 1}</th>
             {#each columns as c, k (c.name)}
@@ -341,6 +482,19 @@
             </td>
           </tr>
         {/each}
+        {#if !query && current === pages - 1}
+          {#each empty as name (name)}
+            <tr class="group">
+              <th scope="rowgroup" colspan={columns.length + 2}>
+                {name}
+                <button type="button" class="l" onclick={() => addTo(name)}>
+                  {t('points_dataset_add_point', { name })}
+                </button>
+                <span class="soft">{t('points_dataset_empty')}</span>
+              </th>
+            </tr>
+          {/each}
+        {/if}
       </tbody>
     </table>
   </div>
@@ -352,7 +506,26 @@
   <button class="b" type="button" bind:this={adder} onclick={add}>{t('points_add')}</button>
 </div>
 
-<div class="import" oninput={quiet} onchange={quiet}>
+<div class="dataset" oninput={quiet} onchange={quiet}>
+  <div class="field">
+    <label for="points-dataset">{t('points_dataset_name')}</label>
+    <input
+      id="points-dataset"
+      class="m"
+      autocomplete="off"
+      spellcheck="false"
+      bind:value={datasetName}
+      onkeydown={(e) => {
+        noSend(e);
+        if (e.key === 'Enter') addDataset();
+      }}
+    />
+  </div>
+  <button class="b" type="button" onclick={addDataset}>{t('points_dataset_add')}</button>
+</div>
+
+<details class="import" oninput={quiet} onchange={quiet}>
+  <summary>{t('import_points')}</summary>
   <div class="field">
     <label for="points-paste">{t('points_paste')}</label>
     <textarea id="points-paste" class="m" rows="4" wrap="off" spellcheck="false" bind:value={text}
@@ -360,7 +533,16 @@
   </div>
   <div class="field">
     <label for="points-file">{t('points_file')}</label>
-    <input id="points-file" type="file" accept=".csv,text/csv" onchange={(e) => choose(e.currentTarget)} />
+    <input
+      id="points-file"
+      type="file"
+      accept=".csv,text/csv,.sdf,.xlsx,.db"
+      onchange={(e) => choose(e.currentTarget)}
+    />
+  </div>
+  <div class="field">
+    <label for="points-db">{t('points_db_number')}</label>
+    <input id="points-db" class="m" inputmode="numeric" autocomplete="off" onkeydown={noSend} bind:value={dbNumber} />
   </div>
   <div class="acts">
     <button class="b" type="button" aria-disabled={busy} onclick={() => take(false)}>{t('points_append')}</button>
@@ -370,7 +552,7 @@
     <p class="f" role="alert" tabindex="-1" bind:this={alert}><Mark state="fault" />{said.text()}</p>
   {/if}
   <p role="status" class={{ w: said?.warn }}>{said && !said.fault ? said.text() : ''}</p>
-</div>
+</details>
 
 <style>
   .bar {
@@ -400,10 +582,52 @@
   td.do button {
     margin-inline-end: 12px;
   }
+  .dataset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 10px;
+  }
+  tr.group th {
+    text-align: left;
+    padding-top: 14px;
+  }
+  tr.group button {
+    margin-inline-start: 12px;
+  }
+  tr.group span {
+    margin-inline-start: 12px;
+    font-weight: 400;
+  }
   .import {
-    display: grid;
-    gap: 12px;
     max-width: 66ch;
+  }
+  .import > * + * {
+    margin-top: 12px;
+  }
+  summary {
+    cursor: pointer;
+  }
+  .choose fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    margin: 8px 0 0;
+    padding: 0;
+    border: 0;
+  }
+  .choose button[aria-pressed='true'] {
+    border-color: var(--act);
+    background: var(--plate);
+    font-weight: 600;
+  }
+  .choose button[aria-pressed='true']::before {
+    content: '✓';
+    margin-inline-end: 6px;
+    color: var(--act);
+  }
+  .choose p {
+    margin-top: 6px;
   }
   textarea {
     font-weight: 400;

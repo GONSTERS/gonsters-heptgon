@@ -239,6 +239,11 @@ Read [what this gives an Engineer](security.md#changing-the-config) before you g
 On **Agents** an Engineer creates and revokes the tokens of AI agents; on **Proposals** they apply or reject what agents propose. Both
 need TLS. See [mcp.md](mcp.md), and read its [risks](mcp.md#risks) first.
 
+## Manual and About
+
+The menu under your name has **Manual**, the short [user manual](user-manual.md) ([Indonesian](user-manual.id.md)) in the language of the
+pages, and **About**, with the versions of `heptgond` and of the pages. Both work offline.
+
 ## Users and roles
 
 | Role | May |
@@ -425,3 +430,56 @@ sudo userdel heptgon-ui
 ```
 
 Without `apt purge` first, a later installation counts as an upgrade: it prints no next steps and does not close `/etc/heptgon-ui` to others.
+
+## Checking for a new release
+
+Off by default. In `/etc/heptgon-ui/heptgon-ui.yaml`:
+
+```yaml
+update:
+  check: true
+  # url: https://api.github.com/repos/GONSTERS/gonsters-heptgon/releases/latest
+```
+
+Restart `heptgon-ui`. The **About** screen then says whether a newer release exists. The service
+asks when that screen is opened, at most once in six hours, over HTTPS with the certificates of the
+system, and sends only the name `heptgon-ui`. It does not use a proxy. Nothing is downloaded or
+installed: an administrator upgrades the packages as in [packaging.md](packaging.md). `url` points
+to a mirror that answers like the GitHub API (`{"tag_name": "v1.3.0"}`).
+
+## Many gateways on one screen
+
+Off by default. In `/etc/heptgon-ui/heptgon-ui.yaml`:
+
+```yaml
+fleet:
+  url: mqtts://broker:8883              # mqtt:// without TLS
+  username: monitor                     # optional
+  password_file: /etc/heptgon-ui/broker-password
+  ca_file: /etc/heptgon-ui/broker-ca.pem   # default: the system certificates
+  topic_roots: ['dharma/dpp']           # enterprise/site; default every one: '+/+'
+```
+
+Restart `heptgon-ui`. The **Gateways** screen lists every node whose status is retained under those
+roots by the JSON UNS sink: state, version, and the connections that are not online. A node whose
+online message is older than three heartbeats shows **No recent message**; the clocks of the
+gateways and of this host have to agree.
+
+The UI only subscribes. It publishes nothing and calls no other gateway. Give it a broker user that
+may only subscribe to `{enterprise}/{site}/_heptgon/#`. Anyone who may publish there can make the
+screen show what they like. At most 200 gateways are kept. A node with only a Sparkplug sink is
+not listed.
+
+## Changing enterprise, site or hierarchy
+
+Edit the `node:` block on the **Config** screen and apply it. `heptgond` cannot reload these three
+keys, and `heptgon-ui` may not restart it: the file is saved, the screen says so, and an
+administrator runs:
+
+```
+sudo systemctl restart heptgond
+```
+
+Every topic moves with these names, and the retained messages of the old topics stay on the broker.
+A change of `hierarchy` also needs every `asset` to have the new number of levels, in the same edit.
+`node.id` and `node.api` are still refused.
