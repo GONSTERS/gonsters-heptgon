@@ -7,12 +7,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::Utc;
 use heptgon_mqtt::client::{Events, LinkError, LinkEvent, Password, Publisher, TlsSettings};
 use heptgon_mqtt::message::Message;
 use rskafka::BackoffConfig;
+use rskafka::chrono::{DateTime, Utc};
 use rskafka::client::error::{Error, ProtocolError};
 use rskafka::client::partition::{Compression, PartitionClient, UnknownTopicHandling};
 use rskafka::client::{Client, ClientBuilder, Credentials, SaslConfig};
@@ -299,7 +299,7 @@ impl KafkaEvents {
             return;
         };
         let mut by_partition: BTreeMap<usize, Vec<(Record, Option<u64>)>> = BTreeMap::new();
-        let now = Utc::now();
+        let now = now();
         let mut count = 0;
         let mut next = Some(first);
         while let Some(item) = next.take() {
@@ -419,6 +419,15 @@ impl Events for KafkaEvents {
             }
         }
     }
+}
+
+/// The time of a record. From the standard clock: `chrono` comes only through `rskafka`.
+fn now() -> DateTime<Utc> {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    DateTime::from_timestamp_millis(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

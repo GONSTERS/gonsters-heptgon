@@ -62,7 +62,7 @@ No independent security audit or penetration test has been made.
 
 | What | Why | Review |
 |---|---|---|
-| RUSTSEC-2026-0543 ignored by `cargo audit` | `chrono` is unmaintained, no vulnerability; comes with `async-opcua-types` (ADR-0017) | when `async-opcua` updates, or at the next phase |
+| RUSTSEC-2026-0543 ignored by `cargo audit` | `chrono` is unmaintained, no vulnerability; comes with `async-opcua-types` (ADR-0017) and `rskafka` (ADR-0049) | when `async-opcua` or `rskafka` updates, or at the next phase |
 | `rumqttc` is a patched copy in `third_party/` | upstream depends on a `rustls-webpki` with five advisories ([PATCHES.md](third_party/rumqttc/PATCHES.md), ADR-0004) | remove once upstream releases the fixes |
 
 A new ignore needs a reason, a reference and a review point, and a row here.

@@ -17,7 +17,6 @@ heptgon-mqtt.workspace = true
 heptgon-sink-http.workspace = true
 heptgon-sink-json.workspace = true
 thiserror.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["now"] }
 rustls = { version = "0.23", default-features = false }
 rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
