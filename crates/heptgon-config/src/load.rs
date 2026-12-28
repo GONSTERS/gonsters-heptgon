@@ -1609,11 +1609,15 @@ fn validate_aggregate(
         "max" => Some(AggregateFunction::Max),
         "mean" => Some(AggregateFunction::Mean),
         "count" => Some(AggregateFunction::Count),
+        "stddev" => Some(AggregateFunction::StdDev),
+        "rms" => Some(AggregateFunction::Rms),
+        "range" => Some(AggregateFunction::Range),
+        "delta" => Some(AggregateFunction::Delta),
         other => {
             problems.add(
                 format!("{base}.function"),
                 Some(&raw.function),
-                format!("unknown function '{other}'; expected min, max, mean or count"),
+                format!("unknown function '{other}'; expected min, max, mean, count, stddev, rms, range or delta"),
             );
             None
         }

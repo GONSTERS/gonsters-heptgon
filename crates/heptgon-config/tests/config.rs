@@ -752,3 +752,29 @@ fn a_standby_names_another_gateway_and_a_sane_time() {
     let own = format!("{{ of: {} }}", c.node.id);
     assert!(err(&with_standby(&own)).contains("for itself"));
 }
+
+#[test]
+fn the_aggregate_functions_are_named_when_one_is_unknown() {
+    let yaml = |function: &str| {
+        format!(
+            "node: {{ id: n1, enterprise: e, site: s }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://localhost', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - {{ path: x, address: counter, type: int16 }}
+      - {{ path: y, type: float64, aggregate: {{ of: x, function: {function}, window_s: 60 }} }}
+"
+        )
+    };
+    for function in ["min", "max", "mean", "count", "stddev", "rms", "range", "delta"] {
+        Config::parse(&yaml(function)).unwrap();
+    }
+    let message = Config::parse(&yaml("median")).unwrap_err().to_string();
+    assert!(
+        message.contains("expected min, max, mean, count, stddev, rms, range or delta"),
+        "{message}"
+    );
+}

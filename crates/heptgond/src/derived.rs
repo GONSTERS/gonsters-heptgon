@@ -29,6 +29,12 @@ struct Window {
     min: f64,
     max: f64,
     reason: Option<QualityReason>,
+    first: f64,
+    last: f64,
+    /// Welford's running mean and sum of squared differences, for the standard deviation.
+    mean: f64,
+    m2: f64,
+    squares: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,6 +169,16 @@ impl DerivedPoint {
                 w.max = if w.good == 0 { x } else { w.max.max(x) };
                 w.sum += x;
                 w.good += 1;
+                if w.good == 1 {
+                    w.first = x;
+                }
+                w.last = x;
+                #[allow(clippy::cast_precision_loss)]
+                let step = (x - w.mean) / w.good as f64;
+                let before = x - w.mean;
+                w.mean += step;
+                w.m2 += before * (x - w.mean);
+                w.squares += x * x;
             }
             None => {
                 w.not_good += 1;
@@ -237,6 +253,10 @@ impl DerivedPoint {
                     AggregateFunction::Max => w.max,
                     AggregateFunction::Mean => w.sum / count,
                     AggregateFunction::Count => count,
+                    AggregateFunction::StdDev => (w.m2 / count).max(0.0).sqrt(),
+                    AggregateFunction::Rms => (w.squares / count).sqrt(),
+                    AggregateFunction::Range => w.max - w.min,
+                    AggregateFunction::Delta => w.last - w.first,
                 };
                 if w.not_good == 0 {
                     (x, Quality::Good, None)
@@ -392,6 +412,47 @@ connections:
         );
         let due = tick(&mut m, at(121));
         assert_eq!(of(&due, "mean"), (&None, Quality::Bad));
+    }
+
+    const SPREAD: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset] }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: x, address: 'counter', type: int16 }
+      - { path: sd, type: float64, aggregate: { of: x, function: stddev, window_s: 60 } }
+      - { path: rms, type: float64, aggregate: { of: x, function: rms, window_s: 60 } }
+      - { path: range, type: float64, aggregate: { of: x, function: range, window_s: 60 } }
+      - { path: delta, type: float64, aggregate: { of: x, function: delta, window_s: 60 } }
+";
+
+    #[test]
+    fn a_window_gives_its_spread_and_its_change() {
+        let config = Config::parse(SPREAD).unwrap();
+        let mut m = Mapper::new(&build_plan(&config).unwrap()).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        tick(&mut m, at(0));
+        for x in [2, 4, 4, 4, 5, 5, 7, 9] {
+            put(&mut m, 0, x, Quality::Good, at(1));
+        }
+        let due = tick(&mut m, at(61));
+        let value = |name| match of(&due, name) {
+            (Some(Value::F64(x)), Quality::Good) => *x,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert!((value("sd") - 2.0).abs() < 1e-9);
+        assert!((value("rms") - 29.0_f64.sqrt()).abs() < 1e-9);
+        assert!((value("range") - 7.0).abs() < 1e-9);
+        assert!((value("delta") - 7.0).abs() < 1e-9);
+
+        put(&mut m, 0, 5, Quality::Good, at(62));
+        let due = tick(&mut m, at(121));
+        assert_eq!(of(&due, "sd"), (&Some(Value::F64(0.0)), Quality::Good));
+        assert_eq!(of(&due, "delta"), (&Some(Value::F64(0.0)), Quality::Good));
     }
 
     const TRIGGERED: &str = "

@@ -788,7 +788,7 @@ pub(crate) struct RawSample {
 pub(crate) struct RawAggregate {
     #[schemars(with = "String")]
     pub(crate) of: Spanned<String>,
-    /// `min`, `max`, `mean` or `count`.
+    /// `min`, `max`, `mean`, `count`, `stddev`, `rms`, `range` or `delta`.
     #[schemars(with = "String")]
     pub(crate) function: Spanned<String>,
     #[schemars(with = "u32")]

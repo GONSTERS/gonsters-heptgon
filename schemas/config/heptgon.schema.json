@@ -85,7 +85,7 @@
       "type": "object",
       "properties": {
         "function": {
-          "description": "`min`, `max`, `mean` or `count`.",
+          "description": "`min`, `max`, `mean`, `count`, `stddev`, `rms`, `range` or `delta`.",
           "type": "string"
         },
         "of": {

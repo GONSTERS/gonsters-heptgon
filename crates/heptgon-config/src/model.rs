@@ -958,6 +958,14 @@ pub enum AggregateFunction {
     Max,
     Mean,
     Count,
+    /// Standard deviation of the whole window (not of a sample of it).
+    StdDev,
+    /// Root mean square.
+    Rms,
+    /// Highest minus lowest.
+    Range,
+    /// Last minus first.
+    Delta,
 }
 
 /// Optional transforms, applied in the order scale, bit, deadband (ADR-0007 order of `seq`).
