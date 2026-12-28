@@ -22,6 +22,9 @@ const MAX_POINTS: usize = 10_000;
 const MAX_BITS: u64 = 65_536 * 8;
 /// Deepest nesting of structs, arrays and types.
 const MAX_DEPTH: usize = 16;
+/// Most members and array elements of a block that are looked at. A block of 64 KiB has fewer; an
+/// array of empty structures takes no space, so only this ends it.
+const MAX_PLACED: usize = 1_000_000;
 
 /// Collects points and keeps their names valid and distinct.
 #[derive(Default)]
@@ -195,6 +198,7 @@ const HEADINGS: [&[&str]; 4] = [
 pub fn workbook(xlsx: &[u8]) -> Result<Import, String> {
     let bad = |e: &dyn std::fmt::Display| format!("not a readable .xlsx file: {e}");
     let mut archive = zip::ZipArchive::new(Cursor::new(xlsx)).map_err(|e| bad(&e))?;
+    // The library refuses a file that is larger than the size given here.
     let mut unpacked = 0_u64;
     for i in 0..archive.len() {
         let size = archive.by_index_raw(i).map_err(|e| bad(&e))?.size();
@@ -573,6 +577,7 @@ struct Layout<'a> {
     prefix: String,
     points: Points,
     at: u64,
+    placed: usize,
 }
 
 impl Layout<'_> {
@@ -599,6 +604,10 @@ impl Layout<'_> {
     ) -> Result<(), String> {
         if depth == MAX_DEPTH {
             return Err("types are nested too deeply".into());
+        }
+        self.placed += 1;
+        if self.placed > MAX_PLACED {
+            return Err("the block has too many members".into());
         }
         match ty {
             Type::Elementary(bits, point, name) => {
@@ -727,6 +736,7 @@ pub fn data_block(source: &str, db: u16) -> Result<Import, String> {
         prefix: format!("DB{db}.DB"),
         points: Points::default(),
         at: 0,
+        placed: 0,
     };
     layout.place(&block, &mut Vec::new(), "", 0)?;
     layout.points.done()
@@ -899,6 +909,20 @@ END_DATA_BLOCK
         sheet.push_str("</sheetData></worksheet>");
         part("xl/worksheets/sheet1.xml", sheet);
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn nested_arrays_of_nothing_are_refused_and_not_counted_out() {
+        let nothing = "Array[0..65535] of ".repeat(3);
+        let source = format!(
+            "DATA_BLOCK \"d\"\nSTRUCT\n x : {nothing} STRUCT END_STRUCT;\nEND_STRUCT;\nBEGIN\nEND_DATA_BLOCK"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(data_block(&source, 1).err()));
+        let error = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("still counting");
+        assert!(error.unwrap().contains("too many"));
     }
 
     #[test]

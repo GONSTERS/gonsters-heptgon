@@ -160,7 +160,7 @@ fn import(
                 return heptgon_config::csv::points_yaml(&text);
             };
             for skipped in &found.skipped {
-                let _ = writeln!(err, "skipped: {skipped}");
+                let _ = writeln!(err, "skipped: {}", printable(skipped));
             }
             heptgon_config::csv::points_yaml(&found.csv)
         });
@@ -316,6 +316,21 @@ struct Answer {
     json: serde_json::Value,
 }
 
+/// `text` without control characters, which could steer the terminal it is printed on.
+fn printable(text: &str) -> String {
+    text.replace(char::is_control, "\u{fffd}")
+}
+
+/// Every text of an answer as [`printable`]: names and errors can come from a device.
+fn make_printable(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = printable(text),
+        serde_json::Value::Array(all) => all.iter_mut().for_each(make_printable),
+        serde_json::Value::Object(all) => all.values_mut().for_each(make_printable),
+        _ => {}
+    }
+}
+
 /// Calls the API. A non-2xx answer is printed as an error and returned as `Err(exit code)`,
 /// except for the codes in `pass`, which come back as `Ok` for the caller to handle.
 fn call(
@@ -334,13 +349,14 @@ fn call(
             return Err(1);
         }
     };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+    let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&body) else {
         let _ = writeln!(
             err,
             "the daemon sent an answer that is not JSON (HTTP {code})"
         );
         return Err(1);
     };
+    make_printable(&mut json);
     if !(200..300).contains(&code) && !pass.contains(&code) {
         let what = match json.get("error").and_then(serde_json::Value::as_str) {
             Some(e) => format!(": {e}"),
@@ -705,6 +721,34 @@ mod tests {
             "{}/../../examples/sim-demo.yaml",
             env!("CARGO_MANIFEST_DIR")
         )
+    }
+
+    /// A device names its own points, so its text must not steer the operator's terminal.
+    #[test]
+    fn control_characters_of_a_device_do_not_reach_the_terminal() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0; 4096]);
+            let body = r#"{"nodes":[{"address":"a\u001b[2J","name":"n\u009b1m\r\nfake","data_type":"\u0007t"}]}"#;
+            let _ = write!(s, "HTTP/1.1 200 OK\r\n\r\n{body}");
+        });
+        let token = std::env::temp_dir().join(format!("heptgonctl-token-{}", std::process::id()));
+        std::fs::write(&token, "t").unwrap();
+        let (code, out, err) = exec(&[
+            "heptgonctl",
+            "browse",
+            "plc",
+            "--addr",
+            &addr,
+            "--token-file",
+            token.to_str().unwrap(),
+        ]);
+        std::fs::remove_file(&token).unwrap();
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("[2J"), "{out}");
+        assert_eq!(out.chars().filter(|c| c.is_control()).count(), 1, "{out:?}");
     }
 
     #[test]

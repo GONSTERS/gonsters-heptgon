@@ -3,11 +3,20 @@
 //! The archive is written by hand (POSIX ustar, no compression): it is small, and `tar` of any
 //! system reads it. It holds what the directories hold, keys and passwords included, so it is
 //! created readable by its owner only.
+//!
+//! Root runs it, and a service owns some of the directories. So every entry is opened first, below
+//! its open directory and never through a link, and what is stored is what was opened.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{CWD, Dir, Mode, OFlags, openat};
+use rustix::io::Errno;
 
 /// What a backup takes without `--dir` (docs/operations.md). The queue is data in transit.
 pub(crate) const DIRS: [&str; 3] = ["/etc/heptgon", "/etc/heptgon-ui", "/var/lib/heptgon-ui"];
@@ -39,7 +48,9 @@ fn header(name: &str, meta: &fs::Metadata, size: u64, kind: u8) -> io::Result<[u
     let mut h = [0_u8; BLOCK];
     let (prefix, name) = split_name(name)?;
     h[..name.len()].copy_from_slice(name.as_bytes());
-    octal(&mut h[100..108], u64::from(meta.mode() & 0o7777))?;
+    // No file of a gateway runs as its owner, so a set-user-ID bit is not one to restore.
+    let bits = if kind == b'0' { 0o777 } else { 0o7777 };
+    octal(&mut h[100..108], u64::from(meta.mode() & bits))?;
     octal(&mut h[108..116], u64::from(meta.uid()))?;
     octal(&mut h[116..124], u64::from(meta.gid()))?;
     octal(&mut h[124..136], size)?;
@@ -53,31 +64,63 @@ fn header(name: &str, meta: &fs::Metadata, size: u64, kind: u8) -> io::Result<[u
     Ok(h)
 }
 
-/// Adds `path` and, for a directory, what is in it. Paths are stored without the leading `/`.
-fn add(out: &mut dyn Write, path: &Path, files: &mut u64, err: &mut dyn Write) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    let name = path
+/// Adds `name` in the open directory `parent` and, for a directory, what is in it. `path` is what
+/// it is stored as, without the leading `/`.
+fn add(
+    out: &mut dyn Write,
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    path: &Path,
+    files: &mut u64,
+    err: &mut dyn Write,
+) -> io::Result<()> {
+    // NONBLOCK: opening a pipe would wait for its other end.
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let opened = match openat(parent, name, flags, Mode::empty()) {
+        Ok(fd) => Some(File::from(fd)),
+        // A link, or a socket.
+        Err(Errno::LOOP | Errno::NXIO) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let opened = match opened {
+        Some(file) => {
+            let meta = file.metadata()?;
+            (meta.is_dir() || meta.is_file()).then_some((file, meta))
+        }
+        None => None,
+    };
+    let Some((file, meta)) = opened else {
+        writeln!(err, "left out, not a file or directory: {}", path.display())?;
+        return Ok(());
+    };
+    let stored = path
         .to_str()
         .ok_or_else(|| io::Error::other("a file name is not UTF-8"))?
         .trim_start_matches('/');
     if meta.is_dir() {
-        out.write_all(&header(&format!("{name}/"), &meta, 0, b'5')?)?;
-        let mut entries: Vec<PathBuf> = fs::read_dir(path)?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<io::Result<_>>()?;
-        entries.sort();
-        for entry in entries {
-            add(out, &entry, files, err)?;
+        out.write_all(&header(&format!("{stored}/"), &meta, 0, b'5')?)?;
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&file)? {
+            let name = entry?.file_name().to_owned();
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                names.push(name);
+            }
         }
-    } else if meta.is_file() {
-        let mut data = Vec::new();
-        File::open(path)?.read_to_end(&mut data)?;
-        out.write_all(&header(name, &meta, data.len() as u64, b'0')?)?;
-        out.write_all(&data)?;
-        out.write_all(&vec![0; data.len().next_multiple_of(BLOCK) - data.len()])?;
-        *files += 1;
+        names.sort();
+        for name in names {
+            let name = OsStr::from_bytes(name.to_bytes());
+            add(out, file.as_fd(), name, &path.join(name), files, err)?;
+        }
     } else {
-        writeln!(err, "left out, not a file or directory: {}", path.display())?;
+        let size = meta.len();
+        out.write_all(&header(stored, &meta, size, b'0')?)?;
+        if io::copy(&mut file.take(size), out)? != size {
+            return Err(io::Error::other("a file became shorter while it was read"));
+        }
+        let padding = size.next_multiple_of(BLOCK as u64) - size;
+        io::copy(&mut io::repeat(0).take(padding), out)?;
+        *files += 1;
     }
     Ok(())
 }
@@ -85,7 +128,7 @@ fn add(out: &mut dyn Write, path: &Path, files: &mut u64, err: &mut dyn Write) -
 fn write_archive(out: &mut dyn Write, dirs: &[PathBuf], err: &mut dyn Write) -> io::Result<u64> {
     let mut files = 0;
     for dir in dirs {
-        add(out, dir, &mut files, err)
+        add(out, CWD, dir.as_os_str(), dir, &mut files, err)
             .map_err(|e| io::Error::other(format!("{}: {e}", dir.display())))?;
     }
     out.write_all(&[0; 2 * BLOCK])?;
@@ -199,6 +242,66 @@ mod tests {
 
         // An existing file is not overwritten.
         assert_eq!(backup(&file, &dirs, &mut out, &mut err), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("heptgon-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dir")).unwrap();
+        root
+    }
+
+    /// Root makes the backup, and a service owns some of the directories.
+    #[test]
+    fn a_file_exchanged_for_a_link_is_not_followed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = scratch("swap");
+        let dir = root.join("dir");
+        fs::write(root.join("secret"), "TOP-SECRET").unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+        fs::write(root.join("other/inner"), "TOP-SECRET").unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let (file, link) = (root.join("f"), root.join("l"));
+                while !stop.load(Ordering::Relaxed) {
+                    fs::write(&file, "plain").unwrap();
+                    fs::rename(&file, dir.join("a")).unwrap();
+                    std::os::unix::fs::symlink(root.join("secret"), &link).unwrap();
+                    fs::rename(&link, dir.join("a")).unwrap();
+                    let _ = fs::remove_file(dir.join("sub"));
+                    let _ = fs::create_dir(dir.join("sub"));
+                    let _ = fs::write(dir.join("sub/inner"), "plain");
+                    let _ = fs::remove_dir_all(dir.join("sub"));
+                    let _ = std::os::unix::fs::symlink(root.join("other"), dir.join("sub"));
+                }
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut leaked = false;
+            while !leaked && std::time::Instant::now() < until {
+                let mut archive = Vec::new();
+                let _ = write_archive(&mut archive, std::slice::from_ref(&dir), &mut io::sink());
+                leaked = archive.windows(10).any(|w| w == b"TOP-SECRET");
+            }
+            stop.store(true, Ordering::Relaxed);
+            assert!(!leaked);
+        });
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn set_user_id_bits_of_files_are_not_kept() {
+        let root = scratch("suid");
+        let file = root.join("dir/f");
+        fs::write(&file, "x").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o6755)).unwrap();
+        fs::set_permissions(root.join("dir"), fs::Permissions::from_mode(0o2750)).unwrap();
+        let mut archive = Vec::new();
+        write_archive(&mut archive, &[root.join("dir")], &mut io::sink()).unwrap();
+        assert_eq!(&archive[100..107], b"0002750");
+        assert_eq!(&archive[BLOCK + 100..BLOCK + 107], b"0000755");
         fs::remove_dir_all(&root).unwrap();
     }
 }

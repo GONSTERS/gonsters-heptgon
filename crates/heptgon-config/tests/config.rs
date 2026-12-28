@@ -1130,3 +1130,19 @@ fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
     let e = err(&with("    qos: 1\n", "    qos: 1\n    topic: x\n"));
     assert!(e.contains("topic is only valid for type kafka"), "{e}");
 }
+
+/// The daemon logs the message, and a support bundle holds it.
+#[test]
+fn a_syntax_error_does_not_quote_the_text() {
+    for broken in [
+        "node:\n  id: a\n  password: hunter2\n :: [\n",
+        "password: hunter2\nnode: {id: [}\n",
+        "node: \"hunter2\n",
+        "node: {id: gw}\nnode: hunter2\n",
+        "password: hunter2\nnode: *none\n",
+        "password: hunter2\n\tnode: x\n",
+    ] {
+        let message = err(broken);
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+}
