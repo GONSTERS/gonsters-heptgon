@@ -126,6 +126,10 @@ pub(crate) struct RawSink {
     pub(crate) heartbeat_s: Option<Spanned<u32>>,
     #[serde(default)]
     pub(crate) include_source_mapping: Option<bool>,
+    /// `http-push` only: most messages in one request, 1 to 1000 (default 100).
+    #[serde(default)]
+    #[schemars(with = "Option<u16>")]
+    pub(crate) batch_max: Option<Spanned<u16>>,
     /// `mqtt-sparkplug` only: group id (default `<enterprise>-<site>`).
     #[serde(default)]
     #[schemars(with = "Option<String>")]

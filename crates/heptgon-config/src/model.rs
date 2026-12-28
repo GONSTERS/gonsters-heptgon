@@ -118,6 +118,8 @@ pub enum SinkKind {
     MqttJson,
     /// Sparkplug B v3.0 over MQTT.
     MqttSparkplug,
+    /// JSON UNS messages in HTTPS POST requests.
+    HttpPush,
 }
 
 /// MQTT protocol version.
@@ -175,6 +177,17 @@ pub struct SinkConfig {
     pub queue: QueueSettings,
     /// Sparkplug identity and behaviour. `Some` exactly when `kind` is [`SinkKind::MqttSparkplug`].
     pub sparkplug: Option<SparkplugSettings>,
+    /// Request settings. `Some` exactly when `kind` is [`SinkKind::HttpPush`].
+    pub http: Option<HttpPushSettings>,
+}
+
+/// Settings only the HTTPS push sink has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpPushSettings {
+    /// Path and query of the URL, starting with `/`.
+    pub path: String,
+    /// Most messages in one request (default 100).
+    pub batch_max: u16,
 }
 
 /// Settings only the Sparkplug B sink has (FR-S02, FR-S05, FR-S07).

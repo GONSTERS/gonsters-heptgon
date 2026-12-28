@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use heptgon_config::Config;
-use heptgon_config::model::{MqttVersion, SinkConfig};
+use heptgon_config::model::{MqttVersion, SinkConfig, SinkKind};
 use heptgon_config::secret::SecretError;
 use heptgon_core::epoch::Epoch;
 use heptgon_core::time::UtcTime;
@@ -111,6 +111,7 @@ pub(crate) fn sink_setup(
         delivery: DeliverySettings {
             window: usize::try_from(sink.queue.inflight).unwrap_or(32),
             replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
+            republish_state: sink.kind != SinkKind::HttpPush,
             ..DeliverySettings::default()
         },
         publish_latency,
@@ -215,6 +216,25 @@ pub(crate) fn link_settings(
     let will = will_message(&config.namespace(), node, &options(sink))
         .map_err(|e| StartError::Other(e.to_string()))?;
     link(config, sink, will, PayloadKind::Json)
+}
+
+/// What the transport of an `http-push` sink is given.
+pub(crate) fn http_options(sink: &SinkConfig) -> Result<heptgon_sink_http::Options, StartError> {
+    let http = sink
+        .http
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no HTTP settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_http::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        path: http.path.clone(),
+        tls,
+        username: sink.username.clone(),
+        password,
+        batch_max: usize::from(http.batch_max),
+        timeout: Duration::from_secs(30),
+    })
 }
 
 /// The Sparkplug devices of `config`: one per asset, its metrics in file order.

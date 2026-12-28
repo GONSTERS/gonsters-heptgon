@@ -433,7 +433,10 @@ Untuk beberapa mesin yang sama, tulis titik sekali di `templates`, lalu tiap kon
 ## Tujuan dan topic
 
 1. Buka **Tujuan** dan pilih **Tambah tujuan**.
-2. Pilih `type`: `mqtt-json` (JSON, satu topic per titik) atau `mqtt-sparkplug` (Sparkplug B).
+2. Pilih `type`: `mqtt-json` (JSON, satu topic per titik), `mqtt-sparkplug` (Sparkplug B) atau
+   `http-push` (pesan JSON lewat HTTPS POST). Untuk `http-push`, `url` berbentuk
+   `https://host/path`, `password` tanpa `username` dikirim sebagai bearer token, dan jawaban yang
+   diharapkan dari penerima ada di [config.md](config.md#https-push-sink-type-http-push).
 3. Isi `url` (`mqtt://host:1883`, atau `mqtts://host:8883` dengan TLS), `username`, `password`,
    `ca_file`, dan untuk mutual TLS `client_cert_file` serta `client_key_file`.
 4. Pilih `queue.overflow`: `drop_oldest` menyimpan data terbaru, `drop_newest` menyimpan yang lama.

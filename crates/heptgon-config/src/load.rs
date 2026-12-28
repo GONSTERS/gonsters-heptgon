@@ -20,9 +20,9 @@ use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
     DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REBIRTH_MIN_INTERVAL_S,
-    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, MAX_INTERVAL_MS,
-    MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy, PointConfig,
-    QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
+    DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, Deadband, FsyncPolicy, HttpPushSettings,
+    MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig, OverflowPolicy,
+    PointConfig, QueueSettings, Range, Scale, ScheduleSettings, SimSettings, SinkConfig, SinkKind,
     SparkplugSettings, TimeConfig, TransformSettings,
 };
 use crate::raw::{
@@ -44,6 +44,7 @@ const MAX_WINDOW_S: u32 = 86_400;
 /// Most readings a filter keeps.
 const MAX_SAMPLES: u32 = 1000;
 
+const DEFAULT_BATCH_MAX: u16 = 100;
 const DEFAULT_API_BIND: &str = "127.0.0.1:8080";
 
 impl Config {
@@ -539,18 +540,30 @@ fn validate_sink(
     let kind = match raw.kind.value.as_str() {
         "mqtt-json" => Some(SinkKind::MqttJson),
         "mqtt-sparkplug" => Some(SinkKind::MqttSparkplug),
+        "http-push" => Some(SinkKind::HttpPush),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
-                format!("unknown sink type '{other}'; expected mqtt-json or mqtt-sparkplug"),
+                format!(
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug or http-push"
+                ),
             );
             None
         }
     };
 
-    let url = match parse_url(&raw.url.value) {
-        Ok(url) => Some(url),
+    let parsed = if kind == Some(SinkKind::HttpPush) {
+        parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path)))
+    } else {
+        parse_url(&raw.url.value).map(|url| (url, None))
+    };
+    let mut http_path = None;
+    let url = match parsed {
+        Ok((url, path)) => {
+            http_path = path;
+            Some(url)
+        }
         Err(message) => {
             problems.add(format!("{base}.url"), Some(&raw.url), message);
             None
@@ -596,7 +609,8 @@ fn validate_sink(
             }
         },
     };
-    if raw.password.is_some() && raw.username.is_none() {
+    // Without a user name the password of a push sink is a bearer token.
+    if raw.password.is_some() && raw.username.is_none() && kind != Some(SinkKind::HttpPush) {
         problems.add(
             format!("{base}.username"),
             None::<&Spanned<()>>,
@@ -609,7 +623,11 @@ fn validate_sink(
         problems.add(
             format!("{base}.ca_file"),
             Some(&raw.url),
-            "ca_file needs an mqtts:// URL",
+            if kind == Some(SinkKind::HttpPush) {
+                "ca_file needs an https:// URL"
+            } else {
+                "ca_file needs an mqtts:// URL"
+            },
         );
         ok = false;
     }
@@ -694,7 +712,62 @@ fn validate_sink(
             }
             None
         }
+        Some(SinkKind::HttpPush) => {
+            for (key, set) in [
+                ("mqtt_version", raw.mqtt_version.is_some()),
+                ("qos", raw.qos.is_some()),
+                ("client_id", raw.client_id.is_some()),
+                ("retain", raw.retain.is_some()),
+                ("group_id", raw.group_id.is_some()),
+                ("edge_node_id", raw.edge_node_id.is_some()),
+                ("primary_host_id", raw.primary_host_id.is_some()),
+                (
+                    "rebirth_min_interval_s",
+                    raw.rebirth_min_interval_s.is_some(),
+                ),
+            ] {
+                if set {
+                    problems.add::<()>(
+                        format!("{base}.{key}"),
+                        None,
+                        format!("{key} is not used by type http-push"),
+                    );
+                    ok = false;
+                }
+            }
+            if (raw.password.is_some() || raw.username.is_some())
+                && url.as_ref().is_some_and(|u| !u.tls)
+            {
+                problems.add(
+                    format!("{base}.url"),
+                    Some(&raw.url),
+                    "credentials are only sent over https://",
+                );
+                ok = false;
+            }
+            None
+        }
         None => None,
+    };
+    if kind != Some(SinkKind::HttpPush) && raw.batch_max.is_some() {
+        problems.add::<()>(
+            format!("{base}.batch_max"),
+            None,
+            "batch_max is only valid for type http-push",
+        );
+        ok = false;
+    }
+    let batch_max = match raw.batch_max.as_ref() {
+        None => Some(DEFAULT_BATCH_MAX),
+        Some(b) if (1..=1000).contains(&b.value) => Some(b.value),
+        Some(b) => {
+            problems.add(
+                format!("{base}.batch_max"),
+                Some(b),
+                format!("batch_max {} is out of range; expected 1 to 1000", b.value),
+            );
+            None
+        }
     };
     if kind == Some(SinkKind::MqttSparkplug) && sparkplug.is_none() {
         ok = false;
@@ -727,11 +800,19 @@ fn validate_sink(
         ca_file: raw.ca_file.as_ref().map(PathBuf::from),
         client_cert_file: raw.client_cert_file.as_ref().map(PathBuf::from),
         client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
-        retain: raw.retain.unwrap_or(true),
+        // A push endpoint keeps no retained state.
+        retain: kind != Some(SinkKind::HttpPush) && raw.retain.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
         queue: queue?,
         sparkplug,
+        http: match http_path {
+            Some(path) => Some(HttpPushSettings {
+                path,
+                batch_max: batch_max?,
+            }),
+            None => None,
+        },
     })
 }
 
@@ -1155,6 +1236,37 @@ fn validate_transform(
         out.bit = Some(bit.value);
     }
     ok.then_some(out)
+}
+
+/// `http(s)://host[:port][/path]`: the server, and the path and query.
+fn parse_http_url(text: &str) -> Result<(BrokerUrl, String), String> {
+    let (tls, rest) = if let Some(rest) = text.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        return Err("expected a URL like https://host/path".into());
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if tail.contains('#') || !tail.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("the path must be ASCII without spaces or a fragment".into());
+    }
+    let path = if tail.starts_with('/') {
+        tail.to_owned()
+    } else {
+        format!("/{tail}")
+    };
+    // Host and port are read as those of a broker.
+    let (scheme, default_port) = if tls { ("mqtts", 443) } else { ("mqtt", 80) };
+    let mut url = parse_url(&format!("{scheme}://{authority}"))?;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = default_port;
+    }
+    Ok((url, path))
 }
 
 fn parse_url(text: &str) -> Result<BrokerUrl, String> {

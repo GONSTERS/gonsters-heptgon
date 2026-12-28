@@ -163,6 +163,7 @@ fn delivery() -> DeliverySettings {
         replay_max_msgs_per_s: 0,
         expire_every: Duration::from_secs(1),
         sync_every: None,
+        republish_state: true,
     }
 }
 

@@ -492,7 +492,7 @@ impl DaemonStatus {
             // Once per outage, like the event. The reason never holds credentials (`LinkEvent`).
             match error {
                 Some(reason) if !connected => {
-                    tracing::warn!(sink = %id, %reason, "sink disconnected from the broker");
+                    tracing::warn!(sink = %id, %reason, "sink disconnected");
                 }
                 _ => tracing::info!(sink = %id, "sink connected again"),
             }

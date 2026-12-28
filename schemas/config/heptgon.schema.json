@@ -1891,6 +1891,17 @@
     "RawSink": {
       "type": "object",
       "properties": {
+        "batch_max": {
+          "description": "`http-push` only: most messages in one request, 1 to 1000 (default 100).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
         "ca_file": {
           "type": [
             "string",

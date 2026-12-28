@@ -1,6 +1,7 @@
 //! Golden tests for config parsing and validation (FR-M01, FR-M02).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use heptgon_config::model::SinkKind;
 use heptgon_config::{Config, MAX_CONFIG_BYTES};
 
 const GOOD: &str = "\
@@ -676,9 +677,12 @@ fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
 }
 
 #[test]
-fn unknown_sink_types_name_both_kinds() {
+fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
-    assert!(e.contains("expected mqtt-json or mqtt-sparkplug"), "{e}");
+    assert!(
+        e.contains("expected mqtt-json, mqtt-sparkplug or http-push"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -936,4 +940,90 @@ fn a_processor_that_cannot_work_is_refused() {
         let message = Config::parse(&yaml).unwrap_err().to_string();
         assert!(message.contains(why), "{to}: {message}");
     }
+}
+
+const PUSH: &str = "\
+node: { id: n1, enterprise: e, site: s, hierarchy: [line, asset] }
+sinks:
+  - id: push
+    type: http-push
+    url: https://ingest.example.com/v1/data?site=a
+    password: ${env:PUSH_TOKEN}
+    queue: { overflow: drop_oldest }
+connections:
+  - id: c1
+    connector: sim
+    asset: l1/a1
+    points: [ { path: x, address: sine, type: float64 } ]
+";
+
+#[test]
+fn a_push_sink_takes_a_url_with_a_path_and_a_token() {
+    let c = Config::parse(PUSH).unwrap();
+    let sink = &c.sinks[0];
+    assert_eq!(sink.kind, SinkKind::HttpPush);
+    assert_eq!(
+        (sink.url.host.as_str(), sink.url.port),
+        ("ingest.example.com", 443)
+    );
+    assert!(sink.url.tls && !sink.retain);
+    let http = sink.http.as_ref().unwrap();
+    assert_eq!(
+        (http.path.as_str(), http.batch_max),
+        ("/v1/data?site=a", 100)
+    );
+
+    let bare = PUSH
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "http://10.0.0.1:8088",
+        )
+        .replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let sink = &Config::parse(&bare).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (8088, false));
+    assert_eq!(sink.http.as_ref().unwrap().path, "/");
+}
+
+#[test]
+fn a_push_sink_refuses_what_it_cannot_do() {
+    for (from, to, why) in [
+        (
+            "https://",
+            "http://",
+            "credentials are only sent over https://",
+        ),
+        (
+            "https://",
+            "mqtts://",
+            "expected a URL like https://host/path",
+        ),
+        (
+            "ingest.example.com",
+            "u:p@ingest.example.com",
+            "must not be part of the URL",
+        ),
+        (
+            "    queue:",
+            "    qos: 1\n    queue:",
+            "qos is not used by type http-push",
+        ),
+        (
+            "    queue:",
+            "    retain: true\n    queue:",
+            "retain is not used",
+        ),
+        (
+            "    queue:",
+            "    batch_max: 0\n    queue:",
+            "batch_max 0 is out of range",
+        ),
+    ] {
+        let e = err(&PUSH.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    batch_max: 5\n"));
+    assert!(
+        e.contains("batch_max is only valid for type http-push"),
+        "{e}"
+    );
 }

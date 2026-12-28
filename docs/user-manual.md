@@ -432,7 +432,10 @@ For several equal machines, write the points once under `templates` and let each
 ## Outputs and topics
 
 1. Open **Outputs** and select **Add an output**.
-2. Choose `type`: `mqtt-json` (JSON with one topic per point) or `mqtt-sparkplug` (Sparkplug B).
+2. Choose `type`: `mqtt-json` (JSON with one topic per point), `mqtt-sparkplug` (Sparkplug B) or
+   `http-push` (the JSON messages in HTTPS POST requests). For `http-push` the `url` is
+   `https://host/path`, a `password` without `username` is sent as a bearer token, and
+   [config.md](config.md#https-push-sink-type-http-push) says what the endpoint has to answer.
 3. Enter `url` (`mqtt://host:1883`, or `mqtts://host:8883` with TLS), `username`, `password`,
    `ca_file`, and for mutual TLS `client_cert_file` and `client_key_file`.
 4. Choose `queue.overflow`: `drop_oldest` keeps the newest data, `drop_newest` keeps the oldest.

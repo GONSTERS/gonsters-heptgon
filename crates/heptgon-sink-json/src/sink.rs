@@ -75,6 +75,9 @@ pub struct DeliverySettings {
     pub expire_every: Duration,
     /// How often the queue is synced to disk. `None` leaves it to the queue's own policy.
     pub sync_every: Option<Duration>,
+    /// Send the last value of every point again after a reconnect, as state. A broker needs it;
+    /// an endpoint that takes each message once does not.
+    pub republish_state: bool,
 }
 
 impl Default for DeliverySettings {
@@ -84,6 +87,7 @@ impl Default for DeliverySettings {
             replay_max_msgs_per_s: 10_000,
             expire_every: Duration::from_secs(1),
             sync_every: Some(Duration::from_secs(1)),
+            republish_state: true,
         }
     }
 }
@@ -330,6 +334,9 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 &self.setup.options,
             )?;
             self.send(m).await?;
+        }
+        if !self.setup.delivery.republish_state {
+            return Ok(());
         }
         for (sample, id) in self.latest.values() {
             // A record of this run that has not been sent yet goes out as live data itself;

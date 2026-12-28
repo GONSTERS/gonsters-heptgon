@@ -59,6 +59,12 @@ impl Password {
     pub fn new(value: String) -> Self {
         Self(value)
     }
+
+    /// The secret text. Call only where it is passed to the system that needs it.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Debug for Password {

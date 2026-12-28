@@ -1643,6 +1643,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-sink-http"
+version = "1.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "heptgon-buffer",
+ "heptgon-core",
+ "heptgon-mqtt",
+ "heptgon-sink-json",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "heptgon-sink-json"
 version = "1.3.0"
 dependencies = [
@@ -1756,6 +1776,7 @@ dependencies = [
  "heptgon-core",
  "heptgon-obs",
  "heptgon-plugin-host",
+ "heptgon-sink-http",
  "heptgon-sink-json",
  "heptgon-sink-sparkplug",
  "jsonschema",

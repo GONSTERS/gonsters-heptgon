@@ -21,6 +21,7 @@ heptgon-buffer.workspace = true
 heptgon-obs.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
+heptgon-sink-http.workspace = true
 heptgon-sink-json.workspace = true
 heptgon-sink-sparkplug.workspace = true
 heptgon-api.workspace = true

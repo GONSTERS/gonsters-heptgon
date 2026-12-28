@@ -50,8 +50,8 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique sink id. |
-| `type` | required | `mqtt-json` (JSON UNS) or `mqtt-sparkplug` (Sparkplug B v3.0). They are separate sinks: each has its own queue, encoder and lifecycle, and you can run both at once. |
-| `url` | required | `mqtt://`, `mqtts://` host:port. |
+| `type` | required | `mqtt-json` (JSON UNS), `mqtt-sparkplug` (Sparkplug B v3.0) or `http-push` (JSON UNS in HTTPS POST requests). They are separate sinks: each has its own queue and lifecycle, and you can run several at once. |
+| `url` | required | `mqtt://`, `mqtts://` host:port; for `http-push` `https://` or `http://` with a path. |
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
@@ -90,6 +90,37 @@ Use `qos: 0` if a host cannot accept QoS 1 from an edge node.
 
 **Commands.** Southbound is read-only. The only command accepted is `Node Control/Rebirth` = true on `NCMD`.
 Every other command metric and every `DCMD` is ignored, counted and logged by name only (FR-S07).
+
+### HTTPS push sink (`type: http-push`)
+
+POSTs the [JSON UNS](json-uns.md) messages to one URL, as `application/json`:
+
+```json
+[{"topic":"e/s/line/asset/data/x","payload":{"v":1,"q":"good","ts":"…","seq":7,"ep":"…","replay":false}}]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `batch_max` | `100` | Most messages in one request, 1 to 1000. A request also ends at about 512 KiB. |
+
+```yaml
+sinks:
+  - id: ingest
+    type: http-push
+    url: https://ingest.example.com/v1/uns
+    password: ${env:INGEST_TOKEN}     # without username: "Authorization: Bearer"
+    queue: { overflow: drop_oldest }
+```
+
+- With `username` the password is sent as Basic authentication. Credentials need `https://`.
+  `ca_file`, `client_cert_file` and `client_key_file` work as for MQTT.
+- A 2xx answer acknowledges the request. 400, 413 and 422 make Heptgon split it until the message
+  that is refused is alone; that one is dropped and counted as rejected. Every other answer,
+  redirects included, keeps the data in the queue and is tried again after 1 to 60 seconds. It
+  then arrives with `replay: true`.
+- The same message can arrive twice (an answer that got lost): use `ep` and `seq`.
+- `meta` and node status are sent too, so the endpoint also gets a message every `heartbeat_s`.
+- `mqtt_version`, `qos`, `client_id` and `retain` are refused. There is no retained state.
 
 ### `sinks[].queue`
 

@@ -1,0 +1,32 @@
+[package]
+name = "heptgon-sink-http"
+description = "HTTPS push transport for JSON UNS: batches of messages in one POST (FR-S06)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+heptgon-mqtt.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "sync", "io-util", "macros"] }
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+heptgon-buffer.workspace = true
+heptgon-core.workspace = true
+heptgon-sink-json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

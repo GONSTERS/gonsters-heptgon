@@ -129,9 +129,25 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "type": match s.kind {
                     heptgon_config::model::SinkKind::MqttJson => "mqtt-json",
                     heptgon_config::model::SinkKind::MqttSparkplug => "mqtt-sparkplug",
+                    heptgon_config::model::SinkKind::HttpPush => "http-push",
                 },
                 "sparkplug": sparkplug,
-                "url": format!("{}://{}:{}", if s.url.tls { "mqtts" } else { "mqtt" }, s.url.host, s.url.port),
+                "url": match &s.http {
+                    Some(h) => format!(
+                        "{}://{}:{}{}",
+                        if s.url.tls { "https" } else { "http" },
+                        s.url.host,
+                        s.url.port,
+                        // A query can carry a key: it is not shown.
+                        h.path.split('?').next().unwrap_or("/"),
+                    ),
+                    None => format!(
+                        "{}://{}:{}",
+                        if s.url.tls { "mqtts" } else { "mqtt" },
+                        s.url.host,
+                        s.url.port
+                    ),
+                },
                 "mqtt_version": match s.mqtt_version {
                     heptgon_config::model::MqttVersion::V311 => "3.1.1",
                     heptgon_config::model::MqttVersion::V5 => "5",

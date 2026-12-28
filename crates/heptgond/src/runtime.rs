@@ -20,7 +20,7 @@ use heptgon_connector_sdk::{ConnectionState, Event, Settings, supervise};
 use heptgon_core::quality::Quality;
 use heptgon_core::time::UtcTime;
 use heptgon_sink_json::client::{Events, LinkError, LinkSettings, Publisher};
-use heptgon_sink_json::encode::SharedConfig;
+use heptgon_sink_json::encode::{NodeInfo, SharedConfig};
 use heptgon_sink_json::sink::{ConnectionInfo, Input, SinkStatus, Update, run as run_sink};
 use heptgon_sink_sparkplug::sink::{
     Input as SparkplugInput, SinkStatus as SparkplugStatus, run as run_sparkplug_sink,
@@ -35,9 +35,9 @@ use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
-    StartError, connection_devices, connection_metas, link_settings, node_info, queue_config,
-    queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings,
-    sparkplug_setup,
+    StartError, connection_devices, connection_metas, http_options, link_settings, node_info,
+    queue_config, queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices,
+    sparkplug_link_settings, sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
 use crate::standby::{Compare, watch_active};
@@ -171,6 +171,7 @@ where
         match sink.kind {
             SinkKind::MqttJson => self.open_json_sink(config, sink),
             SinkKind::MqttSparkplug => self.open_sparkplug_sink(config, sink),
+            SinkKind::HttpPush => self.open_http_sink(config, sink),
         }
     }
 
@@ -244,6 +245,29 @@ where
         let link = link_settings(config, sink, &node)?;
         let (publisher, events) = (self.connect)(&link)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// HTTPS push: the JSON sink, its queue and its replay, over another transport (FR-S06).
+    fn open_http_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_http::connect(http_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    fn launch_json<P2: Publisher, E2: Events>(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+        node: NodeInfo,
+        publisher: P2,
+        events: E2,
+    ) -> Result<Launch<P, E, F>, RunError> {
         let (status_tx, status_rx) = watch::channel(SinkStatus::default());
         let setup = sink_setup(
             config,
