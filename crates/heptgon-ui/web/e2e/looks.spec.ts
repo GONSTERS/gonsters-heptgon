@@ -187,6 +187,7 @@ async function checkForm(page: Page, gateway: Gateway) {
   await open(page, gateway, 'edit/connection');
   const paste = page.locator('#points-paste');
   const append = page.locator('.import .acts button').first();
+  await page.locator('details.import summary').click();
 
   await paste.fill('path,address\na,b');
   await append.click();
@@ -301,6 +302,8 @@ for (const lang of ['en', 'id']) {
       // The language as chosen before, the theme as the system says.
       await page.emulateMedia({ colorScheme: theme });
       await page.addInitScript((l) => localStorage.setItem('heptgon.lang', l), lang);
+      // The forms with every step on one page.
+      await page.addInitScript(() => localStorage.setItem('heptgon.form-all', '1'));
       await page.goto(gateway.url);
       await expect(page.locator('html')).toHaveAttribute('lang', lang);
       await check(page, 'sign-in');
