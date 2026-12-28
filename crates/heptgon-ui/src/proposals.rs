@@ -197,6 +197,27 @@ fn references(item: &Item) -> Option<BTreeSet<String>> {
     secret_references(&item.value.to_string()).ok()
 }
 
+/// Where the query of a URL starts, if it may hold a key: any but the one that heptgon reads
+/// itself, `sslmode` of PostgreSQL.
+pub(crate) fn query_with_key(text: &str) -> Option<usize> {
+    let (at, _) = text.match_indices('?').next()?;
+    let query = &text[at + 1..];
+    let known = query
+        .strip_prefix("sslmode=")
+        .is_some_and(|mode| mode.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+    (text.contains("://") && !known && !query.is_empty()).then_some(at)
+}
+
+/// Whether a URL in the settings of an entry may hold a key.
+fn has_key(value: &Value) -> bool {
+    match value {
+        Value::String(text) => query_with_key(text).is_some(),
+        Value::Array(items) => items.iter().any(has_key),
+        Value::Object(fields) => fields.values().any(has_key),
+        _ => false,
+    }
+}
+
 /// All but the points: where an entry connects, and as whom.
 fn settings(item: &Item) -> Value {
     let mut value = item.value.clone();
@@ -207,7 +228,8 @@ fn settings(item: &Item) -> Value {
 }
 
 /// Decision 5: every entry of `new` that holds a secret was there with the same settings and no
-/// fewer references, and unless it is a removal none that held one is gone or other.
+/// fewer references, and unless it is a removal none that held one, or a key in a URL, is gone
+/// or other.
 fn keeps_secrets(old: &[Item], new: &[Item], removal: bool) -> bool {
     let same = |a: &Item, b: &Item| a.id == b.id && settings(a) == settings(b);
     let added_none = new.iter().all(|n| {
@@ -220,7 +242,8 @@ fn keeps_secrets(old: &[Item], new: &[Item], removal: bool) -> bool {
     });
     let kept = removal
         || old.iter().all(|o| {
-            references(o).is_some_and(|held| held.is_empty() || new.iter().any(|n| same(o, n)))
+            let bare = references(o).is_some_and(|held| held.is_empty()) && !has_key(&settings(o));
+            bare || new.iter().any(|n| same(o, n))
         });
     added_none && kept
 }

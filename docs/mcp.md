@@ -126,13 +126,13 @@ device. The reason is at most 1,000 characters in one line. Errors: `secret_rule
 `not_managed` (no `setup`), `file_unparsable`, and others that name the problem.
 
 An agent with Read and propose can learn from `check_change` whether a path that it names (`ca_file`, `private_key`, `trust_store`,
-`queue.dir` and others) exists and can be used by `heptgond`, never what is in it. The secret rule covers `${...}` references only. An
+`queue.dir` and others) exists and can be used by `heptgond`, never what is in it. The secret rule covers `${...}` references, and
+entries with a URL that has a query, which often holds a key: an agent sees `?...` in its place. An
 OPC UA connection with certificate identity holds none, so an agent can propose another endpoint for it; once an Engineer applies,
 `heptgond` signs in there with the gateway's client certificate.
 
-An Engineer sees proposals on **Proposals**: agent, reason, first the changed addresses (routing settings, templates and point
-addresses too), what changes a publish topic (the `asset` of a connection, the `type`, `group_id` and `edge_node_id` of an output)
-and what is removed, then the changed entries
+An Engineer sees proposals on **Proposals**: agent, reason, first every changed setting other than intervals and limits (addresses,
+identities, certificates, programs, topics, tables), the points with another address and what is removed, then the changed entries
 and lines. A change with more than 2000 lines to show cannot be applied there, unless it only removes an entry: make it on
 **Connections**, **Outputs** or **Config**. **Apply** checks the change again and applies it as any [change from the browser](ui.md#check-apply-go-back); the version
 note names the agent. **Reject** closes it. A proposal whose file has changed since is **outdated** and cannot be applied. If its

@@ -41,6 +41,7 @@ pub struct FleetSettings {
 /// More than these are not kept: what arrives comes from whoever may publish on the broker.
 const MAX_GATEWAYS: usize = 200;
 const MAX_CONNECTIONS: usize = 500;
+const MAX_ALL_CONNECTIONS: usize = 10_000;
 const MAX_PAYLOAD: usize = 4096;
 const MAX_TEXT: usize = 128;
 
@@ -122,6 +123,11 @@ fn take(seen: &mut Seen, topic: &str, payload: &[u8]) {
         }
         _ => return,
     };
+    // Names of the config are at most 64 characters.
+    if node.len() > MAX_TEXT || connection.is_some_and(|id| id.len() > MAX_TEXT) {
+        return;
+    }
+    let all: usize = seen.values().map(|g| g.connections.len()).sum();
     let key = (root, node.to_owned());
     if !seen.contains_key(&key) && (payload.is_empty() || seen.len() >= MAX_GATEWAYS) {
         return;
@@ -149,7 +155,7 @@ fn take(seen: &mut Seen, topic: &str, payload: &[u8]) {
             }
         }
         Some(id) => {
-            let full = gateway.connections.len() >= MAX_CONNECTIONS
+            let full = (gateway.connections.len() >= MAX_CONNECTIONS || all >= MAX_ALL_CONNECTIONS)
                 && !gateway.connections.contains_key(id);
             if let Ok(mut status) = serde_json::from_slice::<ConnectionStatus>(payload)
                 && !full
@@ -356,6 +362,28 @@ mod tests {
 
     fn at(text: &str) -> OffsetDateTime {
         OffsetDateTime::parse(text, &Rfc3339).unwrap()
+    }
+
+    #[test]
+    fn what_the_broker_sends_is_kept_within_a_total() {
+        let mut seen = Seen::new();
+        for node in 0..100 {
+            for id in 0..200 {
+                let topic = format!("e/s/_heptgon/n{node}/connections/c{id}/status");
+                take(&mut seen, &topic, br#"{"state":"online"}"#);
+            }
+        }
+        let kept: usize = seen.values().map(|g| g.connections.len()).sum();
+        assert_eq!(kept, MAX_ALL_CONNECTIONS);
+        // One that is known is still updated.
+        let known = "e/s/_heptgon/n0/connections/c0/status";
+        take(&mut seen, known, br#"{"state":"faulted"}"#);
+        let first = &seen[&("e/s".to_owned(), "n0".to_owned())];
+        assert_eq!(first.connections["c0"].state, "faulted");
+        let long = "c".repeat(MAX_TEXT + 1);
+        let mut seen = Seen::new();
+        take(&mut seen, &format!("e/s/_heptgon/{long}/status"), ONLINE);
+        assert!(seen.is_empty());
     }
 
     #[test]

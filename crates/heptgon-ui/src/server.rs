@@ -77,12 +77,17 @@ const READ_LIMIT: Duration = Duration::from_secs(30);
 const FINISH_LIMIT: Duration = Duration::from_secs(5);
 /// Each password check takes about 19 MiB and a CPU for a moment.
 const MAX_PASSWORD_CHECKS: usize = 2;
+/// Sign-ins that ask the directory at a time, and the longest that one may take.
+const MAX_DIRECTORY_CHECKS: usize = 4;
+const DIRECTORY_LIMIT: Duration = Duration::from_secs(15);
 const PASSWORD_QUEUE_LIMIT: Duration = Duration::from_secs(5);
 /// Drafts and CSV texts worked on at once: one may take tens of MiB.
 const MAX_TEXT_JOBS: usize = 2;
 const TEXT_QUEUE_LIMIT: Duration = Duration::from_secs(5);
 /// Audit entries kept in memory.
 const MAX_AUDIT: usize = 500;
+/// Of these, the ones of one actor with one result other than `ok`.
+const MAX_AUDIT_SAME: usize = 100;
 /// Longest search text for the values, in bytes.
 const MAX_SEARCH: usize = 1024;
 
@@ -390,6 +395,8 @@ struct Shared {
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
+    /// Apart from those: a directory that does not answer must not hold up local sign-ins.
+    directory_checks: Arc<Semaphore>,
     text_jobs: Arc<Semaphore>,
     daemon: DaemonClient,
     store: Arc<Store>,
@@ -536,6 +543,7 @@ impl AppState {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            directory_checks: Arc::new(Semaphore::new(MAX_DIRECTORY_CHECKS)),
             text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
             daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
             store: Arc::new(Store::new(
@@ -649,7 +657,13 @@ impl AppState {
         );
         let mut entries = lock(&self.0.audit);
         let id = entries.back().map_or(1, |last| last.id + 1);
-        if entries.len() == MAX_AUDIT {
+        // Refusals cost nothing to cause: many of one kind push out only each other.
+        let same = |e: &EventRecord| e.target == actor && e.state.as_deref() == Some(result);
+        if result != "ok" && entries.iter().filter(|e| same(e)).count() >= MAX_AUDIT_SAME {
+            if let Some(oldest) = entries.iter().position(same) {
+                entries.remove(oldest);
+            }
+        } else if entries.len() == MAX_AUDIT {
             entries.pop_front();
         }
         entries.push_back(EventRecord {
@@ -904,7 +918,8 @@ impl PendingLogin {
         password: &str,
         peer: SocketAddr,
     ) -> Result<(String, Proof), Failure> {
-        match sso::sign_in(ldap, typed, password).await {
+        let answer = timeout(DIRECTORY_LIMIT, sso::sign_in(ldap, typed, password)).await;
+        match answer.unwrap_or_else(|_| Err(SsoError::Unavailable("it takes too long".into()))) {
             Ok(role) => {
                 if let Some(attempt) = self.attempt.take() {
                     lock(&self.state.0.limiter).succeeded(&attempt);
@@ -966,7 +981,12 @@ async fn login(
         state: state.clone(),
         attempt: Some(attempt),
     };
-    let turn = Arc::clone(&shared.password_checks).acquire_owned();
+    let turns = if directory.is_some() {
+        &shared.directory_checks
+    } else {
+        &shared.password_checks
+    };
+    let turn = Arc::clone(turns).acquire_owned();
     let Ok(Ok(turn)) = timeout(PASSWORD_QUEUE_LIMIT, turn).await else {
         return Err(Failure::Busy);
     };
@@ -1361,15 +1381,7 @@ async fn user_change(
         return Err(Failure::OwnAccount);
     }
     let action = user_action("user-change", &name);
-    let work = move |users: &UserStore| {
-        if let Some(role) = role {
-            users.set_role(&name, role)?;
-        }
-        if let Some(password) = password {
-            users.set_password(&name, &password)?;
-        }
-        Ok(())
-    };
+    let work = move |users: &UserStore| users.update(&name, role, password.as_deref());
     on_users(&state, &writer.user, writer.peer, &action, work).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2449,6 +2461,7 @@ mod tests {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            directory_checks: Arc::new(Semaphore::new(MAX_DIRECTORY_CHECKS)),
             text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
@@ -2578,6 +2591,75 @@ mod tests {
         }
         drop(turns);
         assert!(matches!(answer.await, Err(Failure::BadRequest(_))));
+    }
+
+    /// Somebody at the sign-in page with names of the directory must not lock out everybody.
+    #[tokio::test]
+    async fn a_directory_that_does_not_answer_leaves_local_sign_in_alone() {
+        let (_dir, mut state) = state();
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Arc::get_mut(&mut state.0).unwrap().ldap = Some(LdapSettings {
+            url: format!("ldap://{}", silent.local_addr().unwrap()),
+            starttls: false,
+            ca_file: None,
+            user_dn: "uid={user},dc=x".into(),
+            search_base: "dc=x".into(),
+            user_filter: "(uid={user})".into(),
+            group_attribute: "memberOf".into(),
+            engineers: vec!["cn=eng,dc=x".into()],
+            viewers: vec!["cn=view,dc=x".into()],
+        });
+        for n in 0..4 {
+            let state = state.clone();
+            task::spawn(async move {
+                let body = Body(Login {
+                    user: format!("someone{n}"),
+                    password: PASSWORD.into(),
+                });
+                let peer = ConnectInfo(([10, 0, 1, n], 5000).into());
+                let _ = login(State(state), peer, HeaderMap::new(), body).await;
+            });
+        }
+        // The first two wait for the directory now.
+        for _ in 0..2 {
+            silent.accept().await.unwrap();
+        }
+        assert!(sign_in(&state, PASSWORD).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_refused_password_leaves_the_role_as_it_was() {
+        let (_dir, state) = state();
+        let writer = Writer {
+            user: "eng".into(),
+            peer: ([10, 0, 0, 7], 5000).into(),
+        };
+        let change = Body(UserChange {
+            role: Some(Role::Engineer),
+            password: Some("short".into()),
+        });
+        let answer = user_change(State(state.clone()), writer, Ok(Path("ana".into())), change);
+        assert!(matches!(answer.await, Err(Failure::PasswordLength)));
+        let ana = state.0.users.get("ana").unwrap().unwrap();
+        assert_eq!(ana.role, Role::Viewer);
+    }
+
+    /// A viewer, or anybody at the sign-in page, must not push the rest out.
+    #[tokio::test]
+    async fn refusals_do_not_push_other_entries_out_of_the_audit() {
+        let (_dir, state) = state();
+        let peer = ([10, 0, 0, 7], 5000).into();
+        state.audit("eng", "config-apply", "ok", peer);
+        for n in 0..600 {
+            let action = ["config-file", "user-list"][n % 2];
+            state.audit("ana", action, "forbidden", peer);
+            state.audit(UNKNOWN, "login", "denied", peer);
+        }
+        let entries = lock(&state.0.audit);
+        assert_eq!(entries.front().unwrap().kind, "config-apply");
+        assert_eq!(entries.len(), 201);
+        assert_eq!(entries.back().unwrap().id, 1201);
+        assert!(entries.iter().is_sorted_by_key(|e| e.id));
     }
 
     #[tokio::test]

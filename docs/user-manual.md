@@ -785,7 +785,7 @@ Add these to a point in the form or on **Config**.
 
 - `comm_failure`: no link to the device.
 - `timeout`: the device did not answer in time.
-- `type_mismatch`: the value does not fit the `type`.
+- `type_mismatch`: the value does not fit the `type`, or it is larger than 256 KiB.
 - `source_reported`: the device itself says the value is missing or wrong.
 - `non_finite`: the result is no number, for example after a division by zero.
 - `stale`: nothing new from the source for `stale_after_s`. The point is **Uncertain**.

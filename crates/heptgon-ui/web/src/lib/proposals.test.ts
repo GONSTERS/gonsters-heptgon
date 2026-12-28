@@ -74,3 +74,30 @@ test('routing settings, the sides of a template and the address of a point stand
     entries: [{ op: 'changed', kind: 'connection', id: 'c', keys: ['points'] }],
   });
 });
+
+test('a program, a certificate, a topic and a table stand first, and limits do not', () => {
+  const keysOf = (kind: 'connection' | 'sink', value: object) => {
+    const both = (v: object) => (kind === 'sink' ? lists([], [{ id: 'x', ...v }]) : lists([{ id: 'x', ...v }]));
+    return summarise(both({}), both(value)).first.map((f) => (f.what === 'address' ? f.key : f.what));
+  };
+  expect(keysOf('connection', { plugin: { path: '/p', sha256: 'a', settings: { interval_ms: 1 } } })).toEqual([
+    'plugin.path',
+    'plugin.sha256',
+    'plugin.settings.interval_ms',
+  ]);
+  expect(keysOf('connection', { processors: [{ path: '/p', interval_ms: 1 }] })).toEqual([
+    'processors.0.path',
+    'processors.0.interval_ms',
+  ]);
+  expect(keysOf('connection', { opcua: { trust_store: '/t', security_mode: 'none', username: 'u', sampling_ms: 1 } })).toEqual([
+    'opcua.trust_store',
+    'opcua.security_mode',
+    'opcua.username',
+  ]);
+  expect(keysOf('sink', { topic: 't', table: 'u', ca_file: '/c', queue: { dir: '/q', max_bytes: 1 }, qos: 1, batch_max: 5 })).toEqual([
+    'topic',
+    'table',
+    'ca_file',
+    'queue.dir',
+  ]);
+});

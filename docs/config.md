@@ -140,6 +140,9 @@ same series and time and overwrites itself. Delivery, `batch_max` (default 500),
 answers are those of the HTTPS push. `meta`, status and events are not written. InfluxDB 1.8 and 3
 accept the same lines at their write URLs; only 2.7 is tested.
 
+Put no password or token in the query of a URL (`?u=...&p=...`): whoever may read the config file sees
+it. Use `username` and `password`, which take a reference.
+
 ### PostgreSQL and TimescaleDB output (`type: postgresql`)
 
 ```yaml
@@ -152,6 +155,9 @@ sinks:
     table: plant.heptgon_samples              # default heptgon_samples
     queue: { overflow: drop_oldest }
 ```
+
+With `?sslmode=disable` the data goes over the network unencrypted, and whoever can stand between the
+gateway and the server can ask for the password. Use it for a server on the same machine only.
 
 The output only inserts. Create the table and a role that may insert, nothing more:
 

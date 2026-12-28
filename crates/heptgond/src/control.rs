@@ -389,14 +389,21 @@ fn select(conn: &ConnectionConfig, points: &[String]) -> Result<Vec<usize>, ApiE
 fn apart(node: &NodeConfig, conn: &ConnectionConfig) -> Result<ConnectionConfig, ConnectorError> {
     let mut conn = conn.clone();
     let id = conn.id.to_string();
-    if let Some(mqtt) = &mut conn.mqtt {
-        let base = mqtt
-            .client_id
-            .take()
-            .unwrap_or_else(|| format!("heptgon-{}-{id}", node.id));
+    let default = format!("heptgon-{}-{id}", node.id);
+    let mqtt = conn
+        .mqtt
+        .as_mut()
+        .map(|m| (&mut m.client_id, default.clone()));
+    // The defaults are those of `build_connector`.
+    let sparkplug = conn
+        .sparkplug
+        .as_mut()
+        .map(|s| (&mut s.client_id, format!("{default}-ingest")));
+    for (client_id, default) in mqtt.into_iter().chain(sparkplug) {
+        let base = client_id.take().unwrap_or(default);
         let random = Epoch::generate()
             .map_err(|e| ConnectorError::Config(format!("connection '{id}': client id: {e}")))?;
-        mqtt.client_id = Some(format!("{base}-test-{:08x}", random.as_u64() & 0xffff_ffff));
+        *client_id = Some(format!("{base}-test-{:08x}", random.as_u64() & 0xffff_ffff));
     }
     Ok(conn)
 }
@@ -1081,7 +1088,7 @@ connections:
         let object = serde_json::json!({ "é😀\"\n": "😀".repeat(2000), "z": [1, 2, 3] });
         let many = serde_json::json!(vec![serde_json::json!({ "a": "é" }); 10_000]);
         let nums = (0..10_000).map(Value::I32).collect();
-        let words = vec![Value::String("\"é".repeat(2000)); 1000];
+        let words = vec![Value::String("\"é".repeat(2000)); 40];
         [
             (5, Value::Json(object)),
             (5, Value::Json(many)),
@@ -1372,6 +1379,28 @@ connections:
             let first = id();
             assert!(first.starts_with(start), "{first}");
             assert_ne!(first, id());
+        }
+        for (extra, start) in [
+            ("", "heptgon-edge-01-c1-ingest-test-"),
+            (", client_id: line-7", "line-7-test-"),
+        ] {
+            let yaml = format!(
+                "\
+node: {{ id: edge-01, enterprise: e, site: s, hierarchy: [line, asset] }}
+sinks:
+  - {{ id: a, type: mqtt-json, url: 'mqtt://h:1883', queue: {{ overflow: drop_oldest }} }}
+connections:
+  - id: c1
+    connector: sparkplug
+    asset: l1/a1
+    sparkplug: {{ url: 'mqtt://h:1883', group_id: g, edge_node_id: n{extra} }}
+    points: [ {{ path: x, address: d/x, type: float64 }} ]
+"
+            );
+            let config = Config::parse(&yaml).unwrap();
+            let conn = apart(&config.node, &config.connections[0]).unwrap();
+            let id = conn.sparkplug.unwrap().client_id.unwrap_or_default();
+            assert!(id.starts_with(start), "{id}");
         }
     }
 

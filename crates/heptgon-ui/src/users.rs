@@ -286,6 +286,31 @@ impl UserStore {
         Ok(hash)
     }
 
+    /// Changes the role, the password or both of a user, or nothing at all.
+    ///
+    /// # Errors
+    /// As [`UserStore::set_role`] and [`UserStore::set_password`].
+    pub fn update(
+        &self,
+        name: &str,
+        role: Option<Role>,
+        password: Option<&str>,
+    ) -> Result<(), UserError> {
+        let hash = password.map(hash).transpose()?;
+        self.change(|users| {
+            if role.is_some_and(|r| r != Role::Engineer) && users.is_last_engineer(name) {
+                return Err(UserError::LastEngineer);
+            }
+            let user = users.users.get_mut(name);
+            let user = user.ok_or_else(|| UserError::Unknown(name.to_owned()))?;
+            user.role = role.unwrap_or(user.role);
+            if let Some(hash) = hash {
+                user.hash = hash;
+            }
+            Ok(())
+        })
+    }
+
     /// Changes what a user may do.
     ///
     /// # Errors

@@ -714,8 +714,16 @@ macro_rules! guarded {
     }};
 }
 
-async fn readyz<S: StatusSource>(State(app): State<Arc<App<S>>>) -> Response {
-    let r = app.source.readiness();
+/// Open, so without the token it does not tell the names of the sinks.
+async fn readyz<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    let mut r = app.source.readiness();
+    if !authorized(&headers, &app.token) {
+        for check in &mut r.checks {
+            if let Some(kind) = check.name.find(':') {
+                check.name.truncate(kind);
+            }
+        }
+    }
     let code = if r.ready {
         StatusCode::OK
     } else {
@@ -1257,11 +1265,12 @@ mod tests {
             "# TYPE x gauge\nx 1\n".into()
         }
         fn readiness(&self) -> Readiness {
-            Readiness::from_checks(vec![Check {
-                name: "config".into(),
+            let check = |name: &str| Check {
+                name: name.into(),
                 ok: !self.not_ready,
                 detail: None,
-            }])
+            };
+            Readiness::from_checks(vec![check("config"), check("sink:secret-customer")])
         }
         fn config(&self) -> serde_json::Value {
             serde_json::json!({ "node": { "id": "edge-01" } })
@@ -1630,8 +1639,12 @@ mod tests {
         assert_eq!(code, 503);
         let r: Readiness = serde_json::from_str(&body).unwrap();
         assert!(!r.ready && r.checks[0].name == "config");
-        let (code, _, _) = get_raw(addr, "/readyz", None).await;
+        // Any local program can ask, so the names of the sinks are only for the token.
+        assert!(!body.contains("secret-customer"), "{body}");
+        assert_eq!(r.checks[1].name, "sink");
+        let (code, _, body) = get_raw(addr, "/readyz", Some("Bearer t")).await;
         assert_eq!(code, 503);
+        assert!(body.contains("sink:secret-customer"), "{body}");
     }
 
     #[tokio::test]

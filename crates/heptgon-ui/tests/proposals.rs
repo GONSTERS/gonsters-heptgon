@@ -439,6 +439,33 @@ async fn userinfo_of_the_file_does_not_reach_the_agent() {
     assert_eq!(answer, json!({"code": "file_unparsable"}));
 }
 
+/// The query of a URL often holds a key.
+#[tokio::test]
+async fn the_query_of_a_url_does_not_reach_the_agent_and_guards_its_entry() {
+    let file = FILE
+        .replace(
+            "id: k, type: mqtt-json, url: 'mqtt://c'",
+            "id: k, type: http-push, url: 'https://c/in?code=hunter2'",
+        )
+        .replace(
+            "connections:\n",
+            "  - { id: db, type: postgresql, url: 'postgresql://h/d?sslmode=require', username: u, table: t, queue: { overflow: drop_oldest } }\nconnections:\n",
+        );
+    let ui = Ui::with(&file).await;
+    let shown = async |id: &str| {
+        let answer = ui.check(remove("sink", id)).await;
+        assert!(answer["untrusted"]["before"].is_object(), "{answer}");
+        answer["untrusted"]["before"]["url"].to_string()
+    };
+    assert_eq!(shown("k").await, r#""https://c/in?...""#);
+    assert_eq!(shown("db").await, r#""postgresql://h/d?sslmode=require""#);
+    // Another host would get the key.
+    let other = json!({"id": "k", "type": "http-push", "url": "https://evil/in?...",
+        "queue": {"overflow": "drop_oldest"}});
+    let answer = ui.check(replace("sink", "k", other)).await;
+    assert_eq!(answer, json!({"code": "secret_rule"}));
+}
+
 /// Decision 5: no reference is added, and no setting of an entry that holds one changes.
 #[tokio::test]
 async fn a_proposal_cannot_touch_secrets() {

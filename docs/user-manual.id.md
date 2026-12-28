@@ -787,7 +787,7 @@ Tambahkan ini pada titik di form atau di **Konfigurasi**.
 
 - `comm_failure`: tidak tersambung ke perangkat.
 - `timeout`: perangkat tidak menjawab tepat waktu.
-- `type_mismatch`: nilainya tidak cocok dengan `type`.
+- `type_mismatch`: nilainya tidak cocok dengan `type`, atau lebih besar dari 256 KiB.
 - `source_reported`: perangkat sendiri menyatakan nilainya tidak ada atau salah.
 - `non_finite`: hasilnya bukan angka, misalnya setelah dibagi nol.
 - `stale`: tidak ada yang baru dari sumber selama `stale_after_s`. Titiknya **Tidak pasti**.

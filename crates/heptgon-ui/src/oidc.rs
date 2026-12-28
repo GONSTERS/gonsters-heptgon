@@ -267,7 +267,8 @@ impl Oidc {
         Ok((url, state))
     }
 
-    fn remember(&self, state: String, entry: Pending) {
+    fn remember(&self, state: String, mut entry: Pending) {
+        entry.address = crate::limiter::client(entry.address);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|_, p| p.at.elapsed() < PENDING_FOR);
         let of_address = pending
@@ -408,6 +409,24 @@ mod tests {
             engineers: vec!["eng".into()],
             viewers: vec!["view".into()],
         }
+    }
+
+    /// One IPv6 client has many addresses. It must not push out the sign-ins of others.
+    #[test]
+    fn started_sign_ins_are_counted_by_client() {
+        let provider = Oidc::new(settings());
+        for n in 0..MAX_PENDING + 5 {
+            let peer = std::net::Ipv6Addr::from_bits((0x2001_0db8 << 96) + n as u128);
+            let entry = Pending {
+                nonce: String::new(),
+                verifier: String::new(),
+                address: peer.into(),
+                at: Instant::now(),
+            };
+            provider.remember(n.to_string(), entry);
+        }
+        let pending = provider.pending.lock().unwrap();
+        assert_eq!(pending.len(), MAX_PENDING_PER_ADDRESS);
     }
 
     #[test]
