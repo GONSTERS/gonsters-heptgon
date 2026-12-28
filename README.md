@@ -19,6 +19,10 @@ Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 > and its MCP access for AI agents ([`docs/mcp.md`](docs/mcp.md)) came in 1.2.0,
 > as did an experimental plugin protocol. New in 1.3.0: a warm standby, a view of many gateways, alarms
 > and events from OPC UA, TIA Portal import, backup and support bundle, and users in the web UI.
+> Since 1.3.0, not yet released: outputs to Kafka, HTTPS, InfluxDB and PostgreSQL, serial lines for Host Link,
+> MEWTOCOL, M-Bus and DNP3, processor plugins, browsing of EtherNet/IP and ADS, sign-in with a directory
+> (LDAP) or single sign-on (OpenID Connect), and guides for [AWS](docs/aws.md) and [Azure](docs/azure.md).
+> Security policy: [`SECURITY.md`](SECURITY.md).
 > See [`docs/quickstart.md`](docs/quickstart.md) to run it, [`docs/operations.md`](docs/operations.md) to operate it,
 > [`docs/json-uns.md`](docs/json-uns.md) and [`docs/sparkplug.md`](docs/sparkplug.md) to consume it.
 
@@ -39,8 +43,8 @@ UNS consumers are separate software.
 ```
 OPC UA | S7 | SLMP | M-Bus | MTConnect | DNP3 | SNMP | BACnet/IP | 60870-5-104 | ADS | EtherNet/IP | FINS | Modbus | MQTT | simulator
    -> connector runtime -> canonical samples -> mapping / processing
-   -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink
-   -> external MQTT broker (UNS) -> separate consumer products
+   -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink / optional outputs (Kafka, HTTPS, InfluxDB, PostgreSQL)
+   -> external MQTT broker (UNS) or database, stream, endpoint -> separate consumer products
 ```
 
 The product specification is [`docs/PRD.md`](docs/PRD.md). Architecture decisions are

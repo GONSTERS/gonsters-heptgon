@@ -50,8 +50,8 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | Unique sink id. |
-| `type` | required | `mqtt-json` (JSON UNS), `mqtt-sparkplug` (Sparkplug B v3.0), `http-push` (JSON UNS in HTTPS POST requests), `influxdb` or `postgresql`. They are separate sinks: each has its own queue and lifecycle, and you can run several at once. |
-| `url` | required | `mqtt://`, `mqtts://` host:port; for `http-push` and `influxdb` `https://` or `http://` with a path; for `postgresql` `postgresql://host/database`. |
+| `type` | required | `mqtt-json` (JSON UNS), `mqtt-sparkplug` (Sparkplug B v3.0), `http-push` (JSON UNS in HTTPS POST requests), `kafka`, `influxdb` or `postgresql`. They are separate sinks: each has its own queue and lifecycle, and you can run several at once. |
+| `url` | required | `mqtt://`, `mqtts://` host:port; for `http-push` and `influxdb` `https://` or `http://` with a path; for `postgresql` `postgresql://host/database`; for `kafka` `kafkas://` or `kafka://` host:port. |
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |

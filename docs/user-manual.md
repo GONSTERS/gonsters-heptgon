@@ -355,6 +355,10 @@ DM100  DM110.3  MR1201       Keyence
 DT100  DT110.3  R10A         Panasonic
 ```
 
+Host Link, MEWTOCOL, M-Bus and DNP3 also work over a serial line: give `device` (for example
+`/dev/ttyUSB0`), `baud`, `parity` and `stop_bits` instead of `host` and `port`. The service needs
+access to the port, as for Modbus RTU. Serial lines have been tested with simulators only.
+
 ### Energy and buildings (iec104, dnp3, mbus, bacnet)
 
 ```
@@ -445,11 +449,16 @@ For several equal machines, write the points once under `templates` and let each
    `https://host/path`, a `password` without `username` is sent as a bearer token, and
    [config.md](config.md#https-push-sink-type-http-push) says what the endpoint has to answer.
    `influxdb` and `postgresql` write the samples into a database: see
-   [config.md](config.md#influxdb-output-type-influxdb).
+   [config.md](config.md#influxdb-output-type-influxdb). `kafka` writes the JSON messages into one
+   topic of Apache Kafka: the `url` is `kafkas://host:9093`, see
+   [config.md](config.md#kafka-output-type-kafka).
 3. Enter `url` (`mqtt://host:1883`, or `mqtts://host:8883` with TLS), `username`, `password`,
    `ca_file`, and for mutual TLS `client_cert_file` and `client_key_file`.
 4. Choose `queue.overflow`: `drop_oldest` keeps the newest data, `drop_newest` keeps the oldest.
 5. **Save to the draft**, **Check**, apply.
+
+To send to a cloud broker, follow [aws.md](aws.md) (AWS IoT Core: set `retain` to off) or
+[azure.md](azure.md) (not tested against Azure).
 
 The JSON output publishes these topics:
 
@@ -667,6 +676,8 @@ The gateway service goes on. Settings, users and certificate stay.
 1. Open **Outputs**: is it connected, do values wait, what is the last error?
 2. Check `url`, user, password, certificate and the rights of the user on the broker.
 3. Sparkplug with a primary host: the host has to be online.
+4. The log says `no acknowledgement from the broker within 30 s`: the broker drops messages over a
+   limit. For AWS IoT Core set `retain` to off ([aws.md](aws.md)).
 
 ### The pages do not work
 

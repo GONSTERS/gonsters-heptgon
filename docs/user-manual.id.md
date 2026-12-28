@@ -356,6 +356,10 @@ DM100  DM110.3  MR1201       Keyence
 DT100  DT110.3  R10A         Panasonic
 ```
 
+Host Link, MEWTOCOL, M-Bus, dan DNP3 juga bisa lewat jalur serial: isi `device` (misalnya
+`/dev/ttyUSB0`), `baud`, `parity`, dan `stop_bits` sebagai ganti `host` dan `port`. Layanan perlu
+akses ke port itu, sama seperti Modbus RTU. Jalur serial baru diuji dengan simulator.
+
 ### Energi dan gedung (iec104, dnp3, mbus, bacnet)
 
 ```
@@ -446,11 +450,16 @@ Untuk beberapa mesin yang sama, tulis titik sekali di `templates`, lalu tiap kon
    `https://host/path`, `password` tanpa `username` dikirim sebagai bearer token, dan jawaban yang
    diharapkan dari penerima ada di [config.md](config.md#https-push-sink-type-http-push).
    `influxdb` dan `postgresql` menulis sampel ke database: lihat
-   [config.md](config.md#influxdb-output-type-influxdb).
+   [config.md](config.md#influxdb-output-type-influxdb). `kafka` menulis pesan JSON ke satu topic
+   Apache Kafka: `url` berbentuk `kafkas://host:9093`, lihat
+   [config.md](config.md#kafka-output-type-kafka).
 3. Isi `url` (`mqtt://host:1883`, atau `mqtts://host:8883` dengan TLS), `username`, `password`,
    `ca_file`, dan untuk mutual TLS `client_cert_file` serta `client_key_file`.
 4. Pilih `queue.overflow`: `drop_oldest` menyimpan data terbaru, `drop_newest` menyimpan yang lama.
 5. **Simpan ke draf**, **Periksa**, terapkan.
+
+Untuk mengirim ke broker cloud, ikuti [aws.md](aws.md) (AWS IoT Core: matikan `retain`) atau
+[azure.md](azure.md) (belum diuji ke Azure).
 
 Tujuan JSON menerbitkan topic berikut:
 
@@ -668,6 +677,8 @@ Layanan gateway tetap berjalan. Pengaturan, pengguna, dan sertifikat tetap ada.
 1. Buka **Tujuan**: tersambung atau tidak, ada nilai menunggu, apa error terakhirnya?
 2. Periksa `url`, pengguna, kata sandi, sertifikat, dan hak pengguna di broker.
 3. Sparkplug dengan primary host: host harus online.
+4. Log berbunyi `no acknowledgement from the broker within 30 s`: broker membuang pesan yang melewati
+   batasnya. Untuk AWS IoT Core matikan `retain` ([aws.md](aws.md)).
 
 ### Halaman tidak berfungsi
 
