@@ -123,6 +123,11 @@ impl MqttState {
         // remove packet ids of incoming qos2 publishes
         self.incoming_pub.clear();
 
+        // Heptgon patch: none of this belongs to the next connection. A collision that is kept
+        // stops all requests of a new session, whose broker never acknowledges it.
+        self.collision = None;
+        self.events
+            .retain(|e| matches!(e, Event::Incoming(Incoming::Publish(_))));
         self.await_pingresp = false;
         self.collision_ping_count = 0;
         self.inflight = 0;
