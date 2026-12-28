@@ -1,8 +1,9 @@
 <script lang="ts">
   import Mark from '../components/Mark.svelte';
   import { ApiError, post } from '../lib/api';
-  import { accountError } from '../lib/account';
+  import { accountError, fromDirectory } from '../lib/account';
   import { t } from '../lib/i18n';
+  import { session } from '../lib/session.svelte';
 
   let current = $state('');
   let next = $state('');
@@ -30,6 +31,9 @@
 </script>
 
 <h1>{t('account_title')}</h1>
+{#if session.user && fromDirectory(session.user.user)}
+  <p>{t('account_directory')}</p>
+{:else}
 <p class="soft">{t('account_about')}</p>
 <form onsubmit={submit}>
   {#if problem}
@@ -48,6 +52,7 @@
   <p class="soft">{t('users_password_rule')}</p>
   <button class="b p" disabled={busy}>{t('account_title')}</button>
 </form>
+{/if}
 
 <style>
   form {

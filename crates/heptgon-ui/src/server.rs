@@ -49,8 +49,9 @@ use crate::fleet::{Fleet, View as FleetView};
 use crate::limiter::{self, Attempt, Limiter};
 use crate::mcp;
 use crate::proposals::{self, Proposal, ProposalStore, State as ProposalState};
-use crate::sessions::Sessions;
+use crate::sessions::{Proof, Sessions};
 use crate::settings::Settings;
+use crate::sso::{self, LdapSettings, SsoError};
 use crate::store::{Store, StoreError, Version};
 use crate::stream::WriteLimit;
 use crate::update::{Checker, Update};
@@ -360,6 +361,7 @@ struct Shared {
     hosts: Vec<String>,
     tls: bool,
     users: UserStore,
+    ldap: Option<LdapSettings>,
     agents: AgentStore,
     proposals: Arc<ProposalStore>,
     mcp: bool,
@@ -391,6 +393,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Failure {
     SignedOut,
     BadCredentials,
+    DirectoryUnavailable,
     TooManyAttempts(Duration),
     BadOrigin,
     Forbidden,
@@ -421,6 +424,9 @@ impl IntoResponse for Failure {
         let (status, code) = match self {
             Self::SignedOut => (StatusCode::UNAUTHORIZED, "signed_out"),
             Self::BadCredentials => (StatusCode::UNAUTHORIZED, "bad_credentials"),
+            Self::DirectoryUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, "directory_unavailable")
+            }
             Self::TooManyAttempts(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             Self::BadOrigin => (StatusCode::FORBIDDEN, "bad_origin"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
@@ -502,6 +508,7 @@ impl AppState {
             updates: Checker::new(settings.update_url.clone()),
             fleet: Fleet::new(settings.fleet.clone()),
             users,
+            ldap: settings.ldap.clone(),
             agents: AgentStore::new(&settings.state_dir),
             proposals: Arc::new(ProposalStore::new(&settings.state_dir)),
             mcp: settings.mcp_enabled,
@@ -705,18 +712,24 @@ impl AppState {
         let now = Instant::now();
         let session = lock(&self.0.sessions).find(id, now);
         let session = session.ok_or(Failure::SignedOut)?;
-        // While the file cannot be read, nobody is let in, and the session waits.
-        let user = self.0.users.get(&session.user).map_err(internal)?;
-        let Some(user) = user.filter(|user| user.hash == session.hash) else {
-            lock(&self.0.sessions).end(id);
-            return Err(Failure::SignedOut);
+        let role = match &session.proof {
+            Proof::Directory(role) => *role,
+            Proof::Local(hash) => {
+                // While the file cannot be read, nobody is let in, and the session waits.
+                let user = self.0.users.get(&session.user).map_err(internal)?;
+                let Some(user) = user.filter(|user| user.hash == *hash) else {
+                    lock(&self.0.sessions).end(id);
+                    return Err(Failure::SignedOut);
+                };
+                user.role
+            }
         };
         if single(headers, HeaderName::from_static(ACTIVE_HEADER)) == Some("1") {
             lock(&self.0.sessions).touch(id, now);
         }
         Ok(SignedIn {
             user: session.user,
-            role: user.role,
+            role,
         })
     }
 }
@@ -844,6 +857,44 @@ impl PendingLogin {
     }
 }
 
+impl PendingLogin {
+    /// As [`Self::check`], with the directory.
+    async fn ask(
+        mut self,
+        ldap: &LdapSettings,
+        typed: &str,
+        account: &str,
+        password: &str,
+        peer: SocketAddr,
+    ) -> Result<(String, Proof), Failure> {
+        match sso::sign_in(ldap, typed, password).await {
+            Ok(role) => {
+                if let Some(attempt) = self.attempt.take() {
+                    lock(&self.state.0.limiter).succeeded(&attempt);
+                }
+                self.state.audit(account, "login", "ok", peer);
+                Ok((account.to_owned(), Proof::Directory(role)))
+            }
+            Err(e @ (SsoError::Refused | SsoError::NoRole)) => {
+                // It stays counted. Without the right password the text may be anything.
+                self.attempt = None;
+                let name = if e == SsoError::NoRole {
+                    account
+                } else {
+                    UNKNOWN
+                };
+                self.state.audit(name, "login", "denied", peer);
+                Err(Failure::BadCredentials)
+            }
+            Err(e) => {
+                // Dropped with the attempt in place, so it is not counted.
+                tracing::error!("sign-in: {e}");
+                Err(Failure::DirectoryUnavailable)
+            }
+        }
+    }
+}
+
 impl Drop for PendingLogin {
     fn drop(&mut self) {
         if let Some(attempt) = self.attempt.take() {
@@ -860,8 +911,19 @@ async fn login(
     Body(Login { user, password }): Body<Login>,
 ) -> Result<Response, Failure> {
     let shared = &state.0;
+    // A name of the users file is never asked of the directory.
+    let directory = match (&shared.ldap, sso::account_name(&user)) {
+        (Some(ldap), Some(account)) if shared.users.get(&user).map_err(internal)?.is_none() => {
+            Some((ldap.clone(), account))
+        }
+        _ => None,
+    };
+    // Spelled one way, so that changing the case does not start a new count.
+    let counted = directory
+        .as_ref()
+        .map_or(user.as_str(), |(_, a)| a.as_str());
     let attempt = lock(&shared.limiter)
-        .begin(&user, peer.ip(), Instant::now())
+        .begin(counted, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
     let pending = PendingLogin {
         state: state.clone(),
@@ -873,18 +935,27 @@ async fn login(
     };
     let name = user.clone();
     // Goes on when the client is gone, so the turn and the counting belong in here.
-    let checked = task::spawn_blocking(move || {
-        let _turn = turn;
-        pending.check(&name, &password, peer)
-    });
-    let verified = checked.await.map_err(internal)??;
+    let (user, proof) = if let Some((ldap, account)) = directory {
+        let checked = task::spawn(async move {
+            let _turn = turn;
+            pending.ask(&ldap, &name, &account, &password, peer).await
+        });
+        checked.await.map_err(internal)??
+    } else {
+        let checked = task::spawn_blocking(move || {
+            let _turn = turn;
+            let verified = pending.check(&name, &password, peer)?;
+            Ok::<_, Failure>((name, Proof::Local(verified.hash)))
+        });
+        checked.await.map_err(internal)??
+    };
     // Only out here, so that a client that is gone leaves no session.
     let id = {
         let mut sessions = lock(&shared.sessions);
         if let Some(old) = state.session_id(&headers) {
             sessions.end(old);
         }
-        let id = sessions.start(&user, &verified.hash, Instant::now());
+        let id = sessions.start(&user, proof, Instant::now());
         id.map_err(internal)?
     };
     Ok((StatusCode::NO_CONTENT, state.set_cookie(&id, "")).into_response())
@@ -1205,6 +1276,10 @@ async fn own_password(
         return Err(Failure::NotActive);
     }
     let name = signed_in.user;
+    // The directory keeps that password.
+    if sso::is_directory(&name) {
+        return Err(Failure::Forbidden);
+    }
     let attempt = lock(&state.0.limiter)
         .begin(&name, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
@@ -1790,6 +1865,10 @@ async fn agent_create(
     Body(NewAgent { name, scope, days }): Body<NewAgent>,
 ) -> Result<Response, Failure> {
     let action = agent_action("agent-create", &name);
+    // A token lasts only as long as the local account of its maker.
+    if sso::is_directory(&writer.user) {
+        return Err(Failure::Forbidden);
+    }
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
     let creator = writer.user.clone();
     let users = state.users().clone();
@@ -2225,6 +2304,7 @@ mod tests {
             hosts: vec!["gw".into()],
             tls: true,
             users,
+            ldap: None,
             agents: AgentStore::new(dir.path()),
             proposals: Arc::new(ProposalStore::new(dir.path())),
             mcp: false,

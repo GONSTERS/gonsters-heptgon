@@ -28,6 +28,7 @@
       case 'too_many_attempts':
         return t('too_many_attempts', { wait: duration(problem.retryAfter) });
       case 'bad_credentials':
+      case 'directory_unavailable':
       case 'busy':
       case 'no_connection':
         return t(problem.code);

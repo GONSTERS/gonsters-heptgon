@@ -7,6 +7,7 @@
   import { t } from '../lib/i18n';
   import { prefs } from '../lib/prefs.svelte';
   import { session } from '../lib/session.svelte';
+  import { fromDirectory } from '../lib/account';
   import type { Agent, Scope } from '../lib/types';
 
   const engineer = session.user?.role === 'engineer';
@@ -89,6 +90,9 @@
 {#if !engineer}
   <p>{t('agents_engineers')}</p>
 {:else}
+  {#if fromDirectory(session.user!.user)}
+    <p>{t('account_directory')}</p>
+  {:else}
   <form onsubmit={create}>
     <label class="field">
       {t('agents_name')}
@@ -108,6 +112,7 @@
     </label>
     <button class="b p" type="submit" disabled={busy}>{t('agents_create')}</button>
   </form>
+  {/if}
 
   {#if failed}<p class="f" role="alert"><Mark state="fault" />{message(failed)}</p>{/if}
 

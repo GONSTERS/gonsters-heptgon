@@ -22,6 +22,16 @@ listen: 127.0.0.1:8443
 #  cert: /var/lib/heptgon-ui/tls/cert.pem
 #  key: /var/lib/heptgon-ui/tls/key.pem
 
+# Let the accounts of a directory sign in too (docs/ui.md). Off by default.
+# sso:
+#   ldap:
+#     url: ldaps://dc.plant.example
+#     user_dn: '{user}@plant.example'
+#     search_base: 'dc=plant,dc=example'
+#     user_filter: '(sAMAccountName={user})'
+#     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
+#     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
+
 # AI agents (MCP at /mcp, docs/mcp.md). Off unless enabled. Needs `tls`, also on loopback, to create tokens.
 # Read access shows the config and values to the agent's model provider.
 #mcp:

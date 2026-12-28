@@ -76,6 +76,10 @@ impl Answer {
 
 impl Ui {
     fn new(with_tls: bool) -> Self {
+        Self::with(with_tls, |_| {})
+    }
+
+    fn with(with_tls: bool, change: impl FnOnce(&mut Settings)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings {
             listen: "127.0.0.1:0".parse().unwrap(),
@@ -89,7 +93,9 @@ impl Ui {
             mcp_enabled: false,
             update_url: None,
             fleet: None,
+            ldap: None,
         };
+        change(&mut settings);
         if with_tls {
             let created = tls::create(&settings, &["gw.example".into()]).unwrap();
             settings.tls = Some(created.files);
@@ -925,4 +931,32 @@ async fn accounts_are_managed_by_an_engineer_over_tls() {
     assert_eq!(ui.session(&viewer, false).await.status, 200);
     ui.session(&other, false).await.is(401, "signed_out");
     assert!(ui.users.verify("ana", new).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_asked_leaves_local_accounts_working() {
+    let ui = Ui::with(true, |settings| {
+        settings.ldap = Some(heptgon_ui::sso::LdapSettings {
+            url: "ldap://127.0.0.1:1".into(),
+            starttls: false,
+            ca_file: None,
+            user_dn: "uid={user},dc=x".into(),
+            search_base: "dc=x".into(),
+            user_filter: "(uid={user})".into(),
+            group_attribute: "memberOf".into(),
+            engineers: vec!["cn=e,dc=x".into()],
+            viewers: Vec::new(),
+        });
+    });
+    ui.sign_in().await;
+    // Not the password's fault, so never counted as a failed attempt.
+    for _ in 0..20 {
+        let answer = ui.login_from(PEER, "jane", PASSWORD).await;
+        answer.is(503, "directory_unavailable");
+    }
+    // A local account is never asked of the directory.
+    let answer = ui.login_from(PEER, "ana", &wrong()).await;
+    answer.is(401, "bad_credentials");
+    let answer = ui.login_from(PEER, "a*)(uid=*", PASSWORD).await;
+    answer.is(401, "bad_credentials");
 }

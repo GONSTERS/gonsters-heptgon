@@ -1,0 +1,38 @@
+dn: ou=people,dc=example,dc=org
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=example,dc=org
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=erin,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: erin
+cn: Erin
+sn: Engineer
+userPassword: pw-erin
+
+dn: uid=vic,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: vic
+cn: Vic
+sn: Viewer
+userPassword: pw-vic
+
+dn: uid=noa,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: noa
+cn: Noa
+sn: Nobody
+userPassword: pw-noa
+
+dn: cn=engineers,ou=groups,dc=example,dc=org
+objectClass: groupOfUniqueNames
+cn: engineers
+uniqueMember: uid=erin,ou=people,dc=example,dc=org
+
+dn: cn=viewers,ou=groups,dc=example,dc=org
+objectClass: groupOfUniqueNames
+cn: viewers
+uniqueMember: uid=vic,ou=people,dc=example,dc=org

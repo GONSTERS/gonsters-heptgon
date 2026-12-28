@@ -260,6 +260,7 @@ mod tests {
             mcp_enabled: true,
             update_url: None,
             fleet: None,
+            ldap: None,
         };
         let users = UserStore::open(dir.path()).unwrap();
         let state = AppState::new(&settings, users).unwrap();

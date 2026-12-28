@@ -14,6 +14,7 @@ pub mod server;
 mod sessions;
 pub mod settings;
 pub mod setup;
+pub mod sso;
 pub mod store;
 mod stream;
 pub mod tls;

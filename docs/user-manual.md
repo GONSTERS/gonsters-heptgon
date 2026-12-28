@@ -47,6 +47,10 @@ use a system that reads from the broker.
 - A session ends after 30 minutes without use, after 12 hours, and when the web service restarts.
 - After 5 wrong passwords, sign-in waits 1 minute, then longer, up to 15 minutes.
 
+If your plant has connected a directory (LDAP or Active Directory), sign in with your directory
+name and password in the same form. Your name is shown as `ldap:name`. Change that password in the
+directory, not here. These accounts cannot create agent tokens.
+
 ## First start on a new gateway
 
 An administrator installs the two packages and prepares the web pages once.

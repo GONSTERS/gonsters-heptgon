@@ -7,15 +7,25 @@ use std::time::Duration;
 use sha2::{Digest as _, Sha256};
 use tokio::time::Instant;
 
+use crate::users::Role;
+
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const LONGEST: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_PER_USER: usize = 20;
 
+/// What a session rests on.
+#[derive(Clone)]
+pub(crate) enum Proof {
+    /// The user's stored password hash at sign-in. Another one means another user or password.
+    Local(String),
+    /// The role the directory gave at sign-in, until the session ends (ADR-0051).
+    Directory(Role),
+}
+
 #[derive(Clone)]
 pub(crate) struct Session {
     pub(crate) user: String,
-    /// The user's stored password hash at sign-in. Another one means another user or password.
-    pub(crate) hash: String,
+    pub(crate) proof: Proof,
     started: Instant,
     active: Instant,
 }
@@ -38,7 +48,7 @@ impl Sessions {
     }
 
     /// Starts a session and returns its id. The oldest one of the user goes if there are too many.
-    pub(crate) fn start(&mut self, user: &str, hash: &str, now: Instant) -> io::Result<String> {
+    pub(crate) fn start(&mut self, user: &str, proof: Proof, now: Instant) -> io::Result<String> {
         self.remove_ended(now);
         let id = heptgon_api::generate_token()?;
         let of_user = || self.by_id.iter().filter(|(_, s)| s.user == user);
@@ -49,7 +59,7 @@ impl Sessions {
         }
         let session = Session {
             user: user.to_owned(),
-            hash: hash.to_owned(),
+            proof,
             started: now,
             active: now,
         };
@@ -78,7 +88,7 @@ impl Sessions {
     /// The user of this session has a new password, and this session goes on with it.
     pub(crate) fn rehash(&mut self, id: &[u8], hash: &str) {
         if let Some(session) = self.by_id.get_mut(&key(id)) {
-            hash.clone_into(&mut session.hash);
+            session.proof = Proof::Local(hash.to_owned());
         }
     }
 
@@ -92,16 +102,20 @@ impl Sessions {
 mod tests {
     use super::*;
 
+    fn proof() -> Proof {
+        Proof::Local("h".into())
+    }
+
     #[test]
     fn a_user_has_at_most_20_sessions_and_the_oldest_goes_first() {
         let mut sessions = Sessions::default();
         let start = Instant::now();
-        let other = sessions.start("bo", "h", start).unwrap();
+        let other = sessions.start("bo", proof(), start).unwrap();
         let mut ids = Vec::new();
         let mut now = start;
         for _ in 0..21 {
             now += Duration::from_secs(1);
-            ids.push(sessions.start("ana", "h", now).unwrap());
+            ids.push(sessions.start("ana", proof(), now).unwrap());
         }
         assert!(sessions.find(ids[0].as_bytes(), now).is_none());
         for id in ids[1..].iter().chain([&other]) {
@@ -115,7 +129,7 @@ mod tests {
         let mut sessions = Sessions::default();
         let now = Instant::now();
         for user in ["ana", "bo"] {
-            sessions.start(user, "h", now).unwrap();
+            sessions.start(user, proof(), now).unwrap();
         }
         assert!(sessions.find(b"another", now + IDLE).is_none());
         assert_eq!(sessions.by_id.len(), 0);

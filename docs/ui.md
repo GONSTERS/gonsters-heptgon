@@ -268,6 +268,46 @@ A session ends after 30 minutes without use, after 12 hours, and when `heptgon-u
 one address, or 20 from one address for any accounts, sign-in from there is blocked for 1 minute, then longer after each further failure,
 up to 15 minutes.
 
+## Sign-in with a directory (LDAP, Active Directory)
+
+The web UI can let the people of a directory sign in with the same form. Local accounts keep working,
+also when the directory cannot be reached. Keep at least one local Engineer for that case.
+
+```yaml
+sso:
+  ldap:
+    url: ldaps://dc.plant.example            # or ldap://... with `starttls: true`
+    # ca_file: /etc/heptgon-ui/ldap-ca.pem   # default: the certificates of the system
+    user_dn: '{user}@plant.example'          # the name to bind with
+    search_base: 'dc=plant,dc=example'
+    user_filter: '(sAMAccountName={user})'
+    # group_attribute: memberOf              # the default
+    engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
+    viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
+```
+
+For OpenLDAP, `user_dn` is for example `uid={user},ou=people,dc=example`, and `user_filter` is
+`(uid={user})`. The server needs the `memberof` overlay, or another attribute that lists the groups on
+the entry of the person. If people may read only their own entry, set `search_base` to that entry:
+`uid={user},ou=people,dc=example`.
+
+How it works:
+
+- A name in the users file is always a local account. The directory is asked for other names only.
+- Heptgon binds as the person, finds exactly one entry and reads its groups. It uses no service
+  account and stores no directory password.
+- A person in none of the listed groups cannot sign in. Groups are compared by their full
+  distinguished name, without regard to case. Nested groups are not followed.
+- The audit and the screen show the account as `ldap:name`.
+- The role is read at sign-in and holds until the session ends (30 minutes without use, 12 hours at
+  most). To stop someone at once, restart `heptgon-ui`.
+- Such an account has no password to change here and cannot create agent tokens.
+- A password is sent over TLS only. Plain `ldap://` without `starttls` is accepted for a server on the
+  same machine.
+
+Tested against OpenLDAP 2.4 ([testenv/ldap/run.sh](../testenv/ldap/run.sh)). Active Directory has not
+been tested.
+
 ## Reach it from another machine
 
 On any address except loopback, the UI needs a certificate, or it does not start.

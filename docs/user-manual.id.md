@@ -47,6 +47,10 @@ Untuk tren, pakai sistem yang membaca dari broker.
 - Sesi berakhir setelah 30 menit tidak dipakai, setelah 12 jam, dan saat layanan web dinyalakan ulang.
 - Setelah 5 kali salah kata sandi, masuk ditahan 1 menit, lalu makin lama sampai 15 menit.
 
+Kalau pabrikmu sudah menyambungkan direktori (LDAP atau Active Directory), masuk dengan nama dan
+kata sandi direktori di formulir yang sama. Namamu tampil sebagai `ldap:nama`. Kata sandi itu diganti
+di direktori, bukan di sini. Akun seperti ini tidak bisa membuat token agen.
+
 ## Pertama kali pada gateway baru
 
 Administrator memasang dua paket dan menyiapkan halaman web satu kali.
