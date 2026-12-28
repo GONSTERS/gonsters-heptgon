@@ -421,6 +421,8 @@ The point becomes `motor/speed`. Its topic moves, and the old retained message s
 - A calculated point can use another calculated point, but not in a circle. A bad input gives a
   bad result.
 - In the points table, **Columns** adds `filter`, `aggregate`, `expression` and `sample`.
+- For your own program over several signals, add `processors` to the connection in the config
+  file (experimental). The program is installed on the gateway by an administrator.
 
 ### Templates
 

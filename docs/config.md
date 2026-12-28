@@ -225,6 +225,9 @@ the PLC or use a cycle counter. `deadband` and `heartbeat_s` are refused.
 **Derived from derived** (FR-D13): an input can be another derived point, in any order in the file.
 They are computed inputs first. Points that use each other in a circle are refused.
 
+**Your own code** (FR-D14, experimental): `processors` of a connection, see
+[processors.md](processors.md).
+
 **Another connection** (FR-D11): an input is a path on the same connection, or
 `<connection>:<path>` on another one, for example `expression: '[meter:power] / parts'` or
 `aggregate: { of: 'meter:power', function: mean, window_s: 60 }`. The two are polled on their own, so

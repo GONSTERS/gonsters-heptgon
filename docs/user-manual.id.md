@@ -422,6 +422,8 @@ Titik menjadi `motor/speed`. Topic-nya pindah, dan pesan retained lama tetap ada
 - Titik hitungan bisa memakai titik hitungan lain, asal tidak melingkar. Masukan buruk memberi
   hasil buruk.
 - Di tabel titik, **Kolom** menambahkan `filter`, `aggregate`, `expression`, dan `sample`.
+- Untuk program sendiri atas beberapa sinyal, tambahkan `processors` pada koneksi di file
+  konfigurasi (eksperimental). Programnya dipasang di gateway oleh administrator.
 
 ### Template
 
