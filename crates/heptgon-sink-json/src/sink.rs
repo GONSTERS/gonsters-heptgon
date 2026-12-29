@@ -622,7 +622,11 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
                 if r.event {
                     // An event is no state: there is nothing to refresh.
                 } else if replay {
-                    self.refresh.insert(topic, r.live_payload.to_vec());
+                    // What an earlier run left is not put back: a warm standby may have
+                    // published newer state while this process was down.
+                    if r.ep == self.own_ep {
+                        self.refresh.insert(topic, r.live_payload.to_vec());
+                    }
                 } else {
                     self.refresh.remove(&topic);
                 }
@@ -650,8 +654,8 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         Ok(wait)
     }
 
-    /// The backlog has been handed over: put the newest replayed value of each point back as
-    /// retained state, unless this run already has a newer one (ADR-0010 section 5).
+    /// The backlog has been handed over: put the newest replayed value of each point of this run
+    /// back as retained state, unless there is a newer one already (ADR-0010 section 5).
     fn flush_refresh(&mut self) {
         let pending = std::mem::take(&mut self.refresh);
         if !self.setup.options.retain_data {

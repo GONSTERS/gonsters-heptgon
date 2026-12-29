@@ -513,7 +513,7 @@ async fn a_rejected_record_is_counted_and_removed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn backlog_of_an_earlier_run_is_replay_and_refreshes_retained_state_last() {
+async fn backlog_of_an_earlier_run_is_replay_and_leaves_retained_state_alone() {
     // A queue left behind by another process (different epoch).
     let mut q = mem();
     {
@@ -549,14 +549,9 @@ async fn backlog_of_an_earlier_run_is_replay_and_refreshes_retained_state_last()
     let sent = rig.take();
     sent.iter().for_each(validate);
     let d = data(&sent);
-    assert_eq!(d.len(), 2, "{:?}", topics(&sent));
+    // A warm standby may have published newer state while this process was down.
+    assert_eq!(d.len(), 1, "{:?}", topics(&sent));
     assert!(text(d[0]).contains(r#""replay":true"#) && !d[0].retain);
-    assert!(
-        text(d[1]).contains(r#""replay":false"#)
-            && d[1].retain
-            && text(d[1]).contains(r#""v":41.0"#),
-        "newest replayed value restored as retained state, flagged live"
-    );
 }
 
 #[tokio::test(start_paused = true)]

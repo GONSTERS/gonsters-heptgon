@@ -66,6 +66,12 @@ record** once more as retained with `replay:false`. Points whose newest delivery
 live get no refresh. This replaces the "skip if a live sample went out" wording in ADR-0006 with
 the same effect and is edited there.
 
+**Changed 2026-12-29 (1.3.1):** records that an earlier run of the process queued get no refresh.
+A warm standby may have published newer state while the gateway was down, and the refresh would
+replace it with older values marked as live. The first reads of the new run set the retained state.
+A gateway that was only cut off from the broker still refreshes: its values are its latest reads, and
+a standby that took over meanwhile can be overwritten until the next read of each point.
+
 ### 6. Durability (FR-R05)
 `fsync: always | interval(ms) | never`, default `interval(1000)` (Q-P2-3).
 

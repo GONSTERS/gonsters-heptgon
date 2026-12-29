@@ -11,7 +11,8 @@ into the queue first and leave it only after the broker acknowledged them (MQTT 
 - While the broker is unreachable the queue grows. Nothing is dropped until a limit is reached.
 - After the connection returns the backlog is delivered in order, marked `"replay": true` and
   published **non-retained**. Replayed messages never overwrite the newer retained value.
-  After the backlog, the newest value of each replayed point is published again as retained,
+  After the backlog, the newest value of each replayed point of the running process (not of an earlier
+  run, before a restart) is published again as retained,
   unless a live sample already did that.
 - Delivery is at least once. After a crash a few messages can arrive twice. `ep` and `seq` let
   a consumer drop the duplicates (see [json-uns.md](json-uns.md)).
