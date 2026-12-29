@@ -585,7 +585,7 @@ async fn without_republished_state_a_reconnect_puts_no_old_value_back_as_retaine
         republish_state: false,
         ..delivery()
     };
-    let rig = rig_with(opts(), 8, mem(), delivery, 1, true);
+    let rig = rig_with(opts(), 8, mem(), delivery, EP, true);
     rig.connect_then_lose().await;
     rig.input
         .send(Input::Sample(sample("a", 1.0, 1)))
