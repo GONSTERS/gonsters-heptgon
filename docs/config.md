@@ -117,7 +117,9 @@ sinks:
 - A 2xx answer acknowledges the request. 400, 413 and 422 make Heptgon split it until the message
   that is refused is alone; that one is dropped and counted as rejected. Every other answer,
   redirects included, keeps the data in the queue and is tried again after 1 to 60 seconds. It
-  then arrives with `replay: true`.
+  then arrives with `replay: true`. A server that keeps giving such an answer to one request holds
+  back everything behind it: nothing is dropped, the sink shows as disconnected with the status, and
+  the queue fills. Correct the server or the URL.
 - The same message can arrive twice (an answer that got lost): use `ep` and `seq`.
 - `meta` and node status are sent too, so the endpoint also gets a message every `heartbeat_s`.
 - `mqtt_version`, `qos`, `client_id` and `retain` are refused. There is no retained state.
