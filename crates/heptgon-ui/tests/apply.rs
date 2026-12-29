@@ -1094,3 +1094,26 @@ async fn secrets_are_listed_and_set_and_their_values_told_nowhere() {
     assert!(!audit.contains("VALUEMARKER"), "{audit}");
     assert!(!log().contains("VALUEMARKER"), "a value is in the log");
 }
+
+#[tokio::test]
+async fn a_stored_secret_of_the_file_stays_with_its_server_in_a_test() {
+    let ui = Ui::new().await;
+    let stored = format!("${{file:{STORE}/pw}}");
+    let disk = config("z", "mqtt", &mqtt("plc", &stored), "t");
+    std::fs::write(ui.dir.path().join("managed/heptgon.yaml"), disk).unwrap();
+
+    let same = config("a", "mqtt", &mqtt("plc", &stored), "u");
+    for path in DRAFT_PATHS {
+        let page = ui.post(path, draft_body(&same)).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+    }
+    ui.daemon.seen.lock().unwrap().clear();
+
+    let moved = config("a", "mqtt", &mqtt("elsewhere", &stored), "t");
+    for path in DRAFT_PATHS {
+        let page = ui.post(path, draft_body(&moved)).await;
+        page.is(422, "new_secret_reference");
+        assert_eq!(page.body["references"], json!([stored]));
+    }
+    assert_eq!(ui.drafts_sent(), [""; 0]);
+}

@@ -277,7 +277,8 @@ fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> 
 }
 
 /// A test sends a secret at once and leaves no version behind, so a reference that the file holds
-/// stays with the server it has it for. One of the secret store may go anywhere.
+/// stays with the server it has it for. One of the secret store that the file does not use may go
+/// anywhere: it was stored to be tried out.
 async fn stays(
     daemon: &DaemonClient,
     disk: String,
@@ -286,20 +287,28 @@ async fn stays(
 ) -> Result<(), Refused> {
     let (draft, id) = (text.to_owned(), connection.to_owned());
     let found = task::spawn_blocking(move || {
-        moved(&disk, &draft, &id).map_err(|e| {
+        let used = secret_references(&disk).unwrap_or_default();
+        let found = moved(&disk, &draft, &id).map_err(|e| {
             // Not known what would be sent where, so no reference of it may be kept one.
             let all = secret_references(&draft).map(|r| r.into_iter().collect::<Vec<_>>());
             (all.unwrap_or_default(), Box::new(unreadable(e)))
-        })
+        });
+        (found, used)
     });
-    let (held, unread) = match found.await.map_err(|e| Refused::Internal(e.to_string()))? {
+    let (found, used) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
+    let (held, unread) = match found {
         Ok(moved) => (moved, None),
         Err((all, check)) => (all, Some(check)),
     };
     if held.is_empty() {
         return Ok(());
     }
-    let new = not_stored(daemon, held).await?;
+    let mut new = not_stored(daemon, held.clone()).await?;
+    new.extend(
+        held.into_iter()
+            .filter(|r| used.contains(r) && !new.contains(r))
+            .collect::<Vec<_>>(),
+    );
     match unread {
         _ if new.is_empty() => Ok(()),
         Some(check) => Err(Refused::Invalid(check)),
