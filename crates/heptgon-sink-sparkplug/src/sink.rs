@@ -242,6 +242,14 @@ const MAX_COMMAND: usize = 16 * 1024;
 /// Commands and states that may wait. A client of the broker can send them faster than they are
 /// handled.
 const MAX_WAITING: usize = 64;
+/// Host states that may wait, apart from the commands, so that commands cannot push them out.
+const MAX_WAITING_STATES: usize = 8;
+/// Time between two commands. Up to [`COMMAND_BURST`] may follow each other without it.
+const COMMAND_INTERVAL: Duration = Duration::from_millis(100);
+const COMMAND_BURST: u32 = 10;
+/// A host time further ahead of the local clock than this is not remembered: every later state
+/// would look older.
+const HOST_CLOCK_TOLERANCE_MS: u64 = 300_000;
 
 struct State<P: Publisher, Q: Queue> {
     setup: Setup,
@@ -261,6 +269,8 @@ struct State<P: Publisher, Q: Queue> {
     /// What the primary host last announced on this connection.
     host_online: Option<bool>,
     host_ts: Option<u64>,
+    /// The NDEATH is queued: nothing may follow it on this connection.
+    leaving: bool,
     last_rebirth: Option<Instant>,
     /// Deaths and retirements that wait until the records queued before them have been handed
     /// over, so a device never dies with data still waiting behind its DDEATH.
@@ -515,6 +525,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         // The retained STATE of the host arrives again after the subscription.
         self.host_online = None;
         self.host_ts = None;
+        self.leaving = false;
         self.last_rebirth = None;
         self.status.send_modify(|s| {
             s.connected = true;
@@ -543,7 +554,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
 
     /// Sends the births if the node is connected, not yet born and the host (if any) is online.
     fn try_birth(&mut self) -> Result<(), SinkError> {
-        if !self.connected || self.session.is_born() {
+        if !self.connected || self.leaving || self.session.is_born() {
             return Ok(());
         }
         let waiting = !self.host_gate_open();
@@ -565,7 +576,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             Incoming::DeviceCommand => {
                 // Southbound is read-only: a device command is counted and dropped (FR-S07).
                 warn!(
-                    topic,
+                    topic = %topic.chars().take(200).collect::<String>().escape_debug(),
                     "ignored a Sparkplug device command (read-only gateway)"
                 );
                 self.status.send_modify(|s| s.ignored_commands += 1);
@@ -617,6 +628,15 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             self.status.send_modify(|s| s.rebirths_not_ready += 1);
             return Ok(());
         }
+        // Births that wait would only be sent twice.
+        if self
+            .outbox
+            .iter()
+            .any(|o| matches!(o, Out::Message(_, None)))
+        {
+            self.status.send_modify(|s| s.rebirths_rate_limited += 1);
+            return Ok(());
+        }
         let now = Instant::now();
         if let Some(last) = self.last_rebirth
             && now.duration_since(last) < self.setup.rebirth_min_interval
@@ -640,7 +660,10 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
         {
             return Ok(());
         }
-        if state.timestamp.is_some() {
+        if state
+            .timestamp
+            .is_some_and(|t| t <= unix_ms().saturating_add(HOST_CLOCK_TOLERANCE_MS))
+        {
             self.host_ts = state.timestamp;
         }
         self.host_online = Some(state.online);
@@ -656,6 +679,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
             // Nothing may follow the NDEATH on this connection.
             self.session.reset();
             self.outbox.push_back(Out::Disconnect);
+            self.leaving = true;
         }
         Ok(())
     }
@@ -873,7 +897,11 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
 ) -> Result<(), SinkError> {
     type Event = (LinkEvent, u64, Option<OwnedSemaphorePermit>);
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<Event>();
+    let (command_tx, mut command_rx) =
+        mpsc::unbounded_channel::<(String, Vec<u8>, OwnedSemaphorePermit)>();
     let waiting = Arc::new(Semaphore::new(MAX_WAITING));
+    let states = Arc::new(Semaphore::new(MAX_WAITING_STATES));
+    let host_id = setup.primary_host_id.clone();
     let pump_status = status.clone();
     let pump_topics = setup.topics.clone();
     let bd_start = setup.bd_seq_start;
@@ -900,12 +928,22 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                     // One more byte than is read, so that it still counts as too large.
                     payload.truncate(MAX_COMMAND + 1);
                     payload.shrink_to_fit();
-                    let Ok(permit) = Arc::clone(&waiting).try_acquire_owned() else {
+                    let is_state = matches!(
+                        pump_topics.classify(&topic, host_id.as_deref()),
+                        Incoming::HostState
+                    );
+                    let slots = if is_state { &states } else { &waiting };
+                    let Ok(permit) = Arc::clone(slots).try_acquire_owned() else {
                         pump_status.send_modify(|s| s.ignored_commands += 1);
                         continue;
                     };
-                    let message = LinkEvent::Message { topic, payload };
-                    if event_tx.send((message, bd, Some(permit))).is_err() {
+                    let gone = if is_state {
+                        let message = LinkEvent::Message { topic, payload };
+                        event_tx.send((message, bd, Some(permit))).is_err()
+                    } else {
+                        command_tx.send((topic, payload, permit)).is_err()
+                    };
+                    if gone {
                         break;
                     }
                 }
@@ -951,6 +989,7 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         live_from: stats.next_id,
         host_online: None,
         host_ts: None,
+        leaving: false,
         last_rebirth: None,
         pending: VecDeque::new(),
         dead: HashSet::new(),
@@ -960,6 +999,8 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
         .send_modify(|s| s.bd_seq = state.setup.bd_seq_start);
     state.refresh_status();
     let mut throttled: Option<Instant> = None;
+    // When the command after the burst is due.
+    let mut command_due = Instant::now();
 
     let result: Result<(), SinkError> = async {
         loop {
@@ -990,6 +1031,19 @@ pub async fn run<P: Publisher, E: Events, Q: Queue + Send + Sync>(
                     Some((LinkEvent::Other, _, _)) => {}
                     None => return Ok(()),
                 },
+                command = async {
+                    let burst = COMMAND_INTERVAL * (COMMAND_BURST - 1);
+                    if let Some(at) = command_due.checked_sub(burst) {
+                        tokio::time::sleep_until(at).await;
+                    }
+                    command_rx.recv().await
+                } => {
+                    // The sender is gone only when the events are; that branch ends the loop.
+                    let Some((topic, payload, _permit)) = command else { return Ok(()) };
+                    command_due = command_due.max(Instant::now()) + COMMAND_INTERVAL;
+                    state.on_message(&topic, &payload)?;
+                    throttled = state.deliver()?.map(|w| Instant::now() + w);
+                }
                 () = sleep_or_pending(throttled), if throttled.is_some() => {
                     throttled = state.deliver()?.map(|w| Instant::now() + w);
                 }
