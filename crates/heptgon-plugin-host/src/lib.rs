@@ -411,9 +411,23 @@ impl Connector for PluginConnector {
             .map_err(|s| error(&s))?
             .into_inner();
         let (tx, subscription) = push::channel(points.len());
+        // A plugin that hangs sends no change and no error: ask it, or its last values stay good.
+        let mut prober = session.client.clone();
+        let limit = self.options.timeout;
         let task = tokio::spawn(async move {
+            let mut probe = tokio::time::interval(limit);
             let end = loop {
-                match stream.message().await {
+                let message = tokio::select! {
+                    message = stream.message() => message,
+                    _ = probe.tick() => {
+                        match timeout(limit, prober.health(Request::new(v1::Empty {}))).await {
+                            Ok(Ok(_)) => continue,
+                            Ok(Err(s)) => break error(&s),
+                            Err(_) => break ConnectorError::Timeout("plugin health".into()),
+                        }
+                    }
+                };
+                match message {
                     Ok(Some(change)) => {
                         if let (Some((index, ty)), Some(r)) =
                             (local.get(&change.point), change.reading)

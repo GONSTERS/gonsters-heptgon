@@ -18,6 +18,9 @@ The daemon runs a program only if:
 
 It starts with an empty environment except `HEPTGON_PLUGIN_SOCKET`. Secrets travel over the socket.
 
+While a plugin pushes changes (`subscribe`), the daemon also asks for its health. One that does not
+answer within the timeout of the connection is restarted, so its last values do not stay good.
+
 ## Config
 
 ```yaml

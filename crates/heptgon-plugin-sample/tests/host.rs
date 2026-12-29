@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use heptgon_connector_sdk::push::Update;
 use heptgon_connector_sdk::{Connector, ConnectorError, PointSpec, conformance};
 use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
 use heptgon_core::quality::Quality;
@@ -76,6 +77,22 @@ async fn a_plugin_that_dies_hangs_or_answers_wrongly_is_an_error_and_restarts() 
             .iter()
             .all(|r| r.quality == Quality::Good)
     );
+}
+
+#[tokio::test]
+async fn a_subscription_of_a_plugin_that_stops_answering_ends() {
+    let points = points();
+    let mut c = PluginConnector::new(options(Some("mute")), &points);
+    c.connect().await.unwrap();
+    let mut subscription = c.subscribe(&points).await.unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(15), subscription.recv())
+        .await
+        .expect("the values of a plugin that answers nothing must not stay good");
+    assert!(
+        matches!(end, Update::Closed(ConnectorError::Timeout(_))),
+        "{end:?}"
+    );
+    c.disconnect().await;
 }
 
 #[tokio::test]
