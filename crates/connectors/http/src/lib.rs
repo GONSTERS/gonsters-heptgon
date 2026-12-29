@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
+use heptgon_connector_sdk::limits::{MAX_JSON_VALUES, json_within};
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::{DataType, Value};
@@ -257,6 +258,9 @@ async fn document(t: &Target) -> Result<serde_json::Value, ConnectorError> {
         }
         None => get(stream, t).await?,
     };
+    if !json_within(&body, MAX_JSON_VALUES) {
+        return Err(refused("the response holds too many values"));
+    }
     serde_json::from_slice(&body).map_err(|_| refused("the response is not JSON"))
 }
 

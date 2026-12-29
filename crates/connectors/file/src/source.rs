@@ -8,6 +8,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
 use heptgon_connector_sdk::ConnectorError;
+use heptgon_connector_sdk::limits::{MAX_JSON_VALUES, json_within};
 use heptgon_core::time::UtcTime;
 use rustix::fs::{CWD, Mode, OFlags, openat};
 
@@ -134,6 +135,9 @@ pub(crate) fn read(
             let text = part(&mut file, 0, MAX_JSON + 1)?;
             if text.len() as u64 > MAX_JSON {
                 return Err(bad("the file is larger than 1 MiB"));
+            }
+            if !json_within(&text, MAX_JSON_VALUES) {
+                return Err(bad("the file holds too many values"));
             }
             Content::Json(serde_json::from_slice(&text).map_err(|_| bad("the file is not JSON"))?)
         }

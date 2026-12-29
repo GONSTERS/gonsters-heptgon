@@ -14,7 +14,9 @@ mod source;
 mod values;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
 use heptgon_core::time::UtcTime;
@@ -44,6 +46,7 @@ pub struct FileConnector {
     options: FileOptions,
     format: Format,
     connected: bool,
+    running: Arc<Semaphore>,
 }
 
 impl FileConnector {
@@ -70,6 +73,7 @@ impl FileConnector {
             options,
             format,
             connected: false,
+            running: Arc::new(Semaphore::new(1)),
         })
     }
 
@@ -79,7 +83,16 @@ impl FileConnector {
             self.options.name.clone(),
             self.format,
         );
-        let work = tokio::task::spawn_blocking(move || source::read(&root, &name, format));
+        // A read that hangs cannot be stopped: no second one is started beside it.
+        let Ok(running) = Arc::clone(&self.running).try_acquire_owned() else {
+            return Err(ConnectorError::Timeout(
+                "the file is still being read".into(),
+            ));
+        };
+        let work = tokio::task::spawn_blocking(move || {
+            let _running = running;
+            source::read(&root, &name, format)
+        });
         timeout(self.options.timeout, work)
             .await
             .map_err(|_| ConnectorError::Timeout("reading the file took too long".into()))?
@@ -132,5 +145,27 @@ impl Connector for FileConnector {
             .iter()
             .map(|p| content.reading(&p.address, &p.data_type, modified))
             .collect())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod running_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn no_second_read_is_started_beside_one_that_hangs() {
+        let options = FileOptions {
+            root: std::env::temp_dir(),
+            name: "absent.json".into(),
+            timeout: std::time::Duration::from_secs(1),
+        };
+        let file = FileConnector::new(options, &[]).unwrap();
+        let _held = Arc::clone(&file.running).try_acquire_owned().unwrap();
+        let second = file.load().await.map(drop);
+        assert!(
+            matches!(second, Err(ConnectorError::Timeout(_))),
+            "{second:?}"
+        );
     }
 }

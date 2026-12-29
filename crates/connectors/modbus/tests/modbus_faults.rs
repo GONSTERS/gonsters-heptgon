@@ -200,3 +200,16 @@ async fn random_bytes_never_panic_and_never_give_a_good_value_by_accident() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_read_that_is_given_up_does_not_keep_its_link() {
+    // The late answer would otherwise be read as the answer to the next request.
+    let port =
+        scripted(|req| Action::ReplyAfter(Duration::from_millis(300), reply(req, &[3, 2, 0, 7])))
+            .await;
+    let (c, points) = connect(port, 5000).await;
+    let given_up = tokio::time::timeout(Duration::from_millis(50), c.read(&points)).await;
+    assert!(given_up.is_err());
+    let next = c.read(&points).await;
+    assert!(matches!(next, Err(ConnectorError::Connect(_))), "{next:?}");
+}

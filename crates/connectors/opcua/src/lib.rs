@@ -17,6 +17,7 @@ mod trust;
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use heptgon_connector_sdk::push::{self, Subscription};
@@ -264,11 +265,19 @@ impl OpcUaConnector {
                 0,
                 true,
                 EventCallback::new(move |fields, _| {
+                    static DROPPED: AtomicU64 = AtomicU64::new(0);
                     let event = fields.and_then(|f| alarms::alarm(&f, min_severity));
                     if let Some(event) = event
                         && !tx.alarm(event)
                     {
-                        tracing::warn!("too many events at once: the oldest one is dropped");
+                        // A server can cause any number of these: log 1, 2, 4, 8 ...
+                        let dropped = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                        if dropped.is_power_of_two() {
+                            tracing::warn!(
+                                dropped,
+                                "too many events at once: the oldest are dropped"
+                            );
+                        }
                     }
                 }),
             ),

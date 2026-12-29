@@ -14,6 +14,7 @@ pub mod fuzz;
 mod pdu;
 mod usm;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
@@ -147,6 +148,13 @@ fn refused(message: &str) -> ConnectorError {
     ConnectorError::Protocol(message.into())
 }
 
+const REJECTED: &str = "the agent rejected the credentials (user, password or protocol)";
+
+/// Whether a message ends the wait for an answer.
+fn takes(kind: u8, authentic: bool, trusted_answer: bool) -> bool {
+    trusted_answer || (kind == pdu::REPORT && authentic)
+}
+
 impl Link {
     /// Sends `message` and waits for a datagram `accept` recognises.
     async fn exchange<T>(
@@ -232,7 +240,10 @@ impl Link {
                     let message =
                         usm::wrap(id, &now, user.as_bytes(), Some(keys), self.salt, &request);
                     let private = keys.privacy.is_some();
-                    let (received, answer) = self
+                    // A report that is not authentic can come from anyone: it must not end the
+                    // wait. It only chooses the error text if nothing better arrives.
+                    let reported = AtomicBool::new(false);
+                    let outcome = self
                         .exchange(&message, |d| {
                             let r = usm::unwrap(d, Some(keys))?;
                             if r.message_id != i64::from(id) {
@@ -243,18 +254,23 @@ impl Link {
                             // which carries no data, may be less.
                             let trusted =
                                 r.authentic && (r.private || !private) && now.accepts(&r.engine);
-                            (p.kind == pdu::REPORT || (trusted && wanted(&p))).then_some((r, p))
+                            reported.fetch_or(p.kind == pdu::REPORT, Ordering::Relaxed);
+                            takes(p.kind, r.authentic, trusted && wanted(&p)).then_some((r, p))
                         })
-                        .await?;
+                        .await;
+                    let (received, answer) = match outcome {
+                        Err(ConnectorError::Timeout(_)) if reported.load(Ordering::Relaxed) => {
+                            return Err(refused(REJECTED));
+                        }
+                        other => other?,
+                    };
                     if answer.kind == pdu::RESPONSE {
                         return Ok(answer);
                     }
                     // usmStatsNotInTimeWindows, authenticated: take over the agent's clock.
                     let not_in_time = [0x2B, 6, 1, 6, 3, 15, 1, 1, 2, 0];
                     if !(received.authentic && answer.binds.iter().any(|b| b.0 == not_in_time)) {
-                        return Err(refused(
-                            "the agent rejected the credentials (user, password or protocol)",
-                        ));
+                        return Err(refused(REJECTED));
                     }
                     if let Some(state) = &mut self.v3 {
                         state.0 = received.engine;
@@ -396,5 +412,18 @@ mod tests {
         let ids: Vec<i64> = (0..8).map(|_| link.next_id().unwrap().into()).collect();
         assert!(ids.iter().all(|id| *id >= 0));
         assert!(ids.windows(2).all(|w| (w[1] - w[0]).abs() > 1), "{ids:?}");
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::{pdu, takes};
+
+    #[test]
+    fn only_an_authentic_report_ends_the_wait() {
+        assert!(!takes(pdu::REPORT, false, false));
+        assert!(takes(pdu::REPORT, true, false));
+        assert!(takes(pdu::RESPONSE, true, true));
+        assert!(!takes(pdu::RESPONSE, false, false));
     }
 }

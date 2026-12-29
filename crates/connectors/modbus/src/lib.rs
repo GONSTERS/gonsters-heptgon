@@ -233,17 +233,20 @@ impl Connector for ModbusConnector {
         let blocks = plan(&targets, self.limits());
         let by_index: HashMap<usize, &Target> = targets.iter().map(|(i, t)| (*i, t)).collect();
         let mut guard = self.link.lock().await;
-        let Some(link) = guard.as_mut() else {
+        // Taken out for the read: a read that is given up drops the link, so that its late answer
+        // cannot be taken for the answer to the next one.
+        let Some(mut link) = guard.take() else {
             return Err(ConnectorError::Connect("not connected".into()));
         };
-        let result = self.read_blocks(link, &blocks, &by_index, &mut out).await;
+        let result = self
+            .read_blocks(&mut link, &blocks, &by_index, &mut out)
+            .await;
         if let Err(e) = result {
             // Timeout, socket error or a broken frame: the stream may be out of step.
-            if let Some(l) = guard.take() {
-                l.close().await;
-            }
+            link.close().await;
             return Err(to_error(e));
         }
+        *guard = Some(link);
         Ok(out
             .into_iter()
             .map(|r| r.unwrap_or_else(|| Reading::bad(QualityReason::Unknown)))
