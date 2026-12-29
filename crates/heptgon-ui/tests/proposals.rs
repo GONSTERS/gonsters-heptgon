@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::net::SocketAddr;
 use std::os::unix::fs::symlink;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -169,7 +171,7 @@ impl Ui {
         let router = Router::new()
             .fallback(answer)
             .with_state(Arc::clone(&daemon));
-        tokio::spawn(async { axum::serve(listener, router).await });
+        tokio::spawn(async { axum::serve(listener, support::proving("0123token", router)).await });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         daemon.file.set(path.join("managed/heptgon.yaml")).unwrap();

@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -107,7 +109,7 @@ impl Ui {
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = listener.local_addr().unwrap();
-        tokio::spawn(async { axum::serve(listener, daemon).await });
+        tokio::spawn(async { axum::serve(listener, support::proving("0123token", daemon)).await });
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("token"), "0123token").unwrap();
         let settings = Settings {

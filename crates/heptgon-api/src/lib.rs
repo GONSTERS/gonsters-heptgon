@@ -603,6 +603,7 @@ pub trait StatusSource: Send + Sync + 'static {
 pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/healthz"),
     ("get", "/readyz"),
+    ("get", "/v1/proof"),
     ("get", "/metrics"),
     ("get", "/v1/status"),
     ("get", "/v1/connections"),
@@ -700,6 +701,23 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
 
 async fn healthz() -> impl IntoResponse {
     axum::Json(serde_json::json!({ "status": "ok" }))
+}
+
+#[derive(Deserialize)]
+struct Nonce {
+    nonce: String,
+}
+
+/// Open: it shows that this process holds the token, without telling anything about it. A client
+/// asks before it sends the token, on the same connection.
+async fn proof<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    Query(Nonce { nonce }): Query<Nonce>,
+) -> Response {
+    match heptgon_config::api_proof::proof(&app.token, &nonce) {
+        Some(proof) => axum::Json(serde_json::json!({ "proof": proof })).into_response(),
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
 /// A short id of the token for audit events: first 8 hex digits of its SHA-256.
@@ -1254,6 +1272,7 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
         .route_layer(from_fn_with_state(Arc::clone(&app), token_first::<S>))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz::<S>))
+        .route("/v1/proof", get(proof::<S>))
         .with_state(app)
 }
 
@@ -1657,7 +1676,7 @@ mod tests {
             let path = path.replace("{id}", "c1").replace("{name}", "a");
             let method = method.to_uppercase();
             let (code, _, _) = send_raw(addr, &method, &path, None, "").await;
-            let open = path == "/healthz" || path == "/readyz";
+            let open = ["/healthz", "/readyz", "/v1/proof"].contains(&path.as_str());
             assert_eq!(code == 401, !open, "{method} {path} -> {code}");
         }
     }

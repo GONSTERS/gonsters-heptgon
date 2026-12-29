@@ -13,6 +13,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request};
+use heptgon_config::api_proof;
 use heptgon_ui::daemon::{Answer, DaemonClient, DaemonError};
 use heptgon_ui::server::{AppState, app};
 use heptgon_ui::settings::Settings;
@@ -50,6 +51,15 @@ fn http(status: u16, body: &str) -> Reply {
     )
 }
 
+/// The head of the next request, or `None` at the end of the connection.
+async fn head_of(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.ok()?);
+    }
+    String::from_utf8(head).ok()
+}
+
 /// A daemon on a free port, and the file that holds its token.
 struct Fake {
     dir: TempDir,
@@ -58,6 +68,8 @@ struct Fake {
     seen: Arc<Mutex<Vec<String>>>,
     /// Most requests that were open at the same time.
     most: Arc<AtomicUsize>,
+    /// The token that it proves to hold. `None`: the one in the file.
+    holds: Arc<Mutex<Option<Arc<Mutex<&'static str>>>>>,
 }
 
 impl Fake {
@@ -69,26 +81,44 @@ impl Fake {
             address: listener.local_addr().unwrap(),
             seen: Arc::default(),
             most: Arc::default(),
+            holds: Arc::default(),
         };
         fake.write_token(TOKEN);
         let (seen, most) = (Arc::clone(&fake.seen), Arc::clone(&fake.most));
         let answer = Arc::new(answer);
+        let token_file = fake.token_file();
+        let holds = Arc::clone(&fake.holds);
         let open = Arc::new(AtomicUsize::new(0));
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let (seen, answer) = (Arc::clone(&seen), Arc::clone(&answer));
                 let (most, open) = (Arc::clone(&most), Arc::clone(&open));
+                let token_file = token_file.clone();
+                let holds = Arc::clone(&holds);
                 tokio::spawn(async move {
                     most.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                    let mut head = Vec::new();
-                    while !head.ends_with(b"\r\n\r\n") {
-                        match stream.read_u8().await {
-                            Ok(byte) => head.push(byte),
-                            Err(_) => return,
-                        }
+                    let Some(mut head) = head_of(&mut stream).await else {
+                        return;
+                    };
+                    // As the daemon: it shows that it holds the token, on the same connection.
+                    if let Some(rest) = head.strip_prefix("GET /v1/proof?nonce=") {
+                        let held = holds.lock().unwrap().clone();
+                        let token = held.map_or_else(
+                            || std::fs::read_to_string(&token_file).unwrap_or_default(),
+                            |held| (*held.lock().unwrap()).to_owned(),
+                        );
+                        let proof = api_proof::proof(token.trim(), &rest[..32]).unwrap();
+                        let Reply::Bytes(bytes) = http(200, &format!("{{\"proof\":\"{proof}\"}}"))
+                        else {
+                            return;
+                        };
+                        let _ = stream.write_all(&bytes).await;
+                        let Some(next) = head_of(&mut stream).await else {
+                            return;
+                        };
+                        head = next;
                     }
-                    let head = String::from_utf8(head).unwrap();
                     let reply = answer(&head);
                     seen.lock().unwrap().push(head);
                     // Long enough for parallel requests to overlap.
@@ -249,6 +279,7 @@ async fn after_a_401_the_token_is_read_again_once() {
         http(if head.contains(&line) { 200 } else { 401 }, "{}")
     })
     .await;
+    *fake.holds.lock().unwrap() = Some(Arc::clone(&accepted));
     fake.write_token("one");
     let client = fake.client();
     assert_eq!(status(client.get("/v1/a").await), Ok(200));
@@ -257,17 +288,18 @@ async fn after_a_401_the_token_is_read_again_once() {
     assert_eq!(status(client.get("/v1/b").await), Ok(200));
     assert_eq!(fake.requests(), 2);
 
+    // The daemon has another token now: it cannot prove the old one, which is not sent to it.
     *accepted.lock().unwrap() = "two";
     assert_eq!(status(client.get("/v1/c").await), Ok(200));
-    assert_eq!(fake.requests(), 4);
+    assert_eq!(fake.requests(), 3);
     assert_eq!(status(client.get("/v1/d").await), Ok(200));
-    assert_eq!(fake.requests(), 5);
+    assert_eq!(fake.requests(), 4);
 
     // A file that is still old, or wrong, is tried once more and not again.
     *accepted.lock().unwrap() = "three";
     let result = client.get("/v1/e").await;
     assert_eq!(status(result), Err(DaemonError::Refused));
-    assert_eq!(fake.requests(), 7);
+    assert_eq!(fake.requests(), 4);
     fake.write_token("three");
     assert_eq!(status(client.get("/v1/e").await), Ok(200));
 }
@@ -293,6 +325,42 @@ async fn a_restart_of_the_daemon_that_was_noticed_costs_no_refused_request() {
     assert_eq!(status(client.get("/v1/c").await), Ok(200));
     // The daemon writes an audit line for each request with a wrong token.
     assert_eq!(fake.requests(), 3);
+}
+
+/// Whatever took the port while the daemon was down gets neither the token nor a password.
+#[tokio::test]
+async fn a_port_holder_that_cannot_prove_the_token_is_sent_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let taken = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            while let Some(head) = head_of(&mut stream).await {
+                taken.lock().unwrap().push_str(&head);
+                let body = format!("{{\"proof\":\"{}\"}}", "0".repeat(64));
+                let Reply::Bytes(bytes) = http(200, &body) else {
+                    return;
+                };
+                let _ = stream.write_all(&bytes).await;
+            }
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let token_file = dir.path().join("token");
+    std::fs::write(&token_file, TOKEN).unwrap();
+    let client = DaemonClient::new(address, token_file);
+    assert_eq!(
+        client.get("/v1/status").await.unwrap_err(),
+        DaemonError::Refused
+    );
+    let seen = seen.lock().unwrap().to_ascii_lowercase();
+    assert!(seen.starts_with("get /v1/proof?nonce="), "{seen}");
+    assert!(
+        !seen.contains("authorization") && !seen.contains(TOKEN),
+        "{seen}"
+    );
 }
 
 #[tokio::test]
