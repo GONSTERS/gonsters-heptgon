@@ -106,6 +106,9 @@ pub enum EditError {
 /// Lists and mappings inside each other that a requested value may have, itself included.
 const MAX_DEPTH: usize = 32;
 
+/// Every written line repeats the list's indent: far beyond what a hand-written file has.
+const MAX_INDENT: usize = 64;
+
 /// Whether a requested value is small enough to write out: the memory that takes grows with the
 /// size times the depth.
 fn within_limits(value: &Value) -> bool {
@@ -453,6 +456,9 @@ fn locate(lines: &[&str], key: &str, count: usize) -> Result<Place, EditError> {
         .filter(|&i| rest.is_empty() && is_dash(lines[i]))
         .ok_or(EditError::FlowStyle)?;
     let indent = indent_of(lines[first]);
+    if indent > MAX_INDENT {
+        return Err(EditError::TooLarge);
+    }
     let mut starts = Vec::new();
     let mut stop = lines.len();
     for (i, line) in lines.iter().enumerate().skip(first) {

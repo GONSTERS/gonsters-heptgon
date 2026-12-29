@@ -1160,3 +1160,30 @@ fn the_problems_of_a_config_are_not_listed_without_end() {
         text.lines().count()
     );
 }
+
+#[test]
+fn a_point_whose_topic_would_be_too_long_is_refused_by_the_check() {
+    let path = vec!["p".repeat(64); 8].join("/");
+    let e = err(&with("path: counter", &format!("path: {path}")));
+    assert!(e.contains("topic") && e.contains("512"), "{e}");
+}
+
+#[test]
+fn a_password_typed_without_a_space_is_not_repeated() {
+    let e = err(&with(
+        "password: ${env:BROKER_PASSWORD}",
+        "opts: { password:hunter2 }",
+    ));
+    assert!(!e.contains("hunter2"), "{e}");
+    let e = err(&with("username: heptgon", "password:hunter2: x"));
+    assert!(!e.contains("hunter2"), "{e}");
+}
+
+#[test]
+fn a_type_that_sparkplug_cannot_carry_is_refused_with_that_sink() {
+    let e = err(&sparkplug("").replace(
+        "type: int32, interval_ms",
+        "type: 'array<bytes>', interval_ms",
+    ));
+    assert!(e.contains("Sparkplug") && e.contains("array<bytes>"), "{e}");
+}

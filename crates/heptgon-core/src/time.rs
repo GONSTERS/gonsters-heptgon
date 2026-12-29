@@ -49,7 +49,9 @@ impl UtcTime {
     /// # Errors
     /// Returns [`TimeError::OutOfRange`] outside years 0 to 9999.
     pub fn from_offset_date_time(dt: OffsetDateTime) -> Result<Self, TimeError> {
-        let utc = dt.to_offset(UtcOffset::UTC);
+        let utc = dt
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or(TimeError::OutOfRange)?;
         if !(0..=9999).contains(&utc.year()) {
             return Err(TimeError::OutOfRange);
         }
@@ -99,6 +101,11 @@ impl fmt::Display for UtcTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_that_leaves_the_years_in_utc_is_refused() {
+        assert!(UtcTime::parse_rfc3339("9999-12-31T23:59:59-01:00").is_err());
+    }
 
     #[test]
     fn formats_with_millisecond_truncation() {

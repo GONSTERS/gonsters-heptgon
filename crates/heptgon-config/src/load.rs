@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
 use heptgon_core::names::Segment;
+use heptgon_core::topic::{Branch, MAX_TOPIC_LEN, Namespace, TopicError};
 use heptgon_core::value::DataType;
 use serde_saphyr::Spanned;
 
@@ -119,6 +120,7 @@ fn parse_raw(text: &str) -> Result<RawConfig, ConfigError> {
             Some(w) => (w.path().to_string(), strip_location(&w.inner().to_string())),
             None => (String::new(), err.to_string()),
         };
+        let (path, cause) = (without_values(&path), without_values(&cause));
         let location = err.location();
         ConfigError {
             file: None,
@@ -130,6 +132,64 @@ fn parse_raw(text: &str) -> Result<RawConfig, ConfigError> {
             }],
         }
     })
+}
+
+/// A topic over the broker's limit would only fail when the point is published.
+fn check_topic_lengths(
+    node: Option<&NodeConfig>,
+    point_ids: &HashMap<PointId, String>,
+    problems: &mut Problems,
+) {
+    let Some(node) = node else { return };
+    let namespace = Namespace::new(
+        node.enterprise.clone(),
+        node.site.clone(),
+        node.hierarchy.clone(),
+    );
+    let mut long: Vec<&str> = point_ids
+        .iter()
+        .filter(|(id, _)| {
+            [Branch::Data, Branch::Meta].into_iter().any(|branch| {
+                matches!(
+                    namespace.point_topic(branch, id),
+                    Err(TopicError::TooLong { .. })
+                )
+            })
+        })
+        .map(|(_, at)| at.as_str())
+        .collect();
+    long.sort_unstable();
+    for at in long {
+        let why = format!("the topic of this point would be longer than {MAX_TOPIC_LEN} bytes");
+        problems.add::<()>(at.to_string(), None, why);
+    }
+}
+
+/// `password:secret` without a space after the colon is one key to YAML, and errors repeat keys.
+/// What follows a colon inside a name is left out.
+fn without_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut hiding = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if hiding && matches!(c, '`' | '.' | '[' | '\'') {
+            hiding = false;
+        }
+        if !hiding {
+            out.push(c);
+        }
+        // `: ` is how messages are written; a colon directly before a value is not.
+        if c == ':'
+            && !hiding
+            && chars
+                .peek()
+                .is_some_and(|n| !n.is_whitespace() && *n != ':')
+        {
+            out.push('…');
+            hiding = true;
+        }
+    }
+    out
 }
 
 /// The parser appends " at line N, column M"; we print the location ourselves.
@@ -225,6 +285,8 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
+    check_topic_lengths(node.as_ref(), &point_ids, &mut problems);
+
     if let (true, Some(node)) = (problems.0.is_empty(), node) {
         Ok(Config {
             node,
@@ -289,6 +351,20 @@ fn check_sparkplug_identities(
         .collect();
     if sparkplug.is_empty() {
         return;
+    }
+    for (i, c) in connections.iter().enumerate() {
+        let points = c.iter().flat_map(|c| &c.points);
+        if points
+            .into_iter()
+            .any(|p| matches!(&p.data_type, DataType::Array(item) if **item == DataType::Bytes))
+        {
+            let why = "the mqtt-sparkplug sink has no type for array<bytes>";
+            problems.add::<()>(
+                format!("connections[{i}].points"),
+                None,
+                format!("Sparkplug: {why}"),
+            );
+        }
     }
     let mut ids: HashMap<String, String> = HashMap::new();
     for (i, c) in connections.iter().enumerate() {

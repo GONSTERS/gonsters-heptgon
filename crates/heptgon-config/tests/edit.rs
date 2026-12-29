@@ -629,3 +629,19 @@ fn points_with_the_same_path_keep_their_own_style() {
         "{out}"
     );
 }
+
+#[test]
+fn a_list_indented_very_far_is_not_rewritten() {
+    // Each written line repeats the indent, so the result would be many times the request.
+    let pad = " ".repeat(2000);
+    let text = format!(
+        "node: {{ id: e, enterprise: x, site: y, hierarchy: [line, asset] }}\n\
+         sinks:\n  - {{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: {{ overflow: drop_oldest }} }}\n\
+         connections:\n{pad}- id: a\n{pad}  connector: sim\n{pad}  asset: l/a\n\
+         {pad}  points: [{{ path: p, address: 'counter:step=1', type: int32 }}]\n"
+    );
+    let mut value = connection(&text, "a");
+    value["interval_ms"] = json!(500);
+    let error = change(&text, &replace(C, "a", value)).unwrap_err();
+    assert_eq!(error, EditError::TooLarge);
+}
