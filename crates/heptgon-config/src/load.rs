@@ -2321,10 +2321,21 @@ fn check_inputs(
     connections: &[Option<ConnectionConfig>],
     problems: &mut Problems,
 ) {
+    // Looked up once per input of every derived point: a search would be quadratic.
+    let mut points: HashMap<Name<'_>, &PointConfig> = HashMap::new();
+    let mut by_id: HashMap<&Segment, &ConnectionConfig> = HashMap::new();
+    for c in connections.iter().flatten() {
+        by_id.entry(&c.id).or_insert(c);
+        for p in &c.points {
+            points.entry((&c.id, &p.path)).or_insert(p);
+        }
+    }
+    let listed: HashSet<&str> = raw.iter().map(|r| r.id.value.as_str()).collect();
     for (i, connection) in connections.iter().enumerate() {
         let Some(connection) = connection else {
             continue;
         };
+        let mut processors = HashSet::new();
         for p in &connection.points {
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
@@ -2342,15 +2353,17 @@ fn check_inputs(
             let find = |input: &InputRef| -> Result<Option<&PointConfig>, ()> {
                 let at = match &input.connection {
                     None => Some(connection),
-                    Some(id) => connections.iter().flatten().find(|c| c.id == *id),
+                    Some(id) => by_id.get(id).copied(),
                 };
                 let Some(at) = at else {
-                    let listed = raw.iter().any(|r| {
-                        Some(r.id.value.as_str()) == input.connection.as_ref().map(Segment::as_str)
-                    });
-                    return if listed { Err(()) } else { Ok(None) };
+                    let id = input.connection.as_ref().map(Segment::as_str);
+                    return if id.is_some_and(|id| listed.contains(id)) {
+                        Err(())
+                    } else {
+                        Ok(None)
+                    };
                 };
-                Ok(at.points.iter().find(|q| q.path == input.path))
+                Ok(points.get(&(&at.id, &input.path)).copied())
             };
             let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
             let here = |input: &InputRef| match input.connection {
@@ -2367,6 +2380,10 @@ fn check_inputs(
                 }
             } else if let Some(Derived::Processor { processor, .. }) = &p.derived {
                 // A program takes and gives any type; the points only have to be there.
+                // Its outputs share the inputs: they are checked once.
+                if !processors.insert(processor) {
+                    continue;
+                }
                 for input in inputs {
                     if find(input).is_ok_and(|q| q.is_none()) {
                         wrong(format!(
