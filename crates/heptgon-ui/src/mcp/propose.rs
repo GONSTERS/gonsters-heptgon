@@ -28,6 +28,8 @@ fn passes(check: &heptgon_api::ConfigCheck) -> bool {
 
 async fn checked(state: &AppState, raw: &Value) -> Result<Checked, Code> {
     let changes = proposals::changes(raw).ok_or("bad_arguments")?;
+    // One agent check at a time: the other turns stay free for people.
+    let _agent = state.agent_turn().try_acquire().map_err(|_| "busy")?;
     let store = state.store();
     let managed = apply::blocking(store, crate::store::Store::is_managed).await;
     if !managed.map_err(|e| e.code())? {

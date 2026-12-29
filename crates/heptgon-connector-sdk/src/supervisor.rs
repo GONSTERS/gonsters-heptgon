@@ -362,6 +362,10 @@ async fn run_online<C: Connector + Sync>(
     schedule(connector, points, settings, ctx, shutdown).await
 }
 
+/// Most changes of one pushing connection that are forwarded in a second. A source can change far
+/// faster than anything downstream takes; the newest value of each point is kept meanwhile.
+const MAX_PUSHED_PER_S: u32 = 20_000;
+
 /// A pushing connector: the connector sends changes, the supervisor forwards them and ends the
 /// online period when the subscription ends (ADR-0015).
 async fn run_subscribed<C: Connector + Sync>(
@@ -381,11 +385,20 @@ async fn run_subscribed<C: Connector + Sync>(
         Err(_) => return Exit::Failed(ConnectorError::Timeout("subscribe".into())),
     };
     let mut counted = 0_u64;
+    // When the change after those of the last second is due; a second of them may go at once.
+    let mut due = Instant::now();
+    let step = Duration::from_secs(1) / MAX_PUSHED_PER_S;
     loop {
         let update = tokio::select! {
             () = shutdown_requested(shutdown) => return Exit::Shutdown,
-            u = sub.recv() => u,
+            u = async {
+                if let Some(at) = due.checked_sub(Duration::from_secs(1)) {
+                    tokio::time::sleep_until(at).await;
+                }
+                sub.recv().await
+            } => u,
         };
+        due = due.max(Instant::now()) + step;
         if let Some(m) = &settings.metrics {
             let total = sub.replaced();
             m.replaced.add(total.saturating_sub(counted));
@@ -669,6 +682,64 @@ mod scheduler_tests {
             max_backoff: Duration::from_millis(200),
             ..Settings::default()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pushed_changes_are_forwarded_at_a_limited_rate() {
+        /// A source that changes every point a thousand times a second.
+        struct Flood;
+        impl Connector for Flood {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    read: true,
+                    subscribe: true,
+                    ..Capabilities::default()
+                }
+            }
+            async fn connect(&mut self) -> Result<(), ConnectorError> {
+                Ok(())
+            }
+            async fn disconnect(&mut self) {}
+            async fn read(&self, _: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {
+                Ok(vec![])
+            }
+            async fn subscribe(
+                &self,
+                points: &[PointSpec],
+            ) -> Result<crate::push::Subscription, ConnectorError> {
+                let (tx, rx) = crate::push::channel(points.len());
+                let n = points.len();
+                tokio::spawn(async move {
+                    while !tx.is_closed() {
+                        for i in 0..n {
+                            tx.send(i, Reading::good(Value::F64(1.0), None));
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                });
+                Ok(rx)
+            }
+        }
+        let (tx, mut rx) = mpsc::channel(1_000_000);
+        let (stop, stop_rx) = watch::channel(false);
+        let handle = tokio::spawn(supervise(
+            Flood,
+            Segment::new("flood").unwrap(),
+            specs(1_000, 1000),
+            settings(),
+            tx,
+            stop_rx,
+        ));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut samples = 0;
+        while let Ok(event) = rx.try_recv() {
+            samples += usize::from(matches!(event, Event::Reading(_)));
+        }
+        let _ = stop.send(true);
+        handle.await.unwrap();
+        let most = 3 * MAX_PUSHED_PER_S as usize;
+        assert!(samples <= most, "{samples} in two seconds");
+        assert!(samples >= most / 3, "{samples} in two seconds");
     }
 
     #[test]

@@ -21,6 +21,10 @@ No URL takes a user or password: `user:password@host` is refused in `sinks[].url
 `opcua.application_uri` (any `@` after `://`; write a `@` of an OPC UA path as `%40`). Use `username` and `password` of the sink or
 of the `mqtt` block, and `auth: user` with `username` and `password` for OPC UA.
 
+**MQTT passwords need TLS.** With `mqtt://` a password, and all data, can be read and changed on the way. Since 1.3.1
+`heptgond` warns about a password over `mqtt://` to another host (a sink, `mqtt` or `sparkplug` connection); `heptgon-ui`
+warns for `fleet`. 1.4.0 is planned to refuse it, except to this machine or with an explicit option. Use `mqtts://`.
+
 **Upgrading.** Before this check, `opcua.endpoint` (and `opcua.application_uri`) took a user and password. A config that has one is
 now refused: `heptgond` does not start with it, and a reload keeps the old config. Before you upgrade, take it out of the URL, set
 `auth: user` and `username`, and put the password into a file or an environment variable that `password` refers to. Then run
@@ -55,6 +59,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
+| `retained_refresh` | `true` | `mqtt-json` only. After a reconnect, publish the last values again as retained messages. Set `false` on an active gateway that has a [standby](operations.md#active-and-standby). The next value of a point is retained as usual. |
 | `heartbeat_s` | `30` | `mqtt-json` only. Node status heartbeat, 1 to 3600. |
 | `include_source_mapping` | `false` | `mqtt-json` only. Add connector name and address to `meta`. Off because addresses reveal plant internals. |
 | `username`, `password` | none | `password` must be a secret reference. |
@@ -117,7 +122,9 @@ sinks:
 - A 2xx answer acknowledges the request. 400, 413 and 422 make Heptgon split it until the message
   that is refused is alone; that one is dropped and counted as rejected. Every other answer,
   redirects included, keeps the data in the queue and is tried again after 1 to 60 seconds. It
-  then arrives with `replay: true`.
+  then arrives with `replay: true`. A server that keeps giving such an answer to one request holds
+  back everything behind it: nothing is dropped, the sink shows as disconnected with the status, and
+  the queue fills. Correct the server or the URL.
 - The same message can arrive twice (an answer that got lost): use `ep` and `seq`.
 - `meta` and node status are sent too, so the endpoint also gets a message every `heartbeat_s`.
 - `mqtt_version`, `qos`, `client_id` and `retain` are refused. There is no retained state.
@@ -140,6 +147,9 @@ same series and time and overwrites itself. Delivery, `batch_max` (default 500),
 answers are those of the HTTPS push. `meta`, status and events are not written. InfluxDB 1.8 and 3
 accept the same lines at their write URLs; only 2.7 is tested.
 
+Put no password or token in the query of a URL (`?u=...&p=...`): whoever may read the config file sees
+it. Use `username` and `password`, which take a reference.
+
 ### PostgreSQL and TimescaleDB output (`type: postgresql`)
 
 ```yaml
@@ -152,6 +162,9 @@ sinks:
     table: plant.heptgon_samples              # default heptgon_samples
     queue: { overflow: drop_oldest }
 ```
+
+With `?sslmode=disable` the data goes over the network unencrypted, and whoever can stand between the
+gateway and the server can ask for the password. Use it for a server on the same machine only.
 
 The output only inserts. Create the table and a role that may insert, nothing more:
 
@@ -419,6 +432,10 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `sampling_ms`, `publishing_ms`, `queue_size` | 1000, 1000, 1 | 10 to 3600000; 1 to 1000 |
 | `alarms` | off | `{ node, min_severity }`: publish the server's [alarms and events](connectors/opcua.md#alarms-and-events). `node` defaults to `i=2253`, `min_severity` (1 to 1000) to 1 |
 
+With security `none` nothing is signed or encrypted: whoever is on the network between the two can read and change the
+values that are read, also with `auth: certificate`, whose private key is not sent. Use `sign` or `sign_and_encrypt`
+where the network is not yours alone.
+
 **`s7`** (reads only)
 
 | Key | Default | Meaning |
@@ -617,7 +634,7 @@ What happens to each part, matched by `id`:
 | Removed connection or sink | Stopped. A removed connection publishes a final `stopped` state. Retained messages of removed points stay on the broker. |
 | Unchanged | Not touched. |
 
-`node.id`, `node.enterprise`, `node.site`, `node.hierarchy`, `node.standby` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
+`node.id`, `node.enterprise`, `node.site`, `node.hierarchy`, `node.standby` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409). On a standby, a change to the first `mqtt-json` sink needs a restart too: the standby watches its broker.
 
 If a new or changed sink cannot be set up, the whole reload is undone and fails with `reload_undone` (500): the old config runs. If an old sink then does not start again, the code is `internal` (500) and `heptgond` needs a restart.
 

@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Client, Config, NoTls, Row, Statement};
+use tokio_postgres::{Client, Config, IsolationLevel, NoTls, Row, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use tokio_stream::StreamExt as _;
 
@@ -32,6 +32,10 @@ const STATEMENT_TIMEOUT_MS: u32 = 8000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A longer text, byte or JSON value is not published: a plugin message holds 1 MiB.
 const MAX_CELL: usize = 64 * 1024;
+/// Texts, bytes and JSON of one reply together: well below the message limit of the protocol.
+const MAX_REPLY: usize = 512 * 1024;
+/// A larger row, as text, is not fetched: it would be held in memory whole.
+const MAX_ROW: usize = 1 << 20;
 
 /// How to reach the server and what to ask it.
 #[derive(Clone)]
@@ -135,12 +139,26 @@ fn failed(what: &str, e: &tokio_postgres::Error) -> ConnectorError {
     }
 }
 
+/// The text of `ca_file`, if it is a regular file of at most 1 MiB: a config check reads it, so
+/// a device or a pipe must not block or fill the process.
+fn ca_text(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    const MOST: u64 = 1 << 20;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(MOST + 1).read_to_end(&mut text).ok()?;
+    (text.len() as u64 <= MOST).then_some(text)
+}
+
 fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, ConnectorError> {
     let mut roots = rustls::RootCertStore::empty();
     match ca_file {
         Some(path) => {
-            let certs = CertificateDer::pem_file_iter(path).map_err(|_| config("ca_file"))?;
-            for cert in certs {
+            let text = ca_text(path.as_ref()).ok_or_else(|| config("ca_file"))?;
+            for cert in CertificateDer::pem_slice_iter(&text) {
                 roots
                     .add(cert.map_err(|_| config("ca_file"))?)
                     .map_err(|_| config("ca_file"))?;
@@ -164,6 +182,18 @@ fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, ConnectorEr
 struct Session {
     client: Client,
     statement: Statement,
+    /// The size of what `statement` would return, asked first.
+    size: Statement,
+}
+
+/// The query for the text size of its largest row, of at most two. A query may end in a
+/// semicolon or a comment.
+fn size_query(query: &str) -> String {
+    let query = query.trim_end().trim_end_matches(';');
+    format!(
+        "select max(octet_length(heptgon_row::text)) from \
+         (select * from (\n{query}\n) as heptgon_query limit 2) as heptgon_row"
+    )
 }
 
 /// Polls one query.
@@ -247,7 +277,15 @@ impl SqlConnector {
         {
             return Err(config(format!("the query has no column '{missing}'")));
         }
-        Ok(Session { client, statement })
+        let size = client
+            .prepare(&size_query(&o.query))
+            .await
+            .map_err(|e| failed("query", &e))?;
+        Ok(Session {
+            client,
+            statement,
+            size,
+        })
     }
 }
 
@@ -258,9 +296,22 @@ async fn one_row(session: &mut Session) -> Result<Option<Row>, ConnectorError> {
         .client
         .build_transaction()
         .read_only(true)
+        // The row that is fetched is the one that was measured.
+        .isolation_level(IsolationLevel::RepeatableRead)
         .start()
         .await
         .map_err(query)?;
+    let size: Option<i32> = tx
+        .query_one(&session.size, &[])
+        .await
+        .and_then(|r| r.try_get(0))
+        .map_err(query)?;
+    if size.is_some_and(|bytes| usize::try_from(bytes).is_ok_and(|b| b > MAX_ROW)) {
+        tx.rollback().await.map_err(query)?;
+        return Err(ConnectorError::Protocol(
+            "the row of the query is larger than 1 MiB".into(),
+        ));
+    }
     let row = {
         let none: [i32; 0] = [];
         let mut rows = pin!(
@@ -387,6 +438,25 @@ fn reading(row: Option<&Row>, point: &PointSpec) -> Reading {
     }
 }
 
+/// The cells that would take the reply over [`MAX_REPLY`] are bad, not the whole read.
+fn within_budget(mut readings: Vec<Reading>) -> Vec<Reading> {
+    let mut used = 0usize;
+    for r in &mut readings {
+        let size = match &r.value {
+            Some(Value::String(text)) => text.len(),
+            Some(Value::Bytes(bytes)) => bytes.len(),
+            Some(Value::Json(json)) => json.to_string().len(),
+            _ => continue,
+        };
+        if used + size > MAX_REPLY {
+            *r = Reading::bad(QualityReason::TypeMismatch);
+        } else {
+            used += size;
+        }
+    }
+    readings
+}
+
 impl Connector for SqlConnector {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -431,7 +501,8 @@ impl Connector for SqlConnector {
             .as_mut()
             .ok_or_else(|| ConnectorError::Connect("not connected".into()))?;
         let row = one_row(session).await?;
-        Ok(points.iter().map(|p| reading(row.as_ref(), p)).collect())
+        let readings = points.iter().map(|p| reading(row.as_ref(), p)).collect();
+        Ok(within_budget(readings))
     }
 }
 
@@ -439,6 +510,14 @@ impl Connector for SqlConnector {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_reply_of_many_large_cells_stays_within_the_message() {
+        let cell = || Reading::good(Value::String("x".repeat(MAX_CELL)), None);
+        let cells = within_budget((0..20).map(|_| cell()).collect());
+        let good = cells.iter().filter(|r| r.value.is_some()).count();
+        assert_eq!(good, MAX_REPLY / MAX_CELL);
+    }
 
     fn settings(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
         [

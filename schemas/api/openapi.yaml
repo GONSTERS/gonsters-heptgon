@@ -27,7 +27,9 @@ paths:
   /readyz:
     get:
       summary: Readiness
-      description: Ready when the config is loaded and every sink is connected or queueing into a writable queue.
+      description: >-
+        Ready when the config is loaded and every sink is connected or queueing into a writable
+        queue. The names of the sinks are only in the answer to a request with the token.
       security: []
       responses:
         "200":
@@ -40,6 +42,30 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Readiness" }
+  /v1/proof:
+    get:
+      summary: Proof of the token
+      description: >-
+        HMAC-SHA256 with the API token over `heptgon-api-proof:<nonce>`, in hex. It tells nothing about
+        the token. A client asks before it sends the token, on the same connection.
+      security: []
+      parameters:
+        - name: nonce
+          in: query
+          required: true
+          schema: { type: string, pattern: "^[0-9a-fA-F]{32}$" }
+      responses:
+        "200":
+          description: The proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proof]
+                properties:
+                  proof: { type: string }
+        "400":
+          description: The nonce is not 32 hex digits.
   /metrics:
     get:
       summary: Prometheus metrics

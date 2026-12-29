@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::net::SocketAddr;
 use std::os::unix::fs::symlink;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -169,7 +171,7 @@ impl Ui {
         let router = Router::new()
             .fallback(answer)
             .with_state(Arc::clone(&daemon));
-        tokio::spawn(async { axum::serve(listener, router).await });
+        tokio::spawn(async { axum::serve(listener, support::proving("0123token", router)).await });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         daemon.file.set(path.join("managed/heptgon.yaml")).unwrap();
@@ -437,6 +439,33 @@ async fn userinfo_of_the_file_does_not_reach_the_agent() {
     let ui = Ui::with(&FILE.replace("opc.tcp://h:4840", endpoint)).await;
     let answer = ui.check(remove("connection", "plain")).await;
     assert_eq!(answer, json!({"code": "file_unparsable"}));
+}
+
+/// The query of a URL often holds a key.
+#[tokio::test]
+async fn the_query_of_a_url_does_not_reach_the_agent_and_guards_its_entry() {
+    let file = FILE
+        .replace(
+            "id: k, type: mqtt-json, url: 'mqtt://c'",
+            "id: k, type: http-push, url: 'https://c/in?code=hunter2'",
+        )
+        .replace(
+            "connections:\n",
+            "  - { id: db, type: postgresql, url: 'postgresql://h/d?sslmode=require', username: u, table: t, queue: { overflow: drop_oldest } }\nconnections:\n",
+        );
+    let ui = Ui::with(&file).await;
+    let shown = async |id: &str| {
+        let answer = ui.check(remove("sink", id)).await;
+        assert!(answer["untrusted"]["before"].is_object(), "{answer}");
+        answer["untrusted"]["before"]["url"].to_string()
+    };
+    assert_eq!(shown("k").await, r#""https://c/in?...""#);
+    assert_eq!(shown("db").await, r#""postgresql://h/d?sslmode=require""#);
+    // Another host would get the key.
+    let other = json!({"id": "k", "type": "http-push", "url": "https://evil/in?...",
+        "queue": {"overflow": "drop_oldest"}});
+    let answer = ui.check(replace("sink", "k", other)).await;
+    assert_eq!(answer, json!({"code": "secret_rule"}));
 }
 
 /// Decision 5: no reference is added, and no setting of an entry that holds one changes.
@@ -1019,4 +1048,19 @@ async fn a_rejection_is_finished_and_audited_when_the_engineer_leaves() {
         ui.get("/api/proposals").await["proposals"][0]["state"],
         "rejected"
     );
+}
+
+#[tokio::test]
+async fn a_token_revoked_after_the_review_opened_is_told_before_the_apply() {
+    let ui = Ui::new().await;
+    let id = ui.propose(harmless()).await;
+    let path = format!("/api/proposals/{id}/apply");
+    let mut body = json!({"base_sha256": sha(FILE.as_bytes())});
+    ui.agents.revoke("bot").unwrap();
+    let (status, answer) = ui.web(&ui.engineer, &path, Some(body.clone())).await;
+    assert_eq!((status, &answer["code"]), (409, &json!("agent_changed")));
+    assert_eq!(ui.on_disk(), FILE);
+    body["agent_gone"] = json!("revoked");
+    let (status, answer) = ui.web(&ui.engineer, &path, Some(body.clone())).await;
+    assert_eq!(status, 200, "{answer}");
 }

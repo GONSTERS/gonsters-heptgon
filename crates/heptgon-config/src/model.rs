@@ -183,6 +183,8 @@ pub struct SinkConfig {
     pub client_key_file: Option<PathBuf>,
     /// Publish `data` messages retained (default `true`). `meta` and status are always retained.
     pub retain: bool,
+    /// Publish the last values again as retained messages after a reconnect (default `true`).
+    pub retained_refresh: bool,
     /// Seconds between node status heartbeats (default 30).
     pub heartbeat_s: u32,
     /// Add the connector name and address to `meta` payloads (default `false`).
@@ -1186,4 +1188,40 @@ impl Config {
             })
             .collect()
     }
+
+    /// One warning for each MQTT password that goes to another host without TLS. A later
+    /// release refuses such a configuration.
+    #[must_use]
+    pub fn plaintext_password_warnings(&self) -> Vec<String> {
+        let sinks = self
+            .sinks
+            .iter()
+            .filter(|s| s.kind.is_mqtt() && s.password.is_some())
+            .map(|s| (format!("sink '{}'", s.id), &s.url));
+        let ingest = self.connections.iter().filter_map(|c| {
+            let mqtt = c.mqtt.as_ref().filter(|m| m.password.is_some());
+            let sparkplug = c.sparkplug.as_ref().filter(|s| s.password.is_some());
+            let url = mqtt.map(|m| &m.url).or_else(|| sparkplug.map(|s| &s.url))?;
+            Some((format!("connection '{}'", c.id), url))
+        });
+        sinks
+            .chain(ingest)
+            .filter(|(_, url)| !url.tls && !is_this_host(&url.host))
+            .map(|(what, _)| {
+                format!(
+                    "{what}: the MQTT password goes over the network without TLS; use mqtts://. \
+                     A later release refuses this"
+                )
+            })
+            .collect()
+    }
+}
+
+/// `true` if the host is this machine, so the traffic does not leave it.
+#[must_use]
+pub fn is_this_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }

@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -75,7 +77,7 @@ impl Ui {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = listener.local_addr().unwrap();
         let router = Router::new().fallback(daemon).with_state(Arc::clone(&seen));
-        tokio::spawn(async { axum::serve(listener, router).await });
+        tokio::spawn(async { axum::serve(listener, support::proving("0123token", router)).await });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         std::fs::write(path.join("heptgon.yaml"), "# ON DISK\n").unwrap();

@@ -85,7 +85,7 @@
 
   function apply(d: ProposalDetail) {
     if (d.agent_gone && !confirm(t('prop_apply_gone', { warning: t(`prop_gone_${d.agent_gone}`) }))) return;
-    act('applied', () => post(`/api/proposals/${d.id}/apply`, { base_sha256: d.sha256 }, APPLY_LIMIT));
+    act('applied', () => post(`/api/proposals/${d.id}/apply`, { base_sha256: d.sha256, ...(d.agent_gone && { agent_gone: d.agent_gone }) }, APPLY_LIMIT));
   }
 
   function reject(id: number) {
@@ -96,6 +96,7 @@
   function message(error: ApiError): string {
     const { code } = error;
     if (code === 'changed') return t('prop_outdated_long');
+    if (code === 'agent_changed') return t('prop_agent_changed');
     if (code === 'closed' || code === 'no_proposal' || code === 'secret_rule') return t(`prop_${code}`);
     if (code === 'not_active') return t('prop_not_active');
     if (code === 'apply_busy') return t('prop_apply_busy');

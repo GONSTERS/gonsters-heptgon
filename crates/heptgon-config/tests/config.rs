@@ -353,15 +353,17 @@ fn sim_options_and_fault_windows() {
 fn sink_and_point_options_for_the_contract() {
     let c = Config::parse(GOOD).unwrap();
     assert!(c.sinks[0].retain);
+    assert!(c.sinks[0].retained_refresh);
     assert_eq!(c.sinks[0].heartbeat_s, 30);
     assert!(!c.sinks[0].include_source_mapping);
 
     let c = Config::parse(&with(
         "    qos: 1\n",
-        "    qos: 1\n    retain: false\n    heartbeat_s: 10\n    include_source_mapping: true\n",
+        "    qos: 1\n    retain: false\n    retained_refresh: false\n    heartbeat_s: 10\n    include_source_mapping: true\n",
     ))
     .unwrap();
     assert!(!c.sinks[0].retain);
+    assert!(!c.sinks[0].retained_refresh);
     assert_eq!(c.sinks[0].heartbeat_s, 10);
     assert!(c.sinks[0].include_source_mapping);
     for bad in ["0", "3601"] {
@@ -656,6 +658,7 @@ fn sparkplug_ids_must_be_topic_levels() {
 fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
     for key in [
         "retain: true",
+        "retained_refresh: false",
         "heartbeat_s: 10",
         "include_source_mapping: true",
     ] {
@@ -1129,4 +1132,87 @@ fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
     }
     let e = err(&with("    qos: 1\n", "    qos: 1\n    topic: x\n"));
     assert!(e.contains("topic is only valid for type kafka"), "{e}");
+}
+
+/// The daemon logs the message, and a support bundle holds it.
+#[test]
+fn a_syntax_error_does_not_quote_the_text() {
+    for broken in [
+        "node:\n  id: a\n  password: hunter2\n :: [\n",
+        "password: hunter2\nnode: {id: [}\n",
+        "node: \"hunter2\n",
+        "node: {id: gw}\nnode: hunter2\n",
+        "password: hunter2\nnode: *none\n",
+        "password: hunter2\n\tnode: x\n",
+    ] {
+        let message = err(broken);
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+}
+
+#[test]
+fn the_problems_of_a_config_are_not_listed_without_end() {
+    let sinks = "  - { id: a, type: nothing, url: x }\n".repeat(1_000);
+    let yaml =
+        format!("node: {{ id: n, enterprise: e, site: s }}\nsinks:\n{sinks}connections: []\n");
+    let text = err(&yaml);
+    assert!(text.lines().count() > 3, "{text}");
+    assert!(
+        text.lines().count() <= 110,
+        "{} lines",
+        text.lines().count()
+    );
+}
+
+#[test]
+fn a_point_whose_topic_would_be_too_long_is_refused_by_the_check() {
+    let path = vec!["p".repeat(64); 8].join("/");
+    let e = err(&with("path: counter", &format!("path: {path}")));
+    assert!(e.contains("topic") && e.contains("512"), "{e}");
+}
+
+#[test]
+fn a_password_typed_without_a_space_is_not_repeated() {
+    let e = err(&with(
+        "password: ${env:BROKER_PASSWORD}",
+        "opts: { password:hunter2 }",
+    ));
+    assert!(!e.contains("hunter2"), "{e}");
+    let e = err(&with("username: heptgon", "password:hunter2: x"));
+    assert!(!e.contains("hunter2"), "{e}");
+}
+
+#[test]
+fn a_type_that_sparkplug_cannot_carry_is_refused_with_that_sink() {
+    let e = err(&sparkplug("").replace(
+        "type: int32, interval_ms",
+        "type: 'array<bytes>', interval_ms",
+    ));
+    assert!(e.contains("Sparkplug") && e.contains("array<bytes>"), "{e}");
+}
+
+#[test]
+fn a_password_over_mqtt_to_another_host_is_warned_about() {
+    let tls = "mqtts://broker.local:8883";
+    let warnings = |url: &str| {
+        let text = with(tls, url);
+        Config::parse(&text).unwrap().plaintext_password_warnings()
+    };
+    assert!(warnings(tls).is_empty());
+    let plain = warnings("mqtt://broker.local:1883");
+    assert!(plain[0].contains("sink 'json-uns'"), "{plain:?}");
+    assert!(plain[0].contains("without TLS"), "{plain:?}");
+    for loopback in ["mqtt://localhost", "mqtt://127.0.0.1:1883", "mqtt://[::1]"] {
+        assert!(warnings(loopback).is_empty(), "{loopback}");
+    }
+    let ingest = with(
+        "connections:\n",
+        "connections:\n  - id: in1\n    connector: mqtt\n    asset: mech/line1/in\n    \
+         mqtt: { url: 'mqtt://plant', username: u, password: '${env:P}' }\n    \
+         points:\n      - { path: t, address: 'plant/t', type: float64 }\n",
+    );
+    let found = Config::parse(&ingest)
+        .unwrap()
+        .plaintext_password_warnings();
+    assert!(found[0].contains("connection 'in1'"), "{found:?}");
 }

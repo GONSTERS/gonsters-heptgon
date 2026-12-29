@@ -4,6 +4,7 @@
 //! downgrades non-finite floats, and assigns the daemon epoch and per-point sequence number.
 //! Transforms (scale, bit, deadband, heartbeat, stale) are in [`crate::transform`].
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -50,6 +51,37 @@ use heptgon_core::time::UtcTime;
 use heptgon_core::value::{DataType, Value};
 use heptgon_plugin_host::{PluginConnector, PluginOptions, Processor};
 use thiserror::Error;
+
+/// Largest value of a point: text, bytes, JSON or array.
+const MAX_VALUE_BYTES: usize = 256 * 1024;
+
+/// Whether `value` is over [`MAX_VALUE_BYTES`]. Stops counting there.
+fn is_huge(value: &Value) -> bool {
+    /// Takes that many bytes, then fails.
+    struct Room(usize);
+    impl std::io::Write for Room {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let size = |value: &Value| match value {
+        Value::String(text) => text.len(),
+        Value::Bytes(bytes) => bytes.len(),
+        _ => size_of::<u64>(),
+    };
+    match value {
+        Value::Json(json) => serde_json::to_writer(Room(MAX_VALUE_BYTES), json).is_err(),
+        Value::Array(array) => array.items().iter().map(size).sum::<usize>() > MAX_VALUE_BYTES,
+        other => size(other) > MAX_VALUE_BYTES,
+    }
+}
 
 use crate::connectors::AnyConnector;
 use crate::derived::{DerivedPoint, Source};
@@ -582,7 +614,7 @@ fn build_opcua(
     };
     // Files are read once at start; errors name the path and the kind of failure, never the content.
     let read = |what: &str, path: &std::path::Path| {
-        heptgon_config::read_small_file(path).map_err(|e| {
+        read_counted(path).map_err(|e| {
             fail(
                 what,
                 format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -768,7 +800,7 @@ fn build_mqtt(
     let tls = if m.url.tls {
         let ca_pem = match &m.ca_file {
             None => None,
-            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+            Some(path) => Some(read_counted(path).map_err(|e| {
                 fail(
                     "ca_file",
                     format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -845,7 +877,7 @@ fn build_sparkplug(
     let tls = if s.url.tls {
         let ca_pem = match &s.ca_file {
             None => None,
-            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+            Some(path) => Some(read_counted(path).map_err(|e| {
                 fail(
                     "ca_file",
                     format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -955,12 +987,33 @@ fn build_processor(
     }
 }
 
+/// The most that the files named by all connections of one configuration may take.
+const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+thread_local! {
+    /// Read by the connectors built on this thread since `build_plan` started.
+    static FILE_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn read_counted(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let bytes = heptgon_config::read_small_file(path)?;
+    FILE_BYTES.set(FILE_BYTES.get().saturating_add(bytes.len()));
+    Ok(bytes)
+}
+
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
+    FILE_BYTES.set(0);
     for conn in &config.connections {
         let specs = point_specs(conn);
         let connector = build_connector(&config.node, conn, &specs)?;
+        // Every connector keeps its own copy of the files it names.
+        if FILE_BYTES.get() > MAX_FILE_BYTES {
+            return Err(ConnectorError::Config(format!(
+                "the certificate and key files of the connections are over {MAX_FILE_BYTES} bytes together"
+            )));
+        }
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
             specs,
@@ -1355,6 +1408,11 @@ impl Mapper {
                 None
             }
         };
+        if value.as_ref().is_some_and(is_huge) {
+            value = None;
+            quality = Quality::Bad;
+            reason = Some(QualityReason::TypeMismatch);
+        }
         if quality == Quality::Good && value.as_ref().is_some_and(|v| v.has_non_finite()) {
             quality = Quality::Uncertain;
             reason = Some(QualityReason::NonFinite);
@@ -1505,6 +1563,31 @@ connections:
             err,
             ConnectorError::Config("connection 'c2': point 'a2/t': unknown signal 'wobble'".into())
         );
+    }
+
+    /// A source could otherwise fill the memory and the queues, with one value.
+    #[test]
+    fn a_huge_value_is_bad() {
+        let yaml = YAML
+            .replace("type: int16", "type: string")
+            .replace("type: bool", "type: json");
+        let plan = build_plan(&Config::parse(&yaml).unwrap()).unwrap();
+        let mut m = Mapper::new(&plan).unwrap();
+        for (slot, size, quality) in [
+            (1, MAX_VALUE_BYTES, Quality::Good),
+            (1, MAX_VALUE_BYTES + 1, Quality::Bad),
+            (2, MAX_VALUE_BYTES / 2, Quality::Good),
+            (2, MAX_VALUE_BYTES, Quality::Bad),
+        ] {
+            let text = "x".repeat(size);
+            let value = match slot {
+                1 => Value::String(text),
+                _ => Value::Json(serde_json::json!([[], text])),
+            };
+            let s = m.map1(slot, Reading::good(value, None), now()).unwrap();
+            assert_eq!(s.quality(), quality, "{slot} {size}");
+            assert_eq!(s.value().is_some(), quality == Quality::Good);
+        }
     }
 
     #[test]

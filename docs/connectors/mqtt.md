@@ -23,6 +23,7 @@ See [config.md](../config.md#connection-options) (`mqtt:` block): `url` (`mqtt:/
   `json` point the parsed JSON, any other type a JSON scalar or plain text (`21.5`, `true`).
 - A value that does not fit the declared type is `bad`, reason `type_mismatch`. A pointer that
   selects nothing is `bad`, reason `source_reported`. Payloads over 1 MiB are ignored and counted.
+  A value of more than 256 KiB is `bad`, reason `type_mismatch`, as with every connector.
 
 ## Loop prevention
 

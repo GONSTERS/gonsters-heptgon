@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
+use heptgon_connector_sdk::limits::{MAX_JSON_VALUES, json_within};
 use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::{DataType, Value};
@@ -101,13 +102,26 @@ fn refused(message: impl Into<String>) -> ConnectorError {
     ConnectorError::Protocol(message.into())
 }
 
+/// The text of `ca_file`, if it is a regular file of at most 1 MiB: a config check reads it, so
+/// a device or a pipe must not block or fill the process.
+fn ca_text(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    const MOST: u64 = 1 << 20;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(MOST + 1).read_to_end(&mut text).ok()?;
+    (text.len() as u64 <= MOST).then_some(text)
+}
+
 fn tls(ca_file: Option<&PathBuf>) -> Result<TlsConnector, ConnectorError> {
     let mut roots = rustls::RootCertStore::empty();
     match ca_file {
         Some(path) => {
-            let certs =
-                CertificateDer::pem_file_iter(path).map_err(|_| config("cannot read ca_file"))?;
-            for cert in certs {
+            let text = ca_text(path).ok_or_else(|| config("cannot read ca_file"))?;
+            for cert in CertificateDer::pem_slice_iter(&text) {
                 roots
                     .add(cert.map_err(|_| config("ca_file is not a PEM certificate file"))?)
                     .map_err(|_| config("ca_file holds a certificate that cannot be used"))?;
@@ -244,6 +258,9 @@ async fn document(t: &Target) -> Result<serde_json::Value, ConnectorError> {
         }
         None => get(stream, t).await?,
     };
+    if !json_within(&body, MAX_JSON_VALUES) {
+        return Err(refused("the response holds too many values"));
+    }
     serde_json::from_slice(&body).map_err(|_| refused("the response is not JSON"))
 }
 

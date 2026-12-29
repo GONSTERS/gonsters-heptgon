@@ -3,6 +3,8 @@
 # Run:    docker run --read-only --tmpfs /tmp -v heptgon-state:/var/lib/heptgon \
 #           -v $PWD/heptgon.yaml:/etc/heptgon/heptgon.yaml:ro heptgon:dev
 # The web UI is an image of its own: --target ui (docs/ui.md). Without --target this file builds the daemon.
+# Every base image is pinned by digest (the index, for both architectures). A new toolchain or
+# image needs a new digest: docker buildx imagetools inspect <image>
 ARG RUST_VERSION=1.100.1
 
 # Node.js is only here: the pages of heptgon-ui are the same for every architecture.
@@ -20,7 +22,7 @@ RUN npm run build
 FROM scratch AS web-files
 COPY --from=web /src/crates/heptgon-ui/web/dist /
 
-FROM rust:${RUST_VERSION}-slim-bookworm AS build-ui
+FROM rust:${RUST_VERSION}-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build-ui
 WORKDIR /src
 COPY . .
 COPY --from=web /src/crates/heptgon-ui/web/dist crates/heptgon-ui/web/dist
@@ -28,7 +30,7 @@ RUN HEPTGON_UI_REQUIRE_WEB=1 cargo build --release --locked -p heptgon-ui \
     && install -D target/release/heptgon-ui /out/usr/bin/heptgon-ui
 
 # It connects to nothing but heptgond on loopback, so it needs no CA bundle.
-FROM debian:bookworm-slim AS ui
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS ui
 # Group 10001 is the group of heptgond in its image: it may read the token copy.
 RUN groupadd --system --gid 10001 heptgon \
     && groupadd --system --gid 10002 heptgon-ui \
@@ -46,14 +48,14 @@ STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/bin/heptgon-ui"]
 CMD ["serve"]
 
-FROM rust:${RUST_VERSION}-slim-bookworm AS build
+FROM rust:${RUST_VERSION}-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p heptgond -p heptgonctl \
     && install -D target/release/heptgond /out/usr/bin/heptgond \
     && install -D target/release/heptgonctl /out/usr/bin/heptgonctl
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

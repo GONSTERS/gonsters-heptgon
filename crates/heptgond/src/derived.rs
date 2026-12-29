@@ -74,6 +74,8 @@ impl Filtered {
                     }
                     _ => x.0,
                 };
+                // Readings at the far ends of the range overflow: start again from this one.
+                let y = if y.is_finite() { y } else { x.0 };
                 self.out = Some((y, x.1));
                 self.previous = Some((x, now));
             }
@@ -463,6 +465,18 @@ connections:
       - { path: mean, type: float64, aggregate: { of: temp/c, function: mean, window_s: 60 } }
       - { path: n, type: uint32, aggregate: { of: temp/c, function: count, window_s: 60 } }
 ";
+
+    #[test]
+    fn a_low_pass_recovers_after_values_too_far_apart() {
+        let tau = Duration::from_secs(1);
+        let low = FilterFunction::LowPass { tau };
+        let mut f = Filtered::default();
+        let now = Instant::now();
+        for (n, x) in [f64::MAX, -f64::MAX, 1.0].into_iter().enumerate() {
+            f.add(low, (x, None), now + tau * u32::try_from(n).unwrap());
+        }
+        assert!(f.result(low).is_some_and(|(y, _)| y.is_finite()));
+    }
 
     fn ts() -> UtcTime {
         UtcTime::from_unix_nanos(1_700_000_000_000_000_000).unwrap()

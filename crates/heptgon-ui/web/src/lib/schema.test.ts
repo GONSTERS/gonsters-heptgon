@@ -62,6 +62,7 @@ test('the schema marks every field that takes a secret reference', () => {
     'RawHttp.password',
     'RawMqttIngest.password',
     'RawOpcUa.password',
+    'RawPlugin.secrets',
     'RawSink.password',
     'RawSnmp.auth_password',
     'RawSnmp.community',

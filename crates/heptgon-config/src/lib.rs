@@ -3,6 +3,7 @@
 //! Requirements: FR-M01 (YAML config with helpful errors), FR-M02 (secrets never printed),
 //! ADR-0008 (parser). Use [`Config::load`] for files and [`Config::parse`] for text.
 
+pub mod api_proof;
 pub mod csv;
 mod edit;
 mod error;
@@ -20,6 +21,10 @@ pub use load::MAX_CONFIG_BYTES;
 pub use model::Config;
 pub use refs::secret_references;
 
+/// `O_NONBLOCK` on Linux x86_64 and aarch64, the two targets.
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4000;
+
 /// Reads a file that the config names (secret, certificate, key). The config can come from a
 /// caller of `POST /v1/config/check`, so only a regular file of at most [`MAX_CONFIG_BYTES`] is
 /// read: a device has no end and a FIFO blocks. The type is checked before the file is opened.
@@ -35,10 +40,18 @@ pub fn read_small_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     if !meta.is_file() {
         return Err(Error::from(ErrorKind::InvalidInput));
     }
+    // The path may have changed since: a FIFO must not block the open, and what was opened is
+    // checked again.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::from(ErrorKind::InvalidInput));
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(Error::from(ErrorKind::FileTooLarge));
     }

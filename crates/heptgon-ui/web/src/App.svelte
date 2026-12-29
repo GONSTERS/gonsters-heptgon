@@ -82,6 +82,10 @@
   $effect(() => {
     if (!session.user) return;
     lastUser = session.user.user;
+    // Who may not read the config does not keep that of another user in the page.
+    if (session.user.role !== 'engineer') {
+      for (const other of Object.keys(drafts)) if (other !== lastUser) delete drafts[other];
+    }
     startError = undefined;
     return watchGateway();
   });

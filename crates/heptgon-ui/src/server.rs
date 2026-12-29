@@ -77,12 +77,17 @@ const READ_LIMIT: Duration = Duration::from_secs(30);
 const FINISH_LIMIT: Duration = Duration::from_secs(5);
 /// Each password check takes about 19 MiB and a CPU for a moment.
 const MAX_PASSWORD_CHECKS: usize = 2;
+/// Sign-ins that ask the directory at a time, and the longest that one may take.
+const MAX_DIRECTORY_CHECKS: usize = 4;
+const DIRECTORY_LIMIT: Duration = Duration::from_secs(15);
 const PASSWORD_QUEUE_LIMIT: Duration = Duration::from_secs(5);
 /// Drafts and CSV texts worked on at once: one may take tens of MiB.
 const MAX_TEXT_JOBS: usize = 2;
 const TEXT_QUEUE_LIMIT: Duration = Duration::from_secs(5);
 /// Audit entries kept in memory.
 const MAX_AUDIT: usize = 500;
+/// Of these, the ones of one actor with one result other than `ok`.
+const MAX_AUDIT_SAME: usize = 100;
 /// Longest search text for the values, in bytes.
 const MAX_SEARCH: usize = 1024;
 
@@ -390,7 +395,11 @@ struct Shared {
     sessions: Mutex<Sessions>,
     limiter: Mutex<Limiter>,
     password_checks: Arc<Semaphore>,
+    /// Apart from those: a directory that does not answer must not hold up local sign-ins.
+    directory_checks: Arc<Semaphore>,
     text_jobs: Arc<Semaphore>,
+    /// One agent check at a time: the other turns stay free for people.
+    agent_jobs: Semaphore,
     daemon: DaemonClient,
     store: Arc<Store>,
     /// Held while an apply runs.
@@ -437,6 +446,9 @@ enum Failure {
     LastEngineer,
     /// The own account is not removed or changed here: it would lock the person out.
     OwnAccount,
+    /// Local accounts are made and changed by local accounts only: one that a directory account
+    /// made would outlive the directory access of its maker.
+    LocalOnly,
 }
 
 impl IntoResponse for Failure {
@@ -467,6 +479,7 @@ impl IntoResponse for Failure {
             Self::PasswordLength => (StatusCode::BAD_REQUEST, "password_length"),
             Self::LastEngineer => (StatusCode::CONFLICT, "last_engineer"),
             Self::OwnAccount => (StatusCode::CONFLICT, "own_account"),
+            Self::LocalOnly => (StatusCode::CONFLICT, "local_account_only"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
                 StatusCode::BAD_GATEWAY,
@@ -536,7 +549,9 @@ impl AppState {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            directory_checks: Arc::new(Semaphore::new(MAX_DIRECTORY_CHECKS)),
             text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
+            agent_jobs: Semaphore::new(1),
             daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
             store: Arc::new(Store::new(
                 settings.config_file.clone(),
@@ -572,6 +587,10 @@ impl AppState {
 
     /// Runs `work` off the async threads, as one of the few texts that are worked on at a time.
     /// `None` if there was no turn in time or `work` did not end.
+    pub(crate) fn agent_turn(&self) -> &Semaphore {
+        &self.0.agent_jobs
+    }
+
     pub(crate) async fn in_a_turn<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
@@ -649,7 +668,13 @@ impl AppState {
         );
         let mut entries = lock(&self.0.audit);
         let id = entries.back().map_or(1, |last| last.id + 1);
-        if entries.len() == MAX_AUDIT {
+        // Refusals cost nothing to cause: many of one kind push out only each other.
+        let same = |e: &EventRecord| e.target == actor && e.state.as_deref() == Some(result);
+        if result != "ok" && entries.iter().filter(|e| same(e)).count() >= MAX_AUDIT_SAME {
+            if let Some(oldest) = entries.iter().position(same) {
+                entries.remove(oldest);
+            }
+        } else if entries.len() == MAX_AUDIT {
             entries.pop_front();
         }
         entries.push_back(EventRecord {
@@ -749,6 +774,7 @@ impl AppState {
         let now = Instant::now();
         let session = lock(&self.0.sessions).find(id, now);
         let session = session.ok_or(Failure::SignedOut)?;
+        let mut instance = None;
         let role = match &session.proof {
             Proof::Directory(role) => *role,
             Proof::Local(hash) => {
@@ -758,6 +784,7 @@ impl AppState {
                     lock(&self.0.sessions).end(id);
                     return Err(Failure::SignedOut);
                 };
+                instance = Some(user.instance());
                 user.role
             }
         };
@@ -767,6 +794,7 @@ impl AppState {
         Ok(SignedIn {
             user: session.user,
             role,
+            instance,
         })
     }
 }
@@ -778,6 +806,9 @@ pub struct SignedIn {
     pub user: String,
     /// The role at the time of the request.
     pub role: Role,
+    /// Of a local account, as its password was at this request.
+    #[serde(skip)]
+    instance: Option<String>,
 }
 
 impl FromRequestParts<AppState> for SignedIn {
@@ -904,7 +935,8 @@ impl PendingLogin {
         password: &str,
         peer: SocketAddr,
     ) -> Result<(String, Proof), Failure> {
-        match sso::sign_in(ldap, typed, password).await {
+        let answer = timeout(DIRECTORY_LIMIT, sso::sign_in(ldap, typed, password)).await;
+        match answer.unwrap_or_else(|_| Err(SsoError::Unavailable("it takes too long".into()))) {
             Ok(role) => {
                 if let Some(attempt) = self.attempt.take() {
                     lock(&self.state.0.limiter).succeeded(&attempt);
@@ -959,14 +991,25 @@ async fn login(
     let counted = directory
         .as_ref()
         .map_or(user.as_str(), |(_, a)| a.as_str());
-    let attempt = lock(&shared.limiter)
-        .begin(counted, peer.ip(), Instant::now())
-        .map_err(Failure::TooManyAttempts)?;
+    let attempt = {
+        let mut limiter = lock(&shared.limiter);
+        let now = Instant::now();
+        match directory {
+            Some(_) => limiter.begin_directory(counted, peer.ip(), now),
+            None => limiter.begin(counted, peer.ip(), now),
+        }
+        .map_err(Failure::TooManyAttempts)?
+    };
     let pending = PendingLogin {
         state: state.clone(),
         attempt: Some(attempt),
     };
-    let turn = Arc::clone(&shared.password_checks).acquire_owned();
+    let turns = if directory.is_some() {
+        &shared.directory_checks
+    } else {
+        &shared.password_checks
+    };
+    let turn = Arc::clone(turns).acquire_owned();
     let Ok(Ok(turn)) = timeout(PASSWORD_QUEUE_LIMIT, turn).await else {
         return Err(Failure::Busy);
     };
@@ -1075,8 +1118,17 @@ async fn oidc_callback(
     if !same {
         return back("denied");
     }
+    let attempt = lock(&state.0.limiter)
+        .begin("oidc:callback", peer.ip(), Instant::now())
+        .map_err(Failure::TooManyAttempts)?;
+    let turn = Arc::clone(&state.0.directory_checks).acquire_owned();
+    let Ok(Ok(_turn)) = timeout(PASSWORD_QUEUE_LIMIT, turn).await else {
+        lock(&state.0.limiter).take_back(&attempt);
+        return Err(Failure::Busy);
+    };
     match provider.finish(&brought, &code).await {
         Ok((user, role)) => {
+            lock(&state.0.limiter).take_back(&attempt);
             let id = lock(&state.0.sessions)
                 .start(&user, Proof::Directory(role), Instant::now())
                 .map_err(internal)?;
@@ -1197,6 +1249,7 @@ async fn audit_page(
 struct Writer {
     user: String,
     peer: SocketAddr,
+    instance: Option<String>,
 }
 
 impl FromRequestParts<AppState> for Writer {
@@ -1245,6 +1298,7 @@ impl FromRequestParts<AppState> for Writer {
             Failure::NotActive
         } else {
             return Ok(Self {
+                instance: signed_in.instance,
                 user: signed_in.user,
                 peer,
             });
@@ -1267,6 +1321,7 @@ fn refused_user(e: UserError) -> Failure {
         UserError::Exists(_) => Failure::UserExists,
         UserError::Unknown(_) => Failure::NotFound,
         UserError::LastEngineer => Failure::LastEngineer,
+        UserError::WrongPassword => Failure::BadCredentials,
         e => internal(e),
     }
 }
@@ -1293,6 +1348,15 @@ async fn on_users<T: Send + 'static>(
     let result = if outcome.is_ok() { "ok" } else { "failed" };
     state.audit(actor, action, result, peer);
     outcome
+}
+
+/// Refuses a directory or sign-in service account, and writes that down.
+fn local_writer(state: &AppState, writer: &Writer, action: &str) -> Result<(), Failure> {
+    if !crate::sso::is_external(&writer.user) {
+        return Ok(());
+    }
+    state.audit(&writer.user, action, "forbidden", writer.peer);
+    Err(Failure::LocalOnly)
 }
 
 /// The action with its target, as far as the target may be logged.
@@ -1338,6 +1402,7 @@ async fn user_add(
     }): Body<NewUser>,
 ) -> Result<StatusCode, Failure> {
     let action = user_action("user-add", &user);
+    local_writer(&state, &writer, &action)?;
     let work = move |users: &UserStore| users.add(&user, role, &password);
     on_users(&state, &writer.user, writer.peer, &action, work).await?;
     Ok(StatusCode::CREATED)
@@ -1361,15 +1426,8 @@ async fn user_change(
         return Err(Failure::OwnAccount);
     }
     let action = user_action("user-change", &name);
-    let work = move |users: &UserStore| {
-        if let Some(role) = role {
-            users.set_role(&name, role)?;
-        }
-        if let Some(password) = password {
-            users.set_password(&name, &password)?;
-        }
-        Ok(())
-    };
+    local_writer(&state, &writer, &action)?;
+    let work = move |users: &UserStore| users.update(&name, role, password.as_deref());
     on_users(&state, &writer.user, writer.peer, &action, work).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1419,17 +1477,13 @@ async fn own_password(
         .begin(&name, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
     let user = name.clone();
-    let work = move |users: &UserStore| {
-        Ok(match users.verify(&user, &current)? {
-            Some(_) => Some(users.set_password(&user, &new)?),
-            None => None,
-        })
-    };
+    let work = move |users: &UserStore| users.change_password(&user, &current, &new);
     let changed = on_users(&state, &name, peer, "password-change", work).await;
-    if !matches!(changed, Ok(None)) {
+    // A wrong password stays counted.
+    if !matches!(changed, Err(Failure::BadCredentials)) {
         lock(&state.0.limiter).take_back(&attempt);
     }
-    let hash = changed?.ok_or(Failure::BadCredentials)?;
+    let hash = changed?;
     if let Some(id) = state.session_id(&headers) {
         lock(&state.0.sessions).rehash(id, &hash);
     }
@@ -2006,12 +2060,17 @@ async fn agent_create(
     }
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
     let creator = writer.user.clone();
+    let asked_as = writer.instance.clone();
     let users = state.users().clone();
     let (agent, token) = on_agents(state, writer, action, move |store| {
-        // A user who is gone by now gets a token that no account matches.
+        // A user who is gone, or whose password was reset meanwhile, gets a token that no
+        // account matches.
         let user = users.get(&creator).inspect_err(|e| tracing::error!("{e}"));
-        let user = user.ok().flatten();
-        let instance = user.map(|u| u.instance()).unwrap_or_default();
+        let user = user.ok().flatten().filter(|u| u.role == Role::Engineer);
+        let instance = user
+            .map(|u| u.instance())
+            .filter(|now| asked_as.as_ref() == Some(now))
+            .unwrap_or_default();
         store.create(&name, scope, days, &creator, &instance)
     })
     .await?;
@@ -2143,7 +2202,7 @@ struct Detail {
 
 async fn proposal_detail(
     State(state): State<AppState>,
-    _: Writer,
+    writer: Writer,
     Path(id): Path<u64>,
 ) -> Result<Response, Response> {
     let proposal = stored_proposal(&state, id).await;
@@ -2173,6 +2232,8 @@ async fn proposal_detail(
             (old, edited)
         });
         let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
+        // The answer holds the config file.
+        state.audit(&writer.user, "proposal-show", "ok", writer.peer);
         detail.before = Some(old);
         match edited {
             Ok(edited) => {
@@ -2189,17 +2250,27 @@ async fn proposal_detail(
 struct Seen {
     /// Of the file that the Engineer saw the change on.
     base_sha256: String,
+    /// What the Engineer was told about the token of the agent, `None` if it works.
+    #[serde(default)]
+    agent_gone: Option<String>,
 }
 
 /// Checks the proposal again against the file as it is, and applies it as any change.
 async fn apply_proposal(
     state: &AppState,
     id: u64,
-    seen: String,
+    seen: Seen,
     user: String,
 ) -> Result<apply::Applied, Refused> {
     let proposal = open_proposal(state, id).await?;
     let (old, sha256) = apply::current(&state.0.store).await?;
+    // The token may have been revoked since the review was opened: that has to be seen first.
+    let agents = all_agents(state).await;
+    let gone = ShownProposal::new(proposal.clone(), Some(&sha256), agents.as_ref()).agent_gone;
+    if gone.is_some() && gone != seen.agent_gone.as_deref() {
+        return Err(Refused::Proposal("agent_changed"));
+    }
+    let seen = seen.base_sha256;
     if seen != proposal.base_sha256 || sha256 != proposal.base_sha256 {
         return Err(Refused::Changed);
     }
@@ -2230,7 +2301,7 @@ async fn proposal_apply(
     State(state): State<AppState>,
     writer: Writer,
     Path(id): Path<u64>,
-    Body(Seen { base_sha256 }): Body<Seen>,
+    Body(seen): Body<Seen>,
 ) -> Result<Response, Failure> {
     if writer.user.len() > MAX_USER {
         return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
@@ -2243,7 +2314,7 @@ async fn proposal_apply(
     // A task, so that it ends also when the client leaves.
     let applying = tokio::spawn(async move {
         let _one = one;
-        let outcome = apply_proposal(&state, id, base_sha256, writer.user.clone()).await;
+        let outcome = apply_proposal(&state, id, seen, writer.user.clone()).await;
         if let Err(Refused::Reload { restored, .. } | Refused::NotApplied { restored, .. }) =
             &outcome
         {
@@ -2449,7 +2520,9 @@ mod tests {
             sessions: Mutex::default(),
             limiter: Mutex::default(),
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
+            directory_checks: Arc::new(Semaphore::new(MAX_DIRECTORY_CHECKS)),
             text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
+            agent_jobs: Semaphore::new(1),
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
@@ -2564,6 +2637,7 @@ mod tests {
         let (_dir, state) = state();
         let turns = state.0.text_jobs.acquire_many(2).await.unwrap();
         let writer = Writer {
+            instance: None,
             user: "eng".into(),
             peer: ([10, 0, 0, 7], 5000).into(),
         };
@@ -2580,10 +2654,114 @@ mod tests {
         assert!(matches!(answer.await, Err(Failure::BadRequest(_))));
     }
 
+    /// Somebody at the sign-in page with names of the directory must not lock out everybody.
+    #[tokio::test]
+    async fn a_directory_that_does_not_answer_leaves_local_sign_in_alone() {
+        let (_dir, mut state) = state();
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Arc::get_mut(&mut state.0).unwrap().ldap = Some(LdapSettings {
+            url: format!("ldap://{}", silent.local_addr().unwrap()),
+            starttls: false,
+            ca_file: None,
+            user_dn: "uid={user},dc=x".into(),
+            search_base: "dc=x".into(),
+            user_filter: "(uid={user})".into(),
+            group_attribute: "memberOf".into(),
+            engineers: vec!["cn=eng,dc=x".into()],
+            viewers: vec!["cn=view,dc=x".into()],
+        });
+        for n in 0..4 {
+            let state = state.clone();
+            task::spawn(async move {
+                let body = Body(Login {
+                    user: format!("someone{n}"),
+                    password: PASSWORD.into(),
+                });
+                let peer = ConnectInfo(([10, 0, 1, n], 5000).into());
+                let _ = login(State(state), peer, HeaderMap::new(), body).await;
+            });
+        }
+        // The first two wait for the directory now.
+        for _ in 0..2 {
+            silent.accept().await.unwrap();
+        }
+        assert!(sign_in(&state, PASSWORD).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_refused_password_leaves_the_role_as_it_was() {
+        let (_dir, state) = state();
+        let writer = Writer {
+            instance: None,
+            user: "eng".into(),
+            peer: ([10, 0, 0, 7], 5000).into(),
+        };
+        let change = Body(UserChange {
+            role: Some(Role::Engineer),
+            password: Some("short".into()),
+        });
+        let answer = user_change(State(state.clone()), writer, Ok(Path("ana".into())), change);
+        assert!(matches!(answer.await, Err(Failure::PasswordLength)));
+        let ana = state.0.users.get("ana").unwrap().unwrap();
+        assert_eq!(ana.role, Role::Viewer);
+    }
+
+    #[tokio::test]
+    async fn a_directory_account_makes_and_changes_no_local_account() {
+        let (_dir, state) = state();
+        let writer = || Writer {
+            instance: None,
+            user: "ldap:eng".into(),
+            peer: ([10, 0, 0, 7], 5000).into(),
+        };
+        let new = Body(NewUser {
+            user: "kept".into(),
+            role: Role::Engineer,
+            password: PASSWORD.into(),
+        });
+        let answer = user_add(State(state.clone()), writer(), new).await;
+        assert!(matches!(answer, Err(Failure::LocalOnly)));
+        let change = Body(UserChange {
+            role: Some(Role::Engineer),
+            password: None,
+        });
+        let answer = user_change(
+            State(state.clone()),
+            writer(),
+            Ok(Path("ana".into())),
+            change,
+        );
+        assert!(matches!(answer.await, Err(Failure::LocalOnly)));
+        assert!(state.0.users.get("kept").unwrap().is_none());
+        assert_eq!(
+            state.0.users.get("ana").unwrap().unwrap().role,
+            Role::Viewer
+        );
+    }
+
+    /// A viewer, or anybody at the sign-in page, must not push the rest out.
+    #[tokio::test]
+    async fn refusals_do_not_push_other_entries_out_of_the_audit() {
+        let (_dir, state) = state();
+        let peer = ([10, 0, 0, 7], 5000).into();
+        state.audit("eng", "config-apply", "ok", peer);
+        for n in 0..600 {
+            let action = ["config-file", "user-list"][n % 2];
+            state.audit("ana", action, "forbidden", peer);
+            state.audit(UNKNOWN, "login", "denied", peer);
+        }
+        let entries = lock(&state.0.audit);
+        assert_eq!(entries.front().unwrap().kind, "config-apply");
+        assert_eq!(entries.len(), 201);
+        assert_eq!(entries.back().unwrap().id, 1201);
+        assert!(entries.iter().is_sorted_by_key(|e| e.id));
+    }
+
     #[tokio::test]
     async fn the_newest_500_audit_entries_are_kept() {
         let (_dir, state) = state();
         let engineer = SignedIn {
+            instance: None,
             user: "eng".into(),
             role: Role::Engineer,
         };

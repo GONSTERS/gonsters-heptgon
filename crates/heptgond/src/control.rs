@@ -54,6 +54,8 @@ pub(crate) struct Backend {
     last_test_read: Mutex<HashMap<String, Instant>>,
     /// Set while a draft is tested: one at a time.
     draft_busy: Arc<AtomicBool>,
+    /// One flag for each saved connection that a test or a browse uses.
+    saved_busy: Mutex<HashMap<String, Arc<AtomicBool>>>,
     mapper: Arc<Mutex<Mapper>>,
     state_dir: PathBuf,
     secrets: Store,
@@ -83,6 +85,7 @@ impl Backend {
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
             draft_busy: Arc::new(AtomicBool::new(false)),
+            saved_busy: Mutex::new(HashMap::new()),
             mapper,
             secrets: Store::new(&state_dir),
             state_dir,
@@ -175,6 +178,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "client_cert_file": s.client_cert_file.as_ref().map(|p| p.display().to_string()),
                 "client_key_file": s.client_key_file.as_ref().map(|p| p.display().to_string()),
                 "retain": s.retain,
+                "retained_refresh": s.retained_refresh,
                 "heartbeat_s": s.heartbeat_s,
                 "include_source_mapping": s.include_source_mapping,
                 "queue": {
@@ -389,14 +393,21 @@ fn select(conn: &ConnectionConfig, points: &[String]) -> Result<Vec<usize>, ApiE
 fn apart(node: &NodeConfig, conn: &ConnectionConfig) -> Result<ConnectionConfig, ConnectorError> {
     let mut conn = conn.clone();
     let id = conn.id.to_string();
-    if let Some(mqtt) = &mut conn.mqtt {
-        let base = mqtt
-            .client_id
-            .take()
-            .unwrap_or_else(|| format!("heptgon-{}-{id}", node.id));
+    let default = format!("heptgon-{}-{id}", node.id);
+    let mqtt = conn
+        .mqtt
+        .as_mut()
+        .map(|m| (&mut m.client_id, default.clone()));
+    // The defaults are those of `build_connector`.
+    let sparkplug = conn
+        .sparkplug
+        .as_mut()
+        .map(|s| (&mut s.client_id, format!("{default}-ingest")));
+    for (client_id, default) in mqtt.into_iter().chain(sparkplug) {
+        let base = client_id.take().unwrap_or(default);
         let random = Epoch::generate()
             .map_err(|e| ConnectorError::Config(format!("connection '{id}': client id: {e}")))?;
-        mqtt.client_id = Some(format!("{base}-test-{:08x}", random.as_u64() & 0xffff_ffff));
+        *client_id = Some(format!("{base}-test-{:08x}", random.as_u64() & 0xffff_ffff));
     }
     Ok(conn)
 }
@@ -558,6 +569,38 @@ fn draft_connection(
 
 impl Backend {
     /// At most one test read or browse per second per key (they open a connection to the source).
+    /// A test of a saved connection: one at a time for each, with a capped timeout, and never on
+    /// a serial line, which the running connection holds.
+    fn start_saved(
+        &self,
+        conn: &ConnectionConfig,
+    ) -> Result<(BusyGuard, ConnectionConfig), ApiError> {
+        if serial_device(conn).is_some() {
+            return Err(ApiError::new(
+                409,
+                "serial_in_use",
+                "the running connection holds the serial port: see its values instead",
+            ));
+        }
+        let busy = self
+            .saved_busy
+            .lock()
+            .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?
+            .entry(conn.id.to_string())
+            .or_default()
+            .clone();
+        if busy.swap(true, Ordering::SeqCst) {
+            return Err(ApiError::new(
+                409,
+                "test_busy",
+                "a test of this connection is running",
+            ));
+        }
+        let mut conn = conn.clone();
+        conn.schedule.timeout = conn.schedule.timeout.min(DRAFT_TIMEOUT_CAP);
+        Ok((BusyGuard(busy), conn))
+    }
+
     fn rate_limit(&self, key: &str) -> Result<(), ApiError> {
         let mut last = self
             .last_test_read
@@ -766,6 +809,8 @@ impl StatusSource for Backend {
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(&format!("browse:{connection}"))?;
+        let (_busy, conn) = self.start_saved(conn)?;
+        let conn = &conn;
         let connector = temporary(&config.node, conn, &point_specs(conn))
             .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
         browse_once(conn, connector).await
@@ -785,6 +830,8 @@ impl StatusSource for Backend {
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(connection)?;
+        let (_busy, conn) = self.start_saved(conn)?;
+        let conn = &conn;
         let selected = select(conn, &points)?;
         let all = point_specs(conn);
         let specs: Vec<_> = selected.iter().map(|&i| all[i].clone()).collect();
@@ -1081,7 +1128,7 @@ connections:
         let object = serde_json::json!({ "é😀\"\n": "😀".repeat(2000), "z": [1, 2, 3] });
         let many = serde_json::json!(vec![serde_json::json!({ "a": "é" }); 10_000]);
         let nums = (0..10_000).map(Value::I32).collect();
-        let words = vec![Value::String("\"é".repeat(2000)); 1000];
+        let words = vec![Value::String("\"é".repeat(2000)); 40];
         [
             (5, Value::Json(object)),
             (5, Value::Json(many)),
@@ -1372,6 +1419,28 @@ connections:
             let first = id();
             assert!(first.starts_with(start), "{first}");
             assert_ne!(first, id());
+        }
+        for (extra, start) in [
+            ("", "heptgon-edge-01-c1-ingest-test-"),
+            (", client_id: line-7", "line-7-test-"),
+        ] {
+            let yaml = format!(
+                "\
+node: {{ id: edge-01, enterprise: e, site: s, hierarchy: [line, asset] }}
+sinks:
+  - {{ id: a, type: mqtt-json, url: 'mqtt://h:1883', queue: {{ overflow: drop_oldest }} }}
+connections:
+  - id: c1
+    connector: sparkplug
+    asset: l1/a1
+    sparkplug: {{ url: 'mqtt://h:1883', group_id: g, edge_node_id: n{extra} }}
+    points: [ {{ path: x, address: d/x, type: float64 }} ]
+"
+            );
+            let config = Config::parse(&yaml).unwrap();
+            let conn = apart(&config.node, &config.connections[0]).unwrap();
+            let id = conn.sparkplug.unwrap().client_id.unwrap_or_default();
+            assert!(id.starts_with(start), "{id}");
         }
     }
 

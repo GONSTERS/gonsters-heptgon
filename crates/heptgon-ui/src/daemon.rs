@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use heptgon_config::api_proof;
 use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -310,6 +311,12 @@ impl Inner {
             .await
             .map_err(|e| no_answer(&e))?;
         let mut answer = pin!(async {
+            // Nothing that is secret is sent before the other side has shown that it holds the
+            // token: whatever took the port while the daemon was down cannot.
+            if !self.proves(&mut sender, token).await? {
+                return Ok(None);
+            }
+            sender.ready().await.map_err(|e| no_answer(&e))?;
             let response = sender.send_request(request).await;
             receive(response.map_err(|e| no_answer(&e))?, sent.is_some()).await
         });
@@ -319,6 +326,44 @@ impl Inner {
             // It has ended or failed; the answer knows more.
             _ = connection => answer.await,
         }
+    }
+
+    /// Asks the other side of `sender` to show that it holds `token`. `false`: it holds
+    /// another one.
+    async fn proves(
+        &self,
+        sender: &mut http1::SendRequest<Body>,
+        token: &HeaderValue,
+    ) -> Result<bool, Trouble> {
+        let mut random = [0_u8; api_proof::NONCE_HEX / 2];
+        getrandom::fill(&mut random)
+            .map_err(|e| (DaemonError::Invalid, format!("no random numbers: {e}")))?;
+        let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let token = token.to_str().ok().and_then(|t| t.strip_prefix("Bearer "));
+        let expected = token.and_then(|token| api_proof::proof(token, &nonce));
+        let request = Request::get(format!("/v1/proof?nonce={nonce}"))
+            .header(header::HOST, self.api.to_string())
+            .body(Body::empty())
+            .map_err(|e| (DaemonError::Invalid, format!("cannot ask for this: {e}")))?;
+        let response = sender.send_request(request).await;
+        let response = response.map_err(|e| no_answer(&e))?;
+        if response.status() != StatusCode::OK {
+            let status = response.status();
+            let reason = format!("it cannot show that it is heptgond: it answered {status}");
+            return Err((DaemonError::Refused, reason));
+        }
+        let body = to_bytes(Body::new(response.into_body()), MAX_TOKEN_FILE)
+            .await
+            .map_err(|_| {
+                (
+                    DaemonError::Invalid,
+                    "the proof is cut short or too large".into(),
+                )
+            })?;
+        let answer: Option<String> = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("proof")?.as_str().map(str::to_owned));
+        Ok(expected.is_some() && answer == expected)
     }
 
     /// Writes one line for each new reason, and one when the daemon works again.
@@ -480,7 +525,14 @@ mod tests {
         std::fs::write(&file, "one").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let ok = axum::Router::new().fallback(async || "{}");
+        let proof = axum::routing::get(async |axum::extract::RawQuery(query)| {
+            let nonce = query.unwrap_or_default().replace("nonce=", "");
+            let proof = api_proof::proof("one", &nonce).unwrap_or_default();
+            format!("{{\"proof\":\"{proof}\"}}")
+        });
+        let ok = axum::Router::new()
+            .route("/v1/proof", proof)
+            .fallback(async || "{}");
         tokio::spawn(async { axum::serve(listener, ok).await });
         let client = Arc::new(DaemonClient::new(address, file.clone()));
         let kept = || lock(&client.0.shared).len();

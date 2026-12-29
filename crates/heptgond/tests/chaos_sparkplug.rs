@@ -365,6 +365,12 @@ connections:
                 if child.try_wait().unwrap().is_some() {
                     break fresh.contains("Address already in use");
                 }
+                // The daemon runs without its API: this run needs another port.
+                if fresh.contains("Address already in use") {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break true;
+                }
                 assert!(
                     start.elapsed() < Duration::from_secs(20),
                     "the daemon did not start\n{text}"

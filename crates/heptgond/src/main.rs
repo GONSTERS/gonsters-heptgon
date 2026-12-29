@@ -149,13 +149,11 @@ fn write_token_files(path: &Path, shared: Option<&Path>, token: &str) -> io::Res
     heptgon_api::write_token_file(shared, token, 0o640).map_err(failed)
 }
 
-async fn start_api(
-    config: &Config,
-    backend: Arc<control::Backend>,
-    mut stop: watch::Receiver<bool>,
-) -> std::io::Result<tokio::task::JoinHandle<()>> {
-    // Before the token is made: if another program has the port, no reader of the file sends it a valid token.
-    let listener = tokio::net::TcpListener::bind(config.node.api.bind).await?;
+/// Time between two tries to take the port of the management API.
+const API_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Writes a new token for the clients of `listener` and returns it.
+fn announce(config: &Config) -> std::io::Result<String> {
     let token = heptgon_api::generate_token()?;
     let path = config.node.api.token_path();
     let shared = shared_token_path(std::env::var_os(SHARED_TOKEN_VAR).as_deref())?;
@@ -166,14 +164,54 @@ async fn start_api(
         shared_token_file = shared.as_ref().map(|p| tracing::field::display(p.display())),
         "management API listening"
     );
-    Ok(tokio::spawn(async move {
-        let shutdown = async move {
-            let _ = stop.wait_for(|s| *s).await;
-        };
-        if let Err(e) = heptgon_api::serve(listener, token, backend, shutdown).await {
-            tracing::error!(error = %e, "management API stopped");
+    Ok(token)
+}
+
+async fn serve_api(
+    listener: tokio::net::TcpListener,
+    token: String,
+    backend: Arc<control::Backend>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let shutdown = async move {
+        let _ = stop.wait_for(|s| *s).await;
+    };
+    if let Err(e) = heptgon_api::serve(listener, token, backend, shutdown).await {
+        tracing::error!(error = %e, "management API stopped");
+    }
+}
+
+/// Starts the management API. A port that another program has does not keep the gateway from
+/// running: it is tried again until it is free.
+async fn start_api(
+    config: &Config,
+    backend: Arc<control::Backend>,
+    stop: watch::Receiver<bool>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    // Before the token is made: if another program has the port, no reader of the file sends it a valid token.
+    let bind = config.node.api.bind;
+    match tokio::net::TcpListener::bind(bind).await {
+        Ok(listener) => {
+            let token = announce(config)?;
+            Ok(tokio::spawn(serve_api(listener, token, backend, stop)))
         }
-    }))
+        Err(e) => {
+            tracing::error!(error = %e, %bind, "cannot start the management API; trying again");
+            let config = config.clone();
+            Ok(tokio::spawn(async move {
+                let listener = loop {
+                    tokio::time::sleep(API_RETRY).await;
+                    if let Ok(listener) = tokio::net::TcpListener::bind(bind).await {
+                        break listener;
+                    }
+                };
+                match announce(&config) {
+                    Ok(token) => serve_api(listener, token, backend, stop).await,
+                    Err(e) => tracing::error!(error = %e, "cannot start the management API"),
+                }
+            }))
+        }
+    }
 }
 
 #[tokio::main]
@@ -188,7 +226,8 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    for warning in config.replay_warnings() {
+    let warnings = config.replay_warnings().into_iter();
+    for warning in warnings.chain(config.plaintext_password_warnings()) {
         tracing::warn!("{warning}");
     }
     let (mapper, plan) = match runtime::prepare(&config) {

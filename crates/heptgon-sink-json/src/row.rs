@@ -1,7 +1,8 @@
 //! A data message of JSON UNS as the columns a database stores.
 
 use heptgon_core::time::UtcTime;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 
 /// The value of a sample, by what a column can hold.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,29 +36,39 @@ pub struct Row {
     pub epoch: String,
 }
 
+/// The columns, with the value as it is: the parser refuses JSON that is nested deeply.
+#[derive(Deserialize)]
+struct Body<'a> {
+    #[serde(borrow)]
+    v: Option<&'a RawValue>,
+    q: String,
+    ts: String,
+    seq: i64,
+    ep: String,
+}
+
 /// `None` if this is not a data message: metadata, status and events have no row.
 #[must_use]
 pub fn row(topic: &str, payload: &[u8]) -> Option<Row> {
     let (asset, point) = topic.split_once("/data/")?;
-    let body: Value = serde_json::from_slice(payload).ok()?;
-    let nanos = UtcTime::parse_rfc3339(body["ts"].as_str()?)
-        .ok()?
-        .unix_nanos();
-    let value = match &body["v"] {
-        Value::Null => RowValue::Null,
-        Value::Bool(b) => RowValue::Bool(*b),
-        Value::Number(n) => RowValue::Number(n.as_f64()?),
-        Value::String(s) => RowValue::Text(s.clone()),
-        other => RowValue::Text(other.to_string()),
+    let body: Body<'_> = serde_json::from_slice(payload).ok()?;
+    let nanos = UtcTime::parse_rfc3339(&body.ts).ok()?.unix_nanos();
+    let text = body.v.map_or("null", RawValue::get);
+    let value = match text.as_bytes().first()? {
+        b'n' => RowValue::Null,
+        b't' | b'f' => RowValue::Bool(text == "true"),
+        b'"' => RowValue::Text(serde_json::from_str(text).ok()?),
+        b'[' | b'{' => RowValue::Text(text.to_owned()),
+        _ => RowValue::Number(serde_json::from_str(text).ok()?),
     };
     Some(Row {
         asset: asset.to_owned(),
         point: point.to_owned(),
         ts_ms: i64::try_from(nanos / 1_000_000).ok()?,
         value,
-        quality: body["q"].as_str()?.to_owned(),
-        seq: body["seq"].as_i64()?,
-        epoch: body["ep"].as_str()?.to_owned(),
+        quality: body.q,
+        seq: body.seq,
+        epoch: body.ep,
     })
 }
 
@@ -83,6 +94,11 @@ mod tests {
                 epoch: "00ff".into(),
             }
         );
+        // Nested deeper than the parser goes, which a `None` would lose without a trace.
+        let deep = format!("{}{}", "[".repeat(500), "]".repeat(500));
+        let text = r#"{"v":DEEP,"q":"good","ts":"2025-12-12T08:00:00Z","seq":3,"ep":"00ff"}"#;
+        let found = row("e/s/l1/a1/data/x", text.replace("DEEP", &deep).as_bytes());
+        assert_eq!(found.unwrap().value, RowValue::Text(deep));
         assert_eq!(row("e/s/l1/a1/meta/motor/on", payload), None);
         assert_eq!(row("e/s/l1/a1/data/x", b"{}"), None);
         let bad = br#"{"v":null,"q":"bad","ts":"2025-12-12T08:00:00Z","seq":4,"ep":"00ff"}"#;

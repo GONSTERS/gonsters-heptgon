@@ -16,7 +16,7 @@ updates:
     commit-message:
       prefix: ci
   - package-ecosystem: docker
-    directory: /.devcontainer
+    directories: [/.devcontainer, /deploy/containers]
     schedule:
       interval: weekly
     commit-message:

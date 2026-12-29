@@ -14,10 +14,11 @@ use heptgon_core::names::Segment;
 use heptgon_core::quality::Quality;
 use heptgon_core::sample::{Sample, SampleParts, SourceRef};
 use heptgon_core::time::UtcTime;
-use heptgon_core::value::Value;
+use heptgon_core::value::{DataType, Value};
 use heptgon_sink_sparkplug::mapping::Reading;
 use heptgon_sink_sparkplug::record;
-use heptgon_sink_sparkplug::sink::DeliverySettings;
+use heptgon_sink_sparkplug::session::DeviceDef;
+use heptgon_sink_sparkplug::sink::{DeliverySettings, Input};
 
 #[tokio::test(start_paused = true)]
 async fn will_for_the_first_connection_carries_the_start_bdseq() {
@@ -268,4 +269,75 @@ async fn shutdown_while_offline_keeps_the_queue_and_sends_nothing() {
     let (got, disconnected) = r.shutdown().await;
     assert!(got.is_empty());
     assert!(!disconnected);
+}
+
+/// Another output, and the watchdog, wait for a sink that takes no input.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_takes_nothing_does_not_hold_up_the_input_or_the_stop() {
+    let r = rig(1, true);
+    *r.stuck.lock().unwrap() = true;
+    r.connect().await;
+    for i in 1..=600_u32 {
+        let next = r
+            .input
+            .send(Input::Sample(sample("speed", f64::from(i), u64::from(i))));
+        tokio::time::timeout(Duration::from_secs(1), next)
+            .await
+            .expect("the sink does not read its input")
+            .unwrap();
+    }
+    r.settle().await;
+    assert_eq!(r.status().queue.depth, 600);
+    r.stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), r.task)
+        .await
+        .expect("the sink does not stop")
+        .unwrap();
+}
+
+/// A device can send a value that no broker takes. It is left out of the data and of the birth,
+/// and leaves no gap in `seq`.
+#[tokio::test(start_paused = true)]
+async fn a_value_that_is_too_large_is_dropped_and_the_next_one_goes_out() {
+    let r = rig(1, true);
+    *r.limit.lock().unwrap() = Some(2_000);
+    let mut text = def("text");
+    text.data_type = DataType::String;
+    r.input
+        .send(Input::Devices(vec![DeviceDef {
+            id: "line1.press".into(),
+            metrics: vec![def("speed"), text],
+        }]))
+        .await
+        .unwrap();
+    r.connect().await;
+    let born = r.take();
+    let good = sample("speed", 1.0, 1);
+    let large = Sample::new(SampleParts {
+        point: PointId::new(
+            good.point().asset().clone(),
+            PointPath::parse("text").unwrap(),
+        ),
+        value: Some(Value::String("x".repeat(3_000))),
+        quality: Quality::Good,
+        quality_reason: None,
+        source_ts: None,
+        edge_ts: UtcTime::now(),
+        seq: Seq::new(1).unwrap(),
+        epoch: Epoch::from_u64(EP),
+        source: good.source().clone(),
+    })
+    .unwrap();
+    r.feed(large).await;
+    r.feed(good).await;
+    let got = r.take();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].doubles().len(), 1);
+    assert_eq!(got[0].seq(), Some(born.last().unwrap().seq().unwrap() + 1));
+    let status = r.status();
+    assert_eq!((status.rejected, status.queue.depth), (1, 0));
+    r.lose().await;
+    r.connect().await;
+    let kinds: Vec<String> = r.take().into_iter().map(|g| g.kind).collect();
+    assert_eq!(kinds, ["NBIRTH", "DBIRTH"]);
 }

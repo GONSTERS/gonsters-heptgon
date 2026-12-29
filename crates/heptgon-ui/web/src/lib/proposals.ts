@@ -13,18 +13,11 @@ export type First =
 export type Changed = { op: 'added' | 'removed' | 'changed'; kind: Kind; id: string; keys: string[] };
 
 /**
- * Keys that say where a connection or output sends to or reads from: the address, the route behind
- * it, the Sparkplug identity, and the base of the point addresses.
+ * Settings that only say how often and how much. Every other one stands first, also one that is
+ * new in the config and nobody has thought of here.
  */
-const ADDRESS =
-  /^(url|endpoint|host|port|device|transport|unit_id|address_base|network|station|module_io|rack|slot|dest_network|dest_node|dest_unit|source_node|group_id|edge_node_id|primary_host_id|.+_(net_id|port|address))$/;
-/** A template and its values give a connection points, so also addresses. */
-const TEMPLATE = /^(template$|params\.)/;
-/**
- * What changes where the data is published: the asset of a connection (its topics and its
- * Sparkplug device) and the type of an output (JSON UNS or Sparkplug).
- */
-const TOPIC = /^(asset|type)$/;
+const HARMLESS =
+  /^(id|interval_ms|timeout_ms|start_jitter_ms|max_\w+|batch_max|heartbeat_s|rebirth_min_interval_s|sim\..+|modbus\.max_\w+|opcua\.(sampling_ms|publishing_ms|queue_size)|s7\.pdu_size|queue|queue\.(max_bytes|max_age_s|fsync_interval_ms|inflight|replay_max_msgs_per_s))$/;
 
 /** Every setting but the points, by its dotted name. */
 function settings(value: unknown, prefix = '', out = new Map<string, string>()) {
@@ -36,7 +29,12 @@ function settings(value: unknown, prefix = '', out = new Map<string, string>()) 
   return out;
 }
 
-const points = (value: unknown): { path?: unknown; address?: unknown }[] => {
+type Point = { path?: unknown; dataset?: unknown; address?: unknown };
+
+/** The name of a point as the Points screen writes it: two datasets may hold the same path. */
+const named = (p: Point | undefined) => (typeof p?.dataset === 'string' ? `${p.dataset}/${String(p.path)}` : p?.path);
+
+const points = (value: unknown): Point[] => {
   const list = (value as { points?: unknown } | null)?.points;
   return Array.isArray(list) ? list : [];
 };
@@ -62,21 +60,21 @@ export function summarise(before: Lists, after: Lists): { first: First[]; entrie
       const from = had ? settings(olds.get(id)) : new Map<string, string>();
       const to = settings(news.get(id));
       const keys = [...new Set([...from.keys(), ...to.keys()])].filter((k) => from.get(k) !== to.get(k));
-      for (const key of keys.filter((k) => TOPIC.test(k) || TEMPLATE.test(k) || ADDRESS.test(k.split('.').at(-1)!))) {
+      for (const key of keys.filter((k) => !HARMLESS.test(k))) {
         first.push({ what: 'address', kind, id, key, from: from.get(key), to: to.get(key) });
       }
       if (!had) {
         entries.push({ op: 'added', kind, id, keys: [] });
         continue;
       }
-      const kept = new Set(points(news.get(id)).map((p) => canonical(p?.path)));
-      const gone = points(olds.get(id)).filter((p) => !kept.has(canonical(p?.path)));
-      if (gone.length) first.push({ what: 'points_removed', kind, id, paths: gone.map((p) => String(p?.path)) });
-      const addresses = new Map(points(olds.get(id)).map((p) => [canonical(p?.path), p?.address]));
+      const kept = new Set(points(news.get(id)).map((p) => canonical(named(p))));
+      const gone = points(olds.get(id)).filter((p) => !kept.has(canonical(named(p))));
+      if (gone.length) first.push({ what: 'points_removed', kind, id, paths: gone.map((p) => String(named(p))) });
+      const addresses = new Map(points(olds.get(id)).map((p) => [canonical(named(p)), p?.address]));
       const moved = points(news.get(id)).flatMap((p) => {
-        const at = canonical(p?.path);
+        const at = canonical(named(p));
         if (!addresses.has(at) || canonical(addresses.get(at)) === canonical(p?.address)) return [];
-        return [{ path: String(p?.path), from: String(addresses.get(at)), to: String(p?.address) }];
+        return [{ path: String(named(p)), from: String(addresses.get(at)), to: String(p?.address) }];
       });
       if (moved.length) first.push({ what: 'point_addresses', kind, id, points: moved });
       if (canonical(points(olds.get(id))) !== canonical(points(news.get(id)))) keys.push('points');

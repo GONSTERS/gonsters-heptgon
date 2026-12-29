@@ -77,6 +77,32 @@ struct Pending {
     at: Instant,
 }
 
+/// The entry that makes room for one of `address`: its own oldest when it holds its share, else,
+/// with the table full, the oldest of whoever holds the most.
+fn to_evict(
+    pending: &HashMap<String, Pending>,
+    address: IpAddr,
+    most: usize,
+    share: usize,
+) -> Option<String> {
+    let mut held: HashMap<IpAddr, usize> = HashMap::new();
+    for p in pending.values() {
+        *held.entry(p.address).or_default() += 1;
+    }
+    let from = if held.get(&address).is_some_and(|n| *n >= share) {
+        address
+    } else if pending.len() >= most {
+        held.into_iter().max_by_key(|(a, n)| (*n, *a))?.0
+    } else {
+        return None;
+    };
+    pending
+        .iter()
+        .filter(|(_, p)| p.address == from)
+        .min_by_key(|(_, p)| p.at)
+        .map(|(key, _)| key.clone())
+}
+
 /// The configured provider and the sign-ins that are on their way.
 pub(crate) struct Oidc {
     settings: OidcSettings,
@@ -267,23 +293,17 @@ impl Oidc {
         Ok((url, state))
     }
 
-    fn remember(&self, state: String, entry: Pending) {
+    fn remember(&self, state: String, mut entry: Pending) {
+        entry.address = crate::limiter::client(entry.address);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|_, p| p.at.elapsed() < PENDING_FOR);
-        let of_address = pending
-            .values()
-            .filter(|p| p.address == entry.address)
-            .count();
-        let full = of_address >= MAX_PENDING_PER_ADDRESS;
-        if full || pending.len() >= MAX_PENDING {
-            let oldest = pending
-                .iter()
-                .filter(|(_, p)| !full || p.address == entry.address)
-                .min_by_key(|(_, p)| p.at)
-                .map(|(key, _)| key.clone());
-            if let Some(oldest) = oldest {
-                pending.remove(&oldest);
-            }
+        if let Some(gone) = to_evict(
+            &pending,
+            entry.address,
+            MAX_PENDING,
+            MAX_PENDING_PER_ADDRESS,
+        ) {
+            pending.remove(&gone);
         }
         pending.insert(state, entry);
     }
@@ -369,13 +389,14 @@ fn identity(
     if text("iss") != Some(&settings.issuer) || !ours || !alive || text("nonce") != Some(nonce) {
         return Err(SsoError::Refused);
     }
-    let usable = |name: &&str| {
-        (1..=128).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+    let usable =
+        |name: &&str| (1..=128).contains(&name.chars().count()) && crate::proposals::plain(name);
+    // People can often change their name at the provider, never `sub`: the audit holds both.
+    let subject = text("sub").filter(usable).ok_or(SsoError::Refused)?;
+    let name = match text(&settings.user_claim).filter(usable) {
+        Some(name) if name != subject => format!("{name} ({subject})"),
+        _ => subject.to_owned(),
     };
-    let name = text(&settings.user_claim)
-        .filter(usable)
-        .or_else(|| text("sub").filter(usable))
-        .ok_or(SsoError::Refused)?;
     let held = list(&settings.role_claim);
     let member = |listed: &[String]| listed.iter().any(|l| held.contains(&l.as_str()));
     let role = if member(&settings.engineers) {
@@ -395,6 +416,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_full_table_gives_up_entries_of_who_holds_the_most() {
+        let mut pending = HashMap::new();
+        let entry = |last: u8, at: Instant| Pending {
+            nonce: String::new(),
+            verifier: String::new(),
+            address: IpAddr::from([10, 0, 0, last]),
+            at,
+        };
+        let old = Instant::now();
+        pending.insert("one".to_owned(), entry(1, old));
+        for n in 0..3 {
+            pending.insert(format!("many{n}"), entry(2, Instant::now()));
+        }
+        let gone = to_evict(&pending, IpAddr::from([10, 0, 0, 3]), 4, 10).unwrap();
+        assert!(gone.starts_with("many"), "{gone}");
+    }
+
     fn settings() -> OidcSettings {
         OidcSettings {
             issuer: "https://id.example".into(),
@@ -410,6 +449,24 @@ mod tests {
         }
     }
 
+    /// One IPv6 client has many addresses. It must not push out the sign-ins of others.
+    #[test]
+    fn started_sign_ins_are_counted_by_client() {
+        let provider = Oidc::new(settings());
+        for n in 0..MAX_PENDING + 5 {
+            let peer = std::net::Ipv6Addr::from_bits((0x2001_0db8 << 96) + n as u128);
+            let entry = Pending {
+                nonce: String::new(),
+                verifier: String::new(),
+                address: peer.into(),
+                at: Instant::now(),
+            };
+            provider.remember(n.to_string(), entry);
+        }
+        let pending = provider.pending.lock().unwrap();
+        assert_eq!(pending.len(), MAX_PENDING_PER_ADDRESS);
+    }
+
     #[test]
     fn a_token_counts_only_from_this_issuer_for_this_client_now_and_with_the_nonce() {
         let good = json!({"iss": "https://id.example", "aud": "heptgon", "exp": 1000,
@@ -421,7 +478,10 @@ mod tests {
             }
             identity(&settings(), &claims, "n", 1000)
         };
-        assert_eq!(read(json!({})), Ok(("oidc:jane".into(), Role::Engineer)));
+        assert_eq!(
+            read(json!({})),
+            Ok(("oidc:jane (1)".into(), Role::Engineer))
+        );
         assert_eq!(
             read(json!({"groups": "view", "preferred_username": null})),
             Ok(("oidc:1".into(), Role::Viewer))
@@ -429,7 +489,7 @@ mod tests {
         assert_eq!(read(json!({"groups": ["Eng"]})), Err(SsoError::NoRole));
         assert_eq!(
             read(json!({"aud": ["heptgon", "other"], "azp": "heptgon"})),
-            Ok(("oidc:jane".into(), Role::Engineer))
+            Ok(("oidc:jane (1)".into(), Role::Engineer))
         );
         for bad in [
             json!({"iss": "https://other.example"}),

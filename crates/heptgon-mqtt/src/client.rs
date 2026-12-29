@@ -8,6 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -121,6 +122,10 @@ pub enum LinkError {
     /// The client has shut down.
     #[error("the MQTT client is closed")]
     Closed,
+    /// The message is larger than the client or the broker takes. Retrying will not help, and
+    /// the connection is not affected.
+    #[error("the message is larger than the broker takes")]
+    TooLarge,
     /// This client cannot do that (a test double without subscriptions).
     #[error("not supported by this client")]
     Unsupported,
@@ -201,6 +206,12 @@ pub trait Publisher: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), LinkError>> + Send {
         let _ = (filter, qos);
         async { Err(LinkError::Unsupported) }
+    }
+
+    /// The largest payload that can be sent on this connection. A larger one is refused with
+    /// [`LinkError::TooLarge`].
+    fn max_payload(&self) -> usize {
+        usize::MAX
     }
 
     /// Sends a clean DISCONNECT, so the broker does not publish the will.
@@ -313,6 +324,8 @@ enum ClientKind {
 #[derive(Clone)]
 pub struct RumqttPublisher {
     client: ClientKind,
+    /// Largest packet that can be sent ([`RumqttEvents::max_packet`]).
+    max_packet: Arc<AtomicUsize>,
     tracker: Arc<Mutex<Tracker>>,
     kind: PayloadKind,
 }
@@ -332,6 +345,9 @@ pub struct RumqttEvents {
     tracker: Arc<Mutex<Tracker>>,
     kind: PayloadKind,
     ack_timeout: Duration,
+    /// Largest packet that can be sent, shared with the publisher. An MQTT 5 broker says it when
+    /// a session starts.
+    max_packet: Arc<AtomicUsize>,
 }
 
 /// How long a publish may stay without its acknowledgement. A broker answers in milliseconds;
@@ -481,11 +497,16 @@ fn v5_will(will: &Message, kind: PayloadKind) -> rumqttc::v5::mqttbytes::v5::Las
 
 fn pair(client: ClientKind, inner: LoopKind, kind: PayloadKind) -> (RumqttPublisher, RumqttEvents) {
     let tracker = Arc::new(Mutex::new(Tracker::default()));
+    let max_packet = Arc::new(AtomicUsize::new(match &client {
+        ClientKind::V4(_) => MAX_PACKET,
+        ClientKind::V5(_) => usize::MAX,
+    }));
     (
         RumqttPublisher {
             client,
             tracker: Arc::clone(&tracker),
             kind,
+            max_packet: Arc::clone(&max_packet),
         },
         RumqttEvents {
             inner,
@@ -494,14 +515,20 @@ fn pair(client: ClientKind, inner: LoopKind, kind: PayloadKind) -> (RumqttPublis
             tracker,
             kind,
             ack_timeout: ACK_TIMEOUT,
+            max_packet,
         },
     )
 }
 
-/// Largest MQTT 3.1.1 packet the client sends or accepts: 1 MiB. The vendored client defaults to
-/// 10 KiB, which stops a Sparkplug birth of about 250 metrics from ever being sent. A broker with a
-/// smaller limit still refuses an oversized packet and the sink reports that error.
-const MAX_PACKET_V311: usize = 1024 * 1024;
+/// Largest packet the client accepts, and sends with MQTT 3.1.1: 1 MiB. The vendored client
+/// defaults to 10 KiB, which stops a Sparkplug birth of about 250 metrics. An MQTT 5 broker is told
+/// the limit and does not send more; a larger message of a 3.1.1 broker arrives cut to a payload
+/// of more than this. What may be sent with MQTT 5 is what the broker says.
+const MAX_PACKET: usize = 1024 * 1024;
+
+/// Room for all of a publish but its topic and payload: the header, the lengths, the packet id
+/// and the properties of [`publish_properties`].
+const PACKET_OVERHEAD: usize = 64;
 
 /// Creates the client for `settings`. Nothing connects until [`Events::next`] is polled.
 ///
@@ -519,7 +546,7 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                 rumqttc::MqttOptions::new(&settings.client_id, &settings.host, settings.port);
             o.set_keep_alive(settings.keep_alive);
             o.set_clean_session(true);
-            o.set_max_packet_size(MAX_PACKET_V311, MAX_PACKET_V311);
+            o.set_max_packet_size(MAX_PACKET, MAX_PACKET);
             o.set_transport(transport);
             if let Some(user) = &settings.username {
                 let pass = settings
@@ -544,6 +571,7 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
                 rumqttc::v5::MqttOptions::new(&settings.client_id, &settings.host, settings.port);
             o.set_keep_alive(settings.keep_alive);
             o.set_clean_start(true);
+            o.set_max_packet_size(u32::try_from(MAX_PACKET).ok());
             o.set_transport(transport);
             if let Some(user) = &settings.username {
                 let pass = settings
@@ -568,6 +596,12 @@ pub fn connect(settings: &LinkSettings) -> Result<(RumqttPublisher, RumqttEvents
 
 impl RumqttPublisher {
     async fn send(&self, m: &Message, token: Option<u64>) -> Result<(), LinkError> {
+        // The client would end the connection, and the message would do that again after each
+        // reconnect.
+        let size = m.topic.len() + m.payload.len() + PACKET_OVERHEAD;
+        if size > self.max_packet.load(Ordering::Relaxed) {
+            return Err(LinkError::TooLarge);
+        }
         // Record the publish before the client can possibly send it, and undo that if the
         // hand-over fails or this future is dropped half way.
         let seq = lock(&self.tracker).push(token);
@@ -598,6 +632,13 @@ impl RumqttPublisher {
 }
 
 impl Publisher for RumqttPublisher {
+    fn max_payload(&self) -> usize {
+        // A topic is far shorter than this.
+        self.max_packet
+            .load(Ordering::Relaxed)
+            .saturating_sub(PACKET_OVERHEAD + 1024)
+    }
+
     async fn publish(&self, m: &Message) -> Result<(), LinkError> {
         self.send(m, None).await
     }
@@ -691,6 +732,7 @@ impl RumqttEvents {
             retry,
             owed,
             tracker,
+            max_packet,
             ..
         } = self;
         match inner {
@@ -736,6 +778,9 @@ impl RumqttEvents {
                         retry.failures = 0;
                         el.discard_queued();
                         lock(tracker).reset();
+                        let limit = ack.properties.and_then(|p| p.max_packet_size);
+                        let limit = limit.and_then(|l| usize::try_from(l).ok());
+                        max_packet.store(limit.unwrap_or(usize::MAX), Ordering::Relaxed);
                         LinkEvent::Connected {
                             session_present: ack.session_present,
                         }

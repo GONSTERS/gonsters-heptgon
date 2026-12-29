@@ -28,11 +28,61 @@ fn without_userinfo(text: &str) -> String {
 
 fn scrub(value: &mut Value) {
     match value {
-        Value::String(text) if text.contains("://") => *text = without_userinfo(text),
+        Value::String(text) if text.contains("://") || text.contains('=') => *text = redacted(text),
         Value::Array(items) => items.iter_mut().for_each(scrub),
         Value::Object(fields) => fields.values_mut().for_each(scrub),
         _ => {}
     }
+}
+
+/// Takes out of a text what may be a key: the user of a URL, its query, and the value of a
+/// `password=`, `token=` and the like, as a plugin writes a connection string to the journal.
+fn redacted(text: &str) -> String {
+    const SECRET: [&str; 6] = ["password", "passwd", "pwd", "secret", "token", "key"];
+    let text = without_userinfo(text);
+    // The query of every URL.
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part
+            .find(|c: char| c == '"' || c.is_whitespace())
+            .unwrap_or(part.len());
+        out.push_str("://");
+        match part[..end].find('?') {
+            Some(query) => {
+                out.push_str(&part[..=query]);
+                out.push('…');
+                out.push_str(&part[end..]);
+            }
+            None => out.push_str(part),
+        }
+    }
+    // Named values.
+    let mut rest = out.as_str();
+    let mut done = String::new();
+    while let Some(at) = rest.find('=') {
+        let (before, value) = rest.split_at(at + 1);
+        done.push_str(before);
+        let name = before[..at]
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        rest = value;
+        if SECRET.iter().any(|s| name.ends_with(s)) && !value.is_empty() {
+            let quoted = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+            let end = match quoted {
+                Some(q) => value[1..].find(q).map_or(value.len(), |e| e + 2),
+                None => value
+                    .find(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '"' | ','))
+                    .unwrap_or(value.len()),
+            };
+            done.push('…');
+            rest = &value[end..];
+        }
+    }
+    done.push_str(rest);
+    done
 }
 
 /// One answer of the daemon, or why there is none.
@@ -180,6 +230,21 @@ mod tests {
         let code = bundle(api, Some(file), false, &mut out, &mut err);
         let text = std::fs::read_to_string(file).unwrap_or_default();
         (code, serde_json::from_str(&text).unwrap_or_default())
+    }
+
+    #[test]
+    fn keys_in_queries_and_connection_strings_are_taken_out() {
+        for (text, expected) in [
+            (
+                "GET https://u:p@h/x?api_key=s1&a=2 failed",
+                "GET https://h/x?… failed",
+            ),
+            (r#""http://h/w?token=s2""#, r#""http://h/w?…""#),
+            ("host=db password=s3 user=u", "host=db password=… user=u"),
+            ("Password='s4 x';Server=a", "Password=…;Server=a"),
+        ] {
+            assert_eq!(redacted(text), expected);
+        }
     }
 
     #[test]

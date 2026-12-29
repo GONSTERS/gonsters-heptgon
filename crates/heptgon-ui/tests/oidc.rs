@@ -212,7 +212,7 @@ async fn a_person_of_the_provider_gets_a_session_but_no_password_or_token() {
     let session = answer.cookie("heptgon_session").unwrap();
     assert_eq!(
         ui.get("/api/session", &session).await.text,
-        r#"{"user":"oidc:jane","role":"engineer"}"#
+        r#"{"user":"oidc:jane (1)","role":"engineer"}"#
     );
     for (path, body) in [
         (
@@ -320,8 +320,10 @@ async fn dex_signs_a_person_in() {
     let answer = ui.get(path, &cookie).await;
     assert_eq!(answer.location(), "/");
     let session = answer.cookie("heptgon_session").unwrap();
-    assert_eq!(
-        ui.get("/api/session", &session).await.text,
-        r#"{"user":"oidc:kilgore@kilgore.trout","role":"engineer"}"#
+    let who = ui.get("/api/session", &session).await.text;
+    assert!(
+        who.starts_with(r#"{"user":"oidc:kilgore@kilgore.trout ("#),
+        "{who}"
     );
+    assert!(who.ends_with(r#")","role":"engineer"}"#), "{who}");
 }

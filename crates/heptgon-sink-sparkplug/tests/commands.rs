@@ -265,3 +265,15 @@ async fn without_a_configured_host_state_messages_change_nothing() {
     assert_eq!(r.status().host_online, None);
     assert!(!*r.disconnected.lock().unwrap());
 }
+
+/// An empty metric is two bytes, so a large command would be half a million of them.
+#[tokio::test(start_paused = true)]
+async fn a_command_that_is_too_large_is_not_read() {
+    let r = rig_host(None, Duration::ZERO);
+    r.connect().await;
+    r.take();
+    r.message(NCMD, [0x12, 0x00].repeat(100_000)).await;
+    assert_eq!(r.status().ignored_commands, 1);
+    r.message(NCMD, rebirth()).await;
+    assert_eq!(r.status().rebirths_accepted, 1);
+}

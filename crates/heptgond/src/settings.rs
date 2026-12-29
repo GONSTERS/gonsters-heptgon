@@ -111,7 +111,7 @@ pub(crate) fn sink_setup(
         delivery: DeliverySettings {
             window: usize::try_from(sink.queue.inflight).unwrap_or(32),
             replay_max_msgs_per_s: sink.queue.replay_max_msgs_per_s,
-            republish_state: sink.kind.is_mqtt(),
+            republish_state: sink.retained_refresh,
             ..DeliverySettings::default()
         },
         publish_latency,

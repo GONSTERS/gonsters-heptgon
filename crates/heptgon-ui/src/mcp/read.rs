@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use super::guard::Caller;
 use crate::daemon::{Answer, DaemonError};
+use crate::proposals::query_with_key;
 use crate::server::{AppState, values_path};
 
 /// Of a whole answer on the wire.
@@ -103,6 +104,7 @@ fn scrub(value: &mut Value) {
 
 /// [`scrub`] for text of the config file, which the daemon has not refused: also a password
 /// with a `/`, `?`, `#` or space in it goes, and with it whatever else is before the last `@`.
+/// So does a query, which may hold a key.
 pub(super) fn userinfo_free(value: &mut Value) {
     match value {
         Value::String(text) => {
@@ -110,6 +112,10 @@ pub(super) fn userinfo_free(value: &mut Value) {
                 && let Some((_, host)) = rest.rsplit_once('@')
             {
                 *text = format!("{scheme}://{host}");
+            }
+            if let Some(at) = query_with_key(text) {
+                text.truncate(at + 1);
+                text.push_str("...");
             }
         }
         Value::Array(items) => items.iter_mut().for_each(userinfo_free),

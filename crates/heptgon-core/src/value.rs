@@ -135,6 +135,12 @@ impl FromStr for DataType {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if let Some(inner) = s.strip_prefix("array<").and_then(|r| r.strip_suffix('>')) {
+            // Refused before it is parsed: a name of many `array<` must not recurse.
+            if inner.starts_with("array<") {
+                return Err(DataTypeError::NonScalarItem {
+                    item: inner.chars().take(64).collect(),
+                });
+            }
             return Self::array_of(inner.parse()?);
         }
         Ok(match s {
@@ -527,6 +533,12 @@ impl Value {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_type_name_of_very_many_arrays_is_refused_without_recursion() {
+        let name = format!("{}bool{}", "array<".repeat(100_000), ">".repeat(100_000));
+        assert!(name.parse::<DataType>().is_err());
+    }
 
     fn ok(v: Value, to: DataType) -> Value {
         v.coerce(&to).unwrap()

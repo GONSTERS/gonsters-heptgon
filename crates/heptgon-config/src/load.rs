@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use heptgon_core::hierarchy::{AssetPath, Hierarchy, Level, PointId, PointPath};
 use heptgon_core::names::Segment;
+use heptgon_core::topic::{Branch, MAX_TOPIC_LEN, Namespace, TopicError};
 use heptgon_core::value::DataType;
 use serde_saphyr::Spanned;
 
@@ -119,6 +120,7 @@ fn parse_raw(text: &str) -> Result<RawConfig, ConfigError> {
             Some(w) => (w.path().to_string(), strip_location(&w.inner().to_string())),
             None => (String::new(), err.to_string()),
         };
+        let (path, cause) = (without_values(&path), without_values(&cause));
         let location = err.location();
         ConfigError {
             file: None,
@@ -130,6 +132,64 @@ fn parse_raw(text: &str) -> Result<RawConfig, ConfigError> {
             }],
         }
     })
+}
+
+/// A topic over the broker's limit would only fail when the point is published.
+fn check_topic_lengths(
+    node: Option<&NodeConfig>,
+    point_ids: &HashMap<PointId, String>,
+    problems: &mut Problems,
+) {
+    let Some(node) = node else { return };
+    let namespace = Namespace::new(
+        node.enterprise.clone(),
+        node.site.clone(),
+        node.hierarchy.clone(),
+    );
+    let mut long: Vec<&str> = point_ids
+        .iter()
+        .filter(|(id, _)| {
+            [Branch::Data, Branch::Meta].into_iter().any(|branch| {
+                matches!(
+                    namespace.point_topic(branch, id),
+                    Err(TopicError::TooLong { .. })
+                )
+            })
+        })
+        .map(|(_, at)| at.as_str())
+        .collect();
+    long.sort_unstable();
+    for at in long {
+        let why = format!("the topic of this point would be longer than {MAX_TOPIC_LEN} bytes");
+        problems.add::<()>(at.to_string(), None, why);
+    }
+}
+
+/// `password:secret` without a space after the colon is one key to YAML, and errors repeat keys.
+/// What follows a colon inside a name is left out.
+fn without_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut hiding = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if hiding && matches!(c, '`' | '.' | '[' | '\'') {
+            hiding = false;
+        }
+        if !hiding {
+            out.push(c);
+        }
+        // `: ` is how messages are written; a colon directly before a value is not.
+        if c == ':'
+            && !hiding
+            && chars
+                .peek()
+                .is_some_and(|n| !n.is_whitespace() && *n != ':')
+        {
+            out.push('…');
+            hiding = true;
+        }
+    }
+    out
 }
 
 /// The parser appends " at line N, column M"; we print the location ourselves.
@@ -144,8 +204,23 @@ fn strip_location(message: &str) -> String {
 #[derive(Default)]
 struct Problems(Vec<Diagnostic>);
 
+/// One mistake can repeat for every point of a file: the list ends here.
+const MAX_PROBLEMS: usize = 100;
+
 impl Problems {
     fn add<T>(&mut self, path: String, at: Option<&Spanned<T>>, message: impl Into<String>) {
+        if self.0.len() > MAX_PROBLEMS {
+            return;
+        }
+        if self.0.len() == MAX_PROBLEMS {
+            self.0.push(Diagnostic {
+                path: String::new(),
+                line: None,
+                column: None,
+                message: "more problems are not listed".into(),
+            });
+            return;
+        }
         let (line, column) = match at {
             Some(s) if s.referenced.line() > 0 => {
                 (Some(s.referenced.line()), Some(s.referenced.column()))
@@ -209,6 +284,8 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
     check_cycles(&connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
+
+    check_topic_lengths(node.as_ref(), &point_ids, &mut problems);
 
     if let (true, Some(node)) = (problems.0.is_empty(), node) {
         Ok(Config {
@@ -274,6 +351,20 @@ fn check_sparkplug_identities(
         .collect();
     if sparkplug.is_empty() {
         return;
+    }
+    for (i, c) in connections.iter().enumerate() {
+        let points = c.iter().flat_map(|c| &c.points);
+        if points
+            .into_iter()
+            .any(|p| matches!(&p.data_type, DataType::Array(item) if **item == DataType::Bytes))
+        {
+            let why = "the mqtt-sparkplug sink has no type for array<bytes>";
+            problems.add::<()>(
+                format!("connections[{i}].points"),
+                None,
+                format!("Sparkplug: {why}"),
+            );
+        }
     }
     let mut ids: HashMap<String, String> = HashMap::new();
     for (i, c) in connections.iter().enumerate() {
@@ -697,6 +788,7 @@ fn validate_sink(
             // Keys of the JSON UNS sink mean nothing here; say so instead of ignoring them.
             for (key, set) in [
                 ("retain", raw.retain.is_some()),
+                ("retained_refresh", raw.retained_refresh.is_some()),
                 ("heartbeat_s", raw.heartbeat_s.is_some()),
                 (
                     "include_source_mapping",
@@ -750,6 +842,7 @@ fn validate_sink(
                 ("qos", raw.qos.is_some()),
                 ("client_id", raw.client_id.is_some()),
                 ("retain", raw.retain.is_some()),
+                ("retained_refresh", raw.retained_refresh.is_some()),
                 ("group_id", raw.group_id.is_some()),
                 ("edge_node_id", raw.edge_node_id.is_some()),
                 ("primary_host_id", raw.primary_host_id.is_some()),
@@ -870,6 +963,8 @@ fn validate_sink(
         client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
         // Only a broker keeps retained state.
         retain: kind.is_some_and(SinkKind::is_mqtt) && raw.retain.unwrap_or(true),
+        retained_refresh: kind.is_some_and(SinkKind::is_mqtt)
+            && raw.retained_refresh.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
         queue: queue?,
@@ -2230,10 +2325,21 @@ fn check_inputs(
     connections: &[Option<ConnectionConfig>],
     problems: &mut Problems,
 ) {
+    // Looked up once per input of every derived point: a search would be quadratic.
+    let mut points: HashMap<Name<'_>, &PointConfig> = HashMap::new();
+    let mut by_id: HashMap<&Segment, &ConnectionConfig> = HashMap::new();
+    for c in connections.iter().flatten() {
+        by_id.entry(&c.id).or_insert(c);
+        for p in &c.points {
+            points.entry((&c.id, &p.path)).or_insert(p);
+        }
+    }
+    let listed: HashSet<&str> = raw.iter().map(|r| r.id.value.as_str()).collect();
     for (i, connection) in connections.iter().enumerate() {
         let Some(connection) = connection else {
             continue;
         };
+        let mut processors = HashSet::new();
         for p in &connection.points {
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
@@ -2251,15 +2357,17 @@ fn check_inputs(
             let find = |input: &InputRef| -> Result<Option<&PointConfig>, ()> {
                 let at = match &input.connection {
                     None => Some(connection),
-                    Some(id) => connections.iter().flatten().find(|c| c.id == *id),
+                    Some(id) => by_id.get(id).copied(),
                 };
                 let Some(at) = at else {
-                    let listed = raw.iter().any(|r| {
-                        Some(r.id.value.as_str()) == input.connection.as_ref().map(Segment::as_str)
-                    });
-                    return if listed { Err(()) } else { Ok(None) };
+                    let id = input.connection.as_ref().map(Segment::as_str);
+                    return if id.is_some_and(|id| listed.contains(id)) {
+                        Err(())
+                    } else {
+                        Ok(None)
+                    };
                 };
-                Ok(at.points.iter().find(|q| q.path == input.path))
+                Ok(points.get(&(&at.id, &input.path)).copied())
             };
             let fits = |t: &DataType| !matches!(t, DataType::String | DataType::Array(_));
             let here = |input: &InputRef| match input.connection {
@@ -2276,6 +2384,10 @@ fn check_inputs(
                 }
             } else if let Some(Derived::Processor { processor, .. }) = &p.derived {
                 // A program takes and gives any type; the points only have to be there.
+                // Its outputs share the inputs: they are checked once.
+                if !processors.insert(processor) {
+                    continue;
+                }
                 for input in inputs {
                     if find(input).is_ok_and(|q| q.is_none()) {
                         wrong(format!(

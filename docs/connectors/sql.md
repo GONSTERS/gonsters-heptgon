@@ -68,9 +68,12 @@ The address of a point is a column name. Supported: `boolean`, `smallint`, `inte
 `updated AT TIME ZONE 'UTC'`.
 
 A point is `bad` when the query gives no row or `NULL`, when the value does not fit the declared type,
-when it is not a finite number, or when a text, byte or JSON value is over 64 KiB. More than one row is
+when it is not a finite number, or when a text, byte or JSON value is over 64 KiB.
+A row of more than 1 MiB as text is not fetched at all: the size is asked first, so the query runs
+twice for each read, and a write inside a `with` is refused. More than one row is
 an error for all points: write `order by ... limit 1`. A server error or a lost connection makes the
 points `bad` and the daemon reconnects. The server ends a query after 8 s.
+Texts, bytes and JSON of one reply may take 512 KiB together; further cells are bad.
 
 The source time of a value is the time of the read.
 

@@ -1,11 +1,13 @@
 //! Sample plugin (FR-C07): the simulator behind the plugin protocol. Point addresses are those of
 //! the `sim` connector.
 //!
-//! Settings: `seed`, and for tests `fault` = `exit`, `hang` or `short` (on every read).
+//! Settings: `seed`, and for tests `fault` = `exit`, `hang` or `short` (on every read), or `mute`
+//! (a subscription without changes from a plugin that answers nothing else any more).
 
 use std::time::Duration;
 
-use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_connector_sdk::push::{self, Subscription};
+use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, Health, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions};
 
 struct Sample {
@@ -34,6 +36,25 @@ impl Connector for Sample {
             _ => {}
         }
         self.sim.read(points).await
+    }
+
+    async fn subscribe(&self, points: &[PointSpec]) -> Result<Subscription, ConnectorError> {
+        if self.fault.as_deref() != Some("mute") {
+            return Err(ConnectorError::Unsupported("subscribe".into()));
+        }
+        let (tx, subscription) = push::channel(points.len());
+        tokio::spawn(async move {
+            let _open = tx;
+            std::future::pending::<()>().await;
+        });
+        Ok(subscription)
+    }
+
+    fn health(&self) -> Health {
+        if self.fault.as_deref() == Some("mute") {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+        Health::Healthy
     }
 }
 

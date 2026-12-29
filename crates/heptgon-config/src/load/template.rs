@@ -9,6 +9,9 @@ use crate::raw::{RawConfig, RawPoint};
 /// Templates let a small file declare many points: bound what one file can expand to.
 const MAX_POINTS: usize = 100_000;
 const MAX_PARAM_LEN: usize = 256;
+/// A parameter used many times in one field, on every point, multiplies.
+const MAX_FIELD_BYTES: usize = 64 * 1024;
+const MAX_FILLED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Replaces each `{name}` that has a parameter. Unknown names are collected in `missing`.
 /// Braces around anything that is not a name stay as they are.
@@ -33,7 +36,10 @@ fn fill(
         };
         if let Some(value) = params.get(name) {
             used.insert(name.to_owned());
-            out.push_str(value);
+            // The caller refuses a longer result: stop growing it.
+            if out.len() <= MAX_FIELD_BYTES {
+                out.push_str(value);
+            }
         } else {
             missing.insert(name.to_owned());
         }
@@ -46,6 +52,7 @@ fn fill(
 /// Appends the template points to each connection that names a template. A connection's own
 /// points keep their index.
 pub(super) fn expand(raw: &mut RawConfig, problems: &mut Problems) {
+    let mut filled = 0usize;
     let mut total: usize = raw.connections.iter().map(|c| c.points.len()).sum();
     for (i, connection) in raw.connections.iter_mut().enumerate() {
         let base = format!("connections[{i}]");
@@ -87,8 +94,11 @@ pub(super) fn expand(raw: &mut RawConfig, problems: &mut Problems) {
         let (mut used, mut missing) = (BTreeSet::new(), BTreeSet::new());
         for point in &template.points {
             let mut p: RawPoint = point.clone();
+            let mut long = false;
             let mut set = |text: &mut String| {
                 *text = fill(text, &connection.params, &mut used, &mut missing);
+                long |= text.len() > MAX_FIELD_BYTES;
+                filled = filled.saturating_add(text.len());
             };
             set(&mut p.path.value);
             if let Some(d) = &mut p.dataset {
@@ -102,6 +112,17 @@ pub(super) fn expand(raw: &mut RawConfig, problems: &mut Problems) {
             }
             if let Some(d) = &mut p.description {
                 set(d);
+            }
+            if long || filled > MAX_FILLED_BYTES {
+                problems.add(
+                    format!("{base}.template"),
+                    Some(wanted),
+                    format!(
+                        "the text is too long after filling in the template '{}'",
+                        wanted.value
+                    ),
+                );
+                return;
             }
             connection.points.push(p);
         }
@@ -124,6 +145,7 @@ pub(super) fn expand(raw: &mut RawConfig, problems: &mut Problems) {
 
 #[cfg(test)]
 mod tests {
+    use super::MAX_PARAM_LEN;
     use crate::Config;
 
     fn yaml(connections: &str) -> String {
@@ -163,6 +185,18 @@ mod tests {
             .map(|p| p.path.to_string())
             .collect();
         assert_eq!(b, ["own", "temp/z2"]);
+    }
+
+    #[test]
+    fn a_template_cannot_expand_to_very_long_text() {
+        let amp = "1".repeat(MAX_PARAM_LEN);
+        let text = yaml(&format!(
+            "  - {{ id: a, connector: sim, asset: l/a, template: press, params: {{ zone: z, amp: '{amp}' }} }}\n"
+        ))
+        .replace("zone {zone} {{ kept }}", &"{amp}".repeat(20_000))
+        .replace("zone {zone} { kept }", &"{amp}".repeat(20_000));
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("after filling"), "{error}");
     }
 
     #[test]

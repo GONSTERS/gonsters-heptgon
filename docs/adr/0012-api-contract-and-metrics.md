@@ -15,7 +15,7 @@ metrics. The contract must stay stable, safe on a plant network, and testable.
 
 **Transport and auth (unchanged from Phase 1).** HTTP/1.1 on a loopback address only. Bearer token
 from a `0600` file, compared in constant time. `/healthz` and `/readyz` need no token (they carry
-no data beyond ok and check names). Everything else needs the token. TLS and remote binds are
+no data beyond ok and the kinds of the checks; the names of the sinks need the token). Everything else needs the token. TLS and remote binds are
 Phase 4 (Q-P2-4).
 
 **Endpoints** (the machine readable contract is `schemas/api/openapi.yaml`, OpenAPI 3.1):
@@ -80,8 +80,8 @@ second exposition format is needed, this is revisited.
 
 - **Generate OpenAPI from code (`utoipa`).** More dependencies and macros. We keep a hand
   written file and a test that fails when router and file disagree on paths and methods.
-- **`/readyz` requiring the token.** Orchestrators probe without credentials. The body holds no
-  data beyond check names.
+- **`/readyz` requiring the token.** Orchestrators probe without credentials. Without the
+  token the body holds no data beyond the kinds of the checks.
 - **`test-read` through the running connector.** It would race with the scheduler and could
   disturb a connection with limited sessions. A separate temporary instance is isolated.
 

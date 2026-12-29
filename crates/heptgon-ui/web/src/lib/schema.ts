@@ -86,7 +86,8 @@ function shape(
         ? { kind: 'list', fields: shape(schema, real.items, key).fields }
         : { kind: 'list' };
     case 'object':
-      return { kind: 'object' };
+      // A map of secret references: its entries are masked.
+      return { kind: 'object', secret: s['x-secret'] };
     default:
       throw new Error(`no form field for ${key}`);
   }

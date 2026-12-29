@@ -21,7 +21,7 @@ kind of value gives `type_mismatch`. The server sends no time, so there is no so
 
 ## Limits
 
-One connection for each scan. At most 1 MiB. No redirects, no paging, no `POST`.
+One connection for each scan. At most 1 MiB and 100,000 JSON values. No redirects, no paging, no `POST`.
 
 ## Security
 

@@ -20,7 +20,7 @@ Give the writing program write access to a subdirectory. The daemon needs read a
 
 - `.csv`: the first line names the columns, a point address is a column name. The last line that
   ends with a line break is read. Commas in a field need quotes. No line breaks inside a field.
-- `.json`: a point address is a JSON Pointer (`/line/temperature`). At most 1 MiB. Replace the file
+- `.json`: a point address is a JSON Pointer (`/line/temperature`). At most 1 MiB and 100,000 JSON values. Replace the file
   with a rename, so that a half written document is never read.
 
 Bool cells are `true`, `false`, `1` or `0`. An empty cell, `null`, or a missing column or member is

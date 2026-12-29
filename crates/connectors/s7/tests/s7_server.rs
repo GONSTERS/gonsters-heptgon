@@ -210,8 +210,9 @@ async fn a_pdu_the_plc_lowers_is_enforced_for_points_that_no_longer_fit() {
     o.pdu_size = 480;
     let mut c = S7Connector::new(o, &pts).unwrap();
     let e = c.connect().await.unwrap_err();
-    assert!(matches!(e, ConnectorError::Config(_)), "{e:?}");
-    assert!(e.is_permanent());
+    assert!(e.to_string().contains("PDU of 240"), "{e}");
+    // Tried again: whoever answered once for the PLC must not stop the connection for good.
+    assert!(!e.is_permanent());
 }
 
 #[tokio::test]

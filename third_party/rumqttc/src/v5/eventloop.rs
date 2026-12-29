@@ -82,6 +82,8 @@ pub struct EventLoop {
     network: Option<Network>,
     /// Keep alive time
     keepalive_timeout: Option<Pin<Box<Sleep>>>,
+    /// Heptgon patch: the keep alive of the options, which a CONNACK overwrites for its session
+    configured_keep_alive: Duration,
 }
 
 /// Events which can be yielded by the event loop
@@ -103,6 +105,7 @@ impl EventLoop {
         let manual_acks = options.manual_acks;
 
         EventLoop {
+            configured_keep_alive: options.keep_alive,
             options,
             state: MqttState::new(inflight_limit, manual_acks),
             requests_tx,
@@ -153,6 +156,7 @@ impl EventLoop {
     /// **NOTE** Don't block this while iterating
     pub async fn poll(&mut self) -> Result<Event, ConnectionError> {
         if self.network.is_none() {
+            self.options.keep_alive = self.configured_keep_alive;
             let (network, connack) = time::timeout(
                 Duration::from_secs(self.options.connection_timeout()),
                 connect(&mut self.options),
@@ -190,6 +194,8 @@ impl EventLoop {
 
         let inflight_full = self.state.inflight >= self.state.max_outgoing_inflight;
         let collision = self.state.collision.is_some();
+        // Heptgon patch: a flush ends in time, as with MQTT 3.1.1.
+        let network_timeout = Duration::from_secs(self.options.connection_timeout());
 
         // Read buffered events from previous polls before calling a new poll
         if let Some(event) = self.state.events.pop_front() {
@@ -236,7 +242,7 @@ impl EventLoop {
                     if let Some(outgoing) = self.state.handle_outgoing_packet(request)? {
                         network.write(outgoing).await?;
                     }
-                    network.flush().await?;
+                    time::timeout(network_timeout, network.flush()).await??;
                     Ok(self.state.events.pop_front().unwrap())
                 }
                 Err(_) => Err(ConnectionError::RequestsDone),
@@ -245,7 +251,7 @@ impl EventLoop {
             o = network.readb(&mut self.state) => {
                 o?;
                 // flush all the acks and return first incoming packet
-                network.flush().await?;
+                time::timeout(network_timeout, network.flush()).await??;
                 Ok(self.state.events.pop_front().unwrap())
             },
             // We generate pings irrespective of network activity. This keeps the ping logic
@@ -257,7 +263,7 @@ impl EventLoop {
                 if let Some(outgoing) = self.state.handle_outgoing_packet(Request::PingReq)? {
                     network.write(outgoing).await?;
                 }
-                network.flush().await?;
+                time::timeout(network_timeout, network.flush()).await??;
                 Ok(self.state.events.pop_front().unwrap())
             }
         }
@@ -426,7 +432,8 @@ async fn mqtt_connect(
     match network.read().await? {
         Incoming::ConnAck(connack) if connack.code == ConnectReturnCode::Success => {
             if let Some(props) = &connack.properties {
-                if let Some(keep_alive) = props.server_keep_alive {
+                // Heptgon patch: 0 turns the keep alive off. Ours stays then, a ping is allowed.
+                if let Some(keep_alive) = props.server_keep_alive.filter(|s| *s != 0) {
                     options.keep_alive = Duration::from_secs(keep_alive as u64);
                 }
                 network.set_max_outgoing_size(props.max_packet_size);

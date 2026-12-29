@@ -161,6 +161,9 @@ impl Shared {
         {
             return;
         }
+        if !metrics_within(payload) {
+            return;
+        }
         let Ok(payload) = Payload::from_bytes(payload) else {
             return;
         };
@@ -327,5 +330,61 @@ impl Connector for SparkplugIngestConnector {
             ));
         }
         Ok(subscription)
+    }
+}
+
+/// An empty metric takes two bytes on the wire and much more once decoded.
+const MAX_METRICS: usize = 50_000;
+
+/// Counts the metrics of a payload without decoding it. Damage is left to the decoder.
+fn metrics_within(mut data: &[u8]) -> bool {
+    fn varint(data: &mut &[u8]) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (&byte, rest) = data.split_first()?;
+            *data = rest;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let mut metrics = 0;
+    while let Some(tag) = varint(&mut data) {
+        if tag >> 3 == 2 {
+            metrics += 1;
+            if metrics > MAX_METRICS {
+                return false;
+            }
+        }
+        let skip = match tag & 7 {
+            0 => varint(&mut data).map(|_| 0),
+            1 => Some(8),
+            2 => varint(&mut data).and_then(|n| usize::try_from(n).ok()),
+            5 => Some(4),
+            _ => None,
+        };
+        let Some(rest) = skip.and_then(|n| data.get(n..)) else {
+            break;
+        };
+        data = rest;
+    }
+    true
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::{MAX_METRICS, metrics_within};
+
+    #[test]
+    fn a_payload_of_very_many_metrics_is_not_decoded() {
+        // Field 2 with no content: two bytes a metric.
+        let empty = [0x12, 0x00];
+        assert!(metrics_within(&empty.repeat(MAX_METRICS)));
+        assert!(!metrics_within(&empty.repeat(MAX_METRICS + 1)));
+        // A timestamp and a sequence number are not metrics; damage is left to the decoder.
+        assert!(metrics_within(&[0x08, 0x96, 0x01, 0x18, 0x01]));
+        assert!(metrics_within(&[0x12, 0xff]));
     }
 }

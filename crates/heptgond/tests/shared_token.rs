@@ -36,7 +36,10 @@ fn temp_dir() -> PathBuf {
 
 /// Starts the daemon under the umask systemd gives it.
 fn start(dir: &Path, shared: Option<&OsStr>) -> Daemon {
-    let api = free_port();
+    start_on(dir, shared, free_port())
+}
+
+fn start_on(dir: &Path, shared: Option<&OsStr>, api: u16) -> Daemon {
     let broker = free_port();
     let config = dir.join("config.yaml");
     std::fs::write(
@@ -191,5 +194,22 @@ fn a_copy_on_the_main_token_file_is_a_start_error() {
         refused(start(&dir, Some(shared.as_os_str())));
         assert_eq!(mode(&dir.join("token")), 0o600);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_taken_api_port_does_not_keep_the_daemon_from_running() {
+    let dir = temp_dir();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut daemon = start_on(&dir, None, held.local_addr().unwrap().port());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(daemon.child.try_wait().unwrap().is_none(), "it gave up");
+    assert!(
+        !dir.join("token").exists(),
+        "no token while another process has the port"
+    );
+    drop(held);
+    wait_listening(&daemon);
+    drop(daemon);
     std::fs::remove_dir_all(dir).unwrap();
 }

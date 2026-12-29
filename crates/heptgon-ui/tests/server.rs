@@ -932,6 +932,19 @@ async fn accounts_are_managed_by_an_engineer_over_tls() {
     ask("POST", "/api/password", &viewer, wrong)
         .await
         .is(401, "bad_credentials");
+    // A wrong one is not written down as a change.
+    let trail = ask("GET", "/api/audit", &engineer, json!({})).await.text;
+    let trail: serde_json::Value = serde_json::from_str(&trail).unwrap();
+    let entries = trail
+        .as_array()
+        .or_else(|| trail.as_object()?.values().find_map(|v| v.as_array()))
+        .unwrap_or_else(|| panic!("{trail}"));
+    let results: Vec<_> = entries
+        .iter()
+        .filter(|e| e["kind"] == "password-change")
+        .map(|e| e["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(results, ["failed"], "{trail}");
     let right = json!({"current": PASSWORD, "new": new});
     assert_eq!(
         ask("POST", "/api/password", &viewer, right).await.status,

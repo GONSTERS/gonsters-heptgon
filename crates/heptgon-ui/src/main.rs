@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -133,16 +133,18 @@ fn effective_uid() -> Option<u32> {
 }
 
 /// Root does not work in a directory that another user owns: that user could lead it elsewhere
-/// with a link. The process is replaced by one that runs as the owner, without any groups of root.
-fn become_owner(state_dir: &Path) -> Result<(), Failure> {
+/// with a link. A process that runs as the owner, without any groups of root, does the work. It
+/// does not get root's terminal: it could type into it. Root reads what has to be typed and
+/// hands it over, and prints what comes back. `Some`: the work was done there, with this code.
+fn become_owner(state_dir: &Path, command: &Command) -> Result<Option<i32>, Failure> {
     let uid = effective_uid().ok_or_else(|| failed("cannot read /proc/self/status"))?;
     if uid != 0 {
-        return Ok(());
+        return Ok(None);
     }
     let owner = std::fs::metadata(state_dir)
         .map_err(|e| failed(format!("{}: {e}", state_dir.display())))?;
     if owner.uid() == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let cannot = |e: &dyn std::fmt::Display| {
         failed(format!(
@@ -155,14 +157,80 @@ fn become_owner(state_dir: &Path) -> Result<(), Failure> {
         return Err(cannot(&"still root after the switch"));
     }
     let program = std::env::current_exe().map_err(|e| cannot(&e))?;
-    // Returns only if it failed.
-    let error = std::process::Command::new(program)
-        .args(std::env::args_os().skip(1))
+    let mut arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let typed = match command {
+        Command::User(UserCommand::Add { password_stdin, .. }) => {
+            if !password_stdin {
+                arguments.push("--password-stdin".into());
+            }
+            Some(read_password(*password_stdin)?)
+        }
+        _ => None,
+    };
+    // A new session has no controlling terminal. The signal ends the process with this one.
+    let mut child = std::process::Command::new("/usr/bin/setsid")
+        .args(["/usr/bin/setpriv", "--pdeathsig", "TERM"])
+        .arg(program)
+        .args(arguments)
         .env(SWITCHED, "1")
+        // Colours are escape sequences, which are not copied.
+        .env("NO_COLOR", "1")
         .uid(owner.uid())
         .gid(owner.gid())
-        .exec();
-    Err(cannot(&error))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| cannot(&e))?;
+    if let Some(mut input) = child.stdin.take()
+        && let Some(password) = typed
+    {
+        // One that does not read has its own message.
+        let _ = writeln!(input, "{password}");
+    }
+    let out = child.stdout.take().map(|from| relay(from, io::stdout()));
+    let err = child.stderr.take().map(|from| relay(from, io::stderr()));
+    let status = child.wait().map_err(|e| cannot(&e))?;
+    for copy in [out, err].into_iter().flatten() {
+        let _ = copy.join();
+    }
+    Ok(Some(status.code().unwrap_or(1)))
+}
+
+/// Copies what the other process says to root's terminal, without anything that steers it.
+fn relay(
+    mut from: impl io::Read + Send + 'static,
+    mut to: impl io::Write + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        while let Ok(read @ 1..) = from.read(&mut buffer) {
+            let plain = without_controls(&buffer[..read]);
+            if to.write_all(&plain).and_then(|()| to.flush()).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// The bytes without control characters, except line ends and tabs. Byte by byte, so C1 controls
+/// in UTF-8 lose their lead byte's meaning too.
+fn without_controls(bytes: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut lead = false;
+    for &byte in bytes {
+        // 0xC2 0x80..0x9F are the C1 controls.
+        if lead && (0x80..0xa0).contains(&byte) {
+            plain.pop();
+            lead = false;
+            continue;
+        }
+        if byte == b'\n' || byte == b'\t' || !byte.is_ascii_control() {
+            plain.push(byte);
+        }
+        lead = byte == 0xc2;
+    }
+    plain
 }
 
 fn user(settings: &Settings, command: UserCommand) -> Result<String, Failure> {
@@ -284,6 +352,16 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         .map_err(cannot_listen)?;
     let listen = listener.local_addr().map_err(cannot_listen)?;
     init_logging();
+    if let Some(fleet) = &settings.fleet
+        && fleet.password_file.is_some()
+        && !fleet.tls
+        && !heptgon_config::model::is_this_host(&fleet.host)
+    {
+        tracing::warn!(
+            "`fleet`: the MQTT password goes over the network without TLS; use mqtts://. \
+             A later release refuses this"
+        );
+    }
     tracing::info!(%listen, tls = tls.is_some(), "web UI listening");
     let stop = async {
         tokio::select! {
@@ -312,7 +390,10 @@ fn run(config: &Path, command: Command) -> Result<String, Failure> {
         return hand_over(config, undo);
     }
     let settings = Settings::load(config).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
-    become_owner(&settings.state_dir)?;
+    if let Some(code) = become_owner(&settings.state_dir, &command)? {
+        // It has said everything.
+        std::process::exit(code);
+    }
     match command {
         Command::Setup { .. } => Ok(String::new()),
         Command::Serve => {
@@ -376,5 +457,15 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stderr(), "{message}");
             ExitCode::from(code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nothing_that_steers_a_terminal_is_copied() {
+        let said = "a\x1b[2Jb\rc\u{9b}d\te\nä\u{a0}";
+        let plain = super::without_controls(said.as_bytes());
+        assert_eq!(String::from_utf8_lossy(&plain), "a[2Jbcd\te\nä\u{a0}");
     }
 }

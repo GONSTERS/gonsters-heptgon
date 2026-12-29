@@ -203,7 +203,8 @@ fn pack(a: &ArrayValue) -> Result<Vec<u8>, MapError> {
             Value::F32(v) => out.extend_from_slice(&v.to_le_bytes()),
             Value::F64(v) => out.extend_from_slice(&v.to_le_bytes()),
             Value::DateTime(v) => out.extend_from_slice(&signed_millis(*v).to_le_bytes()),
-            Value::String(v) => {
+            // A zero byte ends an item: inside one it would break the list apart.
+            Value::String(v) if !v.contains('\0') => {
                 out.extend_from_slice(v.as_bytes());
                 out.push(0);
             }

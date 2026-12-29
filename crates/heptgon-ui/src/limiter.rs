@@ -10,6 +10,11 @@ use tokio::time::Instant;
 
 const FREE_PER_ACCOUNT: u32 = 5;
 const FREE_PER_ADDRESS: u32 = 20;
+/// Failures of one directory account from all addresses together: every one of them is a failed
+/// bind, which the directory counts towards locking the account for all its services.
+const FREE_PER_DIRECTORY_ACCOUNT: u32 = 10;
+/// The address of a count over all addresses. No client has it.
+const EVERY_ADDRESS: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
 const FIRST_BLOCK: Duration = Duration::from_secs(60);
 const LONGEST_BLOCK: Duration = Duration::from_secs(15 * 60);
 const FORGET_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -30,7 +35,9 @@ struct Entry {
 
 impl Key {
     fn blocked_until(self, entry: Entry) -> Instant {
-        let free = if self.account.is_some() {
+        let free = if self.address == EVERY_ADDRESS {
+            FREE_PER_DIRECTORY_ACCOUNT
+        } else if self.account.is_some() {
             FREE_PER_ACCOUNT
         } else {
             FREE_PER_ADDRESS
@@ -51,8 +58,8 @@ impl Key {
 #[derive(Debug)]
 pub(crate) struct Attempt {
     at: Instant,
-    /// Both keys, with the time of the failure before.
-    counted: [(Key, Option<Instant>); 2],
+    /// The keys, with the time of the failure before. The first is the account at its address.
+    counted: Vec<(Key, Option<Instant>)>,
 }
 
 /// What counts as one client. An IPv6 client usually has a whole /64.
@@ -78,9 +85,37 @@ impl Limiter {
         peer: IpAddr,
         now: Instant,
     ) -> Result<Attempt, Duration> {
+        self.counted(user, peer, now, false)
+    }
+
+    /// As [`Self::begin`], for an account whose password the directory checks.
+    pub(crate) fn begin_directory(
+        &mut self,
+        user: &str,
+        peer: IpAddr,
+        now: Instant,
+    ) -> Result<Attempt, Duration> {
+        self.counted(user, peer, now, true)
+    }
+
+    fn counted(
+        &mut self,
+        user: &str,
+        peer: IpAddr,
+        now: Instant,
+        directory: bool,
+    ) -> Result<Attempt, Duration> {
         let address = client(peer);
         let account = Some(Sha256::digest(user).into());
-        let keys = [account, None].map(|account| Key { address, account });
+        let mut keys: Vec<Key> = [account, None]
+            .map(|account| Key { address, account })
+            .into();
+        if directory {
+            keys.push(Key {
+                address: EVERY_ADDRESS,
+                account,
+            });
+        }
         let wait = keys
             .iter()
             .filter_map(|key| Some(key.blocked_until(*self.entries.get(key)?)))
@@ -91,7 +126,10 @@ impl Limiter {
         }
         Ok(Attempt {
             at: now,
-            counted: keys.map(|key| (key, self.count(key, now))),
+            counted: keys
+                .into_iter()
+                .map(|key| (key, self.count(key, now)))
+                .collect(),
         })
     }
 
@@ -128,7 +166,7 @@ impl Limiter {
 
     /// The password was not checked.
     pub(crate) fn take_back(&mut self, attempt: &Attempt) {
-        for (key, before) in attempt.counted {
+        for &(key, before) in &attempt.counted {
             let Some(entry) = self.entries.get_mut(&key) else {
                 continue;
             };
@@ -178,6 +216,19 @@ mod tests {
             .err()
             .unwrap_or_default()
             .as_secs()
+    }
+
+    #[test]
+    fn a_directory_account_is_not_asked_without_end_from_many_addresses() {
+        let mut l = Limiter::default();
+        let now = Instant::now();
+        for n in 1..=10 {
+            assert!(l.begin_directory("ldap:ana", ip(n), now).is_ok(), "{n}");
+        }
+        assert!(l.begin_directory("ldap:ana", ip(11), now).is_err());
+        // A refused attempt counts nothing, and other accounts are free.
+        assert!(l.begin_directory("ldap:ben", ip(11), now).is_ok());
+        assert_eq!(wait(&mut l, "ana", ip(11), now), 0);
     }
 
     #[test]

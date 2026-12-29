@@ -62,6 +62,9 @@ pub enum UserError {
     /// A user of this name is there already.
     #[error("user `{0}` already exists")]
     Exists(String),
+    /// The current password is not right, or no longer the current one.
+    #[error("the current password is not right")]
+    WrongPassword,
     /// There is no user of this name.
     #[error("there is no user `{0}`")]
     Unknown(String),
@@ -284,6 +287,58 @@ impl UserStore {
             Ok(())
         })?;
         Ok(hash)
+    }
+
+    /// Changes a user's own password, which needs the current one. A password that was set by
+    /// someone else after `current` was checked stays: the old one no longer changes anything.
+    ///
+    /// # Errors
+    /// [`UserError::WrongPassword`], and as [`UserStore::set_password`].
+    pub fn change_password(
+        &self,
+        name: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<String, UserError> {
+        let checked = self
+            .verify(name, current)?
+            .ok_or(UserError::WrongPassword)?;
+        let hash = hash(new)?;
+        self.change(|users| {
+            let user = users.users.get_mut(name);
+            let user = user.ok_or_else(|| UserError::Unknown(name.to_owned()))?;
+            if user.hash != checked.hash {
+                return Err(UserError::WrongPassword);
+            }
+            user.hash.clone_from(&hash);
+            Ok(())
+        })?;
+        Ok(hash)
+    }
+
+    /// Changes the role, the password or both of a user, or nothing at all.
+    ///
+    /// # Errors
+    /// As [`UserStore::set_role`] and [`UserStore::set_password`].
+    pub fn update(
+        &self,
+        name: &str,
+        role: Option<Role>,
+        password: Option<&str>,
+    ) -> Result<(), UserError> {
+        let hash = password.map(hash).transpose()?;
+        self.change(|users| {
+            if role.is_some_and(|r| r != Role::Engineer) && users.is_last_engineer(name) {
+                return Err(UserError::LastEngineer);
+            }
+            let user = users.users.get_mut(name);
+            let user = user.ok_or_else(|| UserError::Unknown(name.to_owned()))?;
+            user.role = role.unwrap_or(user.role);
+            if let Some(hash) = hash {
+                user.hash = hash;
+            }
+            Ok(())
+        })
     }
 
     /// Changes what a user may do.

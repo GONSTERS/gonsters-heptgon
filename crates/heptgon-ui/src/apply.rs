@@ -15,6 +15,7 @@ use heptgon_config::model::{HttpCredentials, OpcUaAuth, SnmpSecurity};
 use heptgon_config::{Config, ConfigError, MAX_CONFIG_BYTES, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Semaphore;
 use tokio::task;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -277,7 +278,8 @@ fn moved(disk: &str, draft: &str, id: &str) -> Result<Vec<String>, ConfigError> 
 }
 
 /// A test sends a secret at once and leaves no version behind, so a reference that the file holds
-/// stays with the server it has it for. One of the secret store may go anywhere.
+/// stays with the server it has it for. One of the secret store that the file does not use may go
+/// anywhere: it was stored to be tried out.
 async fn stays(
     daemon: &DaemonClient,
     disk: String,
@@ -286,26 +288,36 @@ async fn stays(
 ) -> Result<(), Refused> {
     let (draft, id) = (text.to_owned(), connection.to_owned());
     let found = task::spawn_blocking(move || {
-        moved(&disk, &draft, &id).map_err(|e| {
+        let used = secret_references(&disk).unwrap_or_default();
+        let found = moved(&disk, &draft, &id).map_err(|e| {
             // Not known what would be sent where, so no reference of it may be kept one.
             let all = secret_references(&draft).map(|r| r.into_iter().collect::<Vec<_>>());
             (all.unwrap_or_default(), Box::new(unreadable(e)))
-        })
+        });
+        (found, used)
     });
-    let (held, unread) = match found.await.map_err(|e| Refused::Internal(e.to_string()))? {
+    let (found, used) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
+    let (held, unread) = match found {
         Ok(moved) => (moved, None),
         Err((all, check)) => (all, Some(check)),
     };
     if held.is_empty() {
         return Ok(());
     }
-    let new = not_stored(daemon, held).await?;
+    let mut new = not_stored(daemon, held.clone()).await?;
+    new.extend(
+        held.into_iter()
+            .filter(|r| used.contains(r) && !new.contains(r))
+            .collect::<Vec<_>>(),
+    );
     match unread {
         _ if new.is_empty() => Ok(()),
         Some(check) => Err(Refused::Invalid(check)),
         None => Err(Refused::NewSecretReference(new)),
     }
 }
+
+static PARSING: Semaphore = Semaphore::const_new(2);
 
 /// What stands between a draft and the daemon, which reads the secrets that a draft names and
 /// sends them where it says: it may name none that the file on disk does not, except those of the
@@ -316,7 +328,12 @@ async fn refused(
     text: &str,
 ) -> Result<Option<ConfigCheck>, Refused> {
     let (disk, draft) = (disk.to_owned(), text.to_owned());
-    let found = task::spawn_blocking(move || (secret_references(&disk), secret_references(&draft)));
+    // Parsing a draft takes much memory: a few at a time.
+    let turn = PARSING.acquire().await;
+    let found = task::spawn_blocking(move || {
+        let _turn = turn;
+        (secret_references(&disk), secret_references(&draft))
+    });
     let (disk, draft) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
     // The draft first: a broken file then has its lines told when it is compared with itself.
     let draft = match draft {
@@ -335,11 +352,15 @@ async fn refused(
     Ok(None)
 }
 
+static WAITING: Semaphore = Semaphore::const_new(2);
+
 /// A check by the daemon of a text that may reach it.
 async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<ConfigCheck, Refused> {
     if let Some(unreadable) = refused(daemon, disk, text).await? {
         return Ok(unreadable);
     }
+    // The daemon checks one at a time: more waiting would only take its other turns.
+    let _waiting = WAITING.acquire().await;
     let body = Bytes::from(text.to_owned());
     let answer = daemon.post("/v1/config/check", "text/yaml", body).await;
     let answer = answer.map_err(Refused::Daemon)?;

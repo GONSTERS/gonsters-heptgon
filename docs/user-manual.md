@@ -58,10 +58,13 @@ internet.
 
 If your plant has connected a directory (LDAP or Active Directory), sign in with your directory
 name and password in the same form. Your name is shown as `ldap:name`. Change that password in the
-directory, not here. These accounts cannot create agent tokens.
+directory, not here. These accounts cannot create agent tokens, and cannot add or change local
+accounts.
 
 If you see **Sign in with SSO**, select it to sign in at your company's sign-in page. Your name is
-shown as `oidc:name`. **Sign out** does not sign you out of that page.
+shown as `oidc:name (identifier)`; the identifier is the one your sign-in provider keeps for you.
+**Sign out** does not sign you out of that page. These accounts cannot create agent tokens, and
+cannot add or change local accounts.
 
 ## First start on a new gateway
 
@@ -785,7 +788,7 @@ Add these to a point in the form or on **Config**.
 
 - `comm_failure`: no link to the device.
 - `timeout`: the device did not answer in time.
-- `type_mismatch`: the value does not fit the `type`.
+- `type_mismatch`: the value does not fit the `type`, or it is larger than 256 KiB.
 - `source_reported`: the device itself says the value is missing or wrong.
 - `non_finite`: the result is no number, for example after a division by zero.
 - `stale`: nothing new from the source for `stale_after_s`. The point is **Uncertain**.
@@ -1235,6 +1238,8 @@ Keep both configs the same by hand. If they differ, **Gateways** says which part
 - It needs an `mqtt-json` output, and its broker user has to be able to read the status of the first one.
 - What waited in the queue of the first gateway is sent when that gateway runs again.
 - When the first gateway is back, the standby stops reading by itself.
+- On the first gateway, set `retained_refresh: false` on its `mqtt-json` output. Otherwise, after a
+  lost network, it can replace newer retained values of the standby until it reads them again.
 
 ## AI agents
 
@@ -1310,7 +1315,7 @@ sso:
     ca_file: /etc/heptgon-ui/ldap-ca.pem
     user_dn: '{user}@plant.example'
     search_base: 'dc=plant,dc=example'
-    user_filter: '(sAMAccountName={user})'
+    user_filter: '(userPrincipalName={user}@plant.example)'   # the same attribute as the bind
     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
 ```

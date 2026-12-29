@@ -11,7 +11,8 @@ into the queue first and leave it only after the broker acknowledged them (MQTT 
 - While the broker is unreachable the queue grows. Nothing is dropped until a limit is reached.
 - After the connection returns the backlog is delivered in order, marked `"replay": true` and
   published **non-retained**. Replayed messages never overwrite the newer retained value.
-  After the backlog, the newest value of each replayed point is published again as retained,
+  After the backlog, the newest value of each replayed point of the running process (not of an earlier
+  run, before a restart) is published again as retained,
   unless a live sample already did that.
 - Delivery is at least once. After a crash a few messages can arrive twice. `ep` and `seq` let
   a consumer drop the duplicates (see [json-uns.md](json-uns.md)).
@@ -200,6 +201,8 @@ them elsewhere too. The queue in `/var/lib/heptgon/` is data in transit and is n
 
 To restore, install the same version, stop the services, run
 `sudo tar -C / -xpf heptgon-backup.tar`, check with `heptgonctl validate` and start them again.
+The archive keeps numeric owners only: on another machine, `chown` the files to the `heptgon` and
+`heptgon-ui` users again. `backup` ends with code 3 if a file had to be left out.
 
 ## Reloading the config
 
@@ -219,6 +222,10 @@ heptgonctl test-read ID [POINT...]   # one read, nothing is published, exit 3 if
 heptgonctl reload
 heptgonctl config                    # secrets are shown as references
 ```
+
+The management API takes 64 connections at a time and closes one that sends no request for
+10 seconds. Config checks run one at a time, and the certificate and key files of all connections
+may take 64 MiB together.
 
 All take `--config FILE` (for the API address and token file), `--addr`, `--token-file` and
 `--json`. They only talk to loopback addresses.
@@ -251,6 +258,10 @@ Know before relying on it:
 - If the active gateway loses only the broker, it goes on reading while the standby reads too.
   Both collect; the devices carry the load of both; consumers get the values twice, the older
   ones marked as replayed.
+- When it reconnects, the active gateway publishes its last values again as retained messages and
+  can replace newer ones of the standby until the next read. Set `retained_refresh: false` on the
+  `mqtt-json` sink of the active gateway to stop this. Its retained values are then older until a
+  point publishes again, which can take long for a point with a deadband.
 - A standby that cannot reach the broker changes nothing: it does not take over.
 - The clocks of the two gateways are not compared.
 - With a Sparkplug sink, a host sees two edge nodes, the standby one without values.
@@ -262,6 +273,8 @@ Know before relying on it:
   older than this publishes none, and nothing is compared.
 - A change of `node.standby` needs a restart.
 - Its broker user needs to subscribe to the status topic of the active one.
+- The status is not signed: whoever may publish to that topic can hold off a takeover. Let only
+  the broker user of the active gateway publish there.
 
 ## The web UI
 
@@ -363,7 +376,8 @@ the UI and one and ten browsers. Its numbers count for the machine it ran on. `M
   the config is reloaded. The message names the connection and the problem, never a secret.
 - **Check before you trust.** `heptgonctl test-read <connection>` reads once through a temporary
   connection and publishes nothing; `heptgonctl browse <connection>` lists OPC UA variables. Both
-  are rate limited to one call per second per connection. The API also does both for a connection of a config that
+  are rate limited to one call per second per connection, run one at a time for each, wait at most
+  10 seconds, and are refused for a serial connection, whose port the running connection holds. The API also does both for a connection of a config that
   is not saved (`POST /v1/config/test-read`, `/v1/config/browse`), one at a time. A test is a second session: a device
   that allows one master may drop the running one or refuse the test.
 - **Secrets.** Passwords are `${env:NAME}` or `${file:/path}` references. Private keys and

@@ -117,18 +117,25 @@
             <div class="entry">
               <label class="m" for={`${id}-${i}`}>{name}</label>
               <svelte:element
-                this={long(entry) ? 'textarea' : 'input'}
+                this={long(entry) && !f.secret ? 'textarea' : 'input'}
                 id={`${id}-${i}`}
-                autocomplete="off"
+                type={f.secret && !clear(shown(entry)) ? 'password' : 'text'}
+                autocomplete={f.secret ? 'new-password' : 'off'}
                 spellcheck="false"
-                rows={long(entry) ? 3 : undefined}
+                rows={long(entry) && !f.secret ? 3 : undefined}
                 value={shown(entry)}
+                oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
+                  if (f.secret) e.currentTarget.type = begun(e.currentTarget.value) ? 'text' : 'password';
+                }}
                 onchange={(e: Event & { currentTarget: HTMLInputElement }) =>
                   set(f.key, { ...block(value[f.key]), [name]: e.currentTarget.value })}
               />
               <button type="button" class="l" onclick={() => remove(f.key, name)}>
                 {t('field_remove', { name })}
               </button>
+              {#if f.secret}
+                <SecretField field={name} onsaved={(ref) => set(f.key, { ...block(value[f.key]), [name]: ref })} />
+              {/if}
             </div>
           {/each}
           <div class="entry">

@@ -280,7 +280,7 @@ sso:
     # ca_file: /etc/heptgon-ui/ldap-ca.pem   # default: the certificates of the system
     user_dn: '{user}@plant.example'          # the name to bind with
     search_base: 'dc=plant,dc=example'
-    user_filter: '(sAMAccountName={user})'
+    user_filter: '(userPrincipalName={user}@plant.example)'   # the same attribute as the bind
     # group_attribute: memberOf              # the default
     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
@@ -298,10 +298,14 @@ How it works:
   account and stores no directory password.
 - A person in none of the listed groups cannot sign in. Groups are compared by their full
   distinguished name, without regard to case. Nested groups are not followed.
+- The entry that `user_filter` finds must be the account that signed in: its distinguished name equals
+  `user_dn`, or, for Active Directory (`{user}@domain`), its `userPrincipalName` or `sAMAccountName` fits.
+  Otherwise nobody is signed in.
 - The audit and the screen show the account as `ldap:name`.
 - The role is read at sign-in and holds until the session ends (30 minutes without use, 12 hours at
   most). To stop someone at once, restart `heptgon-ui`.
-- Such an account has no password to change here and cannot create agent tokens.
+- Such an account has no password to change here, cannot create agent tokens, and cannot add or
+  change local accounts.
 - A password is sent over TLS only. Plain `ldap://` without `starttls` is accepted for a server on the
   same machine.
 
@@ -325,7 +329,7 @@ sso:
     redirect_url: https://gateway.plant.example:8443/api/oidc/callback
     # ca_file: /etc/heptgon-ui/oidc-ca.pem          # default: the certificates of the system
     # scopes: [openid, profile]                     # the default
-    # user_claim: preferred_username                # the default; `sub` if it is missing
+    # user_claim: preferred_username                # the default; only `sub` if it is missing
     # role_claim: groups                            # the default
     engineers: [heptgon-engineers]
     viewers: [heptgon-viewers]
@@ -336,11 +340,16 @@ The provider must put the groups or roles of the person into the ID token, in th
 The secret file must be readable by the user `heptgon-ui` and by nobody else.
 
 - The flow is authorization code with PKCE. Heptgon stores no token of the provider.
-- The audit and the screen show the account as `oidc:name`. Choose a `user_claim` that people cannot
-  change themselves and that is not given to someone else later.
+- The audit and the screen show the account as `oidc:name (sub)`: the name from `user_claim` and the
+  identifier that the provider never gives to anybody else. People can often change their name, not
+  their `sub`. If the name is missing, the account is `oidc:sub`.
 - The role holds until the session ends, as with a directory. **Sign out** ends the session of Heptgon
   only: if the person is still signed in at the provider, **Sign in with SSO** lets them in again.
-- Such an account has no password to change here and cannot create agent tokens.
+- Such an account has no password to change here, cannot create agent tokens, and cannot add or
+  change local accounts.
+
+Keep at least one local engineer: it works when the directory or provider is away, and only a local
+engineer adds and changes local accounts.
 
 Tested against Dex 2.41 ([testenv/oidc/run.sh](../testenv/oidc/run.sh)). Other providers have not been
 tested.

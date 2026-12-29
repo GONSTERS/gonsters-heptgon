@@ -58,10 +58,13 @@ dimuat dari internet.
 
 Kalau pabrikmu sudah menyambungkan direktori (LDAP atau Active Directory), masuk dengan nama dan
 kata sandi direktori di formulir yang sama. Namamu tampil sebagai `ldap:nama`. Kata sandi itu diganti
-di direktori, bukan di sini. Akun seperti ini tidak bisa membuat token agen.
+di direktori, bukan di sini. Akun seperti ini tidak bisa membuat token agen, dan tidak bisa menambah
+atau mengubah akun lokal.
 
 Kalau ada tombol **Masuk dengan SSO**, pilih tombol itu untuk masuk lewat halaman masuk
-perusahaanmu. Namamu tampil sebagai `oidc:nama`. **Keluar** tidak mengeluarkanmu dari halaman itu.
+perusahaanmu. Namamu tampil sebagai `oidc:nama (pengenal)`; pengenal itu milikmu di penyedia masuk.
+**Keluar** tidak mengeluarkanmu dari halaman itu. Akun seperti ini tidak bisa membuat token agen, dan
+tidak bisa menambah atau mengubah akun lokal.
 
 ## Pertama kali pada gateway baru
 
@@ -787,7 +790,7 @@ Tambahkan ini pada titik di form atau di **Konfigurasi**.
 
 - `comm_failure`: tidak tersambung ke perangkat.
 - `timeout`: perangkat tidak menjawab tepat waktu.
-- `type_mismatch`: nilainya tidak cocok dengan `type`.
+- `type_mismatch`: nilainya tidak cocok dengan `type`, atau lebih besar dari 256 KiB.
 - `source_reported`: perangkat sendiri menyatakan nilainya tidak ada atau salah.
 - `non_finite`: hasilnya bukan angka, misalnya setelah dibagi nol.
 - `stale`: tidak ada yang baru dari sumber selama `stale_after_s`. Titiknya **Tidak pasti**.
@@ -1238,6 +1241,8 @@ gateway cadangan (`hierarchy`, `sinks` atau `connections`), dan cadangan itu men
 - Perlu tujuan `mqtt-json`, dan pengguna broker-nya harus bisa membaca status gateway pertama.
 - Yang menunggu di antrean gateway pertama dikirim saat gateway itu berjalan lagi.
 - Saat gateway pertama kembali, cadangan berhenti membaca dengan sendirinya.
+- Di gateway pertama, set `retained_refresh: false` pada tujuan `mqtt-json`-nya. Jika tidak, setelah
+  jaringan putus ia bisa menimpa nilai retained cadangan yang lebih baru sampai ia membacanya lagi.
 
 ## Agen AI
 
@@ -1314,7 +1319,7 @@ sso:
     ca_file: /etc/heptgon-ui/ldap-ca.pem
     user_dn: '{user}@plant.example'
     search_base: 'dc=plant,dc=example'
-    user_filter: '(sAMAccountName={user})'
+    user_filter: '(userPrincipalName={user}@plant.example)'   # atribut yang sama dengan bind
     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
 ```

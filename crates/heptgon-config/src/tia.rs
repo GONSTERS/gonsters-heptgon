@@ -22,12 +22,17 @@ const MAX_POINTS: usize = 10_000;
 const MAX_BITS: u64 = 65_536 * 8;
 /// Deepest nesting of structs, arrays and types.
 const MAX_DEPTH: usize = 16;
+/// Most members and array elements of a block that are looked at. A block of 64 KiB has fewer; an
+/// array of empty structures takes no space, so only this ends it.
+const MAX_PLACED: usize = 1_000_000;
 
 /// Collects points and keeps their names valid and distinct.
 #[derive(Default)]
 struct Points {
     out: Import,
     used: HashSet<String>,
+    /// Last number given to each name that was taken.
+    numbered: HashMap<String, u32>,
 }
 
 /// One part of a topic: letters, digits, `.`, `_` and `-`, starting with a letter or digit.
@@ -63,6 +68,10 @@ impl Points {
         ty: &str,
         comment: &str,
     ) -> Result<(), String> {
+        fits(names.iter().map(String::as_str).chain([comment]))?;
+        if self.out.csv.len() > MAX_TEXT_TOTAL {
+            return Err("the file gives more text than an import takes".into());
+        }
         if self.used.len() == MAX_POINTS {
             return Err(format!("more than {MAX_POINTS} points"));
         }
@@ -74,9 +83,10 @@ impl Points {
         }
         let base = parts.join("/");
         let mut path = base.clone();
-        let mut n = 1;
+        // Where the numbering of this name stopped: a file of one name is not quadratic.
+        let n = self.numbered.entry(base.to_ascii_lowercase()).or_insert(1);
         while !self.used.insert(path.to_ascii_lowercase()) {
-            n += 1;
+            *n += 1;
             path = format!("{base}_{n}");
         }
         let original = names.join("/");
@@ -95,6 +105,7 @@ impl Points {
 
     /// One line of a tag table.
     fn tag(&mut self, name: &str, addr: &str, ty: &str, comment: &str) -> Result<(), String> {
+        fits([name, addr, ty, comment])?;
         // A constant has no address.
         if addr.eq_ignore_ascii_case("constant") {
             return Ok(());
@@ -102,6 +113,9 @@ impl Points {
         match tag_address(addr, ty) {
             Ok((address, ty)) => self.add(&[name.to_owned()], &address, ty, comment),
             Err(why) => {
+                if self.out.skipped.len() == MAX_POINTS {
+                    return Err(format!("more than {MAX_POINTS} points that cannot be read"));
+                }
                 self.out
                     .skipped
                     .push(format!("{name} ({addr} {ty}): {why}"));
@@ -116,6 +130,14 @@ impl Points {
             return Err(format!("no point found ({why})"));
         }
         Ok(self.out)
+    }
+}
+
+/// Refuses a text over [`MAX_TEXT`].
+fn fits<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    match texts.into_iter().all(|t| t.len() <= MAX_TEXT) {
+        true => Ok(()),
+        false => Err(format!("a name or comment is longer than {MAX_TEXT} bytes")),
     }
 }
 
@@ -178,6 +200,10 @@ pub fn tags(sdf: &str) -> Result<Import, String> {
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024;
 /// Most rows that are looked at.
 const MAX_ROWS: u32 = 100_000;
+/// Longest name, address or comment that is taken: names are copied into every path below them.
+const MAX_TEXT: usize = 1024;
+/// Most bytes of cell text of one workbook: a shared string is copied once for each cell.
+const MAX_TEXT_TOTAL: usize = 8 * 1024 * 1024;
 
 /// The headings of the four columns that are read, in English and German.
 const HEADINGS: [&[&str]; 4] = [
@@ -195,6 +221,7 @@ const HEADINGS: [&[&str]; 4] = [
 pub fn workbook(xlsx: &[u8]) -> Result<Import, String> {
     let bad = |e: &dyn std::fmt::Display| format!("not a readable .xlsx file: {e}");
     let mut archive = zip::ZipArchive::new(Cursor::new(xlsx)).map_err(|e| bad(&e))?;
+    // The library refuses a file that is larger than the size given here.
     let mut unpacked = 0_u64;
     for i in 0..archive.len() {
         let size = archive.by_index_raw(i).map_err(|e| bad(&e))?.size();
@@ -216,6 +243,7 @@ pub fn workbook(xlsx: &[u8]) -> Result<Import, String> {
     let mut columns: [Option<u32>; 4] = [None; 4];
     let mut rows: BTreeMap<u32, [String; 4]> = BTreeMap::new();
     let mut header = None;
+    let mut total = 0;
     while let Some(cell) = cells.next_cell().map_err(|e| bad(&e))? {
         let (row, column) = cell.get_position();
         let text = match cell.get_value() {
@@ -234,6 +262,12 @@ pub fn workbook(xlsx: &[u8]) -> Result<Import, String> {
                 }
             }
         } else if let Some(at) = columns.iter().position(|c| *c == Some(column)) {
+            // Before the copy.
+            fits([text])?;
+            total += text.len();
+            if total > MAX_TEXT_TOTAL {
+                return Err("the workbook gives more text than an import takes".into());
+            }
             rows.entry(row).or_default()[at] = text.to_owned();
         }
     }
@@ -318,6 +352,13 @@ enum Token {
 type Source = (Vec<(Token, usize)>, HashMap<usize, String>);
 
 /// Splits a source into tokens. `{ ... }` attributes are dropped, but optimized access is noticed.
+/// The text of a name or word of a source, not over [`MAX_TEXT`].
+fn token(chars: &[char], line: usize) -> Result<String, String> {
+    let text: String = chars.iter().take(MAX_TEXT + 1).collect();
+    fits([text.as_str()]).map_err(|why| format!("line {line}: {why}"))?;
+    Ok(text)
+}
+
 fn lex(source: &str) -> Result<Source, String> {
     let chars: Vec<char> = source.trim_start_matches('\u{feff}').chars().collect();
     let (mut tokens, mut comments) = (Vec::new(), HashMap::new());
@@ -333,7 +374,8 @@ fn lex(source: &str) -> Result<Source, String> {
                 while i < chars.len() && chars[i] != '\n' {
                     i += 1;
                 }
-                let text: String = chars[start..i].iter().collect();
+                // A longer comment is cut: it is copied to every point of its line.
+                let text: String = chars[start..i].iter().take(MAX_TEXT / 4).collect();
                 comments.insert(line, text.trim().to_owned());
                 continue;
             }
@@ -382,7 +424,7 @@ fn lex(source: &str) -> Result<Source, String> {
                 if chars.get(i) != Some(&'"') {
                     return Err(format!("line {line}: a quoted name is not closed"));
                 }
-                tokens.push((Token::Name(chars[start..i].iter().collect()), line));
+                tokens.push((Token::Name(token(&chars[start..i], line)?), line));
             }
             ':' if next(i) == Some('=') => {
                 tokens.push((Token::Punct(":="), line));
@@ -404,7 +446,7 @@ fn lex(source: &str) -> Result<Source, String> {
                 {
                     i += 1;
                 }
-                tokens.push((Token::Word(chars[start..i].iter().collect()), line));
+                tokens.push((Token::Word(token(&chars[start..i], line)?), line));
                 continue;
             }
             _ => {}
@@ -573,6 +615,7 @@ struct Layout<'a> {
     prefix: String,
     points: Points,
     at: u64,
+    placed: usize,
 }
 
 impl Layout<'_> {
@@ -599,6 +642,10 @@ impl Layout<'_> {
     ) -> Result<(), String> {
         if depth == MAX_DEPTH {
             return Err("types are nested too deeply".into());
+        }
+        self.placed += 1;
+        if self.placed > MAX_PLACED {
+            return Err("the block has too many members".into());
         }
         match ty {
             Type::Elementary(bits, point, name) => {
@@ -727,6 +774,7 @@ pub fn data_block(source: &str, db: u16) -> Result<Import, String> {
         prefix: format!("DB{db}.DB"),
         points: Points::default(),
         at: 0,
+        placed: 0,
     };
     layout.place(&block, &mut Vec::new(), "", 0)?;
     layout.points.done()
@@ -863,6 +911,30 @@ END_DATA_BLOCK
         );
     }
 
+    #[test]
+    fn long_names_are_refused_before_they_are_copied() {
+        let long = "n".repeat(MAX_TEXT + 1);
+        let sdf = format!("\"{long}\",\"%M0.0\",\"Bool\"\n");
+        assert!(tags(&sdf).unwrap_err().contains("longer than"));
+        let db =
+            format!("DATA_BLOCK \"d\" STRUCT \"{long}\" : Bool; END_STRUCT; BEGIN END_DATA_BLOCK");
+        assert!(data_block(&db, 1).unwrap_err().contains("longer than"));
+        let rows: [&[&str]; 2] = [
+            &["Name", "Logical Address", "Data Type"],
+            &[&long, "%M0.0", "Bool"],
+        ];
+        assert!(workbook(&book(&rows)).unwrap_err().contains("longer than"));
+    }
+
+    #[test]
+    fn a_workbook_with_too_much_text_is_refused() {
+        let name = "n".repeat(MAX_TEXT);
+        let row: &[&str] = &[&name, "%M0.0", "Bool"];
+        let mut rows = vec![&["Name", "Logical Address", "Data Type"][..]];
+        rows.resize(MAX_TEXT_TOTAL / MAX_TEXT + 2, row);
+        assert!(workbook(&book(&rows)).unwrap_err().contains("more text"));
+    }
+
     /// A workbook as small as the format allows, with inline strings.
     fn book(rows: &[&[&str]]) -> Vec<u8> {
         use std::io::Write;
@@ -899,6 +971,20 @@ END_DATA_BLOCK
         sheet.push_str("</sheetData></worksheet>");
         part("xl/worksheets/sheet1.xml", sheet);
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn nested_arrays_of_nothing_are_refused_and_not_counted_out() {
+        let nothing = "Array[0..65535] of ".repeat(3);
+        let source = format!(
+            "DATA_BLOCK \"d\"\nSTRUCT\n x : {nothing} STRUCT END_STRUCT;\nEND_STRUCT;\nBEGIN\nEND_DATA_BLOCK"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(data_block(&source, 1).err()));
+        let error = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("still counting");
+        assert!(error.unwrap().contains("too many"));
     }
 
     #[test]

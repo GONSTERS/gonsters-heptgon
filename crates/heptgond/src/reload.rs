@@ -237,6 +237,8 @@ fn probe_dir(dir: &Path) -> io::Result<()> {
     let mut existing = dir;
     loop {
         match std::fs::metadata(existing) {
+            // Anything else is not opened: a pipe would block for ever.
+            Ok(m) if !m.is_dir() => return Err(io::ErrorKind::NotADirectory.into()),
             Ok(_) => break,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 existing = existing
@@ -316,6 +318,22 @@ pub(crate) fn diff(old: &Config, new: &Config) -> Result<Diff, String> {
     if old.node.api != new.node.api {
         fixed.push("node.api");
     }
+    // The standby watcher holds a link to the broker of the first JSON sink.
+    let watched = |c: &Config| {
+        c.sinks
+            .iter()
+            .find(|s| s.kind == SinkKind::MqttJson)
+            .cloned()
+    };
+    let was = watched(old);
+    let moved;
+    if old.node.standby.is_some() && was != watched(new) {
+        moved = format!(
+            "sinks.{}",
+            was.map_or_else(String::new, |s| s.id.to_string())
+        );
+        fixed.push(&moved);
+    }
     if !fixed.is_empty() {
         return Err(format!(
             "{} cannot change while running; restart heptgond to apply it",
@@ -347,6 +365,35 @@ connections:
     asset: l1/a2
     points: [ { path: y, address: sine, type: float64 } ]
 ";
+
+    #[test]
+    fn a_standby_needs_a_restart_when_the_broker_it_watches_changes() {
+        let standby = BASE.replacen(
+            "hierarchy: [line, asset]",
+            "hierarchy: [line, asset], standby: { of: n0, takeover_after_s: 10 }",
+            1,
+        );
+        let moved = standby.replacen("mqtt://h:1883", "mqtt://other:1883", 1);
+        let why = diff(&cfg(&standby), &cfg(&moved)).err().unwrap_or_default();
+        assert!(why.contains("sinks.a") && why.contains("restart"), "{why}");
+        // Without a standby the same change is a reload.
+        let plain = BASE.replacen("mqtt://h:1883", "mqtt://other:1883", 1);
+        assert!(diff(&cfg(BASE), &cfg(&plain)).is_ok());
+    }
+
+    #[test]
+    fn a_queue_directory_that_is_a_pipe_is_refused_without_waiting() {
+        let pipe = std::env::temp_dir().join(format!("heptgon-probe-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pipe);
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = pipe.clone();
+        std::thread::spawn(move || tx.send(probe_dir(&path).map_err(|e| e.kind())));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_file(&pipe);
+        assert_eq!(got, Ok(Err(io::ErrorKind::NotADirectory)));
+    }
 
     fn cfg(yaml: &str) -> Config {
         Config::parse(yaml).unwrap()

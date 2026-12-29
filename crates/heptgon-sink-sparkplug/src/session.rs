@@ -97,6 +97,8 @@ pub struct NodeSession {
     seq: u64,
     born: bool,
     devices: BTreeMap<String, Device>,
+    /// Room for the metrics of a DBIRTH in bytes.
+    max_birth: usize,
 }
 
 fn alias_of(index: usize) -> u64 {
@@ -154,6 +156,7 @@ impl NodeSession {
                 .into_iter()
                 .map(|d| (d.id.clone(), Device::new(d)))
                 .collect(),
+            max_birth: usize::MAX,
         }
     }
 
@@ -271,12 +274,32 @@ impl NodeSession {
             .devices
             .get(device)
             .ok_or_else(|| SessionError::UnknownDevice(device.to_owned()))?;
-        let metrics = d
+        let mut metrics = d
             .defs
             .iter()
             .enumerate()
-            .map(|(i, def)| mapping::birth_metric(def, alias_of(i), d.latest[i].as_ref()))
+            .map(|(i, def)| {
+                // A value that cannot be sent leaves its metric empty, not the device unborn.
+                mapping::birth_metric(def, alias_of(i), d.latest[i].as_ref())
+                    .or_else(|_| mapping::birth_metric(def, alias_of(i), None))
+            })
             .collect::<Result<Vec<_>, _>>()?;
+        // A device can hold values that no broker takes together: the largest ones are left out,
+        // as if they had not been read yet. Without its birth none of its data could be sent.
+        let size = |m: &Metric| m.encoded_len() + 8;
+        let mut total: usize = metrics.iter().map(size).sum();
+        if total > self.max_birth {
+            let mut order: Vec<usize> = (0..metrics.len()).collect();
+            order.sort_by_key(|i| std::cmp::Reverse(size(&metrics[*i])));
+            for i in order {
+                if total <= self.max_birth {
+                    break;
+                }
+                let empty = mapping::birth_metric(&d.defs[i], alias_of(i), None)?;
+                total = total - size(&metrics[i]) + size(&empty);
+                metrics[i] = empty;
+            }
+        }
         let seq = self.next_seq();
         if let Some(d) = self.devices.get_mut(device) {
             d.born = true;
@@ -292,6 +315,11 @@ impl NodeSession {
             &payload,
             self.qos,
         ))
+    }
+
+    /// The largest payload that the broker takes.
+    pub fn set_max_payload(&mut self, bytes: usize) {
+        self.max_birth = bytes.saturating_sub(64);
     }
 
     /// NBIRTH, then a DBIRTH for every device, in device id order.
@@ -432,7 +460,9 @@ impl NodeSession {
         let mut next = Device::new(def);
         if let Some(old) = old {
             for (i, m) in next.defs.iter().enumerate() {
-                if let Some(&j) = old.by_name.get(&m.name) {
+                if let Some(&j) = old.by_name.get(&m.name)
+                    && old.defs[j].data_type == m.data_type
+                {
                     next.latest[i] = old.latest[j].clone();
                 }
             }
@@ -671,6 +701,45 @@ mod tests {
         assert!(s.ddata("press", &[datum("speed", &r, false)], 1).is_err());
         s.dbirth("press", 1).unwrap_or_default();
         assert!(s.ddata("press", &[datum("speed", &r, false)], 1).is_ok());
+    }
+
+    #[test]
+    fn a_metric_that_changes_type_does_not_keep_its_old_value() {
+        let mut s = session();
+        assert!(s.observe("press", "speed", reading(1.5)));
+        s.upsert_device(DeviceDef {
+            id: "press".into(),
+            metrics: vec![MetricDef {
+                data_type: DataType::Int32,
+                ..def("speed")
+            }],
+        });
+        s.nbirth(1);
+        assert!(s.dbirth("press", 2).is_ok());
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_packed_does_not_stop_the_birth() {
+        let texts = DataType::Array(Box::new(DataType::String));
+        let mut s = session();
+        s.upsert_device(DeviceDef {
+            id: "press".into(),
+            metrics: vec![MetricDef {
+                data_type: texts,
+                ..def("names")
+            }],
+        });
+        let items = vec![Value::String("a\0b".into())];
+        let value = heptgon_core::value::ArrayValue::new(DataType::String, items);
+        let value = value.unwrap_or_else(|_| unreachable!("strings"));
+        let mut bad = reading(0.0);
+        bad.value = Some(Value::Array(value));
+        assert!(s.observe("press", "names", bad));
+        s.nbirth(1);
+        let birth = s
+            .dbirth("press", 2)
+            .unwrap_or_else(|_| unreachable!("born"));
+        assert_eq!(payload(&birth).metrics[0].is_null, Some(true));
     }
 
     #[test]

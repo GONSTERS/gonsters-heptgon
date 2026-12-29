@@ -1,12 +1,16 @@
 //! Opening the file without leaving its directory, and reading a bounded part of it.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
 use heptgon_connector_sdk::ConnectorError;
+use heptgon_connector_sdk::limits::{MAX_JSON_VALUES, json_within};
 use heptgon_core::time::UtcTime;
+use rustix::fs::{CWD, Mode, OFlags, openat};
 
 use crate::values::{Format, fields};
 
@@ -45,20 +49,23 @@ fn open(root: &Path, name: &str) -> Result<(File, std::fs::Metadata), ConnectorE
     if !path.starts_with(&root) {
         return Err(gone("the file leads out of the ingest directory"));
     }
-    // Checked before opening: opening a pipe would block.
-    let seen = path
-        .symlink_metadata()
-        .map_err(|_| gone("the file does not exist"))?;
-    if !seen.is_file() {
-        return Err(gone("not a regular file"));
+    // From the open root, one name at a time and never through a link: a directory that is
+    // exchanged for one after the check above leads nowhere. NONBLOCK: a pipe would wait.
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let step = |at: BorrowedFd<'_>, name: &OsStr| {
+        openat(at, name, flags, Mode::empty()).map_err(|_| gone("the file cannot be opened"))
+    };
+    let mut at = step(CWD, root.as_os_str())?;
+    for name in path.strip_prefix(&root).unwrap_or(&path).components() {
+        at = step(at.as_fd(), name.as_os_str())?;
     }
-    let file = File::open(&path).map_err(|_| gone("the file cannot be opened"))?;
+    let file = File::from(at);
     let meta = file
         .metadata()
         .map_err(|_| gone("the file cannot be read"))?;
-    // The same file that was checked, not something swapped in since.
-    if (meta.dev(), meta.ino()) != (seen.dev(), seen.ino()) {
-        return Err(gone("the file changed while it was opened"));
+    if !meta.is_file() {
+        return Err(gone("not a regular file"));
     }
     Ok((file, meta))
 }
@@ -128,6 +135,9 @@ pub(crate) fn read(
             let text = part(&mut file, 0, MAX_JSON + 1)?;
             if text.len() as u64 > MAX_JSON {
                 return Err(bad("the file is larger than 1 MiB"));
+            }
+            if !json_within(&text, MAX_JSON_VALUES) {
+                return Err(bad("the file holds too many values"));
             }
             Content::Json(serde_json::from_slice(&text).map_err(|_| bad("the file is not JSON"))?)
         }

@@ -14,8 +14,18 @@ fn hash(text: &str) -> String {
     sha256_hex(text.as_bytes()).chars().take(KEPT).collect()
 }
 
+/// A URL without its query, which may hold a key: a short one could be found from the hash, and
+/// whoever may read the status topic has that.
+fn queryless(url: &str) -> &str {
+    url.split('?').next().unwrap_or(url)
+}
+
 pub(crate) fn shared_config(config: &Config) -> SharedConfig {
     let node = &config.node;
+    let mut connections = config.connections.clone();
+    for http in connections.iter_mut().filter_map(|c| c.http.as_mut()) {
+        http.url = queryless(&http.url).to_owned();
+    }
     let sinks: Vec<_> = config
         .sinks
         .iter()
@@ -28,7 +38,7 @@ pub(crate) fn shared_config(config: &Config) -> SharedConfig {
                 s.qos,
                 s.retain,
                 s.include_source_mapping,
-                &s.http,
+                s.http.as_ref().map(|h| (queryless(&h.path), h.batch_max)),
                 &s.database,
             )
         })
@@ -39,7 +49,7 @@ pub(crate) fn shared_config(config: &Config) -> SharedConfig {
             (&node.enterprise, &node.site, &node.hierarchy)
         )),
         sinks: hash(&format!("{sinks:?}")),
-        connections: hash(&format!("{:?}", config.connections)),
+        connections: hash(&format!("{connections:?}")),
     }
 }
 
@@ -85,6 +95,25 @@ connections:
         assert_eq!(of(ACTIVE), of(&standby));
         // Nor do comments and layout.
         assert_eq!(of(ACTIVE), of(&format!("# standby\n{ACTIVE}")));
+    }
+
+    /// The hash goes to everybody who may read the status topic, and a key in a URL may be short.
+    #[test]
+    fn the_query_of_a_url_is_not_hashed() {
+        let http = ACTIVE
+            .replace(
+                "type: mqtt-json, url: 'mqtt://h:1883'",
+                "type: http-push, url: 'https://h/in?code=1'",
+            )
+            .replace(
+                "connector: sim",
+                "connector: http, http: { url: 'https://h/x?k=1' }",
+            )
+            .replace("address: sine", "address: /a");
+        let http = http.replace("connector: http, http:", "connector: http\n    http:");
+        assert_eq!(of(&http), of(&http.replace("=1'", "=2'")));
+        assert_ne!(of(&http), of(&http.replace("/x?", "/y?")));
+        assert_ne!(of(&http), of(&http.replace("/in?", "/out?")));
     }
 
     #[test]

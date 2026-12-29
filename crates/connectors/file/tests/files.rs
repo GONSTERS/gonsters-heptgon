@@ -171,3 +171,85 @@ async fn nothing_outside_the_directory_is_read() {
         );
     }
 }
+
+/// The program that writes the file owns its directory: it can exchange the file, or a directory
+/// on the way, while the connector opens it. `good` and `other` take turns at `at`.
+fn exchange(name: &str, prepare: impl Fn(&Path), good: &str, other: &str, at: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let dir = Dir::new(name);
+    let root = dir.root();
+    std::fs::create_dir_all(dir.0.join("outside")).unwrap();
+    std::fs::write(dir.0.join("outside/v.json"), r#"{"a":666}"#).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub/v.json"), r#"{"a":1}"#).unwrap();
+    prepare(&dir.0);
+    let (good, other, at) = (root.join(good), root.join(other), root.join(at));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                std::fs::rename(&at, &good).unwrap();
+                std::fs::rename(&other, &at).unwrap();
+                std::fs::rename(&at, &other).unwrap();
+                std::fs::rename(&good, &at).unwrap();
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = root.clone();
+        threads.spawn(move || {
+            let until = Instant::now() + Duration::from_secs(3);
+            let points = [spec("a", "/a", DataType::Int16)];
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let mut good = 0;
+            while Instant::now() < until {
+                let read = runtime.block_on(async {
+                    let mut c = connector(&path, "sub/v.json", &points);
+                    c.connect().await?;
+                    c.read(&points).await
+                });
+                match read {
+                    Ok(r) if r[0].value == Some(Value::I16(666)) => {
+                        let _ = tx.send(Err("read outside of the directory"));
+                        return;
+                    }
+                    Ok(_) => good += 1,
+                    Err(ConnectorError::Timeout(_)) => {
+                        let _ = tx.send(Err("blocked on a pipe"));
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+            let _ = tx.send(Ok(good));
+        });
+        let result = rx.recv_timeout(Duration::from_secs(20));
+        stop.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        // Lets a blocked reader end, so that the test does.
+        for pipe in [&other, &at] {
+            let mut open = std::fs::OpenOptions::new();
+            let _ = open.read(true).write(true).open(pipe);
+        }
+        assert!(matches!(result, Ok(Ok(1..))), "{result:?}");
+    });
+}
+
+#[test]
+fn a_pipe_in_place_of_the_file_does_not_block() {
+    let pipe = |dir: &Path| {
+        let mut mkfifo = std::process::Command::new("mkfifo");
+        let made = mkfifo.arg(dir.join("root/sub/pipe")).status().unwrap();
+        assert!(made.success());
+    };
+    exchange("pipe", pipe, "sub/kept", "sub/pipe", "sub/v.json");
+}
+
+#[test]
+fn a_link_in_place_of_the_directory_does_not_lead_out() {
+    let link = |dir: &Path| {
+        std::os::unix::fs::symlink(dir.join("outside"), dir.join("root/link")).unwrap();
+    };
+    exchange("link", link, "kept", "link", "sub");
+}

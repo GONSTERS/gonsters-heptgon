@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, ParsingOptions};
 
 /// What an agent writes when it has no value.
 pub(crate) const UNAVAILABLE: &str = "UNAVAILABLE";
@@ -13,6 +13,8 @@ const MAX_TEXT: usize = 4096;
 const MAX_NAMESPACES: usize = 64;
 // shortcut: counts every '=' between two '<', text included; parse the tags if a real agent hits it.
 const MAX_ATTRIBUTES: usize = 256;
+/// Most elements, texts and comments of a document.
+const MAX_NODES: u32 = 500_000;
 
 fn bounded(text: &str) -> bool {
     text.matches("xmlns").count() <= MAX_NAMESPACES
@@ -43,7 +45,11 @@ pub(crate) fn parse(text: &str) -> Option<HashMap<String, Item>> {
     if !bounded(text) {
         return None;
     }
-    let doc = Document::parse(text).ok()?;
+    let options = ParsingOptions {
+        nodes_limit: MAX_NODES,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(text, options).ok()?;
     if doc.root_element().tag_name().name() != "MTConnectStreams" {
         return None;
     }
@@ -120,6 +126,27 @@ mod tests {
         assert!(parse(&doc(format!("><a{split}/>"))).is_none());
         let most: String = (0..MAX_ATTRIBUTES).map(|i| format!(" a{i}=''")).collect();
         assert!(parse(&doc(format!("><a{most}/>"))).is_some());
+    }
+
+    /// The connector takes 8 MiB. Parsing cannot be stopped by a time limit.
+    #[test]
+    fn many_small_parts_are_parsed_in_time() {
+        for part in [
+            "<a/>",
+            "<![CDATA[a]]>",
+            "a<!---->",
+            "a<?b?>",
+            "&#97;",
+            "a<![CDATA[]]>",
+        ] {
+            let begun = std::time::Instant::now();
+            let _ = parse(&format!(
+                "<MTConnectStreams><a dataItemId='x'>{}</a></MTConnectStreams>",
+                part.repeat(8 * 1024 * 1024 / part.len())
+            ));
+            let took = begun.elapsed();
+            assert!(took.as_secs() < 20, "{part}: {took:?}");
+        }
     }
 
     proptest! {

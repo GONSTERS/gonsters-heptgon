@@ -150,11 +150,14 @@ impl ProposalStore {
 
 /// Whether a text of an agent can be shown as it is: no control characters, and none of those
 /// that reorder or hide what is around them.
-fn plain(text: &str) -> bool {
+pub(crate) fn plain(text: &str) -> bool {
     !text.chars().any(|c| {
         c.is_control()
-            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}' | '\u{feff}')
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
+                | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
     })
 }
 
@@ -197,6 +200,27 @@ fn references(item: &Item) -> Option<BTreeSet<String>> {
     secret_references(&item.value.to_string()).ok()
 }
 
+/// Where the query of a URL starts, if it may hold a key: any but the one that heptgon reads
+/// itself, `sslmode` of PostgreSQL.
+pub(crate) fn query_with_key(text: &str) -> Option<usize> {
+    let (at, _) = text.match_indices('?').next()?;
+    let query = &text[at + 1..];
+    let known = query
+        .strip_prefix("sslmode=")
+        .is_some_and(|mode| mode.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+    (text.contains("://") && !known && !query.is_empty()).then_some(at)
+}
+
+/// Whether a URL in the settings of an entry may hold a key.
+fn has_key(value: &Value) -> bool {
+    match value {
+        Value::String(text) => query_with_key(text).is_some(),
+        Value::Array(items) => items.iter().any(has_key),
+        Value::Object(fields) => fields.values().any(has_key),
+        _ => false,
+    }
+}
+
 /// All but the points: where an entry connects, and as whom.
 fn settings(item: &Item) -> Value {
     let mut value = item.value.clone();
@@ -207,7 +231,8 @@ fn settings(item: &Item) -> Value {
 }
 
 /// Decision 5: every entry of `new` that holds a secret was there with the same settings and no
-/// fewer references, and unless it is a removal none that held one is gone or other.
+/// fewer references, and unless it is a removal none that held one, or a key in a URL, is gone
+/// or other.
 fn keeps_secrets(old: &[Item], new: &[Item], removal: bool) -> bool {
     let same = |a: &Item, b: &Item| a.id == b.id && settings(a) == settings(b);
     let added_none = new.iter().all(|n| {
@@ -220,7 +245,8 @@ fn keeps_secrets(old: &[Item], new: &[Item], removal: bool) -> bool {
     });
     let kept = removal
         || old.iter().all(|o| {
-            references(o).is_some_and(|held| held.is_empty() || new.iter().any(|n| same(o, n)))
+            let bare = references(o).is_some_and(|held| held.is_empty()) && !has_key(&settings(o));
+            bare || new.iter().any(|n| same(o, n))
         });
     added_none && kept
 }
@@ -258,6 +284,23 @@ pub(crate) fn edited(old: &str, changes: &[Change]) -> Result<Edited, &'static s
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn characters_that_cannot_be_seen_are_not_plain() {
+        for hidden in [
+            '\u{34f}',
+            '\u{61c}',
+            '\u{115f}',
+            '\u{180e}',
+            '\u{3164}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{e0041}',
+        ] {
+            assert!(!plain(&format!("a{hidden}b")), "{:x}", u32::from(hidden));
+        }
+        assert!(plain("Gerät 1 — 東京"));
+    }
 
     #[test]
     fn the_oldest_closed_ones_go_and_ids_are_not_used_again() {

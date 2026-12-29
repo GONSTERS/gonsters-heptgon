@@ -65,10 +65,11 @@ whether it is above `threshold`. It needs `grpcio` for the system Python of the 
 protocol modules once, and install everything where only root can change it:
 
 ```
-cp schemas/plugin/heptgon.plugin.v1.proto /tmp/heptgon_plugin_v1.proto
-python3 -m grpc_tools.protoc -I /tmp --python_out=/tmp --grpc_python_out=/tmp /tmp/heptgon_plugin_v1.proto
+dir=$(mktemp -d)
+cp schemas/plugin/heptgon.plugin.v1.proto "$dir/heptgon_plugin_v1.proto"
+python3 -m grpc_tools.protoc -I "$dir" --python_out="$dir" --grpc_python_out="$dir" "$dir/heptgon_plugin_v1.proto"
 sudo install -m 755 examples/processors/health.py /usr/lib/heptgon/plugins/
-sudo install -m 644 /tmp/heptgon_plugin_v1_pb2.py /tmp/heptgon_plugin_v1_pb2_grpc.py /usr/lib/heptgon/plugins/
+sudo install -m 644 "$dir/heptgon_plugin_v1_pb2.py" "$dir/heptgon_plugin_v1_pb2_grpc.py" /usr/lib/heptgon/plugins/
 ```
 
 `grpc_tools` is in the package `grpcio-tools`, needed only to make the modules. `sha256` checks the
