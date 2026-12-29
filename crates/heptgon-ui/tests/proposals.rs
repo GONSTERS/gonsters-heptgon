@@ -1047,3 +1047,18 @@ async fn a_rejection_is_finished_and_audited_when_the_engineer_leaves() {
         "rejected"
     );
 }
+
+#[tokio::test]
+async fn a_token_revoked_after_the_review_opened_is_told_before_the_apply() {
+    let ui = Ui::new().await;
+    let id = ui.propose(harmless()).await;
+    let path = format!("/api/proposals/{id}/apply");
+    let mut body = json!({"base_sha256": sha(FILE.as_bytes())});
+    ui.agents.revoke("bot").unwrap();
+    let (status, answer) = ui.web(&ui.engineer, &path, Some(body.clone())).await;
+    assert_eq!((status, &answer["code"]), (409, &json!("agent_changed")));
+    assert_eq!(ui.on_disk(), FILE);
+    body["agent_gone"] = json!("revoked");
+    let (status, answer) = ui.web(&ui.engineer, &path, Some(body.clone())).await;
+    assert_eq!(status, 200, "{answer}");
+}

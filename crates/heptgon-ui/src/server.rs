@@ -2218,12 +2218,7 @@ async fn proposal_detail(
         });
         let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
         // The answer holds the config file.
-        state.audit(
-            &writer.user,
-            &format!("proposal-show {id}"),
-            "ok",
-            writer.peer,
-        );
+        state.audit(&writer.user, "proposal-show", "ok", writer.peer);
         detail.before = Some(old);
         match edited {
             Ok(edited) => {
@@ -2240,17 +2235,27 @@ async fn proposal_detail(
 struct Seen {
     /// Of the file that the Engineer saw the change on.
     base_sha256: String,
+    /// What the Engineer was told about the token of the agent, `None` if it works.
+    #[serde(default)]
+    agent_gone: Option<String>,
 }
 
 /// Checks the proposal again against the file as it is, and applies it as any change.
 async fn apply_proposal(
     state: &AppState,
     id: u64,
-    seen: String,
+    seen: Seen,
     user: String,
 ) -> Result<apply::Applied, Refused> {
     let proposal = open_proposal(state, id).await?;
     let (old, sha256) = apply::current(&state.0.store).await?;
+    // The token may have been revoked since the review was opened: that has to be seen first.
+    let agents = all_agents(state).await;
+    let gone = ShownProposal::new(proposal.clone(), Some(&sha256), agents.as_ref()).agent_gone;
+    if gone.is_some() && gone != seen.agent_gone.as_deref() {
+        return Err(Refused::Proposal("agent_changed"));
+    }
+    let seen = seen.base_sha256;
     if seen != proposal.base_sha256 || sha256 != proposal.base_sha256 {
         return Err(Refused::Changed);
     }
@@ -2281,7 +2286,7 @@ async fn proposal_apply(
     State(state): State<AppState>,
     writer: Writer,
     Path(id): Path<u64>,
-    Body(Seen { base_sha256 }): Body<Seen>,
+    Body(seen): Body<Seen>,
 ) -> Result<Response, Failure> {
     if writer.user.len() > MAX_USER {
         return Err(Failure::BadRequest(StatusCode::BAD_REQUEST));
@@ -2294,7 +2299,7 @@ async fn proposal_apply(
     // A task, so that it ends also when the client leaves.
     let applying = tokio::spawn(async move {
         let _one = one;
-        let outcome = apply_proposal(&state, id, base_sha256, writer.user.clone()).await;
+        let outcome = apply_proposal(&state, id, seen, writer.user.clone()).await;
         if let Err(Refused::Reload { restored, .. } | Refused::NotApplied { restored, .. }) =
             &outcome
         {
