@@ -73,6 +73,7 @@ A row of more than 1 MiB as text is not fetched at all: the size is asked first,
 twice for each read, and a write inside a `with` is refused. More than one row is
 an error for all points: write `order by ... limit 1`. A server error or a lost connection makes the
 points `bad` and the daemon reconnects. The server ends a query after 8 s.
+Texts, bytes and JSON of one reply may take 512 KiB together; further cells are bad.
 
 The source time of a value is the time of the read.
 

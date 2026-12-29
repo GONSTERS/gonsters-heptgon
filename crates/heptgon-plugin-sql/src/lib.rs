@@ -32,6 +32,8 @@ const STATEMENT_TIMEOUT_MS: u32 = 8000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A longer text, byte or JSON value is not published: a plugin message holds 1 MiB.
 const MAX_CELL: usize = 64 * 1024;
+/// Texts, bytes and JSON of one reply together: well below the message limit of the protocol.
+const MAX_REPLY: usize = 512 * 1024;
 /// A larger row, as text, is not fetched: it would be held in memory whole.
 const MAX_ROW: usize = 1 << 20;
 
@@ -436,6 +438,25 @@ fn reading(row: Option<&Row>, point: &PointSpec) -> Reading {
     }
 }
 
+/// The cells that would take the reply over [`MAX_REPLY`] are bad, not the whole read.
+fn within_budget(mut readings: Vec<Reading>) -> Vec<Reading> {
+    let mut used = 0usize;
+    for r in &mut readings {
+        let size = match &r.value {
+            Some(Value::String(text)) => text.len(),
+            Some(Value::Bytes(bytes)) => bytes.len(),
+            Some(Value::Json(json)) => json.to_string().len(),
+            _ => continue,
+        };
+        if used + size > MAX_REPLY {
+            *r = Reading::bad(QualityReason::TypeMismatch);
+        } else {
+            used += size;
+        }
+    }
+    readings
+}
+
 impl Connector for SqlConnector {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -480,7 +501,8 @@ impl Connector for SqlConnector {
             .as_mut()
             .ok_or_else(|| ConnectorError::Connect("not connected".into()))?;
         let row = one_row(session).await?;
-        Ok(points.iter().map(|p| reading(row.as_ref(), p)).collect())
+        let readings = points.iter().map(|p| reading(row.as_ref(), p)).collect();
+        Ok(within_budget(readings))
     }
 }
 
@@ -488,6 +510,14 @@ impl Connector for SqlConnector {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_reply_of_many_large_cells_stays_within_the_message() {
+        let cell = || Reading::good(Value::String("x".repeat(MAX_CELL)), None);
+        let cells = within_budget((0..20).map(|_| cell()).collect());
+        let good = cells.iter().filter(|r| r.value.is_some()).count();
+        assert_eq!(good, MAX_REPLY / MAX_CELL);
+    }
 
     fn settings(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
         [
