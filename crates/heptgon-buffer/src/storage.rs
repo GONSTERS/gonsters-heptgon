@@ -1,6 +1,7 @@
 //! The few file operations the durable queue needs, behind a trait so tests can put a fault
 //! injecting layer underneath (ADR-0009, ADR-0010).
 
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -62,6 +63,9 @@ pub trait Storage {
     fn read_all(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
 }
 
+/// Append handles kept: a long outage makes very many segment files.
+const MAX_OPEN: usize = 4;
+
 /// [`Storage`] on a real directory.
 #[derive(Debug)]
 pub struct FsStorage {
@@ -79,7 +83,11 @@ impl FsStorage {
     /// I/O errors from creating the directory, and `WouldBlock` when another process or another
     /// storage in this process already has the directory open.
     pub fn open(dir: &Path) -> io::Result<Self> {
-        std::fs::create_dir_all(dir)?;
+        // Buffered process data is for the daemon only. An existing directory is left as it is.
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
         let lock = File::open(dir)?;
         lock.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => io::Error::new(
@@ -104,10 +112,18 @@ impl FsStorage {
 
     fn handle(&mut self, name: &str) -> io::Result<&mut File> {
         if !self.open.contains_key(name) {
+            if self.open.len() >= MAX_OPEN {
+                // Synced first, so that no write error is lost with the handle.
+                for f in self.open.values() {
+                    f.sync_data()?;
+                }
+                self.open.clear();
+            }
             let f = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .read(true)
+                .mode(0o600)
                 .open(self.path(name))?;
             self.open.insert(name.to_string(), f);
         }
@@ -177,7 +193,12 @@ impl Storage for FsStorage {
     fn write_atomic(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
         use std::io::Write;
         let tmp = self.path(&format!("{name}.tmp"));
-        let mut f = File::create(&tmp)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
         f.write_all(data)?;
         std::fs::rename(&tmp, self.path(name))
     }
@@ -188,5 +209,30 @@ impl Storage for FsStorage {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod access_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn queued_data_is_private_and_few_files_stay_open() {
+        let dir = std::env::temp_dir().join(format!("heptgon-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut storage = FsStorage::open(&dir).unwrap();
+        for n in 0..20 {
+            storage.append(&format!("s{n}"), b"x").unwrap();
+        }
+        storage.write_atomic("cursor", b"1").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o077;
+        assert_eq!(mode(&dir), 0);
+        assert_eq!(mode(&dir.join("s0")), 0);
+        assert_eq!(mode(&dir.join("cursor")), 0);
+        assert!(storage.open.len() <= MAX_OPEN);
+        assert_eq!(storage.read_all("s0").unwrap().as_deref(), Some(&b"x"[..]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

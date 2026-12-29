@@ -9,6 +9,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: &logging { driver: json-file, options: { max-size: "10m", max-file: "5" } }
     environment:
       HEPTGON_SHARED_TOKEN_FILE: /run/heptgon/ui-token
     volumes:
@@ -29,6 +30,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: *logging
     network_mode: service:heptgon
     # A new container of heptgon has a new network, so the UI has to start again with it.
     depends_on:

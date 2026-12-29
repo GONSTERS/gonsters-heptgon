@@ -68,6 +68,9 @@ impl From<mqttbytes::Error> for StateError {
     }
 }
 
+/// Incoming topic aliases kept (Heptgon patch).
+const MAX_TOPIC_ALIASES: usize = 64;
+
 /// State of the mqtt connection.
 // Design: Methods will just modify the state of the object without doing any network operations
 // Design: All inflight queues are maintained in a pre initialized vec with index as packet id.
@@ -326,6 +329,12 @@ impl MqttState {
 
         if !publish.topic.is_empty() {
             if let Some(alias) = topic_alias {
+                // Heptgon patch: a broker must not be able to store any number of topics here.
+                if self.topic_alises.len() >= MAX_TOPIC_ALIASES
+                    && !self.topic_alises.contains_key(&alias)
+                {
+                    return self.handle_protocol_error();
+                }
                 self.topic_alises.insert(alias, publish.topic.clone());
             }
         } else if let Some(alias) = topic_alias {
@@ -720,6 +729,27 @@ mod test {
 
     fn build_mqttstate() -> MqttState {
         MqttState::new(u16::MAX, false)
+    }
+
+    #[test]
+    fn a_broker_cannot_define_any_number_of_topic_aliases() {
+        let mut mqtt = build_mqttstate();
+        let publish = |alias: u16| {
+            let mut publish = build_incoming_publish(QoS::AtMostOnce, 0);
+            publish.properties = Some(PublishProperties {
+                topic_alias: Some(alias),
+                ..Default::default()
+            });
+            publish
+        };
+        for alias in 1..=64 {
+            assert!(mqtt.handle_incoming_publish(&mut publish(alias)).is_ok());
+        }
+        // One that is known may be given again.
+        assert!(mqtt.handle_incoming_publish(&mut publish(1)).is_ok());
+        let over = mqtt.handle_incoming_publish(&mut publish(65));
+        assert!(matches!(over, Ok(Some(Packet::Disconnect(_)))));
+        assert_eq!(mqtt.topic_alises.len(), 64);
     }
 
     #[test]
