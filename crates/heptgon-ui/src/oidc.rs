@@ -77,6 +77,32 @@ struct Pending {
     at: Instant,
 }
 
+/// The entry that makes room for one of `address`: its own oldest when it holds its share, else,
+/// with the table full, the oldest of whoever holds the most.
+fn to_evict(
+    pending: &HashMap<String, Pending>,
+    address: IpAddr,
+    most: usize,
+    share: usize,
+) -> Option<String> {
+    let mut held: HashMap<IpAddr, usize> = HashMap::new();
+    for p in pending.values() {
+        *held.entry(p.address).or_default() += 1;
+    }
+    let from = if held.get(&address).is_some_and(|n| *n >= share) {
+        address
+    } else if pending.len() >= most {
+        held.into_iter().max_by_key(|(a, n)| (*n, *a))?.0
+    } else {
+        return None;
+    };
+    pending
+        .iter()
+        .filter(|(_, p)| p.address == from)
+        .min_by_key(|(_, p)| p.at)
+        .map(|(key, _)| key.clone())
+}
+
 /// The configured provider and the sign-ins that are on their way.
 pub(crate) struct Oidc {
     settings: OidcSettings,
@@ -271,20 +297,13 @@ impl Oidc {
         entry.address = crate::limiter::client(entry.address);
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|_, p| p.at.elapsed() < PENDING_FOR);
-        let of_address = pending
-            .values()
-            .filter(|p| p.address == entry.address)
-            .count();
-        let full = of_address >= MAX_PENDING_PER_ADDRESS;
-        if full || pending.len() >= MAX_PENDING {
-            let oldest = pending
-                .iter()
-                .filter(|(_, p)| !full || p.address == entry.address)
-                .min_by_key(|(_, p)| p.at)
-                .map(|(key, _)| key.clone());
-            if let Some(oldest) = oldest {
-                pending.remove(&oldest);
-            }
+        if let Some(gone) = to_evict(
+            &pending,
+            entry.address,
+            MAX_PENDING,
+            MAX_PENDING_PER_ADDRESS,
+        ) {
+            pending.remove(&gone);
         }
         pending.insert(state, entry);
     }
@@ -370,9 +389,8 @@ fn identity(
     if text("iss") != Some(&settings.issuer) || !ours || !alive || text("nonce") != Some(nonce) {
         return Err(SsoError::Refused);
     }
-    let usable = |name: &&str| {
-        (1..=128).contains(&name.chars().count()) && !name.chars().any(char::is_control)
-    };
+    let usable =
+        |name: &&str| (1..=128).contains(&name.chars().count()) && crate::proposals::plain(name);
     let name = text(&settings.user_claim)
         .filter(usable)
         .or_else(|| text("sub").filter(usable))
@@ -395,6 +413,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_full_table_gives_up_entries_of_who_holds_the_most() {
+        let mut pending = HashMap::new();
+        let entry = |last: u8, at: Instant| Pending {
+            nonce: String::new(),
+            verifier: String::new(),
+            address: IpAddr::from([10, 0, 0, last]),
+            at,
+        };
+        let old = Instant::now();
+        pending.insert("one".to_owned(), entry(1, old));
+        for n in 0..3 {
+            pending.insert(format!("many{n}"), entry(2, Instant::now()));
+        }
+        let gone = to_evict(&pending, IpAddr::from([10, 0, 0, 3]), 4, 10).unwrap();
+        assert!(gone.starts_with("many"), "{gone}");
+    }
 
     fn settings() -> OidcSettings {
         OidcSettings {

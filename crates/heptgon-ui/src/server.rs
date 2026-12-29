@@ -398,6 +398,8 @@ struct Shared {
     /// Apart from those: a directory that does not answer must not hold up local sign-ins.
     directory_checks: Arc<Semaphore>,
     text_jobs: Arc<Semaphore>,
+    /// One agent check at a time: the other turns stay free for people.
+    agent_jobs: Semaphore,
     daemon: DaemonClient,
     store: Arc<Store>,
     /// Held while an apply runs.
@@ -545,6 +547,7 @@ impl AppState {
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
             directory_checks: Arc::new(Semaphore::new(MAX_DIRECTORY_CHECKS)),
             text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
+            agent_jobs: Semaphore::new(1),
             daemon: DaemonClient::new(settings.api, settings.token_file.clone()),
             store: Arc::new(Store::new(
                 settings.config_file.clone(),
@@ -580,6 +583,10 @@ impl AppState {
 
     /// Runs `work` off the async threads, as one of the few texts that are worked on at a time.
     /// `None` if there was no turn in time or `work` did not end.
+    pub(crate) fn agent_turn(&self) -> &Semaphore {
+        &self.0.agent_jobs
+    }
+
     pub(crate) async fn in_a_turn<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
@@ -763,6 +770,7 @@ impl AppState {
         let now = Instant::now();
         let session = lock(&self.0.sessions).find(id, now);
         let session = session.ok_or(Failure::SignedOut)?;
+        let mut instance = None;
         let role = match &session.proof {
             Proof::Directory(role) => *role,
             Proof::Local(hash) => {
@@ -772,6 +780,7 @@ impl AppState {
                     lock(&self.0.sessions).end(id);
                     return Err(Failure::SignedOut);
                 };
+                instance = Some(user.instance());
                 user.role
             }
         };
@@ -781,6 +790,7 @@ impl AppState {
         Ok(SignedIn {
             user: session.user,
             role,
+            instance,
         })
     }
 }
@@ -792,6 +802,9 @@ pub struct SignedIn {
     pub user: String,
     /// The role at the time of the request.
     pub role: Role,
+    /// Of a local account, as its password was at this request.
+    #[serde(skip)]
+    instance: Option<String>,
 }
 
 impl FromRequestParts<AppState> for SignedIn {
@@ -1101,8 +1114,17 @@ async fn oidc_callback(
     if !same {
         return back("denied");
     }
+    let attempt = lock(&state.0.limiter)
+        .begin("oidc:callback", peer.ip(), Instant::now())
+        .map_err(Failure::TooManyAttempts)?;
+    let turn = Arc::clone(&state.0.directory_checks).acquire_owned();
+    let Ok(Ok(_turn)) = timeout(PASSWORD_QUEUE_LIMIT, turn).await else {
+        lock(&state.0.limiter).take_back(&attempt);
+        return Err(Failure::Busy);
+    };
     match provider.finish(&brought, &code).await {
         Ok((user, role)) => {
+            lock(&state.0.limiter).take_back(&attempt);
             let id = lock(&state.0.sessions)
                 .start(&user, Proof::Directory(role), Instant::now())
                 .map_err(internal)?;
@@ -1223,6 +1245,7 @@ async fn audit_page(
 struct Writer {
     user: String,
     peer: SocketAddr,
+    instance: Option<String>,
 }
 
 impl FromRequestParts<AppState> for Writer {
@@ -1271,6 +1294,7 @@ impl FromRequestParts<AppState> for Writer {
             Failure::NotActive
         } else {
             return Ok(Self {
+                instance: signed_in.instance,
                 user: signed_in.user,
                 peer,
             });
@@ -2021,12 +2045,17 @@ async fn agent_create(
     }
     let days = days.unwrap_or(agents::DEFAULT_DAYS);
     let creator = writer.user.clone();
+    let asked_as = writer.instance.clone();
     let users = state.users().clone();
     let (agent, token) = on_agents(state, writer, action, move |store| {
-        // A user who is gone by now gets a token that no account matches.
+        // A user who is gone, or whose password was reset meanwhile, gets a token that no
+        // account matches.
         let user = users.get(&creator).inspect_err(|e| tracing::error!("{e}"));
-        let user = user.ok().flatten();
-        let instance = user.map(|u| u.instance()).unwrap_or_default();
+        let user = user.ok().flatten().filter(|u| u.role == Role::Engineer);
+        let instance = user
+            .map(|u| u.instance())
+            .filter(|now| asked_as.as_ref() == Some(now))
+            .unwrap_or_default();
         store.create(&name, scope, days, &creator, &instance)
     })
     .await?;
@@ -2158,7 +2187,7 @@ struct Detail {
 
 async fn proposal_detail(
     State(state): State<AppState>,
-    _: Writer,
+    writer: Writer,
     Path(id): Path<u64>,
 ) -> Result<Response, Response> {
     let proposal = stored_proposal(&state, id).await;
@@ -2188,6 +2217,13 @@ async fn proposal_detail(
             (old, edited)
         });
         let (old, edited) = done.await.ok_or_else(|| Failure::Busy.into_response())?;
+        // The answer holds the config file.
+        state.audit(
+            &writer.user,
+            &format!("proposal-show {id}"),
+            "ok",
+            writer.peer,
+        );
         detail.before = Some(old);
         match edited {
             Ok(edited) => {
@@ -2466,6 +2502,7 @@ mod tests {
             password_checks: Arc::new(Semaphore::new(MAX_PASSWORD_CHECKS)),
             directory_checks: Arc::new(Semaphore::new(MAX_DIRECTORY_CHECKS)),
             text_jobs: Arc::new(Semaphore::new(MAX_TEXT_JOBS)),
+            agent_jobs: Semaphore::new(1),
             daemon: DaemonClient::new(([127, 0, 0, 1], 1).into(), "/nonexistent".into()),
             store: Arc::new(Store::new("/nonexistent".into(), dir.path())),
             applying: Arc::default(),
@@ -2580,6 +2617,7 @@ mod tests {
         let (_dir, state) = state();
         let turns = state.0.text_jobs.acquire_many(2).await.unwrap();
         let writer = Writer {
+            instance: None,
             user: "eng".into(),
             peer: ([10, 0, 0, 7], 5000).into(),
         };
@@ -2634,6 +2672,7 @@ mod tests {
     async fn a_refused_password_leaves_the_role_as_it_was() {
         let (_dir, state) = state();
         let writer = Writer {
+            instance: None,
             user: "eng".into(),
             peer: ([10, 0, 0, 7], 5000).into(),
         };
@@ -2669,6 +2708,7 @@ mod tests {
     async fn the_newest_500_audit_entries_are_kept() {
         let (_dir, state) = state();
         let engineer = SignedIn {
+            instance: None,
             user: "eng".into(),
             role: Role::Engineer,
         };

@@ -129,7 +129,9 @@ fn take(seen: &mut Seen, topic: &str, payload: &[u8]) {
     }
     let all: usize = seen.values().map(|g| g.connections.len()).sum();
     let key = (root, node.to_owned());
-    if !seen.contains_key(&key) && (payload.is_empty() || seen.len() >= MAX_GATEWAYS) {
+    // Each root has its own room: one site cannot hide the gateways of another.
+    let full = || seen.keys().filter(|(r, _)| *r == key.0).count() >= MAX_GATEWAYS;
+    if !seen.contains_key(&key) && (payload.is_empty() || full()) {
         return;
     }
     let gateway = seen.entry(key.clone()).or_default();
@@ -506,6 +508,16 @@ mod tests {
             status("", "b").as_bytes(),
         );
         assert!(found(&seen).is_empty());
+    }
+
+    #[test]
+    fn one_site_that_fills_its_room_does_not_hide_another() {
+        let mut seen = Seen::new();
+        for n in 0..MAX_GATEWAYS + 5 {
+            take(&mut seen, &format!("e/s/_heptgon/n{n}/status"), ONLINE);
+        }
+        take(&mut seen, "e/other/_heptgon/n1/status", ONLINE);
+        assert_eq!(seen.len(), MAX_GATEWAYS + 1);
     }
 
     #[test]

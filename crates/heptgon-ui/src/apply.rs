@@ -15,6 +15,7 @@ use heptgon_config::model::{HttpCredentials, OpcUaAuth, SnmpSecurity};
 use heptgon_config::{Config, ConfigError, MAX_CONFIG_BYTES, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Semaphore;
 use tokio::task;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -316,6 +317,8 @@ async fn stays(
     }
 }
 
+static PARSING: Semaphore = Semaphore::const_new(2);
+
 /// What stands between a draft and the daemon, which reads the secrets that a draft names and
 /// sends them where it says: it may name none that the file on disk does not, except those of the
 /// secret store. `Some` is what is wrong with a draft that cannot be read.
@@ -325,7 +328,12 @@ async fn refused(
     text: &str,
 ) -> Result<Option<ConfigCheck>, Refused> {
     let (disk, draft) = (disk.to_owned(), text.to_owned());
-    let found = task::spawn_blocking(move || (secret_references(&disk), secret_references(&draft)));
+    // Parsing a draft takes much memory: a few at a time.
+    let turn = PARSING.acquire().await;
+    let found = task::spawn_blocking(move || {
+        let _turn = turn;
+        (secret_references(&disk), secret_references(&draft))
+    });
     let (disk, draft) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
     // The draft first: a broken file then has its lines told when it is compared with itself.
     let draft = match draft {
@@ -344,11 +352,15 @@ async fn refused(
     Ok(None)
 }
 
+static WAITING: Semaphore = Semaphore::const_new(2);
+
 /// A check by the daemon of a text that may reach it.
 async fn checked(daemon: &DaemonClient, disk: &str, text: &str) -> Result<ConfigCheck, Refused> {
     if let Some(unreadable) = refused(daemon, disk, text).await? {
         return Ok(unreadable);
     }
+    // The daemon checks one at a time: more waiting would only take its other turns.
+    let _waiting = WAITING.acquire().await;
     let body = Bytes::from(text.to_owned());
     let answer = daemon.post("/v1/config/check", "text/yaml", body).await;
     let answer = answer.map_err(Refused::Daemon)?;
