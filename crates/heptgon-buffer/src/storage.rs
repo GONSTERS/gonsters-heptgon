@@ -1,11 +1,11 @@
 //! The few file operations the durable queue needs, behind a trait so tests can put a fault
 //! injecting layer underneath (ADR-0009, ADR-0010).
 
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 /// File operations on one flat directory.
