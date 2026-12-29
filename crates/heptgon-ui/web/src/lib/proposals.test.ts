@@ -99,5 +99,21 @@ test('a program, a certificate, a topic and a table stand first, and limits do n
     'table',
     'ca_file',
     'queue.dir',
+    'qos',
+  ]);
+});
+
+test('points are told apart by their dataset, and queue limits that lose data stand first', () => {
+  const at = (dataset: string, address: string) => ({ path: 'p', dataset, address });
+  const before = lists([{ ...press, points: [at('a', '1'), at('b', '2')] }], [sink]);
+  const after = lists(
+    [{ ...press, points: [at('b', '2'), at('c', '1')] }],
+    [{ ...sink, qos: 0, queue: { overflow: 'drop_oldest', max_age_s: 5 } }],
+  );
+  const { first } = summarise(before, after);
+  expect(first).toEqual([
+    { what: 'points_removed', kind: 'connection', id: 'press', paths: ['a/p'] },
+    { what: 'address', kind: 'sink', id: 's', key: 'qos', from: undefined, to: '0' },
+    { what: 'address', kind: 'sink', id: 's', key: 'queue.overflow', from: undefined, to: 'drop_oldest' },
   ]);
 });

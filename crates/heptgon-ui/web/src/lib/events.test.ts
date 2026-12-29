@@ -156,6 +156,9 @@ test('every action and result in the source of the web service has a text in bot
     for (const result of ['ok', 'forbidden']) {
       const [en, id] = audit(action === 'password-change' || action === 'user-list' ? action : `${action}:ana`, result);
       expect(en, action).not.toBe(id);
+      // Who did it is said, and nothing is left to fill in.
+      expect(en, action).toContain('ana');
+      expect(`${en} ${id}`, action).not.toContain('{');
       expect(en, action).not.toContain(action);
     }
   }
