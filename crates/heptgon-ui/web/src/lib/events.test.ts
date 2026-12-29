@@ -137,8 +137,8 @@ test('a test or browse names its connection, and a refused secret without a name
 test('every action and result in the source of the web service has a text in both languages', () => {
   const code = server.split('#[cfg(test)]')[0]!;
   const calls = [...code.matchAll(/\.audit\(([^;]*?)"(\w+)",\s*"(\w+)",\s*peer,?\s*\)/g)];
-  // 17 more calls get the action or the result from a variable, or end in `writer.peer`.
-  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 17);
+  // 18 more calls get the action or the result from a variable, or end in `writer.peer`.
+  expect(calls).toHaveLength(code.match(/\.audit\(/g)!.length - 18);
   const actions = new Set([...code.matchAll(/"(config-[a-z-]+)"/g)].map(([, action]) => action!));
   expect(actions.size).toBe(12);
   expect(code).toContain('"secret-list"');

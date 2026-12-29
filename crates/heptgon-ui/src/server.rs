@@ -446,6 +446,9 @@ enum Failure {
     LastEngineer,
     /// The own account is not removed or changed here: it would lock the person out.
     OwnAccount,
+    /// Local accounts are made and changed by local accounts only: one that a directory account
+    /// made would outlive the directory access of its maker.
+    LocalOnly,
 }
 
 impl IntoResponse for Failure {
@@ -476,6 +479,7 @@ impl IntoResponse for Failure {
             Self::PasswordLength => (StatusCode::BAD_REQUEST, "password_length"),
             Self::LastEngineer => (StatusCode::CONFLICT, "last_engineer"),
             Self::OwnAccount => (StatusCode::CONFLICT, "own_account"),
+            Self::LocalOnly => (StatusCode::CONFLICT, "local_account_only"),
             // Never its 401 or 403: the page would take it for the end of its own session.
             Self::Daemon(error) => (
                 StatusCode::BAD_GATEWAY,
@@ -1346,6 +1350,15 @@ async fn on_users<T: Send + 'static>(
     outcome
 }
 
+/// Refuses a directory or sign-in service account, and writes that down.
+fn local_writer(state: &AppState, writer: &Writer, action: &str) -> Result<(), Failure> {
+    if !crate::sso::is_external(&writer.user) {
+        return Ok(());
+    }
+    state.audit(&writer.user, action, "forbidden", writer.peer);
+    Err(Failure::LocalOnly)
+}
+
 /// The action with its target, as far as the target may be logged.
 fn user_action(action: &str, name: &str) -> String {
     match crate::users::check_name(name) {
@@ -1389,6 +1402,7 @@ async fn user_add(
     }): Body<NewUser>,
 ) -> Result<StatusCode, Failure> {
     let action = user_action("user-add", &user);
+    local_writer(&state, &writer, &action)?;
     let work = move |users: &UserStore| users.add(&user, role, &password);
     on_users(&state, &writer.user, writer.peer, &action, work).await?;
     Ok(StatusCode::CREATED)
@@ -1412,6 +1426,7 @@ async fn user_change(
         return Err(Failure::OwnAccount);
     }
     let action = user_action("user-change", &name);
+    local_writer(&state, &writer, &action)?;
     let work = move |users: &UserStore| users.update(&name, role, password.as_deref());
     on_users(&state, &writer.user, writer.peer, &action, work).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -2689,6 +2704,39 @@ mod tests {
         assert!(matches!(answer.await, Err(Failure::PasswordLength)));
         let ana = state.0.users.get("ana").unwrap().unwrap();
         assert_eq!(ana.role, Role::Viewer);
+    }
+
+    #[tokio::test]
+    async fn a_directory_account_makes_and_changes_no_local_account() {
+        let (_dir, state) = state();
+        let writer = || Writer {
+            instance: None,
+            user: "ldap:eng".into(),
+            peer: ([10, 0, 0, 7], 5000).into(),
+        };
+        let new = Body(NewUser {
+            user: "kept".into(),
+            role: Role::Engineer,
+            password: PASSWORD.into(),
+        });
+        let answer = user_add(State(state.clone()), writer(), new).await;
+        assert!(matches!(answer, Err(Failure::LocalOnly)));
+        let change = Body(UserChange {
+            role: Some(Role::Engineer),
+            password: None,
+        });
+        let answer = user_change(
+            State(state.clone()),
+            writer(),
+            Ok(Path("ana".into())),
+            change,
+        );
+        assert!(matches!(answer.await, Err(Failure::LocalOnly)));
+        assert!(state.0.users.get("kept").unwrap().is_none());
+        assert_eq!(
+            state.0.users.get("ana").unwrap().unwrap().role,
+            Role::Viewer
+        );
     }
 
     /// A viewer, or anybody at the sign-in page, must not push the rest out.

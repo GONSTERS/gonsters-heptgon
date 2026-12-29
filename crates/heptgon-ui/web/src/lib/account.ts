@@ -8,6 +8,7 @@ const ERRORS = {
   password_length: 'users_password_rule',
   last_engineer: 'users_err_last',
   own_account: 'users_err_own',
+  local_account_only: 'users_err_local_only',
   bad_credentials: 'account_wrong',
   not_active: 'agents_not_active',
 } as const;
