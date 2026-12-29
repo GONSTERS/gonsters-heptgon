@@ -1146,3 +1146,17 @@ fn a_syntax_error_does_not_quote_the_text() {
         assert!(!message.contains("hunter2"), "{message}");
     }
 }
+
+#[test]
+fn the_problems_of_a_config_are_not_listed_without_end() {
+    let sinks = "  - { id: a, type: nothing, url: x }\n".repeat(1_000);
+    let yaml =
+        format!("node: {{ id: n, enterprise: e, site: s }}\nsinks:\n{sinks}connections: []\n");
+    let text = err(&yaml);
+    assert!(text.lines().count() > 3, "{text}");
+    assert!(
+        text.lines().count() <= 110,
+        "{} lines",
+        text.lines().count()
+    );
+}

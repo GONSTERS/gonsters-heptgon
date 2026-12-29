@@ -144,8 +144,23 @@ fn strip_location(message: &str) -> String {
 #[derive(Default)]
 struct Problems(Vec<Diagnostic>);
 
+/// One mistake can repeat for every point of a file: the list ends here.
+const MAX_PROBLEMS: usize = 100;
+
 impl Problems {
     fn add<T>(&mut self, path: String, at: Option<&Spanned<T>>, message: impl Into<String>) {
+        if self.0.len() > MAX_PROBLEMS {
+            return;
+        }
+        if self.0.len() == MAX_PROBLEMS {
+            self.0.push(Diagnostic {
+                path: String::new(),
+                line: None,
+                column: None,
+                message: "more problems are not listed".into(),
+            });
+            return;
+        }
         let (line, column) = match at {
             Some(s) if s.referenced.line() > 0 => {
                 (Some(s.referenced.line()), Some(s.referenced.column()))
