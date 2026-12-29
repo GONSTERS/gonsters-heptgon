@@ -226,7 +226,8 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    for warning in config.replay_warnings() {
+    let warnings = config.replay_warnings().into_iter();
+    for warning in warnings.chain(config.plaintext_password_warnings()) {
         tracing::warn!("{warning}");
     }
     let (mapper, plan) = match runtime::prepare(&config) {

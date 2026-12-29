@@ -21,6 +21,10 @@ No URL takes a user or password: `user:password@host` is refused in `sinks[].url
 `opcua.application_uri` (any `@` after `://`; write a `@` of an OPC UA path as `%40`). Use `username` and `password` of the sink or
 of the `mqtt` block, and `auth: user` with `username` and `password` for OPC UA.
 
+**MQTT passwords need TLS.** With `mqtt://` a password, and all data, can be read and changed on the way. Since 1.3.1
+`heptgond` warns about a password over `mqtt://` to another host (a sink, `mqtt` or `sparkplug` connection); `heptgon-ui`
+warns for `fleet`. 1.4.0 is planned to refuse it, except to this machine or with an explicit option. Use `mqtts://`.
+
 **Upgrading.** Before this check, `opcua.endpoint` (and `opcua.application_uri`) took a user and password. A config that has one is
 now refused: `heptgond` does not start with it, and a reload keeps the old config. Before you upgrade, take it out of the URL, set
 `auth: user` and `username`, and put the password into a file or an environment variable that `password` refers to. Then run
@@ -426,6 +430,10 @@ A connection carries exactly one option block, named like its connector: `modbus
 | `application_uri` | `urn:heptgon:client` | must be in the client certificate's subject alternative names |
 | `sampling_ms`, `publishing_ms`, `queue_size` | 1000, 1000, 1 | 10 to 3600000; 1 to 1000 |
 | `alarms` | off | `{ node, min_severity }`: publish the server's [alarms and events](connectors/opcua.md#alarms-and-events). `node` defaults to `i=2253`, `min_severity` (1 to 1000) to 1 |
+
+With security `none` nothing is signed or encrypted: whoever is on the network between the two can read and change the
+values that are read, also with `auth: certificate`, whose private key is not sent. Use `sign` or `sign_and_encrypt`
+where the network is not yours alone.
 
 **`s7`** (reads only)
 

@@ -822,7 +822,8 @@ where
         // Sinks that were started above already have the new lists in their setup; the update
         // is idempotent for them, so it goes to everyone.
         self.config = Arc::clone(&new);
-        for warning in new.replay_warnings() {
+        let warnings = new.replay_warnings().into_iter();
+        for warning in warnings.chain(new.plaintext_password_warnings()) {
             tracing::warn!("{warning}");
         }
         self.broadcast(Input::Update(update)).await;

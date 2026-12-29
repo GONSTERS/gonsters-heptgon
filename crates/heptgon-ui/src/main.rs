@@ -266,6 +266,16 @@ async fn health(settings: &Settings) -> Result<(), Failure> {
 #[tokio::main]
 async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
     use tokio::signal::unix::{SignalKind, signal};
+    if let Some(fleet) = &settings.fleet
+        && fleet.password_file.is_some()
+        && !fleet.tls
+        && !heptgon_config::model::is_this_host(&fleet.host)
+    {
+        tracing::warn!(
+            "`fleet`: the MQTT password goes over the network without TLS; use mqtts://. \
+             A later release refuses this"
+        );
+    }
     let tls = match &settings.tls {
         Some(files) => {
             let config = tls::server_config(files).map_err(|e| (EXIT_CONFIG, e.to_string()))?;
