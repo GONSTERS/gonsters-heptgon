@@ -686,47 +686,67 @@ fn cert_create_does_not_write_where_the_owner_of_the_state_dir_cannot() {
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
 }
 
+/// The values of one line of a `/proc/<pid>/status`.
+fn status_field(status: &str, name: &str) -> Vec<String> {
+    let line = status.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+    line.split_whitespace().map(String::from).collect()
+}
+
+/// The status of the process whose parent is `parent`.
+fn status_of_the_child_of(parent: u32) -> Option<String> {
+    let parent = vec![parent.to_string()];
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("status")).ok())
+        .find(|status| status_field(status, "PPid:") == parent)
+}
+
 #[test]
-fn root_becomes_the_owner_of_the_state_dir_before_it_reads_the_password() {
+fn root_runs_the_command_in_a_process_of_the_owner_of_the_state_dir() {
     if !is_root() {
         // Written directly, so that the test harness does not hide it.
         let _ = writeln!(std::io::stderr(), "SKIPPED: needs root (user switch)");
         return;
     }
-    let env = Env::new("");
+    let env = Env::new("listen: 127.0.0.1:0\n");
     std::os::unix::fs::chown(&env.state, Some(SERVICE), Some(SERVICE)).unwrap();
+    assert_eq!(code(&env.add("ana", PASSWORD)), 0);
     // Started with supplementary groups, to see that they are gone afterwards.
-    let mut child = Command::new("setpriv")
+    let mut root = Command::new("setpriv")
         .args(["--groups", "4,100", "--", env!("CARGO_BIN_EXE_heptgon-ui")])
-        .args(["user", "add", "ana", "--role", "viewer", "--password-stdin"])
-        .arg("--config")
+        .args(["serve", "--config"])
         .arg(&env.config)
-        .stdin(Stdio::piped())
+        .env_remove("RUST_LOG")
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // It now waits for the password, so its credentials can be read.
-    let field = |status: &str, name: &str| -> Vec<String> {
-        let line = status.lines().find_map(|l| l.strip_prefix(name)).unwrap();
-        line.split_whitespace().map(String::from).collect()
-    };
-    let path = format!("/proc/{}/status", child.id());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        let status = std::fs::read_to_string(&path).unwrap();
-        if field(&status, "Uid:")[0] == SERVICE.to_string() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "still root:\n{status}");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    // The log of the other process arrives through root's one.
+    let mut log = BufReader::new(root.stderr.take().unwrap());
+    let mut line = String::new();
+    log.read_line(&mut line).unwrap();
+    assert!(line.contains("web UI listening"), "{line}");
+
+    let status = status_of_the_child_of(root.id()).expect("no other process");
     let all = vec![SERVICE.to_string(); 4];
-    assert_eq!(field(&status, "Uid:"), all);
-    assert_eq!(field(&status, "Gid:"), all);
-    assert_eq!(field(&status, "Groups:"), Vec::<String>::new());
-    let stdin = child.stdin.take().unwrap();
-    writeln!(&stdin, "{PASSWORD}").unwrap();
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
+    assert_eq!(status_field(&status, "Uid:"), all);
+    assert_eq!(status_field(&status, "Gid:"), all);
+    assert_eq!(status_field(&status, "Groups:"), Vec::<String>::new());
+    // A session of its own has no controlling terminal.
+    let pid = status_field(&status, "Pid:");
+    assert_eq!(status_field(&status, "NSsid:"), pid);
+
+    // It ends with root's process.
+    root.kill().unwrap();
+    root.wait().unwrap();
+    let path = format!("/proc/{}/status", pid[0]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Ok(status) = std::fs::read_to_string(&path) {
+        if status_field(&status, "State:")[0] == "Z" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still running:\n{status}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     // A process that is still root after the switch stops instead of trying again.
     let o = Command::new(env!("CARGO_BIN_EXE_heptgon-ui"))

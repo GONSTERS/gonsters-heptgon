@@ -90,8 +90,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          tool: cargo-deb@3.8.0,cargo-generate-rpm@0.21.1
+          tool: cargo-deb@3.8.0
           fallback: none
+      # install-action has no cargo-generate-rpm.
+      - run: cargo install --locked cargo-generate-rpm@0.21.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
