@@ -1310,7 +1310,7 @@ sso:
     ca_file: /etc/heptgon-ui/ldap-ca.pem
     user_dn: '{user}@plant.example'
     search_base: 'dc=plant,dc=example'
-    user_filter: '(sAMAccountName={user})'
+    user_filter: '(userPrincipalName={user}@plant.example)'   # the same attribute as the bind
     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
 ```

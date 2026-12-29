@@ -974,9 +974,15 @@ async fn login(
     let counted = directory
         .as_ref()
         .map_or(user.as_str(), |(_, a)| a.as_str());
-    let attempt = lock(&shared.limiter)
-        .begin(counted, peer.ip(), Instant::now())
-        .map_err(Failure::TooManyAttempts)?;
+    let attempt = {
+        let mut limiter = lock(&shared.limiter);
+        let now = Instant::now();
+        match directory {
+            Some(_) => limiter.begin_directory(counted, peer.ip(), now),
+            None => limiter.begin(counted, peer.ip(), now),
+        }
+        .map_err(Failure::TooManyAttempts)?
+    };
     let pending = PendingLogin {
         state: state.clone(),
         attempt: Some(attempt),

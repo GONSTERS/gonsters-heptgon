@@ -280,7 +280,7 @@ sso:
     # ca_file: /etc/heptgon-ui/ldap-ca.pem   # default: the certificates of the system
     user_dn: '{user}@plant.example'          # the name to bind with
     search_base: 'dc=plant,dc=example'
-    user_filter: '(sAMAccountName={user})'
+    user_filter: '(userPrincipalName={user}@plant.example)'   # the same attribute as the bind
     # group_attribute: memberOf              # the default
     engineers: ['cn=heptgon-engineers,ou=groups,dc=plant,dc=example']
     viewers: ['cn=heptgon-viewers,ou=groups,dc=plant,dc=example']
