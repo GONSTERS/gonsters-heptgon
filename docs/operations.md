@@ -262,6 +262,8 @@ Know before relying on it:
   older than this publishes none, and nothing is compared.
 - A change of `node.standby` needs a restart.
 - Its broker user needs to subscribe to the status topic of the active one.
+- The status is not signed: whoever may publish to that topic can hold off a takeover. Let only
+  the broker user of the active gateway publish there.
 
 ## The web UI
 
