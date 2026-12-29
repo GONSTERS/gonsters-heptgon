@@ -247,3 +247,22 @@ async fn https_checks_the_certificate_and_sends_the_token() {
     assert!(c.connect().await.is_err());
     assert_eq!(seen.lock().unwrap().len(), before);
 }
+
+#[test]
+fn a_ca_file_that_is_not_a_small_regular_file_is_refused() {
+    let certs =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testenv/compose/certs");
+    let Ok(mut pem) = std::fs::read(certs.join("ca.crt")) else {
+        return;
+    };
+    pem.resize(pem.len() + (2 << 20), b'\n');
+    let dir = std::env::temp_dir().join(format!("heptgon-http-ca-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let large = dir.join("large.crt");
+    std::fs::write(&large, pem).unwrap();
+    let mut o = options("https://localhost:1/".into());
+    o.ca_file = Some(large);
+    let refused = HttpConnector::new(o, &standard()).is_err();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(refused);
+}
