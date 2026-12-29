@@ -13,7 +13,7 @@ For the web UI see [ui.md](ui.md#when-it-does-not-start).
 | exit 1, "cannot start the management API", "Address already in use" | another process holds `api.bind` | change `node.api.bind`, or stop the other process |
 | exit 1, "cannot start the management API", "HEPTGON_SHARED_TOKEN_FILE" | the token copy for the web UI cannot be written | check the directory in the message; the package `heptgon-ui` sets it up ([ui.md](ui.md)) |
 | systemd: unit does not start, "ConditionPathExists" | `/etc/heptgon/heptgon.yaml` is missing | create it from `/etc/heptgon/heptgon.yaml.example` |
-| systemd: "Permission denied" on the config or a certificate | the file is not readable by user `heptgon` | `chown root:heptgon`, mode `0640` |
+| systemd: "Permission denied" on the config or a certificate | the file is not readable by user `heptgon` | config and certificates: `chown root:heptgon`, mode `0640`; a private key: `chown heptgon:heptgon`, mode `0600`, so that `heptgon-ui` cannot read it |
 | container exits at once | no config mounted | mount it at `/etc/heptgon/heptgon.yaml` |
 
 ## Nothing arrives on the broker
