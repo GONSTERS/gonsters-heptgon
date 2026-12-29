@@ -2176,6 +2176,14 @@
           ],
           "default": null
         },
+        "retained_refresh": {
+          "description": "`mqtt-json` only: after a reconnect, publish the last values again as retained messages\n(default `true`). `false` on an active gateway that has a standby, so that it does not\nreplace what the standby published meanwhile.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
         "sasl": {
           "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",
           "type": [

@@ -79,7 +79,8 @@ pub struct DeliverySettings {
     /// How often the queue is synced to disk. `None` leaves it to the queue's own policy.
     pub sync_every: Option<Duration>,
     /// Send the last value of every point again after a reconnect, as state. A broker needs it;
-    /// an endpoint that takes each message once does not.
+    /// an endpoint that takes each message once does not, and an active gateway with a standby
+    /// switches it off (ADR-0010 section 5).
     pub republish_state: bool,
 }
 
@@ -658,7 +659,7 @@ impl<P: Publisher, Q: Queue> State<P, Q> {
     /// back as retained state, unless there is a newer one already (ADR-0010 section 5).
     fn flush_refresh(&mut self) {
         let pending = std::mem::take(&mut self.refresh);
-        if !self.setup.options.retain_data {
+        if !self.setup.options.retain_data || !self.setup.delivery.republish_state {
             return;
         }
         for (topic, payload) in pending {

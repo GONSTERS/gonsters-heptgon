@@ -353,15 +353,17 @@ fn sim_options_and_fault_windows() {
 fn sink_and_point_options_for_the_contract() {
     let c = Config::parse(GOOD).unwrap();
     assert!(c.sinks[0].retain);
+    assert!(c.sinks[0].retained_refresh);
     assert_eq!(c.sinks[0].heartbeat_s, 30);
     assert!(!c.sinks[0].include_source_mapping);
 
     let c = Config::parse(&with(
         "    qos: 1\n",
-        "    qos: 1\n    retain: false\n    heartbeat_s: 10\n    include_source_mapping: true\n",
+        "    qos: 1\n    retain: false\n    retained_refresh: false\n    heartbeat_s: 10\n    include_source_mapping: true\n",
     ))
     .unwrap();
     assert!(!c.sinks[0].retain);
+    assert!(!c.sinks[0].retained_refresh);
     assert_eq!(c.sinks[0].heartbeat_s, 10);
     assert!(c.sinks[0].include_source_mapping);
     for bad in ["0", "3601"] {
@@ -656,6 +658,7 @@ fn sparkplug_ids_must_be_topic_levels() {
 fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
     for key in [
         "retain: true",
+        "retained_refresh: false",
         "heartbeat_s: 10",
         "include_source_mapping: true",
     ] {

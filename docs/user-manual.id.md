@@ -1241,6 +1241,8 @@ gateway cadangan (`hierarchy`, `sinks` atau `connections`), dan cadangan itu men
 - Perlu tujuan `mqtt-json`, dan pengguna broker-nya harus bisa membaca status gateway pertama.
 - Yang menunggu di antrean gateway pertama dikirim saat gateway itu berjalan lagi.
 - Saat gateway pertama kembali, cadangan berhenti membaca dengan sendirinya.
+- Di gateway pertama, set `retained_refresh: false` pada tujuan `mqtt-json`-nya. Jika tidak, setelah
+  jaringan putus ia bisa menimpa nilai retained cadangan yang lebih baru sampai ia membacanya lagi.
 
 ## Agen AI
 

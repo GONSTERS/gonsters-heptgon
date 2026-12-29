@@ -183,6 +183,8 @@ pub struct SinkConfig {
     pub client_key_file: Option<PathBuf>,
     /// Publish `data` messages retained (default `true`). `meta` and status are always retained.
     pub retain: bool,
+    /// Publish the last values again as retained messages after a reconnect (default `true`).
+    pub retained_refresh: bool,
     /// Seconds between node status heartbeats (default 30).
     pub heartbeat_s: u32,
     /// Add the connector name and address to `meta` payloads (default `false`).

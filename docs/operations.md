@@ -258,6 +258,10 @@ Know before relying on it:
 - If the active gateway loses only the broker, it goes on reading while the standby reads too.
   Both collect; the devices carry the load of both; consumers get the values twice, the older
   ones marked as replayed.
+- When it reconnects, the active gateway publishes its last values again as retained messages and
+  can replace newer ones of the standby until the next read. Set `retained_refresh: false` on the
+  `mqtt-json` sink of the active gateway to stop this. Its retained values are then older until a
+  point publishes again, which can take long for a point with a deadband.
 - A standby that cannot reach the broker changes nothing: it does not take over.
 - The clocks of the two gateways are not compared.
 - With a Sparkplug sink, a host sees two edge nodes, the standby one without values.

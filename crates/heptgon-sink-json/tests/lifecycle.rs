@@ -580,6 +580,38 @@ async fn replay_does_not_overwrite_a_newer_retained_state() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn without_republished_state_a_reconnect_puts_no_old_value_back_as_retained() {
+    let delivery = DeliverySettings {
+        republish_state: false,
+        ..delivery()
+    };
+    let rig = rig_with(opts(), 8, mem(), delivery, 1, true);
+    rig.connect_then_lose().await;
+    rig.input
+        .send(Input::Sample(sample("a", 1.0, 1)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    rig.connect().await;
+    let sent = rig.take();
+    let on_a: Vec<_> = data(&sent)
+        .into_iter()
+        .filter(|m| m.topic.ends_with("/data/a"))
+        .collect();
+    assert_eq!(on_a.len(), 1, "{:?}", topics(&sent));
+    assert!(!on_a[0].retain);
+
+    // The next value is state again.
+    rig.input
+        .send(Input::Sample(sample("a", 2.0, 2)))
+        .await
+        .unwrap();
+    rig.settle().await;
+    let sent = rig.take();
+    assert!(data(&sent).iter().any(|m| m.retain), "{:?}", topics(&sent));
+}
+
+#[tokio::test(start_paused = true)]
 async fn shutdown_keeps_undelivered_records_in_the_queue() {
     let q = mem();
     let rig = rig_with(opts(), 8, q, delivery(), EP, true);

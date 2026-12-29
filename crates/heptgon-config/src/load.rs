@@ -788,6 +788,7 @@ fn validate_sink(
             // Keys of the JSON UNS sink mean nothing here; say so instead of ignoring them.
             for (key, set) in [
                 ("retain", raw.retain.is_some()),
+                ("retained_refresh", raw.retained_refresh.is_some()),
                 ("heartbeat_s", raw.heartbeat_s.is_some()),
                 (
                     "include_source_mapping",
@@ -841,6 +842,7 @@ fn validate_sink(
                 ("qos", raw.qos.is_some()),
                 ("client_id", raw.client_id.is_some()),
                 ("retain", raw.retain.is_some()),
+                ("retained_refresh", raw.retained_refresh.is_some()),
                 ("group_id", raw.group_id.is_some()),
                 ("edge_node_id", raw.edge_node_id.is_some()),
                 ("primary_host_id", raw.primary_host_id.is_some()),
@@ -961,6 +963,8 @@ fn validate_sink(
         client_key_file: raw.client_key_file.as_ref().map(PathBuf::from),
         // Only a broker keeps retained state.
         retain: kind.is_some_and(SinkKind::is_mqtt) && raw.retain.unwrap_or(true),
+        retained_refresh: kind.is_some_and(SinkKind::is_mqtt)
+            && raw.retained_refresh.unwrap_or(true),
         heartbeat_s: heartbeat_s?,
         include_source_mapping: raw.include_source_mapping.unwrap_or(false),
         queue: queue?,

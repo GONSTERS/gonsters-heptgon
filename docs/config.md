@@ -59,6 +59,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
+| `retained_refresh` | `true` | `mqtt-json` only. After a reconnect, publish the last values again as retained messages. Set `false` on an active gateway that has a [standby](operations.md#active-and-standby). The next value of a point is retained as usual. |
 | `heartbeat_s` | `30` | `mqtt-json` only. Node status heartbeat, 1 to 3600. |
 | `include_source_mapping` | `false` | `mqtt-json` only. Add connector name and address to `meta`. Off because addresses reveal plant internals. |
 | `username`, `password` | none | `password` must be a secret reference. |

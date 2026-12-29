@@ -121,6 +121,11 @@ pub(crate) struct RawSink {
     pub(crate) client_key_file: Option<String>,
     #[serde(default)]
     pub(crate) retain: Option<bool>,
+    /// `mqtt-json` only: after a reconnect, publish the last values again as retained messages
+    /// (default `true`). `false` on an active gateway that has a standby, so that it does not
+    /// replace what the standby published meanwhile.
+    #[serde(default)]
+    pub(crate) retained_refresh: Option<bool>,
     #[serde(default)]
     #[schemars(with = "Option<u32>")]
     pub(crate) heartbeat_s: Option<Spanned<u32>>,

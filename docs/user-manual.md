@@ -1238,6 +1238,8 @@ Keep both configs the same by hand. If they differ, **Gateways** says which part
 - It needs an `mqtt-json` output, and its broker user has to be able to read the status of the first one.
 - What waited in the queue of the first gateway is sent when that gateway runs again.
 - When the first gateway is back, the standby stops reading by itself.
+- On the first gateway, set `retained_refresh: false` on its `mqtt-json` output. Otherwise, after a
+  lost network, it can replace newer retained values of the standby until it reads them again.
 
 ## AI agents
 
