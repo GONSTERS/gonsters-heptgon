@@ -1293,6 +1293,7 @@ fn refused_user(e: UserError) -> Failure {
         UserError::Exists(_) => Failure::UserExists,
         UserError::Unknown(_) => Failure::NotFound,
         UserError::LastEngineer => Failure::LastEngineer,
+        UserError::WrongPassword => Failure::BadCredentials,
         e => internal(e),
     }
 }
@@ -1437,17 +1438,13 @@ async fn own_password(
         .begin(&name, peer.ip(), Instant::now())
         .map_err(Failure::TooManyAttempts)?;
     let user = name.clone();
-    let work = move |users: &UserStore| {
-        Ok(match users.verify(&user, &current)? {
-            Some(_) => Some(users.set_password(&user, &new)?),
-            None => None,
-        })
-    };
+    let work = move |users: &UserStore| users.change_password(&user, &current, &new);
     let changed = on_users(&state, &name, peer, "password-change", work).await;
-    if !matches!(changed, Ok(None)) {
+    // A wrong password stays counted.
+    if !matches!(changed, Err(Failure::BadCredentials)) {
         lock(&state.0.limiter).take_back(&attempt);
     }
-    let hash = changed?.ok_or(Failure::BadCredentials)?;
+    let hash = changed?;
     if let Some(id) = state.session_id(&headers) {
         lock(&state.0.sessions).rehash(id, &hash);
     }

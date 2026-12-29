@@ -108,9 +108,9 @@ async fn groups(
         .map_err(|e| unavailable(&e))?;
     // Two entries for one name would let the groups of another person count.
     let (Some(entry), true) = (entries.pop(), entries.is_empty()) else {
-        return Err(SsoError::Unavailable(
-            "user_filter must find exactly one entry".into(),
-        ));
+        // Said to the operator only: the answer would tell that the password was right.
+        tracing::warn!("user_filter must find exactly one entry");
+        return Err(SsoError::NoRole);
     };
     let entry = SearchEntry::construct(entry);
     Ok(entry
@@ -157,11 +157,13 @@ pub async fn sign_in(
         .simple_bind(&name, password)
         .await
         .map_err(|e| unavailable(&e))?;
-    // 49 is invalidCredentials.
-    if bound.rc == 49 {
+    // operationsError, busy, unavailable and other are about the server. Every other refusal is
+    // about the account and counts as a failed attempt, whatever the directory says about it.
+    if matches!(bound.rc, 1 | 51 | 52 | 80) {
+        bound.success().map_err(|e| unavailable(&e))?;
+    } else if bound.rc != 0 {
         return Err(SsoError::Refused);
     }
-    bound.success().map_err(|e| unavailable(&e))?;
     let found = groups(&mut ldap, settings, user).await;
     // The answer is already there; a failed goodbye changes nothing.
     let _ = ldap.unbind().await;
