@@ -298,6 +298,9 @@ How it works:
   account and stores no directory password.
 - A person in none of the listed groups cannot sign in. Groups are compared by their full
   distinguished name, without regard to case. Nested groups are not followed.
+- The entry that `user_filter` finds must be the account that signed in: its distinguished name equals
+  `user_dn`, or, for Active Directory (`{user}@domain`), its `userPrincipalName` or `sAMAccountName` fits.
+  Otherwise nobody is signed in.
 - The audit and the screen show the account as `ldap:name`.
 - The role is read at sign-in and holds until the session ends (30 minutes without use, 12 hours at
   most). To stop someone at once, restart `heptgon-ui`.

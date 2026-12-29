@@ -4,6 +4,7 @@
 //! their entry decide the role; someone in none of the listed groups is refused. No service
 //! account is used and no directory password is stored.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -88,10 +89,36 @@ fn unavailable(e: &ldap3::LdapError) -> SsoError {
     SsoError::Unavailable(e.to_string())
 }
 
+/// `true` if the entry is the one of the account that bound as `bound`: otherwise the filter
+/// could give the groups of another person to whoever knows the own password.
+fn same_account(bound: &str, user: &str, dn: &str, attrs: &HashMap<String, Vec<String>>) -> bool {
+    // A distinguished name: the entry itself. `user` holds no character that is escaped in one.
+    if bound.contains('=') {
+        let plain = |dn: &str| {
+            let parts = dn.split(',').map(|part| {
+                let (name, value) = part.split_once('=').unwrap_or((part, ""));
+                format!("{}={}", name.trim(), value.trim())
+            });
+            parts.collect::<Vec<_>>().join(",").to_lowercase()
+        };
+        return plain(bound) == plain(dn);
+    }
+    let holds = |wanted: &str, value: &str| {
+        attrs
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .any(|(_, values)| values.iter().any(|v| v.eq_ignore_ascii_case(value)))
+    };
+    // Active Directory: `name@domain` or `DOMAIN\name`.
+    let account = user.split('@').next().unwrap_or(user);
+    holds("userPrincipalName", bound) || holds("sAMAccountName", account)
+}
+
 async fn groups(
     ldap: &mut Ldap,
     settings: &LdapSettings,
     user: &str,
+    bound: &str,
 ) -> Result<Vec<String>, SsoError> {
     let filter = settings.user_filter.replace(PLACE, &ldap_escape(user));
     let base = settings.search_base.replace(PLACE, &dn_escape(user));
@@ -101,7 +128,11 @@ async fn groups(
             &base,
             Scope::Subtree,
             &filter,
-            vec![settings.group_attribute.as_str()],
+            vec![
+                settings.group_attribute.as_str(),
+                "userPrincipalName",
+                "sAMAccountName",
+            ],
         )
         .await
         .and_then(ldap3::SearchResult::success)
@@ -113,6 +144,10 @@ async fn groups(
         return Err(SsoError::NoRole);
     };
     let entry = SearchEntry::construct(entry);
+    if !same_account(bound, user, &entry.dn, &entry.attrs) {
+        tracing::warn!("user_filter found another entry than the account that signed in");
+        return Err(SsoError::NoRole);
+    }
     Ok(entry
         .attrs
         .into_iter()
@@ -164,7 +199,7 @@ pub async fn sign_in(
     } else if bound.rc != 0 {
         return Err(SsoError::Refused);
     }
-    let found = groups(&mut ldap, settings, user).await;
+    let found = groups(&mut ldap, settings, user, &name).await;
     // The answer is already there; a failed goodbye changes nothing.
     let _ = ldap.unbind().await;
     role_of(settings, &found?).ok_or(SsoError::NoRole)
@@ -221,6 +256,29 @@ mod tests {
             assert!(account_name(bad).is_none(), "{bad}");
         }
         assert!(crate::users::check_name("ldap:jane").is_err());
+    }
+
+    #[test]
+    fn only_the_entry_of_the_account_that_signed_in_gives_a_role() {
+        let attrs =
+            |name: &str, value: &str| HashMap::from([(name.to_owned(), vec![value.to_owned()])]);
+        let none = HashMap::new();
+        let same = |bound, dn, attrs: &HashMap<_, _>| same_account(bound, "jane", dn, attrs);
+        assert!(same("uid=jane,dc=x", "UID=jane, DC=x", &none));
+        assert!(!same("uid=jane,dc=x", "uid=boss,dc=x", &none));
+        let upn = attrs("userPrincipalName", "Jane@Plant.example");
+        assert!(same("jane@plant.example", "cn=J,dc=x", &upn));
+        let sam = attrs("sAMAccountName", "Jane");
+        assert!(same("jane@other.example", "cn=J,dc=x", &sam));
+        assert!(same("PLANT\\jane", "cn=J,dc=x", &sam));
+        for bound in ["jane@plant.example", "PLANT\\jane", "jane"] {
+            assert!(!same(
+                bound,
+                "cn=Boss,dc=x",
+                &attrs("sAMAccountName", "boss")
+            ));
+            assert!(!same(bound, "cn=Boss,dc=x", &none));
+        }
     }
 
     #[tokio::test]
