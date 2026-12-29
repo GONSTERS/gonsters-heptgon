@@ -10,7 +10,7 @@ web="$root/crates/heptgon-ui/web/dist"
 rm -rf "$web"
 docker build -f "$root/deploy/containers/Dockerfile" --target web-files --output "type=local,dest=$web" "$root"
 # shellcheck disable=SC2086
-docker run --rm ${DOCKER_RUN_ARGS:-} -v "$root:/src" -w /src -e CARGO_TARGET_DIR=/tmp/target rust:1.100.1-slim-bookworm bash -c '
+docker run --rm ${DOCKER_RUN_ARGS:-} -v "$root:/src" -w /src -e CARGO_TARGET_DIR=/tmp/target rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a bash -c '
   set -euo pipefail
   apt-get update -qq >/dev/null
   apt-get install -y -qq --no-install-recommends curl ca-certificates dpkg-dev binutils lintian >/dev/null 2>&1
