@@ -32,12 +32,12 @@ jobs:
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       # No build cache here: other jobs can write to it, and these files get signed.
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-deb@3.8.0,cargo-cyclonedx@0.5.10
-          fallback: none
-      # install-action has no cargo-generate-rpm.
-      - run: cargo install --locked cargo-generate-rpm@0.21.1
+      # install-action has no cargo-generate-rpm, and no cargo-deb of this version for aarch64.
+      - name: Packaging tools (from source, locked)
+        run: |
+          cargo install --locked cargo-deb@3.8.0
+          cargo install --locked cargo-generate-rpm@0.21.1
+          cargo install --locked cargo-cyclonedx@0.5.10
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
