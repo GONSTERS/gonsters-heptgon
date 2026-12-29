@@ -200,6 +200,8 @@ them elsewhere too. The queue in `/var/lib/heptgon/` is data in transit and is n
 
 To restore, install the same version, stop the services, run
 `sudo tar -C / -xpf heptgon-backup.tar`, check with `heptgonctl validate` and start them again.
+The archive keeps numeric owners only: on another machine, `chown` the files to the `heptgon` and
+`heptgon-ui` users again. `backup` ends with code 3 if a file had to be left out.
 
 ## Reloading the config
 

@@ -6,11 +6,13 @@
 mod backup;
 mod support;
 
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Read as _;
+use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use heptgon_config::Config;
@@ -170,7 +172,7 @@ fn import(
             0
         }
         Err(e) => {
-            let _ = writeln!(err, "{}: {e}", path.display());
+            let _ = writeln!(err, "{}: {}", path.display(), printable_lines(&e));
             EXIT_CONFIG
         }
     }
@@ -197,6 +199,50 @@ struct Api {
 const EXIT_CONFIG: u8 = 2;
 /// Exit code when the daemon answers but is not healthy.
 const EXIT_DEGRADED: u8 = 3;
+
+/// Most bytes of an answer of the daemon that are read.
+const MAX_ANSWER: usize = 64 << 20;
+
+/// Reads to the end, not past `most` bytes and not after `until`: whatever holds the port need
+/// not be the daemon.
+fn read_answer(
+    mut from: impl std::io::Read,
+    most: usize,
+    until: Instant,
+) -> Result<String, String> {
+    let (mut raw, mut chunk) = (Vec::new(), [0_u8; 16 * 1024]);
+    loop {
+        let n = from
+            .read(&mut chunk)
+            .map_err(|e| format!("cannot read the answer: {}", e.kind()))?;
+        if n == 0 {
+            return String::from_utf8(raw).map_err(|_| "the answer is not text".to_owned());
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if raw.len() > most || Instant::now() > until {
+            return Err("the answer is too long or too slow".to_owned());
+        }
+    }
+}
+
+/// [`printable`] for a text of several lines.
+fn printable_lines(text: &str) -> String {
+    text.lines().map(printable).collect::<Vec<_>>().join("\n")
+}
+
+/// The JSON of an answer with DEL and the C1 characters written as escapes: it means the same,
+/// and a terminal does not act on it. JSON itself escapes the other control characters.
+fn escape_c1(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if matches!(c, '\u{7f}'..='\u{9f}') {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 
 /// One blocking request over plain HTTP. Only loopback is allowed, because the token travels in
 /// the clear (TLS for the API is Phase 4).
@@ -230,10 +276,7 @@ fn http_call(
     stream
         .write_all(request.as_bytes())
         .map_err(|e| format!("cannot send the request: {}", e.kind()))?;
-    let mut raw = String::new();
-    stream
-        .read_to_string(&mut raw)
-        .map_err(|e| format!("cannot read the answer: {}", e.kind()))?;
+    let raw = read_answer(stream, MAX_ANSWER, Instant::now() + 6 * timeout)?;
     let (head, body) = raw
         .split_once("\r\n\r\n")
         .ok_or("the daemon sent a malformed answer")?;
@@ -288,7 +331,7 @@ fn resolve(api: &Api, err: &mut dyn Write) -> Result<(SocketAddr, String), u8> {
                 token_path = c.node.api.token_path();
             }
             Err(e) => {
-                let _ = writeln!(err, "{e}");
+                let _ = writeln!(err, "{}", printable_lines(&e.to_string()));
                 return Err(EXIT_CONFIG);
             }
         }
@@ -469,7 +512,7 @@ fn status(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Err(code) => return code,
     };
     if api.json {
-        let _ = writeln!(out, "{}", a.body);
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
     } else {
         render_status(&a.json, out);
     }
@@ -488,7 +531,7 @@ fn list(api: &Api, kind: &str, id: Option<&str>, out: &mut dyn Write, err: &mut 
         Err(code) => return code,
     };
     if api.json {
-        let _ = writeln!(out, "{}", a.body);
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
         return 0;
     }
     let one = std::slice::from_ref(&a.json);
@@ -528,7 +571,7 @@ fn test_read(
         Err(code) => return code,
     };
     if api.json {
-        let _ = writeln!(out, "{}", a.body);
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
     }
     let mut all_good = true;
     for r in items(a.json.get("results").unwrap_or(&serde_json::Value::Null)) {
@@ -566,7 +609,7 @@ fn browse(api: &Api, id: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Err(code) => return code,
     };
     if api.json {
-        let _ = writeln!(out, "{}", a.body);
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
         return 0;
     }
     for n in items(a.json.get("nodes").unwrap_or(&serde_json::Value::Null)) {
@@ -589,7 +632,7 @@ fn reload(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Err(code) => return code,
     };
     if api.json {
-        let _ = writeln!(out, "{}", a.body);
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
     }
     if a.code == 422 {
         if !api.json {
@@ -665,7 +708,7 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             check_secrets,
         } => match Config::load(file) {
             Err(e) => {
-                let _ = writeln!(err, "{e}");
+                let _ = writeln!(err, "{}", printable_lines(&e.to_string()));
                 EXIT_CONFIG
             }
             Ok(config) => {
@@ -1078,5 +1121,19 @@ mod tests {
         let (code, out, _) = exec(&["heptgonctl", "schema"]);
         assert_eq!(code, 0);
         assert!(out.starts_with('{') && out.ends_with("}\n"));
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_is_bounded_and_prints_no_control_character() {
+        let soon = Instant::now() + Duration::from_secs(5);
+        assert_eq!(read_answer(&b"ok"[..], 10, soon).unwrap(), "ok");
+        assert!(read_answer(std::io::repeat(b'a'), 1 << 20, soon).is_err());
+        assert_eq!(escape_c1("\"a\u{9b}b\u{7f}\""), "\"a\\u009bb\\u007f\"");
+        assert_eq!(printable_lines("a\u{1b}[2J\nb"), "a\u{fffd}[2J\nb");
     }
 }

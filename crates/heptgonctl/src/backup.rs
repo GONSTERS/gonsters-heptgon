@@ -71,9 +71,10 @@ fn add(
     parent: BorrowedFd<'_>,
     name: &OsStr,
     path: &Path,
-    files: &mut u64,
+    files: &mut Counts,
     err: &mut dyn Write,
 ) -> io::Result<()> {
+    let shown = || crate::printable(&path.display().to_string());
     // NONBLOCK: opening a pipe would wait for its other end.
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
@@ -81,6 +82,11 @@ fn add(
         Ok(fd) => Some(File::from(fd)),
         // A link, or a socket.
         Err(Errno::LOOP | Errno::NXIO) => None,
+        // Removed since the directory was listed.
+        Err(Errno::NOENT) if path.parent().is_some_and(|p| p != Path::new("/")) => {
+            files.missed += 1;
+            return writeln!(err, "left out, gone meanwhile: {}", shown());
+        }
         Err(e) => return Err(e.into()),
     };
     let opened = match opened {
@@ -91,13 +97,14 @@ fn add(
         None => None,
     };
     let Some((file, meta)) = opened else {
-        writeln!(err, "left out, not a file or directory: {}", path.display())?;
+        writeln!(err, "left out, not a file or directory: {}", shown())?;
         return Ok(());
     };
-    let stored = path
-        .to_str()
-        .ok_or_else(|| io::Error::other("a file name is not UTF-8"))?
-        .trim_start_matches('/');
+    let Some(stored) = path.to_str() else {
+        files.missed += 1;
+        return writeln!(err, "left out, its name is not UTF-8: {}", shown());
+    };
+    let stored = stored.trim_start_matches('/');
     if meta.is_dir() {
         out.write_all(&header(&format!("{stored}/"), &meta, 0, b'5')?)?;
         let mut names = Vec::new();
@@ -120,13 +127,13 @@ fn add(
         }
         let padding = size.next_multiple_of(BLOCK as u64) - size;
         io::copy(&mut io::repeat(0).take(padding), out)?;
-        *files += 1;
+        files.files += 1;
     }
     Ok(())
 }
 
-fn write_archive(out: &mut dyn Write, dirs: &[PathBuf], err: &mut dyn Write) -> io::Result<u64> {
-    let mut files = 0;
+fn write_archive(out: &mut dyn Write, dirs: &[PathBuf], err: &mut dyn Write) -> io::Result<Counts> {
+    let mut files = Counts::default();
     for dir in dirs {
         add(out, CWD, dir.as_os_str(), dir, &mut files, err)
             .map_err(|e| io::Error::other(format!("{}: {e}", dir.display())))?;
@@ -172,21 +179,35 @@ pub(crate) fn backup(
         }
     };
     match write_archive(&mut io::BufWriter::new(archive), &dirs, err) {
-        Ok(files) => {
+        Ok(Counts { files, missed }) => {
             let _ = writeln!(out, "{}: {files} files", file.display());
             let _ = writeln!(
                 err,
                 "The archive holds passwords and keys. Keep it as safe as the gateway."
             );
+            if missed > 0 {
+                let _ = writeln!(err, "NOT complete: {missed} left out, see above");
+                return EXIT_INCOMPLETE;
+            }
             0
         }
         Err(e) => {
             // Half a backup must not look like one.
             let _ = fs::remove_file(file);
-            let _ = writeln!(err, "{e}");
+            let _ = writeln!(err, "{}", crate::printable(&e.to_string()));
             1
         }
     }
+}
+
+/// A file that could not be stored was left out: the archive is there, but not complete.
+const EXIT_INCOMPLETE: u8 = 3;
+
+/// Counts of one archive.
+#[derive(Default)]
+struct Counts {
+    files: u64,
+    missed: u64,
 }
 
 #[cfg(test)]
@@ -303,5 +324,23 @@ mod tests {
         assert_eq!(&archive[100..107], b"0002750");
         assert_eq!(&archive[BLOCK + 100..BLOCK + 107], b"0000755");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_stored_is_left_out_and_told_without_control_characters() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let root = std::env::temp_dir().join(format!("heptgon-backup-odd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("etc");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("good"), "x").unwrap();
+        fs::write(dir.join(OsStr::from_bytes(b"bad\xff\x1b")), "x").unwrap();
+        let file = root.join("b.tar");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(backup(&file, &[dir], &mut out, &mut err), EXIT_INCOMPLETE);
+        assert!(file.exists(), "the rest is in the archive");
+        assert!(String::from_utf8_lossy(&out).ends_with("1 files\n"));
+        assert!(!err.contains(&0x1b));
+        let _ = fs::remove_dir_all(root);
     }
 }
