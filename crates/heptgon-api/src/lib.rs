@@ -9,20 +9,28 @@
 use std::future::Future;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use heptgon_config::MAX_CONFIG_BYTES;
 use heptgon_config::secret::Secret;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 
 /// One connection, as shown by `heptgonctl status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -618,6 +626,28 @@ pub const ROUTES: &[(&str, &str)] = &[
 struct App<S> {
     token: String,
     source: Arc<S>,
+    /// When the last refusal was logged, and how many were not since.
+    refused: Mutex<(Option<Instant>, u64)>,
+    checking: Arc<Semaphore>,
+}
+
+impl<S> App<S> {
+    /// One audit line a second for refused requests: anyone on this machine can cause them.
+    fn denied(&self) {
+        let Ok(mut refused) = self.refused.lock() else {
+            return;
+        };
+        if refused
+            .0
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            refused.1 += 1;
+            return;
+        }
+        let left_out = refused.1;
+        *refused = (Some(Instant::now()), 0);
+        tracing::warn!(target: "audit", action = "auth", result = "denied", left_out, "audit");
+    }
 }
 
 /// A fresh random token: 32 bytes as 64 hex digits.
@@ -707,7 +737,7 @@ fn audit(actor: &str, action: &str, target: &str, result: &str) {
 macro_rules! guarded {
     ($app:expr, $headers:expr, $body:expr) => {{
         if !authorized(&$headers, &$app.token) {
-            tracing::warn!(target: "audit", action = "auth", result = "denied", "audit");
+            $app.denied();
             return unauthorized();
         }
         $body
@@ -889,7 +919,14 @@ async fn config_check<S: StatusSource>(
             Ok(body) => {
                 // It parses the file and reads the files it names: not on an async worker.
                 let source = Arc::clone(&app.source);
-                let check = tokio::task::spawn_blocking(move || source.check(&body)).await;
+                // One at a time. A caller that gives up leaves the queue; a check that has
+                // started keeps its turn until it ends.
+                let turn = Arc::clone(&app.checking).acquire_owned().await;
+                let check = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    source.check(&body)
+                })
+                .await;
                 let ok = check
                     .as_ref()
                     .is_ok_and(|c| c.diagnostics.is_empty() && c.refused.is_none());
@@ -1155,11 +1192,33 @@ async fn reload<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: Header
     })
 }
 
+/// Open connections at once. All clients are on this machine.
+const MAX_CONNECTIONS: usize = 64;
+/// Time for a request head, also between two requests of one connection.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Refuses a request without the token before its body is read.
+async fn token_first<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !authorized(request.headers(), &app.token) {
+        app.denied();
+        return unauthorized();
+    }
+    next.run(request).await
+}
+
 /// The router, for tests and for [`serve`].
 pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
+    let app = Arc::new(App {
+        token,
+        source,
+        refused: Mutex::new((None, 0)),
+        checking: Arc::new(Semaphore::new(1)),
+    });
     Router::new()
-        .route("/healthz", get(healthz))
-        .route("/readyz", get(readyz::<S>))
         .route("/metrics", get(metrics::<S>))
         .route("/v1/status", get(status::<S>))
         .route("/v1/connections", get(connections::<S>))
@@ -1192,7 +1251,10 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
             "/v1/secrets/{name}",
             put(put_secret::<S>).layer(DefaultBodyLimit::max(MAX_SECRET_BODY_BYTES)),
         )
-        .with_state(Arc::new(App { token, source }))
+        .route_layer(from_fn_with_state(Arc::clone(&app), token_first::<S>))
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz::<S>))
+        .with_state(app)
 }
 
 /// Serves the API on `listener` until `shutdown` completes.
@@ -1205,9 +1267,47 @@ pub async fn serve<S: StatusSource>(
     source: Arc<S>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    axum::serve(listener, router(token, source))
-        .with_graceful_shutdown(shutdown)
-        .await
+    let app = router(token, source);
+    let (stopping, stopped) = watch::channel(false);
+    let mut connections = JoinSet::new();
+    let mut shutdown = pin!(shutdown);
+    loop {
+        tokio::select! {
+            // In this order, so that a connection that has ended does not count for a new one.
+            biased;
+            () = &mut shutdown => break,
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        connections.spawn(serve_connection(stream, app.clone(), stopped.clone()));
+                    }
+                    // Out of descriptors, for example: wait instead of spinning.
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+        }
+    }
+    drop(listener);
+    let _ = stopping.send(true);
+    while connections.join_next().await.is_some() {}
+    Ok(())
+}
+
+async fn serve_connection(stream: TcpStream, app: Router, mut stopped: watch::Receiver<bool>) {
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+    let mut connection = pin!(connection);
+    let stopping = async {
+        let _ = stopped.changed().await;
+    };
+    tokio::select! {
+        _ = connection.as_mut() => return,
+        () = stopping => connection.as_mut().graceful_shutdown(),
+    }
+    let _ = connection.await;
 }
 
 #[cfg(test)]
@@ -1531,6 +1631,23 @@ mod tests {
         assert_eq!(code, 413);
         let (code, _, _) = post_raw(addr, "/v1/config/check", None, "a: 1").await;
         assert_eq!(code, 401);
+    }
+
+    #[tokio::test]
+    async fn a_request_without_the_token_is_refused_before_its_body() {
+        let (addr, _stop) = start("secret").await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        // The body never comes: the answer must not wait for it.
+        s.write_all(b"POST /v1/config/check HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n")
+            .await
+            .unwrap();
+        let mut start = [0u8; 12];
+        let read = s.read_exact(&mut start);
+        tokio::time::timeout(std::time::Duration::from_secs(5), read)
+            .await
+            .expect("an answer without the body")
+            .unwrap();
+        assert_eq!(&start, b"HTTP/1.1 401");
     }
 
     #[tokio::test]

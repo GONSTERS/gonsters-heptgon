@@ -1336,6 +1336,8 @@ dependencies = [
  "axum",
  "getrandom 0.4.4",
  "heptgon-config",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde-saphyr",
  "serde_json",

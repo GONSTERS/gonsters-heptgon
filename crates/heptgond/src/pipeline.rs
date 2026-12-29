@@ -4,6 +4,7 @@
 //! downgrades non-finite floats, and assigns the daemon epoch and per-point sequence number.
 //! Transforms (scale, bit, deadband, heartbeat, stale) are in [`crate::transform`].
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -613,7 +614,7 @@ fn build_opcua(
     };
     // Files are read once at start; errors name the path and the kind of failure, never the content.
     let read = |what: &str, path: &std::path::Path| {
-        heptgon_config::read_small_file(path).map_err(|e| {
+        read_counted(path).map_err(|e| {
             fail(
                 what,
                 format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -799,7 +800,7 @@ fn build_mqtt(
     let tls = if m.url.tls {
         let ca_pem = match &m.ca_file {
             None => None,
-            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+            Some(path) => Some(read_counted(path).map_err(|e| {
                 fail(
                     "ca_file",
                     format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -876,7 +877,7 @@ fn build_sparkplug(
     let tls = if s.url.tls {
         let ca_pem = match &s.ca_file {
             None => None,
-            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| {
+            Some(path) => Some(read_counted(path).map_err(|e| {
                 fail(
                     "ca_file",
                     format!("cannot read '{}': {}", path.display(), e.kind()),
@@ -986,12 +987,33 @@ fn build_processor(
     }
 }
 
+/// The most that the files named by all connections of one configuration may take.
+const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+thread_local! {
+    /// Read by the connectors built on this thread since `build_plan` started.
+    static FILE_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn read_counted(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let bytes = heptgon_config::read_small_file(path)?;
+    FILE_BYTES.set(FILE_BYTES.get().saturating_add(bytes.len()));
+    Ok(bytes)
+}
+
 /// Builds every connector. A wrong point address is reported here, before anything starts.
 pub(crate) fn build_plan(config: &Config) -> Result<Vec<ConnectionPlan>, ConnectorError> {
     let mut plans = Vec::new();
+    FILE_BYTES.set(0);
     for conn in &config.connections {
         let specs = point_specs(conn);
         let connector = build_connector(&config.node, conn, &specs)?;
+        // Every connector keeps its own copy of the files it names.
+        if FILE_BYTES.get() > MAX_FILE_BYTES {
+            return Err(ConnectorError::Config(format!(
+                "the certificate and key files of the connections are over {MAX_FILE_BYTES} bytes together"
+            )));
+        }
         plans.push(ConnectionPlan {
             id: conn.id.clone(),
             specs,

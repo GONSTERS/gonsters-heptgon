@@ -625,7 +625,7 @@ What happens to each part, matched by `id`:
 | Removed connection or sink | Stopped. A removed connection publishes a final `stopped` state. Retained messages of removed points stay on the broker. |
 | Unchanged | Not touched. |
 
-`node.id`, `node.enterprise`, `node.site`, `node.hierarchy`, `node.standby` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409).
+`node.id`, `node.enterprise`, `node.site`, `node.hierarchy`, `node.standby` and `node.api` cannot change in a running daemon: the reload is refused with `reload_refused` (409). Restart the daemon for those. A second reload while one runs gets `reload_busy` (409). On a standby, a change to the first `mqtt-json` sink needs a restart too: the standby watches its broker.
 
 If a new or changed sink cannot be set up, the whole reload is undone and fails with `reload_undone` (500): the old config runs. If an old sink then does not start again, the code is `internal` (500) and `heptgond` needs a restart.
 

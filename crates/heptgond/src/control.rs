@@ -54,6 +54,8 @@ pub(crate) struct Backend {
     last_test_read: Mutex<HashMap<String, Instant>>,
     /// Set while a draft is tested: one at a time.
     draft_busy: Arc<AtomicBool>,
+    /// One flag for each saved connection that a test or a browse uses.
+    saved_busy: Mutex<HashMap<String, Arc<AtomicBool>>>,
     mapper: Arc<Mutex<Mapper>>,
     state_dir: PathBuf,
     secrets: Store,
@@ -83,6 +85,7 @@ impl Backend {
             reload_busy: Arc::new(AtomicBool::new(false)),
             last_test_read: Mutex::new(HashMap::new()),
             draft_busy: Arc::new(AtomicBool::new(false)),
+            saved_busy: Mutex::new(HashMap::new()),
             mapper,
             secrets: Store::new(&state_dir),
             state_dir,
@@ -565,6 +568,38 @@ fn draft_connection(
 
 impl Backend {
     /// At most one test read or browse per second per key (they open a connection to the source).
+    /// A test of a saved connection: one at a time for each, with a capped timeout, and never on
+    /// a serial line, which the running connection holds.
+    fn start_saved(
+        &self,
+        conn: &ConnectionConfig,
+    ) -> Result<(BusyGuard, ConnectionConfig), ApiError> {
+        if serial_device(conn).is_some() {
+            return Err(ApiError::new(
+                409,
+                "serial_in_use",
+                "the running connection holds the serial port: see its values instead",
+            ));
+        }
+        let busy = self
+            .saved_busy
+            .lock()
+            .map_err(|_| ApiError::new(500, "internal", "state poisoned"))?
+            .entry(conn.id.to_string())
+            .or_default()
+            .clone();
+        if busy.swap(true, Ordering::SeqCst) {
+            return Err(ApiError::new(
+                409,
+                "test_busy",
+                "a test of this connection is running",
+            ));
+        }
+        let mut conn = conn.clone();
+        conn.schedule.timeout = conn.schedule.timeout.min(DRAFT_TIMEOUT_CAP);
+        Ok((BusyGuard(busy), conn))
+    }
+
     fn rate_limit(&self, key: &str) -> Result<(), ApiError> {
         let mut last = self
             .last_test_read
@@ -773,6 +808,8 @@ impl StatusSource for Backend {
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(&format!("browse:{connection}"))?;
+        let (_busy, conn) = self.start_saved(conn)?;
+        let conn = &conn;
         let connector = temporary(&config.node, conn, &point_specs(conn))
             .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
         browse_once(conn, connector).await
@@ -792,6 +829,8 @@ impl StatusSource for Backend {
             .find(|c| c.id.as_str() == connection)
             .ok_or_else(|| ApiError::not_found("connection"))?;
         self.rate_limit(connection)?;
+        let (_busy, conn) = self.start_saved(conn)?;
+        let conn = &conn;
         let selected = select(conn, &points)?;
         let all = point_specs(conn);
         let specs: Vec<_> = selected.iter().map(|&i| all[i].clone()).collect();

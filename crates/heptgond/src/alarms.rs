@@ -39,10 +39,20 @@ impl Alarms {
             .unwrap_or_else(|| entry.message.clone());
         let key = (entry.connection.clone(), entry.source.clone(), what);
         if self.latest.len() >= MAX_ALARMS && !self.latest.contains_key(&key) {
-            // The one that is over, else any: the oldest first.
+            // From the connection that holds the most, so that a noisy one loses its own: the
+            // one that is over, else any, the oldest first.
+            let mut held: HashMap<&str, usize> = HashMap::new();
+            for (connection, _, _) in self.latest.keys() {
+                *held.entry(connection).or_default() += 1;
+            }
+            let noisy = held
+                .into_iter()
+                .max_by_key(|(c, n)| (*n, *c))
+                .map(|(c, _)| c);
             let oldest = self
                 .latest
                 .iter()
+                .filter(|((c, _, _), _)| noisy == Some(c.as_str()))
                 .min_by_key(|(_, (n, e))| (e.active == Some(true), *n))
                 .map(|(k, _)| k.clone());
             if let Some(oldest) = oldest {
@@ -88,6 +98,19 @@ mod tests {
             },
             edge_ts: UtcTime::now(),
         }
+    }
+
+    #[test]
+    fn a_noisy_connection_loses_its_own_alarms_first() {
+        let mut alarms = Alarms::default();
+        let mut quiet = report("quiet", Some(true));
+        quiet.connection = Segment::new("c2").unwrap();
+        alarms.put(&quiet);
+        for n in 0..MAX_ALARMS * 2 {
+            alarms.put(&report(&format!("s{n}"), Some(true)));
+        }
+        assert!(alarms.list().iter().any(|e| e.source == "quiet"));
+        assert_eq!(alarms.list().len(), MAX_ALARMS);
     }
 
     #[test]

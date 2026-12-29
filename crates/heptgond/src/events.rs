@@ -7,6 +7,8 @@ use heptgon_core::time::UtcTime;
 
 /// Most events kept.
 const CAPACITY: usize = 500;
+/// Most kept of one kind of event for one target: a flapping device must not push the rest out.
+const PER_TARGET: usize = 50;
 
 /// A bounded log; the oldest event goes first.
 #[derive(Debug, Default)]
@@ -24,6 +26,12 @@ impl EventLog {
         code: Option<&str>,
     ) {
         self.last_id += 1;
+        let same = |e: &EventRecord| e.kind == kind && e.target == target;
+        if self.entries.iter().filter(|e| same(e)).count() >= PER_TARGET
+            && let Some(oldest) = self.entries.iter().position(same)
+        {
+            self.entries.remove(oldest);
+        }
         if self.entries.len() == CAPACITY {
             self.entries.pop_front();
         }
@@ -51,6 +59,19 @@ impl EventLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_noisy_target_does_not_push_the_others_out() {
+        let mut log = EventLog::default();
+        log.push("sink", "cloud", Some("down"), None);
+        for _ in 0..1000 {
+            log.push("source_clock", "plc", Some("bad"), None);
+        }
+        let all = log.after(0);
+        assert_eq!(all[0].target, "cloud");
+        assert_eq!(all.len(), 1 + PER_TARGET);
+        assert_eq!(all.last().map(|e| e.id), Some(1001));
+    }
 
     #[test]
     fn the_log_keeps_the_newest_500_and_reports_the_oldest_id() {
