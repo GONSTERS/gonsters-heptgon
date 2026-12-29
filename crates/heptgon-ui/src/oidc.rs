@@ -391,10 +391,12 @@ fn identity(
     }
     let usable =
         |name: &&str| (1..=128).contains(&name.chars().count()) && crate::proposals::plain(name);
-    let name = text(&settings.user_claim)
-        .filter(usable)
-        .or_else(|| text("sub").filter(usable))
-        .ok_or(SsoError::Refused)?;
+    // People can often change their name at the provider, never `sub`: the audit holds both.
+    let subject = text("sub").filter(usable).ok_or(SsoError::Refused)?;
+    let name = match text(&settings.user_claim).filter(usable) {
+        Some(name) if name != subject => format!("{name} ({subject})"),
+        _ => subject.to_owned(),
+    };
     let held = list(&settings.role_claim);
     let member = |listed: &[String]| listed.iter().any(|l| held.contains(&l.as_str()));
     let role = if member(&settings.engineers) {
@@ -476,7 +478,10 @@ mod tests {
             }
             identity(&settings(), &claims, "n", 1000)
         };
-        assert_eq!(read(json!({})), Ok(("oidc:jane".into(), Role::Engineer)));
+        assert_eq!(
+            read(json!({})),
+            Ok(("oidc:jane (1)".into(), Role::Engineer))
+        );
         assert_eq!(
             read(json!({"groups": "view", "preferred_username": null})),
             Ok(("oidc:1".into(), Role::Viewer))
@@ -484,7 +489,7 @@ mod tests {
         assert_eq!(read(json!({"groups": ["Eng"]})), Err(SsoError::NoRole));
         assert_eq!(
             read(json!({"aud": ["heptgon", "other"], "azp": "heptgon"})),
-            Ok(("oidc:jane".into(), Role::Engineer))
+            Ok(("oidc:jane (1)".into(), Role::Engineer))
         );
         for bad in [
             json!({"iss": "https://other.example"}),

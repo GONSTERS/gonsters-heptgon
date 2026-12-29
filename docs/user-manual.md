@@ -58,10 +58,13 @@ internet.
 
 If your plant has connected a directory (LDAP or Active Directory), sign in with your directory
 name and password in the same form. Your name is shown as `ldap:name`. Change that password in the
-directory, not here. These accounts cannot create agent tokens.
+directory, not here. These accounts cannot create agent tokens, and cannot add or change local
+accounts.
 
 If you see **Sign in with SSO**, select it to sign in at your company's sign-in page. Your name is
-shown as `oidc:name`. **Sign out** does not sign you out of that page.
+shown as `oidc:name (identifier)`; the identifier is the one your sign-in provider keeps for you.
+**Sign out** does not sign you out of that page. These accounts cannot create agent tokens, and
+cannot add or change local accounts.
 
 ## First start on a new gateway
 

@@ -58,10 +58,13 @@ dimuat dari internet.
 
 Kalau pabrikmu sudah menyambungkan direktori (LDAP atau Active Directory), masuk dengan nama dan
 kata sandi direktori di formulir yang sama. Namamu tampil sebagai `ldap:nama`. Kata sandi itu diganti
-di direktori, bukan di sini. Akun seperti ini tidak bisa membuat token agen.
+di direktori, bukan di sini. Akun seperti ini tidak bisa membuat token agen, dan tidak bisa menambah
+atau mengubah akun lokal.
 
 Kalau ada tombol **Masuk dengan SSO**, pilih tombol itu untuk masuk lewat halaman masuk
-perusahaanmu. Namamu tampil sebagai `oidc:nama`. **Keluar** tidak mengeluarkanmu dari halaman itu.
+perusahaanmu. Namamu tampil sebagai `oidc:nama (pengenal)`; pengenal itu milikmu di penyedia masuk.
+**Keluar** tidak mengeluarkanmu dari halaman itu. Akun seperti ini tidak bisa membuat token agen, dan
+tidak bisa menambah atau mengubah akun lokal.
 
 ## Pertama kali pada gateway baru
 
