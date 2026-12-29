@@ -148,6 +148,22 @@ async fn no_row_is_bad_and_more_than_one_row_is_an_error() {
 }
 
 #[tokio::test]
+async fn a_row_too_large_is_refused_before_it_is_fetched() {
+    let Some(at) = server() else { return };
+    let points = vec![spec("i4", DataType::Int32)];
+    // Two columns that no point reads count too; a query may end in a comment or a semicolon.
+    for tail in ["", ";", " -- the line", ";\n"] {
+        let small = format!("select 1 as i4, repeat('x', 1000) as t{tail}");
+        let c = connect(&at, "reader", &small, &points).await.unwrap();
+        assert_eq!(c.read(&points).await.unwrap()[0].value, Some(Value::I32(1)));
+    }
+    let large = "select 1 as i4, repeat('x', 2000000) as t";
+    let c = connect(&at, "reader", large, &points).await.unwrap();
+    let refused = c.read(&points).await.unwrap_err();
+    assert!(refused.to_string().contains("larger than"), "{refused}");
+}
+
+#[tokio::test]
 async fn nothing_can_be_written_even_by_a_user_that_may() {
     let Some(at) = server() else { return };
     let points = vec![spec("i4", DataType::Int32)];
@@ -162,8 +178,11 @@ async fn nothing_can_be_written_even_by_a_user_that_may() {
         .await
         .is_err()
     );
-    // A write inside a `with` is stopped by the read only transaction.
+    // A write inside a `with` is not accepted: the query has to work as a part of another one.
     let query = "with u as (update press set i4 = 0 returning i4) select i4 from u";
+    assert!(connect(&at, "careless", query, &points).await.is_err());
+    // A write that a function does is stopped by the read only transaction.
+    let query = "select lo_create(0)::text::int4 as i4";
     let e = match connect(&at, "careless", query, &points).await {
         Ok(c) => c.read(&points).await.unwrap_err(),
         Err(e) => e,

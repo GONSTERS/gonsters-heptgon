@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Client, Config, NoTls, Row, Statement};
+use tokio_postgres::{Client, Config, IsolationLevel, NoTls, Row, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use tokio_stream::StreamExt as _;
 
@@ -32,6 +32,8 @@ const STATEMENT_TIMEOUT_MS: u32 = 8000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A longer text, byte or JSON value is not published: a plugin message holds 1 MiB.
 const MAX_CELL: usize = 64 * 1024;
+/// A larger row, as text, is not fetched: it would be held in memory whole.
+const MAX_ROW: usize = 1 << 20;
 
 /// How to reach the server and what to ask it.
 #[derive(Clone)]
@@ -178,6 +180,18 @@ fn tls_connector(ca_file: Option<&str>) -> Result<MakeRustlsConnect, ConnectorEr
 struct Session {
     client: Client,
     statement: Statement,
+    /// The size of what `statement` would return, asked first.
+    size: Statement,
+}
+
+/// The query for the text size of its largest row, of at most two. A query may end in a
+/// semicolon or a comment.
+fn size_query(query: &str) -> String {
+    let query = query.trim_end().trim_end_matches(';');
+    format!(
+        "select max(octet_length(heptgon_row::text)) from \
+         (select * from (\n{query}\n) as heptgon_query limit 2) as heptgon_row"
+    )
 }
 
 /// Polls one query.
@@ -261,7 +275,15 @@ impl SqlConnector {
         {
             return Err(config(format!("the query has no column '{missing}'")));
         }
-        Ok(Session { client, statement })
+        let size = client
+            .prepare(&size_query(&o.query))
+            .await
+            .map_err(|e| failed("query", &e))?;
+        Ok(Session {
+            client,
+            statement,
+            size,
+        })
     }
 }
 
@@ -272,9 +294,22 @@ async fn one_row(session: &mut Session) -> Result<Option<Row>, ConnectorError> {
         .client
         .build_transaction()
         .read_only(true)
+        // The row that is fetched is the one that was measured.
+        .isolation_level(IsolationLevel::RepeatableRead)
         .start()
         .await
         .map_err(query)?;
+    let size: Option<i32> = tx
+        .query_one(&session.size, &[])
+        .await
+        .and_then(|r| r.try_get(0))
+        .map_err(query)?;
+    if size.is_some_and(|bytes| usize::try_from(bytes).is_ok_and(|b| b > MAX_ROW)) {
+        tx.rollback().await.map_err(query)?;
+        return Err(ConnectorError::Protocol(
+            "the row of the query is larger than 1 MiB".into(),
+        ));
+    }
     let row = {
         let none: [i32; 0] = [];
         let mut rows = pin!(
