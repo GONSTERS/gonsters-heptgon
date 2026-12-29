@@ -208,6 +208,9 @@ async fn open(target: &Target) -> Result<Vec<Arc<PartitionClient>>, String> {
     Ok(partitions)
 }
 
+/// A request also ends near this size: a large one can time out again and again.
+const MAX_BATCH_BYTES: usize = 512 * 1024;
+
 enum Item {
     Message(Vec<u8>, Vec<u8>, Option<u64>),
     Stop,
@@ -301,10 +304,12 @@ impl KafkaEvents {
         let mut by_partition: BTreeMap<usize, Vec<(Record, Option<u64>)>> = BTreeMap::new();
         let now = now();
         let mut count = 0;
+        let mut bytes = 0;
         let mut next = Some(first);
         while let Some(item) = next.take() {
             match item {
                 Item::Message(key, value, token) => {
+                    bytes += key.len() + value.len();
                     let partition = partition_of(&key, self.partitions.len());
                     // The time of sending: retention by the source time would delete a replay.
                     let record = Record {
@@ -324,7 +329,7 @@ impl KafkaEvents {
                     break;
                 }
             }
-            if count < self.batch_max {
+            if count < self.batch_max && bytes < MAX_BATCH_BYTES {
                 next = self.rx.try_recv().ok();
             }
         }
@@ -471,5 +476,37 @@ mod tests {
             password: Password::new("hunter2".into()),
         };
         assert!(!format!("{login:?}").contains("hunter2"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_of_large_values_ends_early() {
+        let (publisher, mut events) = connect(Options {
+            brokers: vec!["127.0.0.1:9092".into()],
+            topic: "t".into(),
+            tls: None,
+            login: None,
+            batch_max: 100,
+            timeout: Duration::from_secs(1),
+        })
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        events.partitions.clear();
+        runtime.block_on(async {
+            for _ in 0..3 {
+                let value = vec![0; MAX_BATCH_BYTES];
+                let item = Item::Message(b"k".to_vec(), value, None);
+                publisher.tx.send(item).await.unwrap();
+            }
+            events.gather().await;
+        });
+        assert_eq!(events.work[0].records.len(), 1);
     }
 }

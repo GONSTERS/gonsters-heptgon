@@ -11,6 +11,7 @@ use heptgon_mqtt::client::{Events, LinkError, LinkEvent, Password, Publisher, Tl
 use heptgon_mqtt::message::Message;
 use heptgon_sink_json::row::{Row, RowValue, row};
 use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 use tokio::time::timeout;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::error::SqlState;
@@ -62,6 +63,9 @@ pub fn table_name_ok(name: &str) -> bool {
     let parts: Vec<_> = name.split('.').collect();
     parts.len() <= 2 && parts.iter().all(|p| part(p))
 }
+
+/// A statement also ends near this size: a large one can time out again and again.
+const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 struct Target {
     config: Config,
@@ -134,20 +138,25 @@ fn refuses_data(code: Option<&SqlState>) -> bool {
     code.is_some_and(|c| c.code().starts_with("22") || c.code().starts_with("23"))
 }
 
-async fn open(target: &Target) -> Result<Client, String> {
+async fn open(target: &Target) -> Result<(Client, AbortHandle), String> {
     let failed = |e: tokio_postgres::Error| reason("connect", &e);
-    match &target.tls {
+    let (client, task) = match &target.tls {
         Some(tls) => {
             let (client, connection) = target.config.connect(tls.clone()).await.map_err(failed)?;
-            tokio::spawn(connection);
-            Ok(client)
+            (client, tokio::spawn(connection).abort_handle())
         }
         None => {
             let (client, connection) = target.config.connect(NoTls).await.map_err(failed)?;
-            tokio::spawn(connection);
-            Ok(client)
+            (client, tokio::spawn(connection).abort_handle())
         }
-    }
+    };
+    // The server ends what the client has given up on.
+    let limit = target.timeout.as_millis().max(1);
+    client
+        .batch_execute(&format!("set statement_timeout = {limit}"))
+        .await
+        .map_err(failed)?;
+    Ok((client, task))
 }
 
 enum Item {
@@ -184,6 +193,15 @@ impl Publisher for PostgresPublisher {
 }
 
 type Batch = Vec<(Option<Row>, Option<u64>)>;
+
+/// The variable part of a row.
+fn size(row: &Row) -> usize {
+    let value = match &row.value {
+        RowValue::Text(text) => text.len(),
+        _ => 8,
+    };
+    row.asset.len() + row.point.len() + value
+}
 
 async fn insert(
     client: &Client,
@@ -238,6 +256,7 @@ pub struct PostgresEvents {
     target: Target,
     batch_max: usize,
     client: Option<Client>,
+    connection: Option<AbortHandle>,
     ready: VecDeque<LinkEvent>,
     work: VecDeque<Batch>,
     wait: Duration,
@@ -256,6 +275,7 @@ pub fn connect(options: Options) -> Result<(PostgresPublisher, PostgresEvents), 
         target: target(options)?,
         batch_max,
         client: None,
+        connection: None,
         ready: VecDeque::new(),
         work: VecDeque::new(),
         wait: Duration::ZERO,
@@ -271,16 +291,20 @@ impl PostgresEvents {
             return;
         };
         let mut batch = Batch::new();
+        let mut bytes = 0;
         let mut next = Some(first);
         while let Some(item) = next.take() {
             match item {
-                Item::Message(row, token) => batch.push((row, token)),
+                Item::Message(row, token) => {
+                    bytes += row.as_ref().map_or(0, size);
+                    batch.push((row, token));
+                }
                 Item::Stop => {
                     self.stopped = true;
                     break;
                 }
             }
-            if batch.len() < self.batch_max {
+            if batch.len() < self.batch_max && bytes < MAX_BATCH_BYTES {
                 next = self.rx.try_recv().ok();
             }
         }
@@ -291,6 +315,9 @@ impl PostgresEvents {
 
     fn lost(&mut self, reason: String) {
         self.client = None;
+        if let Some(task) = self.connection.take() {
+            task.abort();
+        }
         self.work.clear();
         self.wait = (self.wait * 2).clamp(RETRY_FIRST, RETRY_LAST);
         self.ready.push_back(LinkEvent::Disconnected { reason });
@@ -360,12 +387,13 @@ impl Events for PostgresEvents {
             }
             tokio::time::sleep(self.wait).await;
             match timeout(self.target.timeout, open(&self.target)).await {
-                Ok(Ok(client)) => {
+                Ok(Ok((client, task))) => {
                     // What was queued for the lost link is sent again by the sink.
                     while let Ok(item) = self.rx.try_recv() {
                         self.stopped |= matches!(item, Item::Stop);
                     }
                     self.client = Some(client);
+                    self.connection = Some(task);
                     return LinkEvent::Connected {
                         session_present: false,
                     };
@@ -399,6 +427,41 @@ mod tests {
         ] {
             assert!(!table_name_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_batch_of_large_values_ends_early() {
+        let (publisher, mut events) = connect(Options {
+            host: "127.0.0.1".into(),
+            port: 5432,
+            database: "d".into(),
+            username: "u".into(),
+            password: None,
+            table: "t".into(),
+            tls: None,
+            timeout: Duration::from_secs(1),
+            batch_max: 100,
+        })
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for seq in 0..3 {
+                let row = Row {
+                    ts_ms: 0,
+                    asset: "a".into(),
+                    point: "p".into(),
+                    value: RowValue::Text("x".repeat(MAX_BATCH_BYTES)),
+                    quality: "good".into(),
+                    seq,
+                    epoch: "e".into(),
+                };
+                publisher.put(Item::Message(Some(row), None)).await.unwrap();
+            }
+            events.gather().await;
+        });
+        assert_eq!(events.work[0].len(), 1);
     }
 
     #[test]
