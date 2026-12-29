@@ -25,6 +25,11 @@ pub(crate) fn supported(ty: &DataType) -> bool {
     !matches!(ty, DataType::DateTime | DataType::Array(_))
 }
 
+/// Largest value that is kept; the daemon takes no larger one.
+const MAX_VALUE: usize = 256 * 1024;
+/// Most elements a payload may have to be parsed: the tree is many times the size of the text.
+const MAX_ELEMENTS: usize = 65_536;
+
 /// A payload, parsed at most once: many points can read the same large message.
 pub(crate) struct Parsed<'a> {
     payload: &'a [u8],
@@ -41,8 +46,41 @@ impl<'a> Parsed<'a> {
 
     fn json(&self) -> Option<&Json> {
         self.json
-            .get_or_init(|| serde_json::from_slice(self.payload).ok())
+            .get_or_init(|| {
+                (elements(self.payload) <= MAX_ELEMENTS)
+                    .then(|| serde_json::from_slice(self.payload).ok())
+                    .flatten()
+            })
             .as_ref()
+    }
+}
+
+/// Commas and opening brackets outside strings: about the number of elements of the document.
+fn elements(json: &[u8]) -> usize {
+    let (mut count, mut in_string, mut escaped) = (0, false, false);
+    for &b in json {
+        if in_string {
+            in_string = b != b'"' || escaped;
+            escaped = b == b'\\' && !escaped;
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b',' | b'[' | b'{' => count += 1,
+                _ => {}
+            }
+        }
+    }
+    count
+}
+
+/// Whether `value` as text is over [`MAX_VALUE`].
+fn is_huge(value: &Json) -> bool {
+    match value {
+        Json::String(s) => s.len() > MAX_VALUE,
+        Json::Array(_) | Json::Object(_) => {
+            serde_json::to_vec(value).is_ok_and(|v| v.len() > MAX_VALUE)
+        }
+        _ => false,
     }
 }
 
@@ -54,6 +92,9 @@ pub(crate) fn extract(
 ) -> Result<Value, QualityReason> {
     let payload = parsed.payload;
     if pointer.is_none() {
+        if payload.len() > MAX_VALUE && matches!(ty, DataType::Bytes | DataType::String) {
+            return Err(QualityReason::TypeMismatch);
+        }
         match ty {
             DataType::Bytes => return Ok(Value::Bytes(payload.to_vec())),
             DataType::String => {
@@ -76,6 +117,10 @@ pub(crate) fn extract(
 
 fn convert(j: &Json, ty: &DataType) -> Result<Value, QualityReason> {
     let bad = || QualityReason::TypeMismatch;
+    // Before the clone: every point and the cache keep their own copy.
+    if matches!(ty, DataType::String | DataType::Json) && is_huge(j) {
+        return Err(bad());
+    }
     let int = |lo: i128, hi: i128| -> Result<i128, QualityReason> {
         let n = match j {
             Json::Number(n) => n
@@ -136,6 +181,37 @@ fn convert(j: &Json, ty: &DataType) -> Result<Value, QualityReason> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_value_too_large_to_keep_is_bad() {
+        let text = "a".repeat(MAX_VALUE + 1);
+        let quoted = format!("{{\"v\":\"{text}\"}}");
+        for (payload, pointer, ty) in [
+            (text.as_str(), None, DataType::String),
+            (text.as_str(), None, DataType::Bytes),
+            (quoted.as_str(), Some("/v"), DataType::String),
+            (quoted.as_str(), Some("/v"), DataType::Json),
+            (quoted.as_str(), None, DataType::Json),
+        ] {
+            assert_eq!(
+                x(payload, pointer, ty),
+                Err(QualityReason::TypeMismatch),
+                "{pointer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_document_of_very_many_elements_is_not_parsed() {
+        let many = format!("{{\"v\":1,\"a\":[{}0]}}", "0,".repeat(MAX_ELEMENTS));
+        assert_eq!(
+            x(&many, Some("/v"), DataType::Int32),
+            Err(QualityReason::TypeMismatch)
+        );
+        // Commas inside a string are not elements.
+        let text = format!("{{\"v\":1,\"s\":\"{}\"}}", ",".repeat(MAX_ELEMENTS * 2));
+        assert_eq!(x(&text, Some("/v"), DataType::Int32), Ok(Value::I32(1)));
+    }
 
     fn x(payload: &str, ptr: Option<&str>, ty: DataType) -> Result<Value, QualityReason> {
         extract(&Parsed::new(payload.as_bytes()), ptr, &ty)

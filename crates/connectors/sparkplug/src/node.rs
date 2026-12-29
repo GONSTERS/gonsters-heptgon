@@ -203,7 +203,10 @@ impl Node {
                     }
                 }
             }
-            self.devices.insert(device.clone(), known);
+            // Only devices that a point names: anyone who may publish can name any device.
+            if !wanted.is_empty() {
+                self.devices.insert(device.clone(), known);
+            }
         }
         for m in &payload.metrics {
             // A replayed value must not overwrite what is newer.
@@ -286,6 +289,16 @@ mod tests {
 
     fn bd(n: u64) -> Metric {
         named("bdSeq", 0, dt::INT64, metric::Value::LongValue(n))
+    }
+
+    #[test]
+    fn devices_that_no_point_names_are_not_remembered() {
+        let mut n = born();
+        for i in 0..100 {
+            let name = format!("other-{i}");
+            n.take("DBIRTH", Some(&name), &payload(2 + i, vec![]));
+        }
+        assert_eq!(n.devices.len(), 2);
     }
 
     fn born() -> Node {
