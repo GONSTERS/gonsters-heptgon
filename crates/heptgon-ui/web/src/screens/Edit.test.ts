@@ -843,6 +843,33 @@ test('a password set on a sink goes to the draft only as its reference', async (
   expect(kept.join()).not.toContain('hunter2');
 });
 
+test('a sink keeps allow_password_without_tls through a save, and the form can set it', async () => {
+  const uns = (value: object) => {
+    answers['POST /api/config/items'] = () => [
+      200,
+      { connections, sinks: [{ id: 'uns', value, editable: true }], templates: [] },
+    ];
+  };
+  // Set in the file: an edit of another field sends it back unchanged.
+  uns({ ...sink, allow_password_without_tls: true });
+  await open('#edit/sink/uns');
+  expect(control('allow_password_without_tls').value).toBe('true');
+  await type('url', 'mqtt://other');
+  await click('Save to the draft');
+  expect(changes()[0].change.value).toMatchObject({ url: 'mqtt://other', allow_password_without_tls: true });
+  await unmount(app!);
+  document.body.innerHTML = '';
+  for (const name of Object.keys(drafts)) delete drafts[name];
+  requests = [];
+  // Not set in the file: chosen in the form.
+  uns(sink);
+  await open('#edit/sink/uns');
+  expect(control('allow_password_without_tls').value).toBe('');
+  await type('allow_password_without_tls', 'true');
+  await click('Save to the draft');
+  expect(changes()[0].change.value.allow_password_without_tls).toBe(true);
+});
+
 test('a password that was typed and not saved is refused by Save, and leaving asks', async () => {
   answers['GET /api/secrets'] = () => [200, { dir: '/s', names: [] }];
   vi.stubGlobal('confirm', vi.fn(() => false));
