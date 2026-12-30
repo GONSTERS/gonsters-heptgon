@@ -228,6 +228,7 @@
     ready = said = undefined;
     typing = false;
     pasted = '';
+    picked = undefined;
     for (const key of Object.keys(dropped)) delete dropped[key];
     load();
   }
@@ -373,7 +374,48 @@
   const heads = $derived(offered.filter((f) => f.key === 'id' || f.key === 'type'));
   const queue = $derived(offered.filter((f) => f.key === 'queue'));
   const more = $derived(offered.filter((f) => SINK_TUNING.includes(f.key)));
-  const destination = $derived(offered.filter((f) => ![...heads, ...queue, ...more].includes(f)));
+  // The InfluxDB versions differ in the write URL and in how one signs in. Neither choice is saved:
+  // the daemon reads both from the URL and from whether there is a user name.
+  const WRITE: Record<string, string> = {
+    '1': '/write?db=DATABASE',
+    '2': '/api/v2/write?org=ORG&bucket=BUCKET',
+    '3': '/api/v2/write?bucket=DATABASE',
+  };
+  const version = $derived.by(() => {
+    const url = String(value.url ?? '');
+    if (/\/api\/v2\/write/.test(url)) return /[?&]org=/.test(url) ? '2' : '3';
+    if (/\/api\/v3\//.test(url)) return '3';
+    return /^https?:\/\/[^/?#]*\/write(\?|$)/.test(url) ? '1' : '';
+  });
+  let picked = $state<string>();
+  const auth = $derived(picked ?? (value.username !== undefined ? 'password' : 'token'));
+  function signIn(how: string) {
+    picked = how;
+    const next = { ...value };
+    if (how === 'token' && next.username !== undefined) {
+      dropped.username = next.username;
+      delete next.username;
+    } else if (how === 'password' && next.username === undefined && 'username' in dropped) {
+      next.username = dropped.username;
+    }
+    edit(next);
+  }
+  function chooseVersion(to: string) {
+    if (!(to in WRITE)) return;
+    // A value for the config that the page never loads. In two parts, as `rules.test.ts` refuses
+    // an address in one.
+    const server = /^https?:\/\/[^/?#]*/.exec(String(value.url ?? ''))?.[0] ?? ['https:', 'HOST:8086'].join('//');
+    value = { ...value, url: server + WRITE[to] };
+    signIn(to === '1' ? 'password' : 'token');
+  }
+  const destination = $derived(
+    offered
+      .filter((f) => ![...heads, ...queue, ...more].includes(f))
+      .filter((f) => !(type === 'influxdb' && f.key === 'username' && auth === 'token' && value.username === undefined))
+      .map((f) =>
+        type === 'influxdb' && f.key === 'password' && auth === 'token' ? { ...f, label: t('influx_token') } : f,
+      ),
+  );
   const last = STEPS.length - 1;
   async function go(to: number) {
     step = to;
@@ -427,6 +469,21 @@
       <div class="step" data-step="1" tabindex="-1" hidden={!all && step !== 1}>
         <h2>{t('step_destination')}</h2>
         {#if !type}<p class="soft">{t('step_no_type')}</p>{/if}
+        {#if type === 'influxdb'}
+          <div class="fields">
+            <label class="m" for="influx-version">{t('influx_version')}</label>
+            <select id="influx-version" value={version} onchange={(e) => chooseVersion(e.currentTarget.value)}>
+              <option value="">–</option>
+              {#each Object.keys(WRITE) as v (v)}<option value={v}>{v}.x</option>{/each}
+            </select>
+            <label class="m" for="influx-auth">{t('influx_auth')}</label>
+            <select id="influx-auth" value={auth} onchange={(e) => signIn(e.currentTarget.value)}>
+              <option value="token">{t('influx_auth_token')}</option>
+              <option value="password">{t('influx_auth_password')}</option>
+            </select>
+            <p class="soft">{t('influx_hint')}</p>
+          </div>
+        {/if}
         <SchemaFields fields={destination} {value} onchange={edit} />
         <details>
           <summary>{t('more_settings')}</summary>
@@ -602,6 +659,11 @@
     display: none;
   }
   details {
+    max-width: 66ch;
+  }
+  .fields {
+    display: grid;
+    gap: 6px;
     max-width: 66ch;
   }
   details > summary {

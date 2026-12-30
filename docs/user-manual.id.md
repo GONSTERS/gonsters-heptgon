@@ -1017,6 +1017,16 @@ Mengirim pesan JSON lewat permintaan POST, berupa daftar `topic` dan `payload`.
 Measurement-nya `heptgon` dengan tag `asset` dan `point`. Angka ada di field `value`, yang lain di
 `value_bool` atau `value_text`. Diuji dengan InfluxDB 2.7.
 
+Form web menanyakan **Versi InfluxDB** dan **Cara masuk**, lalu menuliskan URL-nya:
+
+```
+1.x   https://HOST:8086/write?db=DATABASE                  nama pengguna dan kata sandi
+2.x   https://HOST:8086/api/v2/write?org=ORG&bucket=BUCKET token API
+3.x   https://HOST:8181/api/v2/write?bucket=DATABASE       token API
+```
+
+Kalau memakai token, kosongkan `username`: `password` berisi tokennya. Baru diuji dengan 2.7.
+
 ### PostgreSQL dan TimescaleDB (postgresql)
 
 1. Buat tabel dan pengguna yang hanya boleh menambah data:

@@ -1015,6 +1015,16 @@ Sends the JSON messages in POST requests, as a list of `topic` and `payload`.
 The measurement is `heptgon` with the tags `asset` and `point`. Numbers are in the field `value`, others
 in `value_bool` or `value_text`. Tested with InfluxDB 2.7.
 
+The web form asks for the **InfluxDB version** and the **Sign-in**, and writes the URL for you:
+
+```
+1.x   https://HOST:8086/write?db=DATABASE                  user name and password
+2.x   https://HOST:8086/api/v2/write?org=ORG&bucket=BUCKET API token
+3.x   https://HOST:8181/api/v2/write?bucket=DATABASE       API token
+```
+
+With a token, leave `username` out: `password` holds the token. Only 2.7 is tested.
+
 ### PostgreSQL and TimescaleDB (postgresql)
 
 1. Create the table and a user that may only insert:

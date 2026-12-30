@@ -1126,3 +1126,55 @@ test('a setting that the new type does not take is left out, and comes back with
   await type('type', 'mqtt-json');
   expect(control('retain').value).toBe('false');
 });
+
+const influx = (value: object) => {
+  answers['POST /api/config/items'] = () => [
+    200,
+    { connections, sinks: [{ id: 'uns', value: { ...sink, type: 'influxdb', ...value }, editable: true }], templates: [] },
+  ];
+};
+
+test('the InfluxDB version and sign-in are read from the output', async () => {
+  influx({ url: 'https://db:8086/api/v2/write?org=plant&bucket=uns', password: '${env:T}' });
+  await open('#edit/sink/uns');
+  expect(control('InfluxDB version').value).toBe('2');
+  expect(control('Sign-in').value).toBe('token');
+  expect(labels()).toContain('password (API token)');
+  expect(labels()).not.toContain('username');
+});
+
+test.each([
+  ['1', 'https://db:8086/write?db=uns', 'password'],
+  ['2', 'https://db:8086/api/v2/write?org=ORG&bucket=BUCKET', 'token'],
+  ['3', 'https://db:8086/api/v2/write?bucket=DATABASE', 'token'],
+])('choosing InfluxDB %s.x sets the write URL of the same server and its usual sign-in', async (version, url, auth) => {
+  influx({ url: 'https://db:8086/api/v2/write?org=plant&bucket=uns' });
+  await open('#edit/sink/uns');
+  // Away first, so that the choice of 2.x is a change too.
+  await type('InfluxDB version', version === '2' ? '1' : '2');
+  await type('InfluxDB version', version);
+  expect(control('url').value).toBe(url.replace('db=uns', 'db=DATABASE'));
+  expect(control('Sign-in').value).toBe(auth);
+});
+
+test('a token sign-in leaves the user name out, and it comes back', async () => {
+  influx({ url: 'https://db:8086/write?db=uns', username: 'writer', password: '${env:P}' });
+  await open('#edit/sink/uns');
+  expect(control('InfluxDB version').value).toBe('1');
+  expect(control('Sign-in').value).toBe('password');
+  await type('Sign-in', 'token');
+  await click('Save to the draft');
+  expect(changes()[0].change.value).not.toHaveProperty('username');
+  await unmount(app!);
+  document.body.innerHTML = '';
+  for (const name of Object.keys(drafts)) delete drafts[name];
+  await open('#edit/sink/uns');
+  await type('Sign-in', 'token');
+  await type('Sign-in', 'password');
+  expect(control('username').value).toBe('writer');
+});
+
+test('only an InfluxDB output asks for its version', async () => {
+  await open('#edit/sink/uns');
+  expect(labels()).not.toContain('InfluxDB version');
+});
