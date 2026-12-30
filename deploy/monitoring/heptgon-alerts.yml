@@ -1,0 +1,77 @@
+# Alert rules for Heptgon (docs/operations.md, Metrics). The scrape job is named `heptgon`.
+groups:
+  - name: heptgon
+    rules:
+      - alert: HeptgonDown
+        expr: 'up{job="heptgon"} == 0'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Heptgon does not answer Prometheus"
+      - alert: HeptgonBrokerUnreachable
+        expr: 'heptgon_sink_connected == 0'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An output is not connected"
+      - alert: HeptgonDataDelayed
+        expr: 'heptgon_queue_oldest_age_seconds > 300'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queued data is more than 5 minutes old"
+      - alert: HeptgonQueueNearlyFull
+        expr: 'heptgon_queue_bytes / heptgon_queue_max_bytes > 0.8'
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A queue is more than 80% full; data is dropped when it is full"
+      - alert: HeptgonDataDropped
+        expr: 'increase(heptgon_queue_dropped_total[5m]) > 0'
+        labels:
+          severity: critical
+        annotations:
+          summary: "Data was dropped from a queue"
+      - alert: HeptgonRecordsRejected
+        expr: 'increase(heptgon_sink_rejected_total[5m]) > 0'
+        labels:
+          severity: warning
+        annotations:
+          summary: "The receiver refused records"
+      - alert: HeptgonSourceUnreachable
+        expr: 'heptgon_connection_state{state="online"} == 0'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A connection is not online"
+      - alert: HeptgonProcessorFailing
+        expr: 'increase(heptgon_processor_errors_total[5m]) > 0'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A processor keeps failing; its points are bad"
+      - alert: HeptgonClockStepped
+        expr: 'increase(heptgon_clock_steps_total[5m]) > 0'
+        labels:
+          severity: warning
+        annotations:
+          summary: "The gateway clock was stepped"
+      - alert: HeptgonClockImplausible
+        expr: 'heptgon_clock_plausible == 0'
+        labels:
+          severity: critical
+        annotations:
+          summary: "The gateway clock shows a time before 2026"
+      - alert: HeptgonStandbyConfigDiffers
+        expr: 'heptgon_standby_config_differs == 1'
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The standby config differs from that of the active gateway"

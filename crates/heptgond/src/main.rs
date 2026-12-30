@@ -30,6 +30,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use clap::{Parser, ValueEnum};
+use heptgon_api::Tokens;
 use heptgon_config::Config;
 use heptgon_connector_sdk::Settings;
 use tokio::sync::watch;
@@ -149,11 +150,35 @@ fn write_token_files(path: &Path, shared: Option<&Path>, token: &str) -> io::Res
     heptgon_api::write_token_file(shared, token, 0o640).map_err(failed)
 }
 
+/// The token of `api.metrics_token_file`, which the administrator writes. The error never
+/// holds the content.
+fn read_metrics_token(path: &Path) -> io::Result<String> {
+    let failed = |kind, why: String| {
+        let path = path.display();
+        io::Error::new(kind, format!("api.metrics_token_file ({path}): {why}"))
+    };
+    let bytes =
+        heptgon_config::read_small_file(path).map_err(|e| failed(e.kind(), e.to_string()))?;
+    let token = std::str::from_utf8(&bytes)
+        .map(str::trim)
+        .unwrap_or_default();
+    if token.len() < MIN_METRICS_TOKEN || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        let why = format!("expected one token of at least {MIN_METRICS_TOKEN} characters");
+        return Err(failed(io::ErrorKind::InvalidData, why));
+    }
+    Ok(token.to_owned())
+}
+
+/// Shorter than this, a token can be guessed.
+const MIN_METRICS_TOKEN: usize = 32;
+
 /// Time between two tries to take the port of the management API.
 const API_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Writes a new token for the clients of `listener` and returns it.
-fn announce(config: &Config) -> std::io::Result<String> {
+fn announce(config: &Config) -> std::io::Result<Tokens> {
+    let metrics = config.node.api.metrics_token_file.as_deref();
+    let metrics = metrics.map(read_metrics_token).transpose()?;
     let token = heptgon_api::generate_token()?;
     let path = config.node.api.token_path();
     let shared = shared_token_path(std::env::var_os(SHARED_TOKEN_VAR).as_deref())?;
@@ -164,19 +189,22 @@ fn announce(config: &Config) -> std::io::Result<String> {
         shared_token_file = shared.as_ref().map(|p| tracing::field::display(p.display())),
         "management API listening"
     );
-    Ok(token)
+    Ok(Tokens {
+        api: token,
+        metrics,
+    })
 }
 
 async fn serve_api(
     listener: tokio::net::TcpListener,
-    token: String,
+    tokens: Tokens,
     backend: Arc<control::Backend>,
     mut stop: watch::Receiver<bool>,
 ) {
     let shutdown = async move {
         let _ = stop.wait_for(|s| *s).await;
     };
-    if let Err(e) = heptgon_api::serve(listener, token, backend, shutdown).await {
+    if let Err(e) = heptgon_api::serve(listener, tokens, backend, shutdown).await {
         tracing::error!(error = %e, "management API stopped");
     }
 }
@@ -313,6 +341,24 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_metrics_token_file_holds_one_long_token() {
+        let dir = std::env::temp_dir().join(format!("heptgond-metrics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("token");
+        let good = "a".repeat(32);
+        std::fs::write(&path, format!("{good}\n")).unwrap();
+        assert_eq!(read_metrics_token(&path).unwrap(), good);
+        for bad in [String::new(), "a".repeat(31), format!("{good} {good}")] {
+            std::fs::write(&path, &bad).unwrap();
+            let error = read_metrics_token(&path).unwrap_err().to_string();
+            assert!(error.contains("metrics_token_file"), "{error}");
+            assert!(bad.is_empty() || !error.contains(&bad), "{error}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(read_metrics_token(&path).is_err());
     }
 
     #[test]

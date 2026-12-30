@@ -90,6 +90,8 @@ pub struct ApiConfig {
     pub bind: SocketAddr,
     /// Where the API token is written. `None` selects the default location.
     pub token_file: Option<PathBuf>,
+    /// A file with a second token that opens `GET /metrics` only, written by the administrator.
+    pub metrics_token_file: Option<PathBuf>,
 }
 
 impl ApiConfig {

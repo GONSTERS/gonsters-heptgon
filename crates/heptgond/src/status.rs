@@ -818,6 +818,19 @@ impl DaemonStatus {
             "Bytes stored in the queue.",
             &gauge_sink(&|s| s.queue.bytes as f64),
         );
+        let limits: BTreeMap<String, u64> = self
+            .sinks
+            .lock()
+            .map(|sinks| sinks.iter().map(|s| (s.id.clone(), s.limits.0)).collect())
+            .unwrap_or_default();
+        page.gauge(
+            "heptgon_queue_max_bytes",
+            "Size limit of the queue.",
+            &sinks
+                .iter()
+                .filter_map(|(id, _)| Some((vec![("sink", id.as_str())], *limits.get(id)? as f64)))
+                .collect::<Vec<_>>(),
+        );
         page.gauge(
             "heptgon_queue_oldest_age_seconds",
             "Age of the oldest queued record.",
@@ -1447,7 +1460,7 @@ mod tests {
         m.read.errors.inc("timeout");
         m.read.latency.observe(std::time::Duration::from_millis(7));
         let (tx, rx) = watch::channel(SinkStatus::default());
-        s.register_sink("json", rx, (0, 0));
+        s.register_sink("json", rx, (1000, 60));
         s.sink_latency("json")
             .observe(std::time::Duration::from_millis(2));
         tx.send_modify(|v| {
@@ -1468,6 +1481,7 @@ mod tests {
             "heptgon_sink_connected{sink=\"json\"} 1",
             "heptgon_sink_acked_total{sink=\"json\"} 4",
             "heptgon_queue_depth{sink=\"json\"} 9",
+            "heptgon_queue_max_bytes{sink=\"json\"} 1000",
             "heptgon_queue_dropped_total{sink=\"json\",reason=\"size\"} 2",
             "heptgon_sink_publish_duration_seconds_count{sink=\"json\"} 1",
             "heptgon_config_reloads_total{result=\"failed\"} 1",

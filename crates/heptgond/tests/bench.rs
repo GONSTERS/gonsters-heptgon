@@ -242,7 +242,7 @@ fn throughput_latency_and_memory() {
     let seconds = env_u64("BENCH_SECONDS", 60);
     let warmup = env_u64("BENCH_WARMUP_SECONDS", 10);
     let inflight = env_u64("BENCH_INFLIGHT", 32);
-    let per_connection = 500;
+    let per_connection = env_u64("BENCH_PER_CONNECTION", 500);
     let group = unique("bench");
     let dir = std::env::temp_dir().join(&group);
     std::fs::create_dir_all(&dir).unwrap();
@@ -275,7 +275,7 @@ fn throughput_latency_and_memory() {
             "  - id: c{c}\n    connector: sim\n    asset: line1/a{c}\n    interval_ms: {interval_ms}\n    points:\n"
         );
         for p in 0..n {
-            yaml += &format!("    - {{ path: p{p}, address: 'counter:step=1', type: int32 }}\n");
+            yaml += &format!("    - {{path: p{p}, address: counter, type: int32}}\n");
         }
         left -= n;
         c += 1;

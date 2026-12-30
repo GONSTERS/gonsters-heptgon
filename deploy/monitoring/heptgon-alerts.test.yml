@@ -1,0 +1,221 @@
+# promtool test rules heptgon-alerts.test.yml
+rule_files:
+  - heptgon-alerts.yml
+evaluation_interval: 1m
+tests:
+  # HeptgonDown
+  - interval: 1m
+    input_series:
+      - series: 'up{job="heptgon",instance="bad"}'
+        values: '0x30'
+      - series: 'up{job="heptgon",instance="ok"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HeptgonDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonDown
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: critical
+            exp_annotations:
+              summary: "Heptgon does not answer Prometheus"
+  # HeptgonBrokerUnreachable
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_sink_connected{job="heptgon",instance="bad"}'
+        values: '0x30'
+      - series: 'heptgon_sink_connected{job="heptgon",instance="ok"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HeptgonBrokerUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonBrokerUnreachable
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "An output is not connected"
+  # HeptgonDataDelayed
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_queue_oldest_age_seconds{job="heptgon",instance="bad"}'
+        values: '301x30'
+      - series: 'heptgon_queue_oldest_age_seconds{job="heptgon",instance="ok"}'
+        values: '300x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HeptgonDataDelayed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonDataDelayed
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "Queued data is more than 5 minutes old"
+  # HeptgonQueueNearlyFull
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_queue_bytes{job="heptgon",instance="bad"}'
+        values: '81x30'
+      - series: 'heptgon_queue_bytes{job="heptgon",instance="ok"}'
+        values: '80x30'
+      - series: 'heptgon_queue_max_bytes{job="heptgon",instance="bad"}'
+        values: '100x30'
+      - series: 'heptgon_queue_max_bytes{job="heptgon",instance="ok"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HeptgonQueueNearlyFull
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonQueueNearlyFull
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: critical
+            exp_annotations:
+              summary: "A queue is more than 80% full; data is dropped when it is full"
+  # HeptgonDataDropped
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_queue_dropped_total{job="heptgon",reason="size",instance="bad"}'
+        values: '0+1x30'
+      - series: 'heptgon_queue_dropped_total{job="heptgon",reason="size",instance="ok"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HeptgonDataDropped
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              reason: size
+              instance: bad
+              severity: critical
+            exp_annotations:
+              summary: "Data was dropped from a queue"
+  # HeptgonRecordsRejected
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_sink_rejected_total{job="heptgon",instance="bad"}'
+        values: '0+1x30'
+      - series: 'heptgon_sink_rejected_total{job="heptgon",instance="ok"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HeptgonRecordsRejected
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "The receiver refused records"
+  # HeptgonSourceUnreachable
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_connection_state{job="heptgon",state="online",instance="bad"}'
+        values: '0x30'
+      - series: 'heptgon_connection_state{job="heptgon",state="online",instance="ok"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HeptgonSourceUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonSourceUnreachable
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              state: online
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "A connection is not online"
+  # HeptgonProcessorFailing
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_processor_errors_total{job="heptgon",processor="p",instance="bad"}'
+        values: '0+1x30'
+      - series: 'heptgon_processor_errors_total{job="heptgon",processor="p",instance="ok"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HeptgonProcessorFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonProcessorFailing
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              processor: p
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "A processor keeps failing; its points are bad"
+  # HeptgonClockStepped
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_clock_steps_total{job="heptgon",instance="bad"}'
+        values: '0+1x30'
+      - series: 'heptgon_clock_steps_total{job="heptgon",instance="ok"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HeptgonClockStepped
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "The gateway clock was stepped"
+  # HeptgonClockImplausible
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_clock_plausible{job="heptgon",instance="bad"}'
+        values: '0x30'
+      - series: 'heptgon_clock_plausible{job="heptgon",instance="ok"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HeptgonClockImplausible
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              instance: bad
+              severity: critical
+            exp_annotations:
+              summary: "The gateway clock shows a time before 2026"
+  # HeptgonStandbyConfigDiffers
+  - interval: 1m
+    input_series:
+      - series: 'heptgon_standby_config_differs{job="heptgon",section="sinks",instance="bad"}'
+        values: '1x30'
+      - series: 'heptgon_standby_config_differs{job="heptgon",section="sinks",instance="ok"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: HeptgonStandbyConfigDiffers
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HeptgonStandbyConfigDiffers
+        exp_alerts:
+          - exp_labels:
+              job: heptgon
+              section: sinks
+              instance: bad
+              severity: warning
+            exp_annotations:
+              summary: "The standby config differs from that of the active gateway"

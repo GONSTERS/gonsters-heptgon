@@ -114,6 +114,13 @@
           ],
           "default": null
         },
+        "metrics_token_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "token_file": {
           "type": [
             "string",

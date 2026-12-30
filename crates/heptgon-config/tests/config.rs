@@ -1216,3 +1216,17 @@ fn a_password_over_mqtt_to_another_host_is_warned_about() {
         .plaintext_password_warnings();
     assert!(found[0].contains("connection 'in1'"), "{found:?}");
 }
+
+#[test]
+fn a_metrics_token_file_is_optional_and_not_the_api_token_file() {
+    let none = Config::parse(GOOD).unwrap();
+    assert_eq!(none.node.api.metrics_token_file, None);
+    let api = |a: &str| with("  hierarchy:", &format!("  api: {a}\n  hierarchy:"));
+    let c = Config::parse(&api("{ metrics_token_file: /etc/heptgon/metrics-token }")).unwrap();
+    assert_eq!(
+        c.node.api.metrics_token_file.as_deref().unwrap().to_str(),
+        Some("/etc/heptgon/metrics-token")
+    );
+    let same = err(&api("{ token_file: /run/t, metrics_token_file: /run/t }"));
+    assert!(same.contains("node.api.metrics_token_file"), "{same}");
+}

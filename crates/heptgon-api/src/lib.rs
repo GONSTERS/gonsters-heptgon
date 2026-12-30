@@ -624,8 +624,23 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("put", "/v1/secrets/{name}"),
 ];
 
+/// The bearer tokens of the API.
+pub struct Tokens {
+    /// Opens every route.
+    pub api: String,
+    /// Opens `GET /metrics` only.
+    pub metrics: Option<String>,
+}
+
+impl From<String> for Tokens {
+    fn from(api: String) -> Self {
+        Self { api, metrics: None }
+    }
+}
+
 struct App<S> {
     token: String,
+    metrics_token: Option<String>,
     source: Arc<S>,
     /// When the last refusal was logged, and how many were not since.
     refused: Mutex<(Option<Instant>, u64)>,
@@ -780,19 +795,28 @@ async fn readyz<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: Header
     (code, axum::Json(r)).into_response()
 }
 
+/// Whether `headers` may read the metrics: the API token, or the token for the metrics.
+fn reads_metrics<S>(app: &App<S>, headers: &HeaderMap) -> bool {
+    authorized(headers, &app.token)
+        || app
+            .metrics_token
+            .as_deref()
+            .is_some_and(|token| authorized(headers, token))
+}
+
 async fn metrics<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
-    guarded!(
-        app,
-        headers,
-        (
-            [(
-                header::CONTENT_TYPE,
-                "text/plain; version=0.0.4; charset=utf-8"
-            )],
-            app.source.metrics(),
-        )
-            .into_response()
+    if !reads_metrics(&app, &headers) {
+        app.denied();
+        return unauthorized();
+    }
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        app.source.metrics(),
     )
+        .into_response()
 }
 
 async fn status<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
@@ -1221,7 +1245,12 @@ async fn token_first<S: StatusSource>(
     request: Request,
     next: Next,
 ) -> Response {
-    if !authorized(request.headers(), &app.token) {
+    let allowed = if request.uri().path() == "/metrics" {
+        reads_metrics(&app, request.headers())
+    } else {
+        authorized(request.headers(), &app.token)
+    };
+    if !allowed {
         app.denied();
         return unauthorized();
     }
@@ -1229,9 +1258,11 @@ async fn token_first<S: StatusSource>(
 }
 
 /// The router, for tests and for [`serve`].
-pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
+pub fn router<S: StatusSource>(tokens: impl Into<Tokens>, source: Arc<S>) -> Router {
+    let tokens = tokens.into();
     let app = Arc::new(App {
-        token,
+        token: tokens.api,
+        metrics_token: tokens.metrics,
         source,
         refused: Mutex::new((None, 0)),
         checking: Arc::new(Semaphore::new(1)),
@@ -1282,11 +1313,11 @@ pub fn router<S: StatusSource>(token: String, source: Arc<S>) -> Router {
 /// Returns an error if the server fails.
 pub async fn serve<S: StatusSource>(
     listener: TcpListener,
-    token: String,
+    tokens: impl Into<Tokens>,
     source: Arc<S>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let app = router(token, source);
+    let app = router(tokens, source);
     let (stopping, stopped) = watch::channel(false);
     let mut connections = JoinSet::new();
     let mut shutdown = pin!(shutdown);
@@ -1767,7 +1798,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(serve(
             listener,
-            "t".into(),
+            "t".to_owned(),
             Arc::new(Fixed { not_ready: true }),
             std::future::pending(),
         ));
@@ -1942,6 +1973,30 @@ mod tests {
             "{head}"
         );
         assert_eq!(body, "# TYPE x gauge\nx 1\n");
+    }
+
+    #[tokio::test]
+    async fn the_metrics_token_opens_the_metrics_and_nothing_else() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tokens = Tokens {
+            api: "secret".into(),
+            metrics: Some("only-metrics".into()),
+        };
+        let (_stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve(listener, tokens, Arc::new(Fixed::default()), async {
+            let _ = stopped.await;
+        }));
+        let metrics = Some("Bearer only-metrics");
+        assert_eq!(get_raw(addr, "/metrics", metrics).await.0, 200);
+        let api = Some("Bearer secret");
+        assert_eq!(get_raw(addr, "/metrics", api).await.0, 200);
+        for path in ["/v1/status", "/v1/config", "/v1/secrets", "/v1/events"] {
+            assert_eq!(get_raw(addr, path, metrics).await.0, 401, "{path}");
+        }
+        assert_eq!(post_raw(addr, "/v1/reload", metrics, "").await.0, 401);
+        let (_, _, body) = get_raw(addr, "/readyz", metrics).await;
+        assert!(!body.contains("secret-customer"), "{body}");
     }
 
     #[tokio::test]

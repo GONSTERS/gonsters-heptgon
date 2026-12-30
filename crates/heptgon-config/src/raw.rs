@@ -83,6 +83,8 @@ pub(crate) struct RawApi {
     pub(crate) bind: Option<Spanned<String>>,
     #[serde(default)]
     pub(crate) token_file: Option<String>,
+    #[serde(default)]
+    pub(crate) metrics_token_file: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

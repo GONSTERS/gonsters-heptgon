@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "heptgon.name" . }}
+  labels: {{- include "heptgon.labels" . | nindent 4 }}
+data:
+  heptgon.yaml: |
+    {{- required "set `config` to the config file of heptgond" .Values.config | nindent 4 }}

@@ -47,6 +47,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `time.ntp_server` | no | `host` or `host:port` (default port 123). Compare the clock with it; unset, no request is made. See [Clock](operations.md#clock). |
 | `time.max_offset_ms`, `time.interval_s`, `time.max_source_offset_s` | no | 500, 300, 60 |
 | `api.token_file` | no | Token file. Default `$STATE_DIRECTORY/api-token`, else `./heptgon-api-token`. Written with mode `0600`. If the environment variable `HEPTGON_SHARED_TOKEN_FILE` holds an absolute path, the daemon also writes a `0640` copy there; every member of that file's group can then manage the daemon. Only the daemon's user and root may have write permission for its directory: whoever can write there can replace the copy. The daemon does not start if the path is relative, if it is the main token file, or if the copy cannot be written. |
+| `api.metrics_token_file` | no | A file with a second token that opens `GET /metrics` only, for Prometheus. You write it: one token of at least 32 visible characters, for example `openssl rand -hex 32`. `heptgond` reads it at start and does not start if it cannot read it or the token is shorter. It must not be the API token file. |
 | `standby` | no | `{ of: <node id>, takeover_after_s: 30 }`: read the devices only while that gateway is away ([operations.md](operations.md#active-and-standby)). |
 
 ## `sinks[]`
