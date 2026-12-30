@@ -110,6 +110,9 @@ jobs:
           cargo test -p heptgon-ui --test cli --locked --target ${{ matrix.target }} --config "target.'cfg(unix)'.runner = 'sudo -E'"
       # The Sparkplug end-to-end tests keep what the broker saw; the independent decoder (official
       # Tahu definition, testenv/sparkplug) replays every capture and must find no violation.
+      - name: One change for many gateways (deploy/fleet)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo HEPTGONCTL=target/x86_64-unknown-linux-gnu/debug/heptgonctl sh deploy/fleet/test.sh
       - name: Sparkplug captures through the independent decoder
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:
