@@ -3,15 +3,15 @@
 One release is one gateway: a `StatefulSet` of one pod with a volume for the queues. There is no
 `Service`, because `heptgond` listens for nobody but its own pod.
 
-Heptgon publishes no container image. Build one and push it to your registry:
+Each release from 1.4.0 publishes `ghcr.io/gonsters/heptgon` (and `heptgon-ui`) for x86_64 and
+aarch64, and the chart uses it. To use your own, build it and set `image.repository`:
 
 ```sh
-docker buildx build -f deploy/containers/Dockerfile -t registry.example/heptgon:1.3.1 --push .
+docker buildx build -f deploy/containers/Dockerfile -t registry.example/heptgon:1.4.0 --push .
 ```
 
 ```sh
 helm install line-a deploy/helm/heptgon \
-  --set image.repository=registry.example/heptgon \
   --set-file config=line-a.yaml
 ```
 
