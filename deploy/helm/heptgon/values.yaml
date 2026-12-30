@@ -1,0 +1,27 @@
+image:
+  # Heptgon publishes no image: build one with deploy/containers/Dockerfile and name it here.
+  repository: ""
+  tag: ""          # default: the appVersion of the chart
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The whole config file of heptgond (docs/config.md). Required. Secrets as ${env:NAME} or
+# ${file:/etc/heptgon/secrets/NAME}, never in clear text here.
+config: ""
+
+# A Secret you made: its keys are files under /etc/heptgon/secrets/.
+existingSecret: ""
+# Environment of heptgond, for example from a Secret with valueFrom.
+env: []
+
+persistence:
+  size: 2Gi        # the durable queues; more than the sum of `queue.max_bytes`
+  storageClass: ""
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Containers beside heptgond, for example a metrics agent: the API listens on loopback only.
+extraContainers: []
+extraVolumes: []

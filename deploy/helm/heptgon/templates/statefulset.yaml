@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "heptgon.name" . }}
+  labels: {{- include "heptgon.labels" . | nindent 4 }}
+spec:
+  # Never more than one: two would read the same devices and publish everything twice.
+  replicas: 1
+  serviceName: {{ include "heptgon.name" . }}
+  selector:
+    matchLabels: {{- include "heptgon.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "heptgon.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.config | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: heptgond
+          image: "{{ required "set `image.repository`" .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          {{- with .Values.env }}
+          env: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Exit 3 is "degraded", for example while the broker is away: a restart would not help.
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - heptgonctl status --config /etc/heptgon/heptgon.yaml >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 3 ]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 4
+          {{- with .Values.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/heptgon/heptgon.yaml, subPath: heptgon.yaml, readOnly: true }
+            - { name: state, mountPath: /var/lib/heptgon }
+            - { name: tmp, mountPath: /tmp }
+            {{- if .Values.existingSecret }}
+            - { name: secrets, mountPath: /etc/heptgon/secrets, readOnly: true }
+            {{- end }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: config
+          configMap: { name: {{ include "heptgon.name" . }} }
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.existingSecret }}
+        - name: secrets
+          secret: { secretName: {{ .Values.existingSecret }}, defaultMode: 0440 }
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
