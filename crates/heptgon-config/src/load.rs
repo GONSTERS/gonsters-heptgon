@@ -587,6 +587,18 @@ fn validate_api(raw: &RawNode, problems: &mut Problems) -> Option<ApiConfig> {
         .as_ref()
         .and_then(|a| a.token_file.as_ref())
         .map(PathBuf::from);
+    let metrics_token_file = raw
+        .api
+        .as_ref()
+        .and_then(|a| a.metrics_token_file.as_ref())
+        .map(PathBuf::from);
+    if metrics_token_file.is_some() && metrics_token_file == token_file {
+        problems.add::<()>(
+            "node.api.metrics_token_file".into(),
+            None,
+            "is the file of the API token",
+        );
+    }
     let bind: SocketAddr = match bind_text.parse() {
         Ok(addr) => addr,
         Err(_) => {
@@ -608,7 +620,11 @@ fn validate_api(raw: &RawNode, problems: &mut Problems) -> Option<ApiConfig> {
         );
         return None;
     }
-    Some(ApiConfig { bind, token_file })
+    Some(ApiConfig {
+        bind,
+        token_file,
+        metrics_token_file,
+    })
 }
 
 fn validate_sink(

@@ -417,7 +417,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(heptgon_api::serve(
             listener,
-            "tok".into(),
+            "tok".to_owned(),
             backend,
             std::future::pending(),
         ));
@@ -498,7 +498,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(heptgon_api::serve(
             listener,
-            "tok".into(),
+            "tok".to_owned(),
             backend,
             std::future::pending(),
         ));
