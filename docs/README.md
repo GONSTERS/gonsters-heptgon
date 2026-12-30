@@ -16,6 +16,7 @@
 | send to AWS IoT Core | [aws.md](aws.md) |
 | send to Azure (untested) | [azure.md](azure.md) |
 | run it, size the queue, read the metrics, reload | [operations.md](operations.md) |
+| see what a run delivered, and how to measure your own | [benchmarks.md](benchmarks.md) |
 | see the gateway in a browser (optional web UI) | [ui.md](ui.md) |
 | secure it, read the audit trail | [security.md](security.md) |
 | fix a problem | [troubleshooting.md](troubleshooting.md) |
