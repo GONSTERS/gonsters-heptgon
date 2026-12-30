@@ -1178,6 +1178,14 @@
           ],
           "default": null
         },
+        "allow_password_without_tls": {
+          "description": "Send the password to another host over `mqtt://`, without TLS. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
         "ca_file": {
           "type": [
             "string",
@@ -2046,6 +2054,14 @@
     "RawSink": {
       "type": "object",
       "properties": {
+        "allow_password_without_tls": {
+          "description": "Send the password to another host over `mqtt://`, without TLS. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
         "batch_max": {
           "description": "`http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
@@ -2380,6 +2396,14 @@
       "description": "Sparkplug B ingest of one edge node. Point addresses are `metric` or `device|metric`.",
       "type": "object",
       "properties": {
+        "allow_password_without_tls": {
+          "description": "Send the password to another host over `mqtt://`, without TLS. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
         "ca_file": {
           "type": [
             "string",

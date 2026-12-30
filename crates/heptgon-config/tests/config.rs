@@ -1192,29 +1192,52 @@ fn a_type_that_sparkplug_cannot_carry_is_refused_with_that_sink() {
 }
 
 #[test]
-fn a_password_over_mqtt_to_another_host_is_warned_about() {
+fn a_password_over_mqtt_to_another_host_is_refused_unless_allowed() {
     let tls = "mqtts://broker.local:8883";
-    let warnings = |url: &str| {
-        let text = with(tls, url);
-        Config::parse(&text).unwrap().plaintext_password_warnings()
-    };
-    assert!(warnings(tls).is_empty());
-    let plain = warnings("mqtt://broker.local:1883");
-    assert!(plain[0].contains("sink 'json-uns'"), "{plain:?}");
-    assert!(plain[0].contains("without TLS"), "{plain:?}");
+    // `GOOD` has a sink with a password.
+    let refused = err(&with(tls, "mqtt://broker.local:1883"));
+    assert!(refused.contains("sinks[0].url"), "{refused}");
+    assert!(refused.contains("allow_password_without_tls"), "{refused}");
     for loopback in ["mqtt://localhost", "mqtt://127.0.0.1:1883", "mqtt://[::1]"] {
-        assert!(warnings(loopback).is_empty(), "{loopback}");
+        let c = Config::parse(&with(tls, loopback)).unwrap();
+        assert!(c.plaintext_password_warnings().is_empty(), "{loopback}");
     }
-    let ingest = with(
-        "connections:\n",
-        "connections:\n  - id: in1\n    connector: mqtt\n    asset: mech/line1/in\n    \
-         mqtt: { url: 'mqtt://plant', username: u, password: '${env:P}' }\n    \
-         points:\n      - { path: t, address: 'plant/t', type: float64 }\n",
+    let allowed = with(
+        tls,
+        "mqtt://broker.local:1883\n    allow_password_without_tls: true",
     );
-    let found = Config::parse(&ingest)
+    let found = Config::parse(&allowed)
         .unwrap()
         .plaintext_password_warnings();
-    assert!(found[0].contains("connection 'in1'"), "{found:?}");
+    assert!(found[0].contains("sink 'json-uns'"), "{found:?}");
+    assert!(found[0].contains("without TLS"), "{found:?}");
+}
+
+#[test]
+fn an_ingest_password_over_mqtt_is_refused_unless_allowed() {
+    let ingest = |block: &str, address: &str| {
+        with(
+            "connections:\n",
+            &format!(
+                "connections:\n  - id: in1\n    connector: {block}\n    asset: mech/line1/in\n    \
+                 {block}: {{ url: 'mqtt://plant', username: u, password: '${{env:P}}'{address} }}\n    \
+                 points:\n      - {{ path: t, address: 't', type: float64 }}\n"
+            ),
+        )
+    };
+    for (block, more) in [
+        ("mqtt", ""),
+        ("sparkplug", ", group_id: g, edge_node_id: e"),
+    ] {
+        let refused = err(&ingest(block, more));
+        let path = format!("connections[0].{block}.url");
+        assert!(refused.contains(&path), "{refused}");
+        let allowed = ingest(block, &format!("{more}, allow_password_without_tls: true"));
+        let found = Config::parse(&allowed)
+            .unwrap()
+            .plaintext_password_warnings();
+        assert!(found[0].contains("connection 'in1'"), "{found:?}");
+    }
 }
 
 #[test]

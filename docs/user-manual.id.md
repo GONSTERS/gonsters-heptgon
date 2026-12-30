@@ -905,7 +905,11 @@ TLS sama di semua jenis: `ca_file` untuk certificate authority sendiri, `client_
 ```
 
 `mqtt://` tanpa TLS, `mqtts://` dengan TLS. Pengaturan lain: `mqtt_version` (`'3.1.1'` atau `'5'`), `qos`
-(0 atau 1), `retain`, `client_id`, `heartbeat_s` (30). Topic yang diterbitkan:
+(0 atau 1), `retain`, `client_id`, `heartbeat_s` (30).
+
+Password lewat `mqtt://` ke host lain ditolak, karena siapa pun di jalurnya bisa membacanya. Pakai
+`mqtts://`, atau, jika Anda menerima risikonya, set `allow_password_without_tls: true` di entri itu.
+Ini juga berlaku untuk koneksi `mqtt` dan `sparkplug` serta `fleet` di web UI. Topic yang diterbitkan:
 
 ```
 enterprise/site/line/asset/data/point      nilai, retained

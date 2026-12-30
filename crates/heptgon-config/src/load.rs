@@ -627,6 +627,9 @@ fn validate_api(raw: &RawNode, problems: &mut Problems) -> Option<ApiConfig> {
     })
 }
 
+const PASSWORD_WITHOUT_TLS: &str = "the MQTT password would go over the network without TLS; use \
+     mqtts://, or set allow_password_without_tls: true";
+
 fn validate_sink(
     index: usize,
     raw: &RawSink,
@@ -745,6 +748,15 @@ fn validate_sink(
             None::<&Spanned<()>>,
             "password is set but username is missing",
         );
+        ok = false;
+    }
+
+    if kind.is_some_and(SinkKind::is_mqtt)
+        && raw.password.is_some()
+        && raw.allow_password_without_tls != Some(true)
+        && url.as_ref().is_some_and(BrokerUrl::leaks_passwords)
+    {
+        problems.add(format!("{base}.url"), Some(&raw.url), PASSWORD_WITHOUT_TLS);
         ok = false;
     }
 

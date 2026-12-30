@@ -880,7 +880,7 @@ async fn a_reference_that_is_neither_in_the_file_nor_in_the_store_goes_nowhere()
 fn config(id: &str, connector: &str, settings: &str, address: &str) -> String {
     format!(
         "node: {{ id: n, enterprise: e, site: s }}\n\
-         sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://b', username: u, password: '${{env:SINK}}', \
+         sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://b', allow_password_without_tls: true, username: u, password: '${{env:SINK}}', \
          queue: {{ overflow: drop_oldest }} }}]\n\
          connections: [{{ id: {id}, connector: {connector}, asset: a, {settings}\
          points: [{{ path: p, address: '{address}', type: int32 }}] }}]\n"
@@ -888,7 +888,9 @@ fn config(id: &str, connector: &str, settings: &str, address: &str) -> String {
 }
 
 fn mqtt(host: &str, password: &str) -> String {
-    format!("mqtt: {{ url: 'mqtt://{host}', username: u, password: '{password}' }}, ")
+    format!(
+        "mqtt: {{ url: 'mqtt://{host}', allow_password_without_tls: true, username: u, password: '{password}' }}, "
+    )
 }
 
 fn opcua(host: &str) -> String {
@@ -908,7 +910,7 @@ fn http(host: &str) -> String {
 
 fn sparkplug(host: &str) -> String {
     format!(
-        "sparkplug: {{ url: 'mqtt://{host}', username: u, password: '${{env:KEPT_SECRET}}', \
+        "sparkplug: {{ url: 'mqtt://{host}', allow_password_without_tls: true, username: u, password: '${{env:KEPT_SECRET}}', \
          group_id: g, edge_node_id: x }}, "
     )
 }

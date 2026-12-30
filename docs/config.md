@@ -21,9 +21,13 @@ No URL takes a user or password: `user:password@host` is refused in `sinks[].url
 `opcua.application_uri` (any `@` after `://`; write a `@` of an OPC UA path as `%40`). Use `username` and `password` of the sink or
 of the `mqtt` block, and `auth: user` with `username` and `password` for OPC UA.
 
-**MQTT passwords need TLS.** With `mqtt://` a password, and all data, can be read and changed on the way. Since 1.3.1
-`heptgond` warns about a password over `mqtt://` to another host (a sink, `mqtt` or `sparkplug` connection); `heptgon-ui`
-warns for `fleet`. 1.4.0 is planned to refuse it, except to this machine or with an explicit option. Use `mqtts://`.
+**MQTT passwords need TLS.** With `mqtt://` a password, and all data, can be read and changed on the way. Since 1.4.0 a
+password over `mqtt://` to another host is refused (a sink, `mqtt` or `sparkplug` connection, and `fleet` of
+`heptgon-ui`). Use `mqtts://`. If you accept the risk, set `allow_password_without_tls: true` in that entry;
+`heptgond` then warns at each start. This machine (`localhost`, a loopback address) needs no option.
+
+**Upgrading to 1.4.0.** A config that 1.3.1 only warned about stops `heptgond` from starting. Change it, or add the
+option, and run `heptgonctl validate FILE` of the new version before the restart.
 
 **Upgrading.** Before this check, `opcua.endpoint` (and `opcua.application_uri`) took a user and password. A config that has one is
 now refused: `heptgond` does not start with it, and a reload keeps the old config. Before you upgrade, take it out of the URL, set
@@ -60,6 +64,7 @@ file, or a link to one, of at most 1 MiB. A trust store directory holds at most 
 | `mqtt_version` | `'3.1.1'` | `'3.1.1'` or `'5'`. |
 | `qos` | `1` | `0` or `1`. QoS 2 is not supported. For `mqtt-sparkplug` see the note below: the specification says QoS 0, Heptgon defaults to 1. |
 | `retain` | `true` | `mqtt-json` only. Retain `data` messages. `meta` and status are always retained. Replayed data is never retained. |
+| `allow_password_without_tls` | `false` | MQTT sinks. Permit a password over `mqtt://` to another host. |
 | `retained_refresh` | `true` | `mqtt-json` only. After a reconnect, publish the last values again as retained messages. Set `false` on an active gateway that has a [standby](operations.md#active-and-standby). The next value of a point is retained as usual. |
 | `heartbeat_s` | `30` | `mqtt-json` only. Node status heartbeat, 1 to 3600. |
 | `include_source_mapping` | `false` | `mqtt-json` only. Add connector name and address to `meta`. Off because addresses reveal plant internals. |

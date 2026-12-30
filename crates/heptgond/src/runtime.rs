@@ -1177,7 +1177,7 @@ mod tests {
     const YAML: &str = "\
 node: { id: edge-01, enterprise: example, site: demo, hierarchy: [line, asset] }
 sinks:
-  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.test:1883', qos: 1, queue: { overflow: drop_oldest } }
+  - { id: json-uns, type: mqtt-json, url: 'mqtt://broker.test:1883', allow_password_without_tls: true, qos: 1, queue: { overflow: drop_oldest } }
 connections:
   - id: sim01
     connector: sim
@@ -1967,7 +1967,7 @@ connections:
         YAML.replace(
             "connections:\n",
             &format!(
-                "  - {{ id: two, type: mqtt-json, url: 'mqtt://h:1883', {extra} }}\nconnections:\n"
+                "  - {{ id: two, type: mqtt-json, url: 'mqtt://h:1883', allow_password_without_tls: true, {extra} }}\nconnections:\n"
             ),
         )
     }

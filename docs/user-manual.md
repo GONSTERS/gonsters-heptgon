@@ -903,7 +903,11 @@ TLS works the same everywhere: `ca_file` for a certificate authority of your own
 ```
 
 `mqtt://` is without TLS, `mqtts://` with it. More settings: `mqtt_version` (`'3.1.1'` or `'5'`), `qos`
-(0 or 1), `retain`, `client_id`, `heartbeat_s` (30). It publishes these topics:
+(0 or 1), `retain`, `client_id`, `heartbeat_s` (30).
+
+A password over `mqtt://` to another host is refused, because anyone on the way can read it. Use
+`mqtts://`, or, if you accept the risk, set `allow_password_without_tls: true` in the entry. The same
+applies to the `mqtt` and `sparkplug` connections and to `fleet` of the web UI. It publishes these topics:
 
 ```
 enterprise/site/line/asset/data/point      value, retained

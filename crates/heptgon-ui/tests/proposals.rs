@@ -31,11 +31,11 @@ const PASSWORD: &str = "correct horse battery";
 const FILE: &str = "\
 node: { id: n, enterprise: e, site: s }
 sinks:
-  - { id: j, type: mqtt-json, url: 'mqtt://b', username: u, password: '${env:SINK}', queue: { overflow: drop_oldest } }
+  - { id: j, type: mqtt-json, url: 'mqtt://b', allow_password_without_tls: true, username: u, password: '${env:SINK}', queue: { overflow: drop_oldest } }
   - { id: k, type: mqtt-json, url: 'mqtt://c', queue: { overflow: drop_oldest } }
 connections:
   - { id: plain, connector: sim, asset: a, points: [{ path: p, address: counter, type: int32 }] }
-  - { id: broker, connector: mqtt, asset: b, mqtt: { url: 'mqtt://h', username: u, password: '${env:MQ}' }, points: [{ path: p, address: t/x, type: int32 }] }
+  - { id: broker, connector: mqtt, asset: b, mqtt: { url: 'mqtt://h', allow_password_without_tls: true, username: u, password: '${env:MQ}' }, points: [{ path: p, address: t/x, type: int32 }] }
   - { id: press, connector: opcua, asset: c, opcua: { endpoint: 'opc.tcp://h:4840', security_policy: none, security_mode: none, auth: user, username: u, password: !!binary JHtlbnY6T1BDfQ== }, points: [{ path: p, address: 'ns=2;s=x', type: int32 }] }
   - { id: switch, connector: snmp, asset: d, snmp: { host: h, version: v2c, community: '${env:SNMP}' }, points: [{ path: p, address: '1.3.6.1.2.1.1.3.0', type: int64 }] }
 ";

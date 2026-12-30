@@ -158,6 +158,14 @@ pub struct BrokerUrl {
     pub tls: bool,
 }
 
+impl BrokerUrl {
+    /// `true` if a password sent to this broker can be read on the network.
+    #[must_use]
+    pub fn leaks_passwords(&self) -> bool {
+        !self.tls && !is_this_host(&self.host)
+    }
+}
+
 /// One sink.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SinkConfig {
@@ -1191,8 +1199,8 @@ impl Config {
             .collect()
     }
 
-    /// One warning for each MQTT password that goes to another host without TLS. A later
-    /// release refuses such a configuration.
+    /// One warning for each MQTT password that goes to another host without TLS, which
+    /// only `allow_password_without_tls` permits.
     #[must_use]
     pub fn plaintext_password_warnings(&self) -> Vec<String> {
         let sinks = self
@@ -1208,12 +1216,9 @@ impl Config {
         });
         sinks
             .chain(ingest)
-            .filter(|(_, url)| !url.tls && !is_this_host(&url.host))
+            .filter(|(_, url)| url.leaks_passwords())
             .map(|(what, _)| {
-                format!(
-                    "{what}: the MQTT password goes over the network without TLS; use mqtts://. \
-                     A later release refuses this"
-                )
+                format!("{what}: the MQTT password goes over the network without TLS; use mqtts://")
             })
             .collect()
     }

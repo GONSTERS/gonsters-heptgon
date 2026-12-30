@@ -358,8 +358,7 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         && !heptgon_config::model::is_this_host(&fleet.host)
     {
         tracing::warn!(
-            "`fleet`: the MQTT password goes over the network without TLS; use mqtts://. \
-             A later release refuses this"
+            "`fleet`: the MQTT password goes over the network without TLS; use mqtts://"
         );
     }
     tracing::info!(%listen, tls = tls.is_some(), "web UI listening");

@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn the_password_the_daemon_reads_is_found() {
         let text = "node: { id: e, enterprise: x, site: y }\n\
-            sinks: [{ id: j, type: mqtt-json, url: 'mqtt://h', username: u, \
+            sinks: [{ id: j, type: mqtt-json, url: 'mqtt://localhost', username: u, \
                       password: !!binary JHtmaWxlOi94fQ==, queue: { overflow: drop_oldest } }]\n\
             connections: [{ id: a, connector: sim, asset: a, points: [{ path: p, address: counter, type: int32 }] }]\n";
         let config = Config::parse(text).unwrap();
