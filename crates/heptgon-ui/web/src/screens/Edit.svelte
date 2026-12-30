@@ -33,7 +33,29 @@
   let { kind, id }: { kind: 'connection' | 'sink'; id?: string } = $props();
 
   /** The sink types that the daemon knows. */
-  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug'];
+  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'kafka'];
+  const MQTT = ['mqtt-json', 'mqtt-sparkplug'];
+  const PUSH = ['http-push', 'influxdb', 'postgresql', 'kafka'];
+  /** The types that take a setting, as the daemon checks it. A setting not listed is taken by all. */
+  const ONLY: Record<string, string[]> = {
+    client_id: MQTT,
+    mqtt_version: MQTT,
+    qos: MQTT,
+    allow_password_without_tls: MQTT,
+    retain: ['mqtt-json'],
+    retained_refresh: ['mqtt-json'],
+    heartbeat_s: ['mqtt-json'],
+    include_source_mapping: ['mqtt-json'],
+    group_id: ['mqtt-sparkplug'],
+    edge_node_id: ['mqtt-sparkplug'],
+    primary_host_id: ['mqtt-sparkplug'],
+    rebirth_min_interval_s: ['mqtt-sparkplug'],
+    batch_max: PUSH,
+    topic: ['kafka'],
+    sasl: ['kafka'],
+    table: ['postgresql'],
+  };
+  const takes = (type: string, key: string) => ONLY[key]?.includes(type) ?? true;
   const ROWS = 200;
   // All fixed for this form: another route or user gets a new one.
   const engineer = session.user?.role === 'engineer';
@@ -159,7 +181,7 @@
     });
   });
 
-  /** Blocks of connectors that were left, to have them back on return. */
+  /** Blocks of connectors and settings of sink types that were left, to have them back on return. */
   const dropped: Values = {};
 
   function edit(next: Values) {
@@ -177,6 +199,19 @@
         delete next[old];
       }
       if (blocks.includes(now) && now in dropped) next[now] = dropped[now];
+    }
+    const type = String(next.type ?? '');
+    if (which === 'sink' && type && type !== String(value.type ?? '')) {
+      next = { ...next };
+      for (const key of Object.keys(ONLY)) {
+        if (takes(type, key)) {
+          if (next[key] === undefined && key in dropped) next[key] = dropped[key];
+          delete dropped[key];
+        } else if (key in next) {
+          dropped[key] = next[key];
+          delete next[key];
+        }
+      }
     }
     value = next;
   }
@@ -294,9 +329,12 @@
   const settings = $derived(JSON.stringify({ ...value, points: undefined }));
   const own = $derived(Array.isArray(value.points) ? (value.points as Values[]) : []);
 
-  // A connection is long to fill in: one step at a time, in any order. Every step stays in the
+  // An entry is long to fill in: one step at a time, in any order. Every step stays in the
   // page, so that nothing typed is lost and Save is always there.
-  const STEPS = ['identity', 'device', 'points', 'test'] as const;
+  const STEPS =
+    which === 'sink'
+      ? (['identity', 'destination', 'queue'] as const)
+      : (['identity', 'device', 'points', 'test'] as const);
   const ALL = 'heptgon.form-all';
   /** Rarely changed: closed until asked for. */
   const TUNING = ['timeout_ms', 'max_batch', 'max_inflight', 'max_reads_per_s', 'start_jitter_ms'];
@@ -320,6 +358,22 @@
   const device = $derived(shape.filter((f) => f.key === connector || f.key === 'interval_ms'));
   const tuning = $derived(shape.filter((f) => TUNING.includes(f.key)));
   const identity = $derived(shape.filter((f) => !device.includes(f) && !tuning.includes(f)));
+  const SINK_TUNING = [
+    'mqtt_version',
+    'qos',
+    'retained_refresh',
+    'heartbeat_s',
+    'include_source_mapping',
+    'rebirth_min_interval_s',
+    'batch_max',
+  ];
+  const type = $derived(String(value.type ?? ''));
+  // A setting that the file holds is shown, also where the type does not take it.
+  const offered = $derived(shape.filter((f) => takes(type, f.key) || value[f.key] !== undefined));
+  const heads = $derived(offered.filter((f) => f.key === 'id' || f.key === 'type'));
+  const queue = $derived(offered.filter((f) => f.key === 'queue'));
+  const more = $derived(offered.filter((f) => SINK_TUNING.includes(f.key)));
+  const destination = $derived(offered.filter((f) => ![...heads, ...queue, ...more].includes(f)));
   const last = STEPS.length - 1;
   async function go(to: number) {
     step = to;
@@ -350,24 +404,40 @@
   <p class="soft intro">{t('edit_intro')}</p>
   {#if d.stale}<p class="w"><Mark state="warn" />{t('edit_stale')}</p>{/if}
   <form bind:this={form} onsubmit={save} oninput={() => (typing = true)} onchange={() => (typing = false)} novalidate>
-    {#if which !== 'connection'}
-      <SchemaFields fields={shape} {value} onchange={edit} />
-    {:else}
-      {#if !all}
-        <ol class="steps">
-          {#each STEPS as name, i (name)}
-            <li>
-              <button type="button" aria-current={step === i ? 'step' : undefined} onclick={() => (step = i)}
-                ><span class="no">{i + 1}</span> {t(`step_${name}`)}</button
-              >
-            </li>
-          {/each}
-        </ol>
-      {/if}
-      <button class="l all" type="button" aria-pressed={all} onclick={() => showAll(!all)}>
-        {t(all ? 'form_steps' : 'form_all')}
-      </button>
+    {#if !all}
+      <ol class="steps">
+        {#each STEPS as name, i (name)}
+          <li>
+            <button type="button" aria-current={step === i ? 'step' : undefined} onclick={() => (step = i)}
+              ><span class="no">{i + 1}</span> {t(`step_${name}`)}</button
+            >
+          </li>
+        {/each}
+      </ol>
+    {/if}
+    <button class="l all" type="button" aria-pressed={all} onclick={() => showAll(!all)}>
+      {t(all ? 'form_steps' : 'form_all')}
+    </button>
 
+    {#if which === 'sink'}
+      <div class="step" data-step="0" tabindex="-1" hidden={!all && step !== 0}>
+        <h2>{t('step_identity')}</h2>
+        <SchemaFields fields={heads} {value} onchange={edit} />
+      </div>
+      <div class="step" data-step="1" tabindex="-1" hidden={!all && step !== 1}>
+        <h2>{t('step_destination')}</h2>
+        {#if !type}<p class="soft">{t('step_no_type')}</p>{/if}
+        <SchemaFields fields={destination} {value} onchange={edit} />
+        <details>
+          <summary>{t('more_settings')}</summary>
+          <SchemaFields fields={more} {value} onchange={edit} />
+        </details>
+      </div>
+      <div class="step" data-step="2" tabindex="-1" hidden={!all && step !== 2}>
+        <h2>{t('step_queue')}</h2>
+        <SchemaFields fields={queue} {value} onchange={edit} />
+      </div>
+    {:else}
       <div class="step" data-step="0" tabindex="-1" hidden={!all && step !== 0}>
         <h2>{t('step_identity')}</h2>
         <SchemaFields fields={identity} {value} onchange={edit} />
@@ -435,14 +505,14 @@
         <h2>{t('step_test')}</h2>
         <TestRead draft={drafted} of={value} mqtt={connector === 'mqtt'} />
       </div>
-      {#if !all}
-        <div class="acts turn">
-          <button class="b" type="button" disabled={step === 0} onclick={() => go(step - 1)}>{t('step_back')}</button>
-          {#if step < last}
-            <button class="b" type="button" onclick={() => go(step + 1)}>{t('step_next')}</button>
-          {/if}
-        </div>
-      {/if}
+    {/if}
+    {#if !all}
+      <div class="acts turn">
+        <button class="b" type="button" disabled={step === 0} onclick={() => go(step - 1)}>{t('step_back')}</button>
+        {#if step < last}
+          <button class="b" type="button" onclick={() => go(step + 1)}>{t('step_next')}</button>
+        {/if}
+      </div>
     {/if}
 
     {#if said?.fault}

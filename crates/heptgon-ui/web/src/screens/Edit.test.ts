@@ -1070,3 +1070,59 @@ test('a connection is edited one step at a time, or all on one page', async () =
   expect(shown()).toEqual([true, true, true, true]);
   expect(localStorage.getItem('heptgon.form-all')).toBe('1');
 });
+
+const steps = () => [...document.querySelectorAll<HTMLElement>('.step')].map((s) => !s.hidden);
+const inStep = (n: number) =>
+  [...document.querySelectorAll(`[data-step="${n}"] label.m`)].map((l) => l.textContent!.trim());
+const labels = () => [0, 1, 2].flatMap(inStep);
+
+test('an output is edited one step at a time like a connection', async () => {
+  await open('#edit/sink/uns');
+  expect(steps()).toEqual([true, false, false]);
+  expect(inStep(0)).toEqual(['id', 'type']);
+  expect(inStep(1)).toContain('url');
+  expect(inStep(2)).toContain('overflow');
+  await click('Next');
+  expect(steps()).toEqual([false, true, false]);
+  await click('Next');
+  expect(steps()).toEqual([false, false, true]);
+  expect(button('Next')).toBeUndefined();
+  await click('Show all fields on one page');
+  expect(steps()).toEqual([true, true, true]);
+});
+
+test('an output offers every type and shows the fields of the chosen one', async () => {
+  await open('#edit/sink/uns');
+  const types = [...(control('type') as unknown as HTMLSelectElement).options].map((o) => o.value);
+  expect(types.filter(Boolean)).toEqual(['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'kafka']);
+  expect(labels()).toContain('retain');
+  expect(labels()).not.toContain('topic');
+  expect(labels()).not.toContain('group_id');
+  await type('type', 'kafka');
+  expect(labels()).toEqual(expect.arrayContaining(['topic', 'sasl', 'batch_max']));
+  for (const key of ['retain', 'client_id', 'qos', 'table']) expect(labels()).not.toContain(key);
+  await type('type', 'postgresql');
+  expect(labels()).toContain('table');
+  expect(labels()).not.toContain('topic');
+  await type('type', 'mqtt-sparkplug');
+  expect(labels()).toContain('group_id');
+  expect(labels()).not.toContain('retain');
+});
+
+test('a setting that the new type does not take is left out, and comes back with the old type', async () => {
+  answers['POST /api/config/items'] = () => [
+    200,
+    { connections, sinks: [{ id: 'uns', value: { ...sink, retain: false }, editable: true }], templates: [] },
+  ];
+  await open('#edit/sink/uns');
+  await type('type', 'kafka');
+  await click('Save to the draft');
+  expect(changes()[0].change.value).toEqual({ id: 'uns', type: 'kafka', url: 'mqtt://h', queue: { max_bytes: '1GiB' } });
+  await unmount(app!);
+  document.body.innerHTML = '';
+  for (const name of Object.keys(drafts)) delete drafts[name];
+  await open('#edit/sink/uns');
+  await type('type', 'kafka');
+  await type('type', 'mqtt-json');
+  expect(control('retain').value).toBe('false');
+});

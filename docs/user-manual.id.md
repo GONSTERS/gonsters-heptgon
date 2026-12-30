@@ -883,6 +883,9 @@ connections:
 Beberapa tujuan bisa berjalan bersamaan. Masing-masing punya antrean sendiri, jadi satu yang mati tidak
 menahan yang lain.
 
+Form terdiri dari tiga langkah: **Identitas**, **Alamat tujuan**, dan **Antrean**, dan hanya menampilkan
+isian untuk `type` yang dipilih. Isian yang jarang diubah ada di **Pengaturan lain**.
+
 1. Buka **Tujuan** dan pilih **Tambah tujuan**.
 2. Isi `id` dan pilih `type`. Tiap jenis dijelaskan di bawah.
 3. Isi alamat dan data masuknya.

@@ -881,6 +881,9 @@ connections:
 Several outputs can run at once. Each has its own queue, so one that is away does not hold up the
 others.
 
+The form has three steps: **Identity**, **Destination** and **Queue**, and shows the settings of the chosen
+`type` only. Rarely changed settings are under **More settings**.
+
 1. Open **Outputs** and select **Add an output**.
 2. Give an `id` and choose the `type`. The types are explained below.
 3. Fill in the address and the sign-in.
