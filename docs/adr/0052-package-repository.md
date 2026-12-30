@@ -1,6 +1,6 @@
 # ADR-0052: apt and dnf repository
 
-- **Status:** Proposed (the build is in the repository; hosting and the key are the maintainer's)
+- **Status:** Accepted (the repository is not published yet: the maintainer still has to make the key)
 - **Date:** 2026-12-30
 - **Deciders:** maintainer
 - **Requirements:** NFR-06
@@ -19,7 +19,8 @@ An upgrade means downloading files and copying them to each gateway.
 ## Decision
 
 A. `deploy/repo/build-repo.sh` signs the apt index, the dnf metadata and each `.rpm`. It is run by
-hand with a key that is **not** in CI. Proposed hosting: GitHub Pages of this project.
+hand with a key that is **not** in CI. Hosting: GitHub Pages of this project. The maintainer makes
+and keeps the key.
 
 ## Trade-offs and consequences
 

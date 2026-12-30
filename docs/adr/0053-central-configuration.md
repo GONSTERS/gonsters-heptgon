@@ -2,8 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
-- **Deciders:** maintainer (item 10.4), written during an unattended run; the choice of way is open
-  to review
+- **Deciders:** maintainer
 - **Requirements:** FR-M01, FR-M04, FR-M07
 
 ## Problem
