@@ -70,7 +70,7 @@ second exposition format is needed, this is revisited.
 | `sink_connected` | gauge | `sink` |
 | `sink_published_total`, `sink_acked_total`, `sink_rejected_total`, `sink_reconnects_total` | counter | `sink` |
 | `sink_publish_duration_seconds` | histogram (hand-over to broker ack) | `sink` |
-| `queue_depth`, `queue_bytes`, `queue_oldest_age_seconds`, `queue_replaying` | gauge | `sink` |
+| `queue_depth`, `queue_bytes`, `queue_max_bytes`, `queue_oldest_age_seconds`, `queue_replaying` | gauge | `sink` |
 | `queue_dropped_total` | counter | `sink`, `reason` |
 | `queue_corrupt_records_total` | counter | `sink` |
 | `uptime_seconds`, `process_resident_memory_bytes`, `build_info` | gauge | `version` on build_info |

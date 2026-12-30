@@ -86,7 +86,7 @@
     },
     {
       "id": 2,
-      "type": "table",
+      "type": "stat",
       "title": "Version",
       "datasource": {
         "type": "prometheus",
@@ -114,7 +114,16 @@
           "expr": "heptgon_build_info{instance=~\"$instance\"}",
           "legendFormat": "{{instance}} {{version}}"
         }
-      ]
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "name",
+        "colorMode": "none"
+      }
     },
     {
       "id": 3,

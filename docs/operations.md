@@ -131,6 +131,11 @@ devices of area C  --  gateway C  --/
 `GET /metrics` (needs the API token) returns Prometheus text. The full list is in ADR-0012.
 There are no per-point labels, so the series count depends on connections and sinks only.
 
+A scrape job, alert rules for the conditions below and a Grafana dashboard are in
+[deploy/monitoring/](../deploy/monitoring/README.md) (in the packages:
+`/usr/share/doc/heptgon/monitoring/`). Give Prometheus the token of `api.metrics_token_file`
+([config.md](config.md)), which reads the metrics and nothing else, not the API token.
+
 What to alert on:
 
 | Condition | Metric | Meaning |

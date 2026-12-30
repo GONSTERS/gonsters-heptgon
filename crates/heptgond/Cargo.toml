@@ -78,6 +78,10 @@ assets = [
     ["../../examples/sim-demo.yaml", "etc/heptgon/heptgon.yaml.example", "644"],
     ["../../LICENSE", "usr/share/doc/heptgon/", "644"],
     ["../../NOTICE", "usr/share/doc/heptgon/", "644"],
+    ["../../deploy/monitoring/prometheus.example.yml", "usr/share/doc/heptgon/monitoring/", "644"],
+    ["../../deploy/monitoring/heptgon-alerts.yml", "usr/share/doc/heptgon/monitoring/", "644"],
+    ["../../deploy/monitoring/heptgon-dashboard.json", "usr/share/doc/heptgon/monitoring/", "644"],
+    ["../../deploy/monitoring/README.md", "usr/share/doc/heptgon/monitoring/", "644"],
 ]
 maintainer-scripts = "../../deploy/packaging/"
 
@@ -98,6 +102,10 @@ assets = [
     { source = "../../examples/sim-demo.yaml", dest = "/etc/heptgon/heptgon.yaml.example", mode = "644" },
     { source = "../../LICENSE", dest = "/usr/share/doc/heptgon/LICENSE", mode = "644", doc = true },
     { source = "../../NOTICE", dest = "/usr/share/doc/heptgon/NOTICE", mode = "644", doc = true },
+    { source = "../../deploy/monitoring/prometheus.example.yml", dest = "/usr/share/doc/heptgon/monitoring/prometheus.example.yml", mode = "644", doc = true },
+    { source = "../../deploy/monitoring/heptgon-alerts.yml", dest = "/usr/share/doc/heptgon/monitoring/heptgon-alerts.yml", mode = "644", doc = true },
+    { source = "../../deploy/monitoring/heptgon-dashboard.json", dest = "/usr/share/doc/heptgon/monitoring/heptgon-dashboard.json", mode = "644", doc = true },
+    { source = "../../deploy/monitoring/README.md", dest = "/usr/share/doc/heptgon/monitoring/README.md", mode = "644", doc = true },
 ]
 [package.metadata.generate-rpm.requires]
 ca-certificates = "*"
