@@ -1,0 +1,58 @@
+# Container images (NFR-06), pushed to the GitHub Container Registry only after the maintainer
+# publishes a release: the tag workflow makes a draft and publishes nothing.
+name: image
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  push:
+    name: push images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Names and tags
+        id: names
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          v="${TAG#v}"
+          for n in heptgon heptgon-ui; do
+            tags="ghcr.io/gonsters/$n:$v"
+            [ "$PRERELEASE" = true ] || tags="$tags,ghcr.io/gonsters/$n:latest"
+            echo "$n=$tags" >> "$GITHUB_OUTPUT"
+          done
+      # No build cache: other jobs can write to it, and these images are published.
+      - name: heptgond
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/containers/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.names.outputs.heptgon }}
+      - name: heptgon-ui
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/containers/Dockerfile
+          target: ui
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.names.outputs.heptgon-ui }}

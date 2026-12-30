@@ -538,12 +538,14 @@ Off by default. In `/etc/heptgon-ui/heptgon-ui.yaml`:
 
 ```yaml
 fleet:
-  url: mqtts://broker:8883              # mqtt:// without TLS
+  url: mqtts://broker:8883              # mqtt:// with a password is refused to another host
   username: monitor                     # optional
   password_file: /etc/heptgon-ui/broker-password
   ca_file: /etc/heptgon-ui/broker-ca.pem   # default: the system certificates
   topic_roots: ['dharma/dpp']           # enterprise/site; default every one: '+/+'
 ```
+
+A password over `mqtt://` to another host needs `allow_password_without_tls: true` here.
 
 Restart `heptgon-ui`. The **Gateways** screen lists every node whose status is retained under those
 roots by the JSON UNS sink: state, version, and the connections that are not online. A node whose

@@ -1,6 +1,5 @@
 image:
-  # Heptgon publishes no image: build one with deploy/containers/Dockerfile and name it here.
-  repository: ""
+  repository: "ghcr.io/gonsters/heptgon"   # published with each release from 1.4.0
   tag: ""          # default: the appVersion of the chart
   pullPolicy: IfNotPresent
 imagePullSecrets: []

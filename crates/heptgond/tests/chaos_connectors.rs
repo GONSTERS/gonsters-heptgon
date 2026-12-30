@@ -1010,7 +1010,7 @@ fn secrets_never_appear_in_logs_or_the_api() {
         h.dir.join("config.yaml"),
         cfg.replacen(
             "    qos: 1\n    heartbeat_s: 2\n",
-            "    qos: 1\n    username: edge\n    password: ${env:HEPTGON_TEST_SECRET}\n    heartbeat_s: 2\n",
+            "    qos: 1\n    username: edge\n    password: ${env:HEPTGON_TEST_SECRET}\n    allow_password_without_tls: true\n    heartbeat_s: 2\n",
             1,
         ),
     )

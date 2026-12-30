@@ -112,6 +112,9 @@ pub(crate) struct RawSink {
     #[schemars(with = "Option<String>")]
     #[schemars(extend("x-secret" = true))]
     pub(crate) password: Option<Spanned<String>>,
+    /// Send the password to another host over `mqtt://`, without TLS. Default false.
+    #[serde(default)]
+    pub(crate) allow_password_without_tls: Option<bool>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
     /// PEM certificate (with any intermediates) that the client shows the broker. Needs
@@ -368,6 +371,9 @@ pub(crate) struct RawSparkplugIngest {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// Send the password to another host over `mqtt://`, without TLS. Default false.
+    #[serde(default)]
+    pub(crate) allow_password_without_tls: Option<bool>,
     /// PEM certificate (with any intermediates) that the client shows the broker. Needs
     /// `client_key_file` and an `mqtts://` URL.
     #[serde(default)]
@@ -462,6 +468,9 @@ pub(crate) struct RawMqttIngest {
     pub(crate) password: Option<String>,
     #[serde(default)]
     pub(crate) ca_file: Option<String>,
+    /// Send the password to another host over `mqtt://`, without TLS. Default false.
+    #[serde(default)]
+    pub(crate) allow_password_without_tls: Option<bool>,
     /// PEM certificate (with any intermediates) that the client shows the broker. Needs
     /// `client_key_file` and an `mqtts://` URL.
     #[serde(default)]

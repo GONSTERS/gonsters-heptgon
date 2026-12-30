@@ -17,6 +17,11 @@ for line in 'replicas: 1' 'readOnlyRootFilesystem: true' 'runAsNonRoot: true' \
     'automountServiceAccountToken: false' 'secretName: gw-secrets'; do
     grep -q "$line" "$work/all.yaml" || { echo "FAIL: no '$line'" >&2; exit 1; }
 done
-! run template gw /h/heptgon --set config=x >/dev/null 2>&1 || { echo "FAIL: renders without an image" >&2; exit 1; }
+# Without a choice the chart uses the image of its release.
+version=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$here/heptgon/Chart.yaml")
+run template gw /h/heptgon --set config=x > "$work/default.yaml"
+grep -q "image: \"ghcr.io/gonsters/heptgon:$version\"" "$work/default.yaml" \
+    || { echo "FAIL: the default image is not that of $version" >&2; exit 1; }
+! run template gw /h/heptgon --set config=x --set image.repository= >/dev/null 2>&1 || { echo "FAIL: renders without an image" >&2; exit 1; }
 ! run template gw /h/heptgon --set "$set_image" >/dev/null 2>&1 || { echo "FAIL: renders without a config" >&2; exit 1; }
 echo "helm chart: passed"

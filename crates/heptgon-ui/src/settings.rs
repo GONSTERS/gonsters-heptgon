@@ -132,6 +132,7 @@ struct Fleet {
     password_file: Option<PathBuf>,
     ca_file: Option<PathBuf>,
     topic_roots: Option<Vec<String>>,
+    allow_password_without_tls: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -348,6 +349,17 @@ fn fleet(raw: Fleet) -> Result<FleetSettings, String> {
     if raw.password_file.is_some() && raw.username.is_none() {
         return Err("`fleet.password_file` needs `fleet.username`".into());
     }
+    if raw.password_file.is_some()
+        && !tls
+        && !heptgon_config::model::is_this_host(host)
+        && raw.allow_password_without_tls != Some(true)
+    {
+        return Err(
+            "`fleet.url`: the MQTT password would go over the network without TLS; use \
+                    mqtts://, or set `fleet.allow_password_without_tls: true`"
+                .into(),
+        );
+    }
     Ok(FleetSettings {
         host: host.to_owned(),
         port: authority
@@ -512,6 +524,16 @@ mod tests {
             "{ url: 'mqtt://broker', password_file: /p }",
         ] {
             assert!(read(bad).is_err(), "{bad}");
+        }
+        let password = "username: u, password_file: /p";
+        let refused = read(&format!("{{ url: 'mqtt://broker', {password} }}")).unwrap_err();
+        assert!(refused.contains("allow_password_without_tls"), "{refused}");
+        for good in [
+            format!("{{ url: 'mqtt://127.0.0.1', {password} }}"),
+            format!("{{ url: 'mqtts://broker', {password} }}"),
+            format!("{{ url: 'mqtt://broker', {password}, allow_password_without_tls: true }}"),
+        ] {
+            assert!(read(&good).is_ok(), "{good}");
         }
     }
 

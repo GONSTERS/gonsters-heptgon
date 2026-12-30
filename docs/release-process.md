@@ -32,8 +32,13 @@ gh attestation verify heptgon-X.Y.Z-linux-x86_64.tar.gz --repo GONSTERS/gonsters
 
 Install the packages in clean machines (`deploy/packaging/smoke.sh` does it in containers). Then publish the draft.
 
+## Container images
+
+Publishing the release starts `.github/workflows/image.yml`, which pushes `ghcr.io/gonsters/heptgon`
+and `ghcr.io/gonsters/heptgon-ui` for both architectures. After the first run, set both packages to
+public in the settings of the organisation: GitHub creates them private.
+
 ## Not done by the workflow
 
-- Publishing the OCI image to a registry (add a push step and a registry decision when you want it).
 - Publishing crates (all crates are `publish = false`).
 - Announcing, and the legal checks (name, trademark, licences).

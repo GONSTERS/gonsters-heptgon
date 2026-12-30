@@ -6,7 +6,6 @@
 
 use std::path::PathBuf;
 
-use crate::model::FileSettings;
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
     HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
@@ -14,6 +13,7 @@ use crate::model::{
     OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SerialSettings,
     SlmpSettings, SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
 };
+use crate::model::{BrokerUrl, FileSettings};
 use crate::model::{HttpCredentials, HttpSettings};
 use crate::raw::RawFile;
 use crate::raw::RawHttp;
@@ -498,6 +498,13 @@ fn mqtt_block(
         ok = false;
     }
     let password = secret(m.password.as_ref(), format!("{b}.password"), problems);
+    if m.password.is_some()
+        && m.allow_password_without_tls != Some(true)
+        && url.as_ref().is_some_and(BrokerUrl::leaks_passwords)
+    {
+        add(problems, format!("{b}.url"), super::PASSWORD_WITHOUT_TLS);
+        ok = false;
+    }
     if m.password.is_some() && m.username.is_none() {
         add(
             problems,
@@ -593,6 +600,13 @@ fn sparkplug(
         }
     };
     let password = secret(s.password.as_ref(), format!("{b}.password"), problems);
+    if s.password.is_some()
+        && s.allow_password_without_tls != Some(true)
+        && url.as_ref().is_some_and(BrokerUrl::leaks_passwords)
+    {
+        add(problems, format!("{b}.url"), super::PASSWORD_WITHOUT_TLS);
+        ok = false;
+    }
     if s.password.is_some() && s.username.is_none() {
         add(
             problems,
