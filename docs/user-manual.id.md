@@ -125,8 +125,15 @@ sudo dnf install ./heptgon-<version>.x86_64.rpm ./heptgon-ui-<version>.x86_64.rp
 
 ### Di container
 
-Kedua image dibuat dari kode sumber Heptgon, dan `deploy/containers/compose.yaml` menjalankan
-keduanya. Letakkan `heptgon.yaml` dan `heptgon-ui.yaml` (dengan `listen`, `hosts`, dan `tls` seperti di
+Tiap rilis mulai 1.4.0 menerbitkan dua image untuk x86_64 dan aarch64:
+
+```
+docker pull ghcr.io/gonsters/heptgon:<version>
+docker pull ghcr.io/gonsters/heptgon-ui:<version>
+```
+
+`deploy/containers/compose.yaml` di kode sumber Heptgon membuat keduanya di tempat dan
+menjalankannya. Letakkan `heptgon.yaml` dan `heptgon-ui.yaml` (dengan `listen`, `hosts`, dan `tls` seperti di
 bab berikut) di sampingnya, bisa dibaca semua orang (mode 0644), lalu:
 
 ```
@@ -137,6 +144,18 @@ docker compose up -d
 
 Di container, halaman hanya menampilkan keadaan: tidak ada penyiapan pertama kali, dan config diubah di
 filenya. Setelah `heptgond` mulai ulang sendiri, jalankan `docker compose restart heptgon-ui`.
+
+### Di Kubernetes atau k3s
+
+Helm chart di `deploy/helm/` menjalankan satu gateway, tanpa halaman web:
+
+```
+helm install line-a deploy/helm/heptgon --set-file config=line-a.yaml
+```
+
+Kata sandi ditaruh di `Secret` yang disebut di `existingSecret`, dan config memanggilnya sebagai
+`${file:/etc/heptgon/secrets/KEY}`. Pod dimulai ulang saat config berubah. Chart ini belum pernah
+dipasang di cluster sungguhan.
 
 ## Membuka halaman dari komputer lain
 
@@ -1206,6 +1225,51 @@ Pasang alarm untuk ini:
 
 Layanan mulai ulang sendiri kalau macet satu menit. Antreannya tetap ada.
 
+### Grafik dengan Prometheus dan Grafana
+
+Heptgon tidak memasang keduanya. Paketnya membawa berkas alarm, dashboard, dan contoh scrape di
+`/usr/share/doc/heptgon/monitoring/`. Prometheus harus berjalan di gateway itu sendiri.
+
+1. Buat token yang hanya bisa membaca angka. Jangan berikan kunci API ke Prometheus.
+
+```
+openssl rand -hex 32 | sudo tee /etc/heptgon/metrics-token >/dev/null
+sudo chown root:heptgon /etc/heptgon/metrics-token
+sudo chmod 0640 /etc/heptgon/metrics-token
+```
+
+2. Tambahkan ke config gateway, lalu `sudo systemctl restart heptgond`.
+
+```
+node:
+  api:
+    metrics_token_file: /etc/heptgon/metrics-token
+```
+
+3. Beri Prometheus salinan yang hanya bisa dibacanya, sebagai `/etc/prometheus/heptgon-metrics-token`.
+4. Tambahkan job ini ke config Prometheus, salin `heptgon-alerts.yml` di sampingnya dan sebut di
+   `rule_files`. Mulai ulang Prometheus.
+
+```
+scrape_configs:
+  - job_name: heptgon
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+    authorization:
+      credentials_file: /etc/prometheus/heptgon-metrics-token
+```
+
+5. Di Grafana tambahkan Prometheus sebagai data source, lalu impor `heptgon-dashboard.json` dan pilih
+   sumber itu.
+6. Di Prometheus, target `heptgon` harus `UP`. Alarm tampil di sana; mengirimnya keluar perlu
+   Alertmanager, yang tidak termasuk berkas ini.
+
+Untuk melihat dari komputer lain, biarkan Grafana di `127.0.0.1` dan pakai tunnel:
+
+```
+ssh -L 3000:127.0.0.1:3000 user@gateway
+```
+
 ## Banyak gateway dan cadangan
 
 ### Melihat banyak gateway
@@ -1228,6 +1292,33 @@ bisa membaca `enterprise/site/_heptgon/#`. Gateway yang hanya mengirim Sparkplug
 
 Jalankan satu gateway untuk tiap area atau line, masing-masing dengan `node.id` sendiri. Kalau satu mati,
 hanya areanya yang hilang. Dua gateway tidak boleh menerbitkan aset yang sama, kecuali sebagai cadangan.
+
+### Satu perubahan untuk banyak gateway
+
+`deploy/fleet/apply.sh` menulis config beberapa gateway lewat SSH. Taruh yang sama untuk semua di satu
+file dan yang khusus di filenya sendiri:
+
+```
+fleet/shared.yaml
+fleet/gateways/line-a.yaml
+fleet/gateways/line-b.yaml
+fleet/inventory
+```
+
+`inventory` berisi satu baris `NAMA TUJUAN-SSH` untuk tiap gateway. Perintah pertama memeriksa semua
+config dan menyebut apa yang akan berubah; yang kedua menulis dan memuat ulang satu per satu, dan
+berhenti di kegagalan pertama.
+
+```
+./deploy/fleet/apply.sh fleet
+./deploy/fleet/apply.sh --yes fleet
+```
+
+- Pengguna SSH perlu `sudo` tanpa kata sandi. Itu kendali penuh atas gateway: jaga kuncinya seperti
+  kata sandi root.
+- Rahasia harus sudah ada di tiap gateway, dipanggil sebagai `${env:…}` atau `${file:…}`.
+- Skrip menolak gateway yang config-nya diurus halaman web, dan perubahan `node`, yang butuh mulai
+  ulang.
 
 ### Gateway cadangan
 
@@ -1415,6 +1506,16 @@ sudo systemctl restart heptgond
 
 Di Fedora dan sejenisnya, pakai `dnf install` dengan kedua file `.rpm`. Di antara kedua perintah itu tidak
 ada nilai yang dibaca. Yang menunggu di antrean tetap ada.
+
+### Repositori apt atau dnf sendiri
+
+Heptgon tidak menyediakan repositori paket. `deploy/repo/build-repo.sh` mengubah paket sebuah rilis
+menjadi repositori bertanda tangan untuk web server-mu sendiri. Perlu kunci tanda tanganmu sendiri;
+taruh kedua arsitektur di `packages` dan periksa dulu dengan `sha256sum -c SHA256SUMS`.
+
+```
+./deploy/repo/build-repo.sh packages repo KEY_ID
+```
 
 ### Diberi tahu tentang versi baru
 
