@@ -19,7 +19,7 @@ heptgon-sink-json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 tokio-postgres = "0.7"
-tokio-postgres-rustls = "0.13"
+tokio-postgres-rustls = "0.14"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
