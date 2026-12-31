@@ -1144,7 +1144,53 @@ addition to those of the system. `?sslmode=disable` at the end of the `url` turn
 password can then be read on the network. A client certificate and Windows sign-in are not
 supported. Tested with SQL Server 2022. Azure SQL was not tested.
 
-### AWS IoT Core
+### CSV and Parquet files, and S3 (file)
+
+```
+- id: hist
+  type: file
+  url: file:///var/lib/heptgon/export
+  format: parquet
+  rotate_s: 3600
+  queue: { overflow: drop_oldest }
+
+- id: lake
+  type: file
+  url: s3://plant-data/line1
+  region: eu-central-1
+  username: AKIAEXAMPLE
+  password: ${env:S3_SECRET}
+  queue: { overflow: drop_oldest }
+```
+
+| Key | Meaning |
+|---|---|
+| `url` | `file:///folder`, or `s3://bucket` with an optional folder |
+| `format` | `csv` (default) or `parquet` |
+| `rotate_s` | A file is finished this long after its first sample: 10 to 86400 seconds, default 300 |
+| `region` | Required with `s3://` |
+| `endpoint` | Another server with the S3 API, like `https://minio.plant:9000` |
+| `username`, `password` | With `s3://`: the access key id and the secret key. The key needs only `s3:PutObject` |
+
+The columns are `time`, `asset`, `point`, `value`, `value_bool`, `value_text`, `quality`, `seq` and
+`epoch`. A file also ends at 32 MiB of collected samples. Its name starts with the id of the output
+and the time it was finished.
+
+A sample is acknowledged once it is synced to the spool, in `spool/ID` under the state folder
+(`/var/lib/heptgon`). While a file cannot be stored, the output counts as disconnected, the file is
+kept and tried again, and new samples wait in the queue. Files in the spool stay there if you remove
+the output.
+
+- A sample can be in two files after a failure. Remove duplicates by `asset`, `point`, `time`,
+  `epoch` and `seq`.
+- In CSV, a text value that starts with `=`, `+`, `-` or `@` gets a `'` in front, so that a
+  spreadsheet does not run it as a formula. Parquet keeps the text as it is.
+- The service may write only to `/var/lib/heptgon`, which only the user `heptgon` and root can
+  read. For another folder add `ReadWritePaths=` with `sudo systemctl edit heptgond`, and give the
+  user `heptgon` the right to write there.
+- `endpoint` with `http://` sends the data without TLS.
+- S3 was tested with `versitygw`, a server with the same API. AWS itself was not tested.
+
 
 1. Create a thing with a certificate in AWS. Its policy has to allow `iot:Connect` for the client id, and
    `iot:Publish` and `iot:RetainPublish` for your topics.

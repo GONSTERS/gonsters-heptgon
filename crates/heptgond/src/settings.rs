@@ -288,6 +288,51 @@ pub(crate) fn mssql_options(sink: &SinkConfig) -> Result<heptgon_sink_mssql::Opt
     })
 }
 
+/// What the transport of a `file` sink is given. Its spool is in the state folder.
+pub(crate) fn file_options(
+    sink: &SinkConfig,
+    state_dir: &std::path::Path,
+) -> Result<heptgon_sink_file::Options, StartError> {
+    use heptgon_config::model::FileSinkTarget;
+    let file = sink
+        .file
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no file settings", sink.id)))?;
+    let destination = match &file.target {
+        FileSinkTarget::Folder(path) => heptgon_sink_file::Destination::Folder(path.clone()),
+        FileSinkTarget::S3 {
+            region,
+            bucket,
+            prefix,
+        } => {
+            let (password, tls) = credentials(sink)?;
+            heptgon_sink_file::Destination::S3(heptgon_sink_file::S3 {
+                host: sink.url.host.clone(),
+                port: sink.url.port,
+                tls,
+                region: region.clone(),
+                bucket: bucket.clone(),
+                prefix: prefix.clone(),
+                key_id: sink.username.clone().unwrap_or_default(),
+                secret: password.ok_or_else(|| {
+                    StartError::Other(format!("sink '{}' has no secret key", sink.id))
+                })?,
+            })
+        }
+    };
+    Ok(heptgon_sink_file::Options {
+        spool: state_dir.join("spool").join(sink.id.as_str()),
+        name: sink.id.to_string(),
+        destination,
+        format: if file.parquet {
+            heptgon_sink_file::Format::Parquet
+        } else {
+            heptgon_sink_file::Format::Csv
+        },
+        rotate: file.rotate,
+    })
+}
+
 /// What the transport of a `kafka` sink is given.
 pub(crate) fn kafka_options(sink: &SinkConfig) -> Result<heptgon_sink_kafka::Options, StartError> {
     let kafka = sink

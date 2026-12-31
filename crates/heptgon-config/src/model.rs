@@ -182,6 +182,8 @@ pub enum SinkKind {
     Postgres,
     /// Samples as rows of a Microsoft SQL Server or Azure SQL table.
     Mssql,
+    /// Samples as CSV or Parquet files, in a folder or in S3.
+    File,
     /// JSON UNS messages as records of a Kafka topic.
     Kafka,
 }
@@ -265,6 +267,35 @@ pub struct SinkConfig {
     pub database: Option<DatabaseSettings>,
     /// Topic settings. `Some` exactly for [`SinkKind::Kafka`].
     pub kafka: Option<KafkaSettings>,
+    /// File settings. `Some` exactly for [`SinkKind::File`].
+    pub file: Option<FileSinkSettings>,
+}
+
+/// Settings only the file output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSinkSettings {
+    /// Parquet instead of CSV.
+    pub parquet: bool,
+    /// How long after its first sample a file is finished.
+    pub rotate: Duration,
+    /// Where the files go.
+    pub target: FileSinkTarget,
+}
+
+/// Where the file output stores its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSinkTarget {
+    /// An absolute folder.
+    Folder(PathBuf),
+    /// A bucket; the server is the URL of the output.
+    S3 {
+        /// Region of the signature.
+        region: String,
+        /// Bucket name.
+        bucket: String,
+        /// Folder inside the bucket, may be empty.
+        prefix: String,
+    },
 }
 
 /// How a Kafka login is shown to the broker.

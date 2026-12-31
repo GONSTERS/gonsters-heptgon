@@ -684,7 +684,7 @@ fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
         e.contains(
-            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql or kafka"
+            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka or file"
         ),
         "{e}"
     );
@@ -1107,6 +1107,66 @@ fn a_sql_server_output_takes_a_database_url_and_a_login() {
         let e = err(&ms.replace(from, to));
         assert!(e.contains(why), "{from} -> {to}: {e}");
     }
+}
+
+#[test]
+fn a_file_output_takes_a_folder_or_a_bucket() {
+    let folder = PUSH
+        .replace("type: http-push", "type: file")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "file:///var/lib/heptgon/export",
+        )
+        .replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let sink = &Config::parse(&folder).unwrap().sinks[0];
+    let file = sink.file.as_ref().unwrap();
+    assert_eq!((file.parquet, file.rotate.as_secs()), (false, 300));
+
+    let s3 = folder
+        .replace(
+            "file:///var/lib/heptgon/export",
+            "s3://plant-data/raw/line1/",
+        )
+        .replace(
+            "    queue:",
+            "    format: parquet\n    rotate_s: 60\n    region: eu-central-1\n    \
+             username: AKIA\n    password: ${env:HOME}\n    queue:",
+        );
+    let sink = &Config::parse(&s3).unwrap().sinks[0];
+    assert_eq!(sink.url.host, "s3.eu-central-1.amazonaws.com");
+    assert!(sink.url.tls);
+    assert_eq!(
+        sink.file.as_ref().unwrap().target,
+        heptgon_config::model::FileSinkTarget::S3 {
+            region: "eu-central-1".into(),
+            bucket: "plant-data".into(),
+            prefix: "raw/line1".into(),
+        }
+    );
+    for (from, to, why) in [
+        ("    region: eu-central-1\n", "", "region is required"),
+        ("    username: AKIA\n", "", "access key id"),
+        ("raw/line1/", "../x", "expected s3://bucket"),
+        ("rotate_s: 60", "rotate_s: 1", "out of range"),
+        ("format: parquet", "format: xlsx", "expected csv or parquet"),
+        (
+            "    queue:",
+            "    endpoint: host\n    queue:",
+            "like https://host:9000",
+        ),
+        (
+            "    queue:",
+            "    table: x\n    queue:",
+            "only valid for type postgresql",
+        ),
+    ] {
+        let e = err(&s3.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&folder.replace("file:///var/lib/heptgon/export", "file://export"));
+    assert!(e.contains("expected a folder"), "{e}");
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    format: csv\n"));
+    assert!(e.contains("format is only valid for type file"), "{e}");
 }
 
 #[test]

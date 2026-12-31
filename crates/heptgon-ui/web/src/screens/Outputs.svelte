@@ -19,6 +19,7 @@
     influxdb: 'InfluxDB',
     postgresql: 'PostgreSQL',
     mssql: 'SQL Server',
+    file: 'CSV / Parquet',
     kafka: 'Kafka',
   };
 

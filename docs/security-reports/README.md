@@ -22,6 +22,7 @@ fixed release is out.
 
 | Date | Record | Result |
 |---|---|---|
+| 2026-12-31 | [Checks of the file output](2026-12-31-file-output.md) | no findings |
 | 2026-12-31 | [Checks of the SQL Server output](2026-12-31-sql-server-driver.md) | no findings |
 | 2026-12-29 | [Security review and audit of 1.3.0](2026-12-29-review-1.3.0.md) | fixed in 1.3.1, [GHSA-q6g8-44g9-j477](https://github.com/GONSTERS/gonsters-heptgon/security/advisories/GHSA-q6g8-44g9-j477) |
 | 2026-12-28 | [Checks of the phase 9 work](2026-12-28-phase-9-checks.md) | no vulnerabilities; one unmaintained-crate advisory, handled |

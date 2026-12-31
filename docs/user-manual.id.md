@@ -1146,7 +1146,52 @@ milik sistem. `?sslmode=disable` di akhir `url` mematikan TLS, dan password lalu
 jaringan. Sertifikat klien dan login Windows tidak didukung. Diuji dengan SQL Server 2022. Azure
 SQL belum diuji.
 
-### AWS IoT Core
+### File CSV dan Parquet, serta S3 (file)
+
+```
+- id: hist
+  type: file
+  url: file:///var/lib/heptgon/export
+  format: parquet
+  rotate_s: 3600
+  queue: { overflow: drop_oldest }
+
+- id: lake
+  type: file
+  url: s3://plant-data/line1
+  region: eu-central-1
+  username: AKIAEXAMPLE
+  password: ${env:S3_SECRET}
+  queue: { overflow: drop_oldest }
+```
+
+| Kunci | Arti |
+|---|---|
+| `url` | `file:///folder`, atau `s3://bucket` dengan folder opsional |
+| `format` | `csv` (bawaan) atau `parquet` |
+| `rotate_s` | File diselesaikan sekian detik setelah sampel pertamanya: 10 sampai 86400, bawaan 300 |
+| `region` | Wajib untuk `s3://` |
+| `endpoint` | Server lain dengan API S3, misalnya `https://minio.plant:9000` |
+| `username`, `password` | Untuk `s3://`: access key id dan secret key. Kunci itu cukup punya `s3:PutObject` |
+
+Kolomnya `time`, `asset`, `point`, `value`, `value_bool`, `value_text`, `quality`, `seq`, dan
+`epoch`. File juga diakhiri saat sampel terkumpul mencapai 32 MiB. Namanya diawali id output dan
+waktu file diselesaikan.
+
+Sampel diakui setelah tersimpan aman (sync) di spool, yaitu `spool/ID` di bawah folder state
+(`/var/lib/heptgon`). Selama file belum bisa disimpan, output dianggap terputus, file disimpan dan
+dicoba lagi, dan sampel baru menunggu di antrean. File di spool tetap ada jika output dihapus.
+
+- Setelah gangguan, satu sampel bisa ada di dua file. Buang duplikat berdasarkan `asset`, `point`,
+  `time`, `epoch`, dan `seq`.
+- Di CSV, nilai teks yang diawali `=`, `+`, `-`, atau `@` diberi `'` di depan agar tidak dijalankan
+  spreadsheet sebagai formula. Parquet menyimpan teks apa adanya.
+- Layanan hanya boleh menulis ke `/var/lib/heptgon`, yang hanya bisa dibaca pengguna `heptgon` dan
+  root. Untuk folder lain, tambahkan `ReadWritePaths=` lewat `sudo systemctl edit heptgond`, dan
+  beri pengguna `heptgon` hak tulis di sana.
+- `endpoint` dengan `http://` mengirim data tanpa TLS.
+- S3 diuji dengan `versitygw`, server dengan API yang sama. AWS sendiri belum diuji.
+
 
 1. Buat thing beserta sertifikat di AWS. Policy-nya harus mengizinkan `iot:Connect` untuk client id itu,
    serta `iot:Publish` dan `iot:RetainPublish` untuk topic-mu.

@@ -33,7 +33,7 @@
   let { kind, id }: { kind: 'connection' | 'sink'; id?: string } = $props();
 
   /** The sink types that the daemon knows. */
-  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'mssql', 'kafka'];
+  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'file'];
   const MQTT = ['mqtt-json', 'mqtt-sparkplug'];
   const PUSH = ['http-push', 'influxdb', 'postgresql', 'mssql', 'kafka'];
   /** The types that take a setting, as the daemon checks it. A setting not listed is taken by all. */
@@ -54,6 +54,10 @@
     topic: ['kafka'],
     sasl: ['kafka'],
     table: ['postgresql', 'mssql'],
+    format: ['file'],
+    rotate_s: ['file'],
+    region: ['file'],
+    endpoint: ['file'],
   };
   const takes = (type: string, key: string) => ONLY[key]?.includes(type) ?? true;
   const ROWS = 200;

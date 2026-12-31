@@ -35,9 +35,10 @@ use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
-    StartError, connection_devices, connection_metas, http_options, kafka_options, link_settings,
-    mssql_options, node_info, postgres_options, queue_config, queue_dir, queue_error, queue_fsync,
-    sink_setup, sparkplug_devices, sparkplug_link_settings, sparkplug_setup,
+    StartError, connection_devices, connection_metas, file_options, http_options, kafka_options,
+    link_settings, mssql_options, node_info, postgres_options, queue_config, queue_dir,
+    queue_error, queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings,
+    sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
 use crate::standby::{Compare, watch_active};
@@ -175,6 +176,7 @@ where
             SinkKind::Postgres => self.open_postgres_sink(config, sink),
             SinkKind::Mssql => self.open_mssql_sink(config, sink),
             SinkKind::Kafka => self.open_kafka_sink(config, sink),
+            SinkKind::File => self.open_file_sink(config, sink),
         }
     }
 
@@ -283,6 +285,18 @@ where
     ) -> Result<Launch<P, E, F>, RunError> {
         let node = node_info(config, sink, self.epoch, self.started);
         let (publisher, events) = heptgon_sink_mssql::connect(mssql_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// CSV or Parquet files, with a queue and replay of its own (FR-S06).
+    fn open_file_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_file::connect(file_options(sink, &self.state_dir)?)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
         self.launch_json(config, sink, node, publisher, events)
     }

@@ -189,6 +189,23 @@ pub(crate) struct RawSink {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) table: Option<Spanned<String>>,
+    /// `file` only: `csv` (default) or `parquet`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) format: Option<Spanned<String>>,
+    /// `file` only: a file is finished this many seconds after its first sample, 10 to 86400
+    /// (default 300).
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) rotate_s: Option<Spanned<u32>>,
+    /// `file` with `s3://` only: the region the request is signed for, like `eu-central-1`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) region: Option<Spanned<String>>,
+    /// `file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) endpoint: Option<Spanned<String>>,
     /// `http-push`, `influxdb`, `postgresql`, `mssql` and `kafka`: most messages in one request or statement,
     /// 1 to 1000 (default 100 for `http-push`, else 500).
     #[serde(default)]

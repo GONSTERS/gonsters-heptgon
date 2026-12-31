@@ -31,6 +31,7 @@ use crate::model::{
     TransformSettings,
 };
 use crate::model::{EmailSettings, NotifySettings, SmtpSecurity, WebhookSettings};
+use crate::model::{FileSinkSettings, FileSinkTarget};
 use crate::raw::{
     RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawPoint, RawProcessor,
     RawQueue, RawSample, RawSim, RawSink,
@@ -792,12 +793,13 @@ fn validate_sink(
         "postgresql" => Some(SinkKind::Postgres),
         "mssql" => Some(SinkKind::Mssql),
         "kafka" => Some(SinkKind::Kafka),
+        "file" => Some(SinkKind::File),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql or kafka"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka or file"
                 ),
             );
             None
@@ -805,6 +807,7 @@ fn validate_sink(
     };
 
     let http_kind = matches!(kind, Some(SinkKind::HttpPush | SinkKind::InfluxDb));
+    let file = validate_file(&base, raw, kind, problems);
     let parsed =
         match kind {
             Some(SinkKind::Postgres) => parse_database_url(&raw.url.value, "postgresql", 5432)
@@ -820,6 +823,12 @@ fn validate_sink(
                 }
             }),
             Some(SinkKind::Kafka) => parse_kafka_url(&raw.url.value).map(|url| (url, None)),
+            // Read by `validate_file`, which has reported what is wrong with it.
+            Some(SinkKind::File) => Ok((
+                file.as_ref()
+                    .map_or_else(folder_url, |(url, _)| url.clone()),
+                None,
+            )),
             _ if http_kind => parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path))),
             _ => parse_url(&raw.url.value).map(|url| (url, None)),
         };
@@ -904,6 +913,7 @@ fn validate_sink(
                     "ca_file needs TLS: remove sslmode=disable"
                 }
                 Some(SinkKind::Kafka) => "ca_file needs a kafkas:// URL",
+                Some(SinkKind::File) => "ca_file needs s3:// without an http:// endpoint",
                 _ => "ca_file needs an mqtts:// URL",
             },
         );
@@ -996,13 +1006,15 @@ fn validate_sink(
             | SinkKind::InfluxDb
             | SinkKind::Postgres
             | SinkKind::Mssql
-            | SinkKind::Kafka),
+            | SinkKind::Kafka
+            | SinkKind::File),
         ) => {
             let type_name = match other {
                 SinkKind::HttpPush => "http-push",
                 SinkKind::InfluxDb => "influxdb",
                 SinkKind::Kafka => "kafka",
                 SinkKind::Mssql => "mssql",
+                SinkKind::File => "file",
                 _ => "postgresql",
             };
             for (key, set) in [
@@ -1041,7 +1053,43 @@ fn validate_sink(
                 );
                 ok = false;
             }
+            if other == SinkKind::File {
+                let s3 = matches!(
+                    file.as_ref().map(|(_, f)| &f.target),
+                    Some(FileSinkTarget::S3 { .. })
+                );
+                if s3 && (raw.username.is_none() || raw.password.is_none()) {
+                    problems.add::<()>(
+                        format!("{base}.password"),
+                        None,
+                        "s3 needs the access key id as username and the secret key as password",
+                    );
+                    ok = false;
+                }
+                if !s3 && (raw.username.is_some() || raw.password.is_some()) {
+                    problems.add::<()>(
+                        format!("{base}.username"),
+                        None,
+                        "a folder takes no username and password",
+                    );
+                    ok = false;
+                }
+                for (key, set) in [
+                    ("client_cert_file", raw.client_cert_file.is_some()),
+                    ("batch_max", raw.batch_max.is_some()),
+                ] {
+                    if set {
+                        problems.add::<()>(
+                            format!("{base}.{key}"),
+                            None,
+                            format!("{key} is not used by type file"),
+                        );
+                        ok = false;
+                    }
+                }
+            }
             if !database
+                && other != SinkKind::File
                 && (raw.password.is_some() || raw.username.is_some())
                 && url.as_ref().is_some_and(|u| !u.tls)
             {
@@ -1107,6 +1155,9 @@ fn validate_sink(
             None
         }
     };
+    if kind == Some(SinkKind::File) && file.is_none() {
+        ok = false;
+    }
     if kind == Some(SinkKind::MqttSparkplug) && sparkplug.is_none() {
         ok = false;
     }
@@ -1171,6 +1222,157 @@ fn validate_sink(
             }
             _ => None,
         },
+        file: file.map(|(_, settings)| settings),
+    })
+}
+
+/// The server of a folder: none.
+fn folder_url() -> BrokerUrl {
+    BrokerUrl {
+        host: String::new(),
+        port: 0,
+        tls: false,
+    }
+}
+
+/// The keys of a `file` output, and the server its URL means.
+fn validate_file(
+    base: &str,
+    raw: &RawSink,
+    kind: Option<SinkKind>,
+    problems: &mut Problems,
+) -> Option<(BrokerUrl, FileSinkSettings)> {
+    if kind != Some(SinkKind::File) {
+        for (key, set) in [
+            ("format", raw.format.is_some()),
+            ("rotate_s", raw.rotate_s.is_some()),
+            ("region", raw.region.is_some()),
+            ("endpoint", raw.endpoint.is_some()),
+        ] {
+            if set {
+                problems.add::<()>(
+                    format!("{base}.{key}"),
+                    None,
+                    format!("{key} is only valid for type file"),
+                );
+            }
+        }
+        return None;
+    }
+    let before = problems.0.len();
+    let parquet = match raw.format.as_ref().map(|f| f.value.as_str()) {
+        None | Some("csv") => false,
+        Some("parquet") => true,
+        Some(_) => {
+            problems.add(
+                format!("{base}.format"),
+                raw.format.as_ref(),
+                "expected csv or parquet",
+            );
+            false
+        }
+    };
+    let rotate = raw.rotate_s.as_ref().map_or(300, |r| r.value);
+    if !(10..=86400).contains(&rotate) {
+        problems.add(
+            format!("{base}.rotate_s"),
+            raw.rotate_s.as_ref(),
+            format!("rotate_s {rotate} is out of range; expected 10 to 86400"),
+        );
+    }
+    let url = &raw.url.value;
+    let (server, target) = if let Some(path) = url.strip_prefix("file://") {
+        for (key, set) in [("region", &raw.region), ("endpoint", &raw.endpoint)] {
+            if let Some(value) = set {
+                problems.add(
+                    format!("{base}.{key}"),
+                    Some(value),
+                    format!("{key} is only used with s3://"),
+                );
+            }
+        }
+        if !path.starts_with('/') || path.len() < 2 || path.contains("/..") {
+            problems.add(
+                format!("{base}.url"),
+                Some(&raw.url),
+                "expected a folder like file:///var/lib/heptgon/export",
+            );
+        }
+        (folder_url(), FileSinkTarget::Folder(PathBuf::from(path)))
+    } else if let Some(rest) = url.strip_prefix("s3://") {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        let prefix = prefix.trim_end_matches('/');
+        let bucket_ok = (3..=63).contains(&bucket.len())
+            && bucket
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            && bucket.starts_with(|c: char| c.is_ascii_alphanumeric());
+        let prefix_ok = prefix.len() <= 512
+            && !prefix.split('/').any(|p| p == "." || p == "..")
+            && !prefix.contains(['?', '#'])
+            && !prefix.chars().any(char::is_control);
+        if !bucket_ok || !prefix_ok {
+            problems.add(
+                format!("{base}.url"),
+                Some(&raw.url),
+                "expected s3://bucket or s3://bucket/folder",
+            );
+        }
+        let region = raw.region.as_ref().map(|r| r.value.clone());
+        let region_ok = region.as_ref().is_some_and(|r| {
+            (1..=32).contains(&r.len())
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if !region_ok {
+            problems.add(
+                format!("{base}.region"),
+                raw.region.as_ref(),
+                "region is required with s3://, like eu-central-1",
+            );
+        }
+        let region = region.unwrap_or_default();
+        let server = match &raw.endpoint {
+            None => BrokerUrl {
+                host: format!("s3.{region}.amazonaws.com"),
+                port: 443,
+                tls: true,
+            },
+            Some(endpoint) => match parse_http_url(&endpoint.value) {
+                Ok((server, path)) if path == "/" => server,
+                _ => {
+                    problems.add(
+                        format!("{base}.endpoint"),
+                        Some(endpoint),
+                        "expected a server like https://host:9000",
+                    );
+                    folder_url()
+                }
+            },
+        };
+        let target = FileSinkTarget::S3 {
+            region,
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+        };
+        (server, target)
+    } else {
+        problems.add(
+            format!("{base}.url"),
+            Some(&raw.url),
+            "expected file:///folder or s3://bucket/folder",
+        );
+        return None;
+    };
+    (problems.0.len() == before).then(|| {
+        (
+            server,
+            FileSinkSettings {
+                parquet,
+                rotate: Duration::from_secs(u64::from(rotate)),
+                target,
+            },
+        )
     })
 }
 

@@ -140,10 +140,21 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                     heptgon_config::model::SinkKind::InfluxDb => "influxdb",
                     heptgon_config::model::SinkKind::Postgres => "postgresql",
                     heptgon_config::model::SinkKind::Mssql => "mssql",
+                    heptgon_config::model::SinkKind::File => "file",
                     heptgon_config::model::SinkKind::Kafka => "kafka",
                 },
                 "sparkplug": sparkplug,
                 "url": match &s.http {
+                    _ if s.file.is_some() => s.file.as_ref().map_or_else(String::new, |f| {
+                        match &f.target {
+                            heptgon_config::model::FileSinkTarget::Folder(p) => {
+                                format!("file://{}", p.display())
+                            }
+                            heptgon_config::model::FileSinkTarget::S3 { bucket, prefix, .. } => {
+                                format!("s3://{bucket}/{prefix}")
+                            }
+                        }
+                    }),
                     Some(h) => format!(
                         "{}://{}:{}{}",
                         if s.url.tls { "https" } else { "http" },

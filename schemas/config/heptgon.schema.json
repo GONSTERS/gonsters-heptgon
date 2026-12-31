@@ -2263,6 +2263,22 @@
           ],
           "default": null
         },
+        "endpoint": {
+          "description": "`file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "format": {
+          "description": "`file` only: `csv` (default) or `parquet`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "group_id": {
           "description": "`mqtt-sparkplug` only: group id (default `<enterprise>-<site>`).",
           "type": [
@@ -2344,6 +2360,14 @@
           "default": null,
           "minimum": 0
         },
+        "region": {
+          "description": "`file` with `s3://` only: the region the request is signed for, like `eu-central-1`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "retain": {
           "type": [
             "boolean",
@@ -2358,6 +2382,16 @@
             "null"
           ],
           "default": null
+        },
+        "rotate_s": {
+          "description": "`file` only: a file is finished this many seconds after its first sample, 10 to 86400\n(default 300).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
         },
         "sasl": {
           "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",
