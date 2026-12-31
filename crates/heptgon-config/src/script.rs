@@ -358,10 +358,7 @@ impl<'a> Parser<'a> {
         if !self.rest.starts_with(name_start) {
             return "";
         }
-        let end = self
-            .rest
-            .find(|c| !name_char(c))
-            .unwrap_or(self.rest.len());
+        let end = self.rest.find(|c| !name_char(c)).unwrap_or(self.rest.len());
         &self.rest[..end]
     }
 
@@ -807,7 +804,10 @@ mod tests {
 
     #[test]
     fn a_condition_that_is_not_a_number_chooses_nothing() {
-        assert_eq!(value("if 0 / 0 > 1 { 1 } else { 2 }"), Err(Fault::NotFinite));
+        assert_eq!(
+            value("if 0 / 0 > 1 { 1 } else { 2 }"),
+            Err(Fault::NotFinite)
+        );
     }
 
     #[test]

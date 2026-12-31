@@ -34,7 +34,7 @@ use crate::model::{
 use crate::model::{EmailSettings, NotifySettings, SmtpSecurity, WebhookSettings};
 use crate::raw::{
     RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawPoint, RawProcessor,
-    RawQueue, RawSample, RawSim, RawSink,
+    RawQueue, RawSample, RawScript, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -285,6 +285,7 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
 
     check_inputs(&raw.connections, &connections, &mut problems);
     check_cycles(&connections, &mut problems);
+    check_scripts_allowed(node.as_ref(), &connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
@@ -490,6 +491,7 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
         time: time?,
         standby: validate_standby(raw, problems),
         notify: validate_notify(raw, problems),
+        allow_scripts: raw.allow_scripts,
     })
 }
 
@@ -2576,7 +2578,8 @@ fn validate_source(
     let derived = raw.expression.is_some()
         || raw.aggregate.is_some()
         || raw.filter.is_some()
-        || raw.sample.is_some();
+        || raw.sample.is_some()
+        || raw.script.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -2595,12 +2598,13 @@ fn validate_source(
         + usize::from(raw.expression.is_some())
         + usize::from(raw.aggregate.is_some())
         + usize::from(raw.filter.is_some())
-        + usize::from(raw.sample.is_some());
+        + usize::from(raw.sample.is_some())
+        + usize::from(raw.script.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression, aggregate, filter and sample",
+            "a point has one of address, expression, aggregate, filter, sample and script",
         );
         ok = false;
     }
@@ -2626,7 +2630,10 @@ fn validate_source(
         (None, Some(a), ..) => validate_aggregate(base, a, problems),
         (None, None, Some(f), _) => validate_filter(base, f, problems),
         (None, None, None, Some(t)) => validate_sample(base, t, problems),
-        (None, None, None, None) => None,
+        (None, None, None, None) => raw
+            .script
+            .as_ref()
+            .and_then(|s| validate_script(base, s, problems)),
     };
     source
         .filter(|_| ok)
@@ -2682,6 +2689,48 @@ fn validate_expression(
         .collect::<Vec<_>>();
     let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
     Some((raw.value.clone(), Derived::Expression { expr, inputs }))
+}
+
+fn validate_script(
+    base: &str,
+    raw: &RawScript,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.script");
+    let at = &raw.code;
+    let count = raw.inputs.len();
+    if count == 0 || count > expression::MAX_INPUTS {
+        problems.add::<()>(
+            format!("{base}.inputs"),
+            None,
+            format!(
+                "a script has at least one input and at most {}",
+                expression::MAX_INPUTS
+            ),
+        );
+        return None;
+    }
+    let names: Vec<&str> = raw.inputs.keys().map(String::as_str).collect();
+    let script = match crate::script::compile(&at.value, &names) {
+        Ok(script) => Some(script),
+        Err(message) => {
+            problems.add(format!("{base}.code"), Some(at), message);
+            None
+        }
+    };
+    let inputs: Vec<_> = raw
+        .inputs
+        .iter()
+        .map(|(name, of)| input_ref(&format!("{base}.inputs.{name}"), of, at, problems))
+        .collect();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
+    Some((
+        at.value.clone(),
+        Derived::Script {
+            script: script?,
+            inputs,
+        },
+    ))
 }
 
 fn validate_aggregate(
@@ -2841,7 +2890,7 @@ fn check_inputs(
         for p in &connection.points {
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
-                Some(Derived::Expression { inputs, .. }) => inputs,
+                Some(Derived::Expression { inputs, .. } | Derived::Script { inputs, .. }) => inputs,
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => {
                     std::slice::from_ref(of)
                 }
@@ -2915,6 +2964,30 @@ fn check_inputs(
 }
 
 /// A point by its connection and path.
+/// A script is code that somebody typed, so an administrator says whether this gateway runs any.
+fn check_scripts_allowed(
+    node: Option<&NodeConfig>,
+    connections: &[Option<ConnectionConfig>],
+    problems: &mut Problems,
+) {
+    if node.is_some_and(|n| n.allow_scripts) {
+        return;
+    }
+    for (i, connection) in connections.iter().enumerate() {
+        let scripts = connection
+            .iter()
+            .flat_map(|c| &c.points)
+            .any(|p| matches!(p.derived, Some(Derived::Script { .. })));
+        if scripts {
+            problems.add::<()>(
+                format!("connections[{i}].points"),
+                None,
+                "scripts are off; set node.allow_scripts: true to run them",
+            );
+        }
+    }
+}
+
 type Name<'a> = (&'a Segment, &'a PointPath);
 
 /// Refuses derived points that use each other in a circle, over all connections (FR-D13).
@@ -2925,9 +2998,11 @@ fn check_cycles(connections: &[Option<ConnectionConfig>], problems: &mut Problem
         for p in &c.points {
             let inputs: Vec<&InputRef> = match &p.derived {
                 None => continue,
-                Some(Derived::Expression { inputs, .. } | Derived::Processor { inputs, .. }) => {
-                    inputs.iter().collect()
-                }
+                Some(
+                    Derived::Expression { inputs, .. }
+                    | Derived::Script { inputs, .. }
+                    | Derived::Processor { inputs, .. },
+                ) => inputs.iter().collect(),
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => vec![of],
                 Some(Derived::Sample { of, on, .. }) => vec![of, on],
             };

@@ -48,6 +48,9 @@ pub(crate) struct RawNode {
     /// A webhook that is told about problems.
     #[serde(default)]
     pub(crate) notify: Option<RawNotify>,
+    /// Allows points that are computed by a script.
+    #[serde(default)]
+    pub(crate) allow_scripts: bool,
 }
 
 /// Where problems of the gateway are reported.
@@ -956,9 +959,23 @@ pub(crate) struct RawPoint {
     /// Takes the value of another point of the connection when a trigger changes (FR-D10).
     #[serde(default)]
     pub(crate) sample: Option<RawSample>,
+    /// Computes the point with a script from other points. Needs `node.allow_scripts`.
+    #[serde(default)]
+    pub(crate) script: Option<RawScript>,
     /// Alarms when the value is above `high` or below `low` (FR-C10).
     #[serde(default)]
     pub(crate) alarm: Option<RawLimits>,
+}
+
+/// A point computed by a script (ADR-0058).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawScript {
+    /// The name the script uses, and the point: `<path>` or `<connection>:<path>`.
+    pub(crate) inputs: std::collections::BTreeMap<String, String>,
+    /// The script.
+    #[schemars(with = "String")]
+    pub(crate) code: Spanned<String>,
 }
 
 /// The alarm limits of a numeric point.

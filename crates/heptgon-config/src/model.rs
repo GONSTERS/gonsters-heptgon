@@ -61,6 +61,8 @@ pub struct NodeConfig {
     pub standby: Option<StandbyConfig>,
     /// Who is told about problems. `None`: nobody.
     pub notify: Option<NotifySettings>,
+    /// Whether points may be computed by a script (ADR-0058).
+    pub allow_scripts: bool,
 }
 
 /// Where problems of the gateway are reported (NFR-06).
@@ -1144,6 +1146,13 @@ pub enum Derived {
         /// The processor.
         processor: Segment,
         /// Its inputs.
+        inputs: Vec<InputRef>,
+    },
+    /// By a script, from the last values of the inputs, once every interval of the point.
+    Script {
+        /// The compiled script.
+        script: crate::script::Script,
+        /// The inputs, in the numbering of the script: by their names.
         inputs: Vec<InputRef>,
     },
     /// The value of one point each time another one changes.

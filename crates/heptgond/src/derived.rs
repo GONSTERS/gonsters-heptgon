@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use heptgon_config::model::{
     AggregateFunction, Derived, Edge, FilterFunction, InputRef, PointConfig,
 };
+use heptgon_config::script::Fault;
 use heptgon_connector_sdk::Reading;
 use heptgon_core::hierarchy::PointPath;
 use heptgon_core::names::Segment;
@@ -126,6 +127,14 @@ enum Rule {
         expr: heptgon_config::expression::Expr,
         inputs: Vec<Source>,
     },
+    Script {
+        script: heptgon_config::script::Script,
+        inputs: Vec<Source>,
+        /// The `state` variables, from the start of this point.
+        state: Vec<f64>,
+        /// When the script last gave a value; `None` after anything else.
+        ran: Option<Instant>,
+    },
     Aggregate {
         of: Source,
         function: AggregateFunction,
@@ -156,6 +165,29 @@ enum Fired {
     Waited,
 }
 
+/// The values of all inputs and the worst of their qualities.
+type Latest = (Vec<f64>, Quality, Option<QualityReason>);
+
+/// The values of all inputs, or why one of them has none. `None` before each was read once.
+fn latest<'a>(
+    inputs: &[Source],
+    last: impl Fn(&Source) -> Option<&'a LastReading>,
+) -> Option<Result<Latest, QualityReason>> {
+    let mut values = Vec::with_capacity(inputs.len());
+    let mut worst = (Quality::Good, None);
+    for input in inputs {
+        let l = last(input)?;
+        match l.value.as_ref().and_then(number) {
+            Some(x) if l.quality != Quality::Bad => values.push(x),
+            _ => return Some(Err(l.reason.unwrap_or(QualityReason::Unknown))),
+        }
+        if l.quality != Quality::Good {
+            worst = (l.quality, l.reason);
+        }
+    }
+    Some(Ok((values, worst.0, worst.1)))
+}
+
 /// The state of one derived point.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DerivedPoint {
@@ -177,6 +209,15 @@ impl DerivedPoint {
                 Rule::Expression {
                     expr: expr.clone(),
                     inputs: inputs.iter().map(id).collect(),
+                },
+                point.interval,
+            ),
+            Derived::Script { script, inputs } => (
+                Rule::Script {
+                    state: script.initial_state(),
+                    script: script.clone(),
+                    inputs: inputs.iter().map(id).collect(),
+                    ran: None,
                 },
                 point.interval,
             ),
@@ -228,7 +269,9 @@ impl DerivedPoint {
     /// Every input of the point, which has to be computed before it.
     pub(crate) fn sources(&self) -> Vec<&Source> {
         match &self.rule {
-            Rule::Expression { inputs, .. } | Rule::Processor { inputs } => inputs.iter().collect(),
+            Rule::Expression { inputs, .. }
+            | Rule::Script { inputs, .. }
+            | Rule::Processor { inputs } => inputs.iter().collect(),
             Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => vec![of],
             Rule::Sample { of, on, .. } => vec![of, on],
         }
@@ -239,7 +282,7 @@ impl DerivedPoint {
         match &self.rule {
             Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => Some(of),
             Rule::Sample { on, .. } => Some(on),
-            Rule::Expression { .. } | Rule::Processor { .. } => None,
+            Rule::Expression { .. } | Rule::Script { .. } | Rule::Processor { .. } => None,
         }
     }
 
@@ -293,7 +336,7 @@ impl DerivedPoint {
                 }
                 return;
             }
-            Rule::Expression { .. } | Rule::Processor { .. } => return,
+            Rule::Expression { .. } | Rule::Script { .. } | Rule::Processor { .. } => return,
         };
         match value.and_then(number).filter(|_| quality == Quality::Good) {
             Some(x) => {
@@ -350,21 +393,35 @@ impl DerivedPoint {
         // Skips periods that were missed instead of catching up in a burst.
         self.due = Some((due + self.every).max(now));
         let (value, quality, reason) = match &mut self.rule {
-            Rule::Expression { expr, inputs } => {
-                let mut values = Vec::with_capacity(inputs.len());
-                let mut worst = (Quality::Good, None);
-                for input in inputs.iter() {
-                    // Nothing to say before every input was read once.
-                    let l = last(input)?;
-                    match l.value.as_ref().and_then(number) {
-                        Some(x) if l.quality != Quality::Bad => values.push(x),
-                        _ => return Some(Reading::bad(l.reason.unwrap_or(QualityReason::Unknown))),
+            Rule::Expression { expr, inputs } => match latest(inputs, last)? {
+                Ok((values, quality, reason)) => (expr.eval(&values), quality, reason),
+                Err(why) => return Some(Reading::bad(why)),
+            },
+            Rule::Script {
+                script,
+                inputs,
+                state,
+                ran,
+            } => {
+                // Time without good inputs is not integrated: `dt` starts again.
+                let before = ran.take();
+                let (values, quality, reason) = match latest(inputs, last)? {
+                    Ok(latest) => latest,
+                    Err(why) => return Some(Reading::bad(why)),
+                };
+                let dt = before.map_or(0.0, |then| {
+                    now.saturating_duration_since(then).as_secs_f64()
+                });
+                match script.run(&values, dt, state) {
+                    Ok(x) => {
+                        *ran = Some(now);
+                        (x, quality, reason)
                     }
-                    if l.quality != Quality::Good {
-                        worst = (l.quality, l.reason);
+                    Err(Fault::NotFinite) => return Some(Reading::bad(QualityReason::NonFinite)),
+                    Err(Fault::TooManySteps) => {
+                        return Some(Reading::bad(QualityReason::ConfigError));
                     }
                 }
-                (expr.eval(&values), worst.0, worst.1)
             }
             // Answered above, or by the program.
             Rule::Sample { .. } | Rule::Processor { .. } => return None,
@@ -519,6 +576,59 @@ connections:
     ) -> (&'a Option<Value>, Quality) {
         let (_, v, q) = due.iter().find(|d| d.0 == name).unwrap();
         (v, *q)
+    }
+
+    const SCRIPT: &str = "
+node: { id: e, enterprise: x, site: y, hierarchy: [asset], allow_scripts: true }
+sinks: [{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: { overflow: drop_oldest } }]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - { path: load, address: 'counter', type: int16 }
+      - path: total
+        type: float64
+        script:
+          inputs: { x: load }
+          code: 'state total = 0; total = total + x * dt; total / (x - 9) * (x - 9)'
+";
+
+    #[test]
+    fn a_script_keeps_its_state_and_counts_the_time_it_ran() {
+        let mut m = Mapper::new(&build_plan(&Config::parse(SCRIPT).unwrap()).unwrap()).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(tick(&mut m, at(0)).is_empty(), "nothing was read yet");
+        put(&mut m, 0, 2, Quality::Good, at(0));
+        let value = |m: &mut Mapper, now| {
+            let due = tick(m, now);
+            let (v, q) = of(&due, "total");
+            (v.clone(), q)
+        };
+        let good = |x| (Some(Value::F64(x)), Quality::Good);
+        assert_eq!(
+            value(&mut m, at(2)),
+            good(0.0),
+            "no time before the first run"
+        );
+        assert_eq!(value(&mut m, at(5)), good(6.0));
+
+        // Nothing is added for the time the input was bad.
+        put(&mut m, 0, 2, Quality::Bad, at(5));
+        assert_eq!(value(&mut m, at(20)), (None, Quality::Bad));
+        put(&mut m, 0, 4, Quality::Uncertain, at(20));
+        assert_eq!(
+            value(&mut m, at(22)),
+            (Some(Value::F64(6.0)), Quality::Uncertain)
+        );
+        assert_eq!(value(&mut m, at(23)).0, Some(Value::F64(10.0)));
+
+        // A run without a value leaves the state: 9 divides by zero.
+        put(&mut m, 0, 9, Quality::Good, at(23));
+        assert_eq!(value(&mut m, at(25)), (None, Quality::Bad));
+        put(&mut m, 0, 1, Quality::Good, at(25));
+        assert_eq!(value(&mut m, at(27)), good(10.0));
     }
 
     #[test]
