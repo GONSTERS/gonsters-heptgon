@@ -10,6 +10,7 @@ mod connectors;
 mod control;
 mod derived;
 mod events;
+mod limits;
 mod log_noise;
 mod notify;
 mod pipeline;

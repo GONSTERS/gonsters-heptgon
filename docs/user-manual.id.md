@@ -881,6 +881,24 @@ Titik menjadi `motor/speed`. Topic-nya pindah, dan pesan retained lama tetap ada
 - Untuk program sendiri atas beberapa sinyal, tambahkan `processors` pada koneksi di file
   konfigurasi (eksperimental). Programnya dipasang di gateway oleh administrator.
 
+### Alarm batas nilai
+
+Untuk sumber yang tidak punya alarm sendiri (Modbus, S7, dan lain-lain), gateway bisa membuatnya dari
+nilai titik angka:
+
+```
+- { path: temp, address: '40001', type: float64,
+    alarm: { high: 80, low: 10, hysteresis: 2, severity: 700 } }
+```
+
+- Alarm `high` aktif saat nilai di atas `high`, dan selesai saat nilai turun sampai `high` dikurangi
+  `hysteresis`. `low` kebalikannya.
+- Isi `high`, `low`, atau keduanya. `severity` 1 sampai 1000, bawaannya 500.
+- Hanya nilai baik (`good`) yang diperiksa, sebelum deadband.
+- Alarmnya muncul di halaman **Alarm** dan diterbitkan sebagai kejadian, seperti alarm dari sumber.
+  Di tabel titik, tambahkan lewat **Kolom**.
+- Setelah konfigurasi dimuat ulang, alarm yang masih berlaku dilaporkan lagi.
+
 ### Program sendiri (processors), eksperimental
 
 Untuk hitungan atas beberapa sinyal yang tidak bisa dikerjakan fungsi di atas. Administrator memasang

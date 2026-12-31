@@ -447,6 +447,8 @@ where
         let forwarder = tokio::spawn(async move {
             let mut source_clock = SourceClock::default();
             while let Some(event) = rx.recv().await {
+                // Alarms of the limits that this reading passed.
+                let mut raised = Vec::new();
                 let input = match event {
                     Event::State(change) => {
                         tracing::info!(
@@ -463,11 +465,11 @@ where
                             );
                             m.set_online(&change.connection, up, Instant::now());
                         }
-                        Input::Connection(change)
+                        Some(Input::Connection(change))
                     }
                     Event::Alarm(report) => {
                         status.alarm(&report);
-                        Input::Alarm(report)
+                        Some(Input::Alarm(report))
                     }
                     Event::Reading(r) => {
                         if mute.load(Ordering::Relaxed) {
@@ -487,7 +489,11 @@ where
                             status.source_offset(status_id.as_str(), offset, max_source_offset);
                         }
                         let mapped = match mapper.lock() {
-                            Ok(mut m) => m.map(slot, r.reading, r.edge_ts, Instant::now()),
+                            Ok(mut m) => {
+                                let mapped = m.map(slot, r.reading, r.edge_ts, Instant::now());
+                                raised = m.take_alarms();
+                                mapped
+                            }
                             Err(_) => return,
                         };
                         match mapped {
@@ -497,22 +503,32 @@ where
                                     Quality::Uncertain => conn_metrics.uncertain.inc(),
                                     Quality::Bad => conn_metrics.bad.inc(),
                                 }
-                                Input::Sample(sample)
+                                Some(Input::Sample(sample))
                             }
                             // A transform suppressed it (deadband): nothing to publish.
-                            Ok(None) => continue,
+                            Ok(None) => None,
                             Err(e) => {
                                 tracing::error!(error = %e, "dropping a reading");
-                                continue;
+                                None
                             }
                         }
                     }
                 };
+                let mut inputs: Vec<Input> = input.into_iter().collect();
+                for report in raised {
+                    status.alarm(&report);
+                    inputs.push(Input::Alarm(Box::new(report)));
+                }
                 let targets = sinks_rx.borrow_and_update().clone();
-                for tx in targets.iter() {
+                // Every input to every sink, in order.
+                let pairs: Vec<_> = inputs
+                    .iter()
+                    .flat_map(|input| targets.iter().map(|tx| (input.clone(), tx)))
+                    .collect();
+                for (input, tx) in pairs {
                     // A sink that is stopping closes its channel; that is not an error here.
                     // One stuck sink must not stop the others and the connectors (sink isolation).
-                    if tokio::time::timeout(Duration::from_secs(2), tx.send(input.clone()))
+                    if tokio::time::timeout(Duration::from_secs(2), tx.send(input))
                         .await
                         .is_err()
                     {
@@ -957,10 +973,17 @@ where
                 if let Some(step) = clock.observe(UtcTime::now().unix_nanos(), Instant::now()) {
                     status.clock_step(step);
                 }
-                let due = match mapper.lock() {
-                    Ok(mut m) => m.tick(Instant::now(), UtcTime::now()),
+                let (due, raised) = match mapper.lock() {
+                    Ok(mut m) => (m.tick(Instant::now(), UtcTime::now()), m.take_alarms()),
                     Err(_) => return,
                 };
+                for report in raised {
+                    status.alarm(&report);
+                    let targets = sinks_rx.borrow_and_update().clone();
+                    for tx in targets.iter() {
+                        let _ = tx.send(Input::Alarm(Box::new(report.clone()))).await;
+                    }
+                }
                 match due {
                     Ok(samples) => {
                         let targets = sinks_rx.borrow_and_update().clone();

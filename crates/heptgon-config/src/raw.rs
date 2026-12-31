@@ -894,6 +894,23 @@ pub(crate) struct RawPoint {
     /// Takes the value of another point of the connection when a trigger changes (FR-D10).
     #[serde(default)]
     pub(crate) sample: Option<RawSample>,
+    /// Alarms when the value is above `high` or below `low` (FR-C10).
+    #[serde(default)]
+    pub(crate) alarm: Option<RawLimits>,
+}
+
+/// The alarm limits of a numeric point.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawLimits {
+    #[serde(default)]
+    pub(crate) high: Option<f64>,
+    #[serde(default)]
+    pub(crate) low: Option<f64>,
+    #[serde(default)]
+    pub(crate) hysteresis: Option<f64>,
+    #[serde(default)]
+    pub(crate) severity: Option<u16>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

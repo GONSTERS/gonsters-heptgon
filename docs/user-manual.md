@@ -879,6 +879,24 @@ The point becomes `motor/speed`. Its topic moves, and the old retained message s
 - For your own program over several signals, add `processors` to the connection in the config
   file (experimental). The program is installed on the gateway by an administrator.
 
+### Limit alarms
+
+For sources that have no alarms of their own (Modbus, S7 and others), the gateway can raise them from
+the value of a numeric point:
+
+```
+- { path: temp, address: '40001', type: float64,
+    alarm: { high: 80, low: 10, hysteresis: 2, severity: 700 } }
+```
+
+- The `high` alarm starts when the value is above `high` and ends when it is down to `high` minus
+  `hysteresis`. `low` works the other way.
+- Set `high`, `low` or both. `severity` is 1 to 1000, 500 by default.
+- Only good values are checked, before the deadband.
+- The alarm shows on the **Alarms** page and is published as an event, like an alarm of a source.
+  In the point table, add the columns with **Columns**.
+- After the config is loaded again, an alarm that still holds is reported again.
+
 ### Your own program (processors), experimental
 
 For a calculation over several signals that the functions above cannot do. An administrator installs

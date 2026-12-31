@@ -52,7 +52,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
-         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `filter`, `sample`"
+         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `filter`, `sample`, `alarm`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -1252,4 +1252,33 @@ fn a_metrics_token_file_is_optional_and_not_the_api_token_file() {
     );
     let same = err(&api("{ token_file: /run/t, metrics_token_file: /run/t }"));
     assert!(same.contains("node.api.metrics_token_file"), "{same}");
+}
+
+#[test]
+fn alarm_limits_of_a_point_are_read_with_their_defaults() {
+    let yaml = with("unit: rpm }", "unit: rpm, alarm: { high: 80, low: 10 } }");
+    let config = Config::parse(&yaml).unwrap();
+    let limits = config.connections[0].points[0].transform.limits.unwrap();
+    assert_eq!((limits.high, limits.low), (Some(80.0), Some(10.0)));
+    assert_eq!((limits.hysteresis, limits.severity), (0.0, 500));
+}
+
+#[test]
+fn alarm_limits_that_make_no_sense_are_refused() {
+    for (alarm, why) in [
+        ("{}", "set high, low or both"),
+        ("{ high: 1, low: 2 }", "high must be above low"),
+        (
+            "{ high: 1, hysteresis: -1 }",
+            "hysteresis must not be negative",
+        ),
+        ("{ high: 1, severity: 0 }", "severity must be 1 to 1000"),
+        ("{ high: .nan }", "high and low must be finite numbers"),
+    ] {
+        let message = err(&with(
+            "unit: rpm }",
+            &format!("unit: rpm, alarm: {alarm} }}"),
+        ));
+        assert!(message.contains(why), "{alarm}: {message}");
+    }
 }

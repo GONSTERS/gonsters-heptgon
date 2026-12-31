@@ -895,6 +895,47 @@
       },
       "additionalProperties": false
     },
+    "RawLimits": {
+      "description": "The alarm limits of a numeric point.",
+      "type": "object",
+      "properties": {
+        "high": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "hysteresis": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "low": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "severity": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "RawMbus": {
       "description": "M-Bus meters behind a TCP gateway (read only).",
       "type": "object",
@@ -1595,6 +1636,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawAggregate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "alarm": {
+          "description": "Alarms when the value is above `high` or below `low` (FR-C10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawLimits"
             },
             {
               "type": "null"

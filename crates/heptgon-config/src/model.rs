@@ -1135,6 +1135,21 @@ pub struct TransformSettings {
     pub stale_after: Option<Duration>,
     /// Extract this bit of an integer as `bool`.
     pub bit: Option<u8>,
+    /// Alarms that the gateway raises on the value (FR-C10).
+    pub limits: Option<LimitSettings>,
+}
+
+/// High and low alarm limits of a numeric point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimitSettings {
+    /// Alarm above this value.
+    pub high: Option<f64>,
+    /// Alarm below this value.
+    pub low: Option<f64>,
+    /// How far back the value must be before the alarm ends. Not negative.
+    pub hysteresis: f64,
+    /// 1 (lowest) to 1000 (highest).
+    pub severity: u16,
 }
 
 /// Linear scaling.

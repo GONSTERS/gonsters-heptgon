@@ -25,9 +25,10 @@ use crate::model::{
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
     DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REBIRTH_MIN_INTERVAL_S,
     DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, DatabaseSettings, Deadband, FsyncPolicy,
-    HttpPushSettings, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig,
-    OverflowPolicy, PointConfig, QueueSettings, Range, Scale, ScheduleSettings, SimSettings,
-    SinkConfig, SinkKind, SparkplugSettings, TimeConfig, TransformSettings,
+    HttpPushSettings, LimitSettings, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES,
+    MqttVersion, NodeConfig, OverflowPolicy, PointConfig, QueueSettings, Range, Scale,
+    ScheduleSettings, SimSettings, SinkConfig, SinkKind, SparkplugSettings, TimeConfig,
+    TransformSettings,
 };
 use crate::raw::{
     RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawProcessor, RawQueue,
@@ -1441,6 +1442,36 @@ fn validate_transform(
             ok = false;
         }
         out.bit = Some(bit.value);
+    }
+    if let Some(alarm) = &raw.alarm {
+        let hysteresis = alarm.hysteresis.unwrap_or(0.0);
+        let severity = alarm.severity.unwrap_or(500);
+        let limits = [alarm.high, alarm.low];
+        let message = if !numeric || raw.bit.is_some() {
+            Some("alarm needs a numeric type")
+        } else if limits.iter().all(Option::is_none) {
+            Some("set high, low or both")
+        } else if limits.iter().flatten().any(|v| !v.is_finite()) {
+            Some("high and low must be finite numbers")
+        } else if alarm.high.zip(alarm.low).is_some_and(|(h, l)| h <= l) {
+            Some("high must be above low")
+        } else if !hysteresis.is_finite() || hysteresis < 0.0 {
+            Some("hysteresis must not be negative")
+        } else if !(1..=1000).contains(&severity) {
+            Some("severity must be 1 to 1000")
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            problems.add::<()>(format!("{base}.alarm"), None, message);
+            ok = false;
+        }
+        out.limits = Some(LimitSettings {
+            high: alarm.high,
+            low: alarm.low,
+            hysteresis,
+            severity,
+        });
     }
     ok.then_some(out)
 }
