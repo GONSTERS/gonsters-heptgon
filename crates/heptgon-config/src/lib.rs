@@ -8,6 +8,7 @@ pub mod csv;
 mod edit;
 mod error;
 pub mod expression;
+pub mod script;
 mod load;
 pub mod model;
 mod raw;
