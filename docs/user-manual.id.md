@@ -1104,6 +1104,48 @@ grant insert on heptgon_samples to heptgon;
 
 TLS wajib; `?sslmode=disable` di akhir `url` mematikannya. TimescaleDB belum diuji.
 
+### SQL Server dan Azure SQL (mssql)
+
+SQL Server 2016 atau lebih baru, dengan compatibility level database 130 atau lebih tinggi.
+
+1. Buat tabel, indeks, dan login yang hanya boleh menambah data:
+
+```
+create table dbo.heptgon_samples (
+  time       datetimeoffset(3) not null,
+  asset      nvarchar(255)     not null,
+  point      nvarchar(255)     not null,
+  value      float,
+  value_bool bit,
+  value_text nvarchar(max),
+  quality    nvarchar(16)      not null,
+  seq        bigint            not null,
+  epoch      nvarchar(32)      not null
+);
+create unique index heptgon_samples_once on dbo.heptgon_samples (asset, point, time, epoch, seq)
+  with (ignore_dup_key = on);
+grant insert on dbo.heptgon_samples to heptgon;
+```
+
+Indeks dengan `ignore_dup_key` wajib ada: tanpanya, sampel yang dikirim ulang akan ditolak.
+
+2. Tambahkan output:
+
+```
+- id: sqlserver
+  type: mssql
+  url: mssql://db.example:1433/plant
+  username: heptgon
+  password: ${env:DB_PASSWORD}
+  table: dbo.heptgon_samples
+  queue: { overflow: drop_oldest }
+```
+
+TLS wajib. Sebutkan certificate authority server dengan `ca_file`; CA itu dipercaya selain CA
+milik sistem. `?sslmode=disable` di akhir `url` mematikan TLS, dan password lalu bisa dibaca di
+jaringan. Sertifikat klien dan login Windows tidak didukung. Diuji dengan SQL Server 2022. Azure
+SQL belum diuji.
+
 ### AWS IoT Core
 
 1. Buat thing beserta sertifikat di AWS. Policy-nya harus mengizinkan `iot:Connect` untuk client id itu,

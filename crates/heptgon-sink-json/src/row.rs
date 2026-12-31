@@ -36,6 +36,32 @@ pub struct Row {
     pub epoch: String,
 }
 
+impl Row {
+    /// The bytes of the variable part, to keep one statement small.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let value = match &self.value {
+            RowValue::Text(text) => text.len(),
+            _ => 8,
+        };
+        self.asset.len() + self.point.len() + value
+    }
+}
+
+/// `true` for `table` or `schema.table` of lower case letters, digits and `_`. Only such a name
+/// is put into a statement.
+#[must_use]
+pub fn table_name_ok(name: &str) -> bool {
+    let part = |p: &str| {
+        (1..=63).contains(&p.len())
+            && p.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && !p.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let parts: Vec<_> = name.split('.').collect();
+    parts.len() <= 2 && parts.iter().all(|p| part(p))
+}
+
 /// The columns, with the value as it is: the parser refuses JSON that is nested deeply.
 #[derive(Deserialize)]
 struct Body<'a> {

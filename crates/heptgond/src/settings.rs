@@ -268,6 +268,26 @@ pub(crate) fn postgres_options(
     })
 }
 
+/// What the transport of a `mssql` sink is given.
+pub(crate) fn mssql_options(sink: &SinkConfig) -> Result<heptgon_sink_mssql::Options, StartError> {
+    let database = sink
+        .database
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no database settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_mssql::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        database: database.name.clone(),
+        table: database.table.clone(),
+        username: sink.username.clone().unwrap_or_default(),
+        password,
+        tls,
+        batch_max: usize::from(database.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
 /// What the transport of a `kafka` sink is given.
 pub(crate) fn kafka_options(sink: &SinkConfig) -> Result<heptgon_sink_kafka::Options, StartError> {
     let kafka = sink

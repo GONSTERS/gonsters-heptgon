@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use heptgon_mqtt::client::{Events, LinkError, LinkEvent, Password, Publisher, TlsSettings};
 use heptgon_mqtt::message::Message;
+pub use heptgon_sink_json::row::table_name_ok;
 use heptgon_sink_json::row::{Row, RowValue, row};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -49,20 +50,6 @@ pub struct Options {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct SettingsError(String);
-
-/// `true` for `table` or `schema.table` of lower case letters, digits and `_`. Only such a name
-/// is put into the statement.
-#[must_use]
-pub fn table_name_ok(name: &str) -> bool {
-    let part = |p: &str| {
-        (1..=63).contains(&p.len())
-            && p.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            && !p.starts_with(|c: char| c.is_ascii_digit())
-    };
-    let parts: Vec<_> = name.split('.').collect();
-    parts.len() <= 2 && parts.iter().all(|p| part(p))
-}
 
 /// A statement also ends near this size: a large one can time out again and again.
 const MAX_BATCH_BYTES: usize = 512 * 1024;
@@ -194,15 +181,6 @@ impl Publisher for PostgresPublisher {
 
 type Batch = Vec<(Option<Row>, Option<u64>)>;
 
-/// The variable part of a row.
-fn size(row: &Row) -> usize {
-    let value = match &row.value {
-        RowValue::Text(text) => text.len(),
-        _ => 8,
-    };
-    row.asset.len() + row.point.len() + value
-}
-
 async fn insert(
     client: &Client,
     statement: &str,
@@ -296,7 +274,7 @@ impl PostgresEvents {
         while let Some(item) = next.take() {
             match item {
                 Item::Message(row, token) => {
-                    bytes += row.as_ref().map_or(0, size);
+                    bytes += row.as_ref().map_or(0, Row::size);
                     batch.push((row, token));
                 }
                 Item::Stop => {

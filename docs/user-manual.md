@@ -1102,6 +1102,48 @@ grant insert on heptgon_samples to heptgon;
 
 TLS is required; `?sslmode=disable` at the end of the `url` turns it off. TimescaleDB was not tested.
 
+### SQL Server and Azure SQL (mssql)
+
+SQL Server 2016 or later, at database compatibility level 130 or higher.
+
+1. Create the table, the index and a login that may only insert:
+
+```
+create table dbo.heptgon_samples (
+  time       datetimeoffset(3) not null,
+  asset      nvarchar(255)     not null,
+  point      nvarchar(255)     not null,
+  value      float,
+  value_bool bit,
+  value_text nvarchar(max),
+  quality    nvarchar(16)      not null,
+  seq        bigint            not null,
+  epoch      nvarchar(32)      not null
+);
+create unique index heptgon_samples_once on dbo.heptgon_samples (asset, point, time, epoch, seq)
+  with (ignore_dup_key = on);
+grant insert on dbo.heptgon_samples to heptgon;
+```
+
+The index with `ignore_dup_key` is needed: without it a sample that is sent again is rejected.
+
+2. Add the output:
+
+```
+- id: sqlserver
+  type: mssql
+  url: mssql://db.example:1433/plant
+  username: heptgon
+  password: ${env:DB_PASSWORD}
+  table: dbo.heptgon_samples
+  queue: { overflow: drop_oldest }
+```
+
+TLS is required. Name the certificate authority of the server with `ca_file`; it is trusted in
+addition to those of the system. `?sslmode=disable` at the end of the `url` turns TLS off, and the
+password can then be read on the network. A client certificate and Windows sign-in are not
+supported. Tested with SQL Server 2022. Azure SQL was not tested.
+
 ### AWS IoT Core
 
 1. Create a thing with a certificate in AWS. Its policy has to allow `iot:Connect` for the client id, and

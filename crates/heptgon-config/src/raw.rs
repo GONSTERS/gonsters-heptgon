@@ -185,11 +185,11 @@ pub(crate) struct RawSink {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) sasl: Option<Spanned<String>>,
-    /// `postgresql` only: `table` or `schema.table` (default `heptgon_samples`).
+    /// `postgresql` and `mssql` only: `table` or `schema.table` (default `heptgon_samples`).
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) table: Option<Spanned<String>>,
-    /// `http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,
+    /// `http-push`, `influxdb`, `postgresql`, `mssql` and `kafka`: most messages in one request or statement,
     /// 1 to 1000 (default 100 for `http-push`, else 500).
     #[serde(default)]
     #[schemars(with = "Option<u16>")]

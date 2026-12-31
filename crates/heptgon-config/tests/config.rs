@@ -683,7 +683,9 @@ fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
 fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
-        e.contains("expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"),
+        e.contains(
+            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql or kafka"
+        ),
         "{e}"
     );
 }
@@ -1077,6 +1079,37 @@ fn database_outputs_take_their_urls() {
 }
 
 #[test]
+fn a_sql_server_output_takes_a_database_url_and_a_login() {
+    let ms = PUSH
+        .replace("type: http-push", "type: mssql")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "mssql://db.local/plant",
+        )
+        .replace("    queue:", "    username: heptgon\n    queue:");
+    let sink = &Config::parse(&ms).unwrap().sinks[0];
+    assert_eq!(sink.kind, SinkKind::Mssql);
+    assert_eq!((sink.url.port, sink.url.tls), (1433, true));
+    assert_eq!(sink.database.as_ref().unwrap().name, "plant");
+    for (from, to, why) in [
+        ("    username: heptgon\n", "", "username is required"),
+        (
+            "/plant",
+            "",
+            "expected a URL like mssql://host:1433/database",
+        ),
+        (
+            "    queue:",
+            "    client_cert_file: a.pem\n    client_key_file: a.key\n    queue:",
+            "client_cert_file is not used by type mssql",
+        ),
+    ] {
+        let e = err(&ms.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+}
+
+#[test]
 fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
     let plain = PUSH
         .replace("type: http-push", "type: kafka")
@@ -1124,7 +1157,7 @@ fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
         (
             "    queue:",
             "    table: x\n    queue:",
-            "only valid for type postgresql",
+            "only valid for type postgresql or mssql",
         ),
     ] {
         let e = err(&secure.replace(from, to));

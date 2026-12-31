@@ -1,0 +1,26 @@
+[package]
+name = "heptgon-sink-mssql"
+description = "Microsoft SQL Server output: the samples of JSON UNS as rows (FR-S06)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-mqtt.workspace = true
+heptgon-sink-http.workspace = true
+heptgon-sink-json.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73"] }
+tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "net"] }

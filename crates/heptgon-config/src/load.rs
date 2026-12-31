@@ -790,13 +790,14 @@ fn validate_sink(
         "http-push" => Some(SinkKind::HttpPush),
         "influxdb" => Some(SinkKind::InfluxDb),
         "postgresql" => Some(SinkKind::Postgres),
+        "mssql" => Some(SinkKind::Mssql),
         "kafka" => Some(SinkKind::Kafka),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql or kafka"
                 ),
             );
             None
@@ -806,9 +807,10 @@ fn validate_sink(
     let http_kind = matches!(kind, Some(SinkKind::HttpPush | SinkKind::InfluxDb));
     let parsed =
         match kind {
-            Some(SinkKind::Postgres) => {
-                parse_database_url(&raw.url.value).map(|(url, name)| (url, Some(name)))
-            }
+            Some(SinkKind::Postgres) => parse_database_url(&raw.url.value, "postgresql", 5432)
+                .map(|(url, name)| (url, Some(name))),
+            Some(SinkKind::Mssql) => parse_database_url(&raw.url.value, "mssql", 1433)
+                .map(|(url, name)| (url, Some(name))),
             Some(SinkKind::InfluxDb) => parse_http_url(&raw.url.value).and_then(|(url, path)| {
                 if path.starts_with('/') && path.len() > 1 && !path.starts_with("/?") {
                     Ok((url, Some(path)))
@@ -898,7 +900,9 @@ fn validate_sink(
             Some(&raw.url),
             match kind {
                 Some(SinkKind::HttpPush | SinkKind::InfluxDb) => "ca_file needs an https:// URL",
-                Some(SinkKind::Postgres) => "ca_file needs TLS: remove sslmode=disable",
+                Some(SinkKind::Postgres | SinkKind::Mssql) => {
+                    "ca_file needs TLS: remove sslmode=disable"
+                }
                 Some(SinkKind::Kafka) => "ca_file needs a kafkas:// URL",
                 _ => "ca_file needs an mqtts:// URL",
             },
@@ -988,13 +992,17 @@ fn validate_sink(
             None
         }
         Some(
-            other
-            @ (SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres | SinkKind::Kafka),
+            other @ (SinkKind::HttpPush
+            | SinkKind::InfluxDb
+            | SinkKind::Postgres
+            | SinkKind::Mssql
+            | SinkKind::Kafka),
         ) => {
             let type_name = match other {
                 SinkKind::HttpPush => "http-push",
                 SinkKind::InfluxDb => "influxdb",
                 SinkKind::Kafka => "kafka",
+                SinkKind::Mssql => "mssql",
                 _ => "postgresql",
             };
             for (key, set) in [
@@ -1020,11 +1028,20 @@ fn validate_sink(
                     ok = false;
                 }
             }
-            if other == SinkKind::Postgres && raw.username.is_none() {
+            let database = matches!(other, SinkKind::Postgres | SinkKind::Mssql);
+            if database && raw.username.is_none() {
                 problems.add::<()>(format!("{base}.username"), None, "username is required");
                 ok = false;
             }
-            if other != SinkKind::Postgres
+            if other == SinkKind::Mssql && raw.client_cert_file.is_some() {
+                problems.add::<()>(
+                    format!("{base}.client_cert_file"),
+                    None,
+                    "client_cert_file is not used by type mssql",
+                );
+                ok = false;
+            }
+            if !database
                 && (raw.password.is_some() || raw.username.is_some())
                 && url.as_ref().is_some_and(|u| !u.tls)
             {
@@ -1053,11 +1070,11 @@ fn validate_sink(
     }
     let table = match raw.table.as_ref() {
         None => Some(DEFAULT_TABLE.to_owned()),
-        Some(t) if kind != Some(SinkKind::Postgres) => {
+        Some(t) if !matches!(kind, Some(SinkKind::Postgres | SinkKind::Mssql)) => {
             problems.add(
                 format!("{base}.table"),
                 Some(t),
-                "table is only valid for type postgresql",
+                "table is only valid for type postgresql or mssql",
             );
             ok = false;
             None
@@ -1145,11 +1162,13 @@ fn validate_sink(
             _ => None,
         },
         database: match http_path {
-            Some(name) if kind == Some(SinkKind::Postgres) => Some(DatabaseSettings {
-                name,
-                table: table?,
-                batch_max: batch_max?,
-            }),
+            Some(name) if matches!(kind, Some(SinkKind::Postgres | SinkKind::Mssql)) => {
+                Some(DatabaseSettings {
+                    name,
+                    table: table?,
+                    batch_max: batch_max?,
+                })
+            }
             _ => None,
         },
     })
@@ -1707,15 +1726,17 @@ fn table_name_ok(name: &str) -> bool {
     parts.len() <= 2 && parts.iter().all(|p| part(p))
 }
 
-/// `postgresql://host[:port]/database[?sslmode=require|disable]`: TLS unless disabled.
-fn parse_database_url(text: &str) -> Result<(BrokerUrl, String), String> {
-    let expected = "expected a URL like postgresql://host:5432/database";
-    let rest = text.strip_prefix("postgresql://").ok_or(expected)?;
-    let (authority, tail) = rest.split_once('/').ok_or(expected)?;
+/// `scheme://host[:port]/database[?sslmode=require|disable]`: TLS unless disabled.
+fn parse_database_url(text: &str, scheme: &str, port: u16) -> Result<(BrokerUrl, String), String> {
+    let expected = format!("expected a URL like {scheme}://host:{port}/database");
+    let rest = text
+        .strip_prefix(&format!("{scheme}://"))
+        .ok_or_else(|| expected.clone())?;
+    let (authority, tail) = rest.split_once('/').ok_or_else(|| expected.clone())?;
     let (name, query) = tail.split_once('?').unwrap_or((tail, ""));
     let name_ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if name.is_empty() || name.len() > 63 || !name.chars().all(name_ok) {
-        return Err(expected.into());
+        return Err(expected);
     }
     let tls = match query {
         "" | "sslmode=require" => true,
@@ -1728,7 +1749,7 @@ fn parse_database_url(text: &str) -> Result<(BrokerUrl, String), String> {
         .rsplit_once(':')
         .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
     if !given {
-        url.port = 5432;
+        url.port = port;
     }
     Ok((url, name.to_owned()))
 }

@@ -14,6 +14,7 @@ members = [
     "crates/heptgon-obs",
     "crates/heptgon-sink-http",
     "crates/heptgon-sink-json",
+    "crates/heptgon-sink-mssql",
     "crates/heptgon-sink-postgres",
     "crates/heptgon-sink-kafka",
     "crates/heptgon-serial",
@@ -80,6 +81,7 @@ heptgon-sink-http = { path = "crates/heptgon-sink-http" }
 heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-serial = { path = "crates/heptgon-serial" }
 heptgon-sink-kafka = { path = "crates/heptgon-sink-kafka" }
+heptgon-sink-mssql = { path = "crates/heptgon-sink-mssql" }
 heptgon-sink-postgres = { path = "crates/heptgon-sink-postgres" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }
 heptgon-api = { path = "crates/heptgon-api" }
@@ -145,5 +147,7 @@ strip = "symbols"
 
 # Security patch for rumqttc until upstream releases the fix (ADR-0004).
 [patch.crates-io]
+# The ring provider instead of aws-lc (ADR-0055, third_party/tiberius/PATCHES.md).
+tiberius = { path = "third_party/tiberius" }
 rumqttc = { path = "third_party/rumqttc" }
 

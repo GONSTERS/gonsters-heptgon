@@ -2215,7 +2215,7 @@
           "default": null
         },
         "batch_max": {
-          "description": "`http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
+          "description": "`http-push`, `influxdb`, `postgresql`, `mssql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
             "integer",
             "null"
@@ -2368,7 +2368,7 @@
           "default": null
         },
         "table": {
-          "description": "`postgresql` only: `table` or `schema.table` (default `heptgon_samples`).",
+          "description": "`postgresql` and `mssql` only: `table` or `schema.table` (default `heptgon_samples`).",
           "type": [
             "string",
             "null"

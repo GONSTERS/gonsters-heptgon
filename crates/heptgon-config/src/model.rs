@@ -180,6 +180,8 @@ pub enum SinkKind {
     InfluxDb,
     /// Samples as rows of a PostgreSQL or TimescaleDB table.
     Postgres,
+    /// Samples as rows of a Microsoft SQL Server or Azure SQL table.
+    Mssql,
     /// JSON UNS messages as records of a Kafka topic.
     Kafka,
 }
@@ -259,7 +261,7 @@ pub struct SinkConfig {
     pub sparkplug: Option<SparkplugSettings>,
     /// Request settings. `Some` exactly for [`SinkKind::HttpPush`] and [`SinkKind::InfluxDb`].
     pub http: Option<HttpPushSettings>,
-    /// Table settings. `Some` exactly for [`SinkKind::Postgres`].
+    /// Table settings. `Some` exactly for [`SinkKind::Postgres`] and [`SinkKind::Mssql`].
     pub database: Option<DatabaseSettings>,
     /// Topic settings. `Some` exactly for [`SinkKind::Kafka`].
     pub kafka: Option<KafkaSettings>,

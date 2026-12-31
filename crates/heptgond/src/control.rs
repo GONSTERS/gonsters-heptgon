@@ -139,6 +139,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                     heptgon_config::model::SinkKind::HttpPush => "http-push",
                     heptgon_config::model::SinkKind::InfluxDb => "influxdb",
                     heptgon_config::model::SinkKind::Postgres => "postgresql",
+                    heptgon_config::model::SinkKind::Mssql => "mssql",
                     heptgon_config::model::SinkKind::Kafka => "kafka",
                 },
                 "sparkplug": sparkplug,
@@ -152,7 +153,12 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                         h.path.split('?').next().unwrap_or("/"),
                     ),
                     None if s.database.is_some() => format!(
-                        "postgresql://{}:{}/{}",
+                        "{}://{}:{}/{}",
+                        if s.kind == heptgon_config::model::SinkKind::Mssql {
+                            "mssql"
+                        } else {
+                            "postgresql"
+                        },
                         s.url.host,
                         s.url.port,
                         s.database.as_ref().map_or("", |d| d.name.as_str()),
