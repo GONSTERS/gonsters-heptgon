@@ -5,6 +5,7 @@ export type Block =
   | { kind: 'h1' | 'h2' | 'h3' | 'p' | 'note'; spans: Span[] }
   /** `start`: of a numbered list that goes on after something else, such as code. */
   | { kind: 'ul' | 'ol'; items: Span[][]; start?: number }
+  | { kind: 'table'; head: Span[][]; rows: Span[][][] }
   | { kind: 'code'; text: string };
 
 export function spans(text: string): Span[] {
@@ -27,6 +28,11 @@ export function blocks(markdown: string): Block[] {
     .flatMap((part, i): Block[] => (i % 2 ? [{ kind: 'code', text: part.replace(/\n$/, '') }] : prose(part)));
 }
 
+/** The cells of a table line. A `|` inside code does not end a cell. */
+function cells(line: string): Span[][] {
+  return (line.trim().replace(/^\||\|$/g, '').match(/(`[^`]*`|[^|`])+/g) ?? []).map((cell) => spans(cell.trim()));
+}
+
 function prose(markdown: string): Block[] {
   return markdown
     .split(/\n\s*\n/)
@@ -37,6 +43,10 @@ function prose(markdown: string): Block[] {
       const heading = /^(#{1,3}) (.*)$/.exec(first);
       if (heading) return [{ kind: `h${heading[1]!.length}` as 'h1' | 'h2' | 'h3', spans: spans(heading[2]!) }];
       if (first.startsWith('> ')) return [{ kind: 'note', spans: spans(lines.map((l) => l.replace(/^> ?/, '')).join(' ')) }];
+      if (first.startsWith('|') && /^\|[\s:|-]+\|$/.test(lines[1] ?? '')) {
+        const [head, , ...rows] = lines.map(cells);
+        return [{ kind: 'table', head: head!, rows }];
+      }
       const marker = /^(- |\d+\. )/.exec(first)?.[1];
       if (!marker) return [{ kind: 'p', spans: spans(lines.join(' ')) }];
       // An indented line goes on with the item above it.

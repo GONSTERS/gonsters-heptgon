@@ -22,6 +22,7 @@
 | see what a run delivered, and how to measure your own | [benchmarks.md](benchmarks.md) |
 | see the gateway in a browser (optional web UI) | [ui.md](ui.md) |
 | secure it, read the audit trail | [security.md](security.md) |
+| read the user manual (English, Indonesian) | [user-manual.md](user-manual.md), [user-manual.id.md](user-manual.id.md); as web pages: `node crates/heptgon-ui/web/scripts/site.ts <folder>`, or run the "docs site" workflow to publish them |
 | fix a problem | [troubleshooting.md](troubleshooting.md) |
 | call the management API | [`schemas/api/openapi.yaml`](../schemas/api/openapi.yaml), `heptgonctl --help` |
 | cut a release | [release-process.md](release-process.md) |

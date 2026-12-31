@@ -35,7 +35,8 @@
   let copied = $state(-1);
 
   const textOf = (spans: Span[]) => spans.map((s) => s.text).join('');
-  const all = (b: Block) => ('text' in b ? b.text : textOf('items' in b ? b.items.flat() : b.spans));
+  const all = (b: Block) =>
+    'text' in b ? b.text : textOf('items' in b ? b.items.flat() : 'rows' in b ? [b.head, ...b.rows].flat(2) : b.spans);
   const needle = $derived(typed.trim().toLowerCase());
   const found = $derived(
     new Set(
@@ -130,6 +131,17 @@
           {/if}
           <pre class="m">{b.text}</pre>
         </div>
+      {:else if b.kind === 'table'}
+        <div class="table">
+          <table>
+            <thead><tr>{#each b.head as cell, j (j)}<th scope="col">{@render line(cell)}</th>{/each}</tr></thead>
+            <tbody>
+              {#each b.rows as row, j (j)}
+                <tr>{#each row as cell, k (k)}<td>{@render line(cell)}</td>{/each}</tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {:else if b.kind === 'note'}<p class="box">{@render line(b.spans)}</p>
       {:else if b.kind === 'p'}<p class={{ lead: i === lead }}>{@render line(b.spans)}</p>
       {:else if b.kind === 'ul'}<ul>{#each b.items as item, j (j)}<li>{@render line(item)}</li>{/each}</ul>
@@ -179,6 +191,16 @@
     min-height: 26px;
     text-align: start;
     cursor: pointer;
+  }
+  .table {
+    overflow-x: auto;
+  }
+  .table th,
+  .table td {
+    text-align: left;
+    vertical-align: top;
+    padding: 6px 16px 6px 0;
+    border-bottom: 1px solid var(--line);
   }
   .chapters summary {
     min-height: 32px;
@@ -346,7 +368,17 @@
       overflow-y: auto;
       padding-inline-end: 8px;
     }
-    .chapters summary {
+    .table {
+    overflow-x: auto;
+  }
+  .table th,
+  .table td {
+    text-align: left;
+    vertical-align: top;
+    padding: 6px 16px 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .chapters summary {
       display: none;
     }
   }
