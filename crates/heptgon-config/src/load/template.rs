@@ -110,6 +110,13 @@ pub(super) fn expand(raw: &mut RawConfig, problems: &mut Problems) {
             if let Some(a) = &mut p.aggregate {
                 set(&mut a.of.value);
             }
+            if let Some(o) = &mut p.oee {
+                set(&mut o.running.value);
+                set(&mut o.total.value);
+                for v in [&mut o.good, &mut o.reset].into_iter().flatten() {
+                    set(&mut v.value);
+                }
+            }
             // The code of a script keeps its braces.
             if let Some(s) = &mut p.script {
                 s.inputs.values_mut().for_each(&mut set);

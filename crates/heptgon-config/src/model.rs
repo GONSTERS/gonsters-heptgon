@@ -1157,6 +1157,19 @@ pub enum Derived {
         /// The inputs, in the numbering of the script: by their names.
         inputs: Vec<InputRef>,
     },
+    /// How well a machine produces, or how long it stands, since the start or the last reset.
+    Oee {
+        /// `running`, `total`, then `good` and `reset` when they are given.
+        inputs: Vec<InputRef>,
+        /// Whether `good` is given. Without it every part is good.
+        good: bool,
+        /// Whether `reset` is given.
+        reset: bool,
+        /// Seconds that one part takes at full speed.
+        ideal_cycle_s: f64,
+        /// Which number the point is.
+        value: OeeValue,
+    },
     /// The value of one point each time another one changes.
     Sample {
         /// The point whose value is taken.
@@ -1166,6 +1179,25 @@ pub enum Derived {
         /// Which change of the trigger counts.
         edge: Edge,
     },
+}
+
+/// The number that an OEE point gives. The ratios are between 0 and 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OeeValue {
+    /// Good parts at full speed over the whole time.
+    Oee,
+    /// Running time over the whole time.
+    Availability,
+    /// All parts at full speed over the running time.
+    Performance,
+    /// Good parts over all parts.
+    Quality,
+    /// Seconds running.
+    RunSeconds,
+    /// Seconds stopped.
+    DownSeconds,
+    /// How often it stopped.
+    Stops,
 }
 
 /// A point that a derived point uses (FR-D11).

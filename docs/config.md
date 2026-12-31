@@ -377,6 +377,23 @@ The type of the point is a number or `bool`. The language is the expression lang
 [user manual](user-manual.md#signal-scripts). There are no loops and no recursion, and one run has at
 most 10,000 operations. A template fills its parameters into `inputs`, not into `code`.
 
+### OEE and downtime
+
+`oee` computes one number about a machine (ADR-0059). Each input is a point: `<path>` or
+`<connection>:<path>`, a number or `bool`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `running` | required | true or not zero while the machine produces |
+| `total` | required | counter of all parts |
+| `good` | all are good | counter of good parts |
+| `reset` | never | a change starts all counts at zero |
+| `ideal_cycle_s` | required | seconds per part at full speed, greater than 0 |
+| `value` | required | `oee`, `availability`, `performance`, `quality`, `run_s`, `down_s` or `stops` |
+
+The formulas are in the [user manual](user-manual.md#oee-and-downtime). A template fills its
+parameters into the inputs.
+
 ### Asset templates
 
 A template is a named point list. Connections that name it get its points, with their own parameters

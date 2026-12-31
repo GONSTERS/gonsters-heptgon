@@ -955,6 +955,37 @@ Tidak ada loop. Skrip paling banyak 4096 karakter, 16 input, dan 10.000 operasi 
 buruk, hasil yang bukan angka, atau operasi terlalu banyak memberi nilai buruk, dan state tetap
 seperti semula. Skrip jalan sekali setiap interval titik.
 
+### OEE dan downtime
+
+Gateway bisa menghitung seberapa baik mesin berproduksi dari tiga atau empat sinyalnya. Tiap titik
+memberi satu angka.
+
+```yaml
+- { path: shift/oee, type: float64,
+    oee: { running: running, total: parts, good: parts_ok, reset: shift_no,
+           ideal_cycle_s: 2.5, value: oee } }
+- { path: shift/downtime_s, type: float64,
+    oee: { running: running, total: parts, reset: shift_no, ideal_cycle_s: 2.5, value: down_s } }
+```
+
+| `value` | Isi titik |
+|---|---|
+| `availability` | waktu jalan dibagi seluruh waktu |
+| `performance` | semua produk kali `ideal_cycle_s`, dibagi waktu jalan |
+| `quality` | produk bagus dibagi semua produk |
+| `oee` | produk bagus kali `ideal_cycle_s`, dibagi seluruh waktu |
+| `run_s`, `down_s` | detik jalan, detik berhenti |
+| `stops` | berapa kali mesin berubah dari jalan ke berhenti |
+
+- Rasionya antara 0 dan 1. `performance` di atas 1 berarti `ideal_cycle_s` terlalu panjang.
+- `running` bernilai true atau bukan nol selama mesin berproduksi. `total` dan `good` adalah counter
+  mesin; counter yang kembali ke nol tetap diikuti. Tanpa `good`, semua produk dianggap bagus.
+- `reset` sinyal apa saja; saat nilainya berubah, misalnya ke nomor shift berikutnya, semua hitungan
+  mulai dari nol. Istirahat terencana tidak dikurangkan: ia terhitung waktu berhenti.
+- Waktu dan produk selama ada sinyal buruk tidak dihitung.
+- Hitungan disimpan di memori. Mulai lagi dari nol saat gateway di-restart atau koneksinya dimuat
+  ulang.
+
 ### Alarm batas nilai
 
 Untuk sumber yang tidak punya alarm sendiri (Modbus, S7, dan lain-lain), gateway bisa membuatnya dari

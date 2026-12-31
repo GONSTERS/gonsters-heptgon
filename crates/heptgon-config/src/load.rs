@@ -17,8 +17,8 @@ use crate::expression;
 use crate::model::FaultWindow;
 use crate::model::StandbyConfig;
 use crate::model::{
-    AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
-    SaslMechanism,
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, OeeValue,
+    ProcessorSettings, SaslMechanism,
 };
 use crate::model::{AmqpSettings, FileSinkSettings, FileSinkTarget};
 use crate::model::{
@@ -33,8 +33,8 @@ use crate::model::{
 };
 use crate::model::{EmailSettings, NotifySettings, SmtpSecurity, WebhookSettings};
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawPoint, RawProcessor,
-    RawQueue, RawSample, RawScript, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawOee, RawPoint,
+    RawProcessor, RawQueue, RawSample, RawScript, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -2579,7 +2579,8 @@ fn validate_source(
         || raw.aggregate.is_some()
         || raw.filter.is_some()
         || raw.sample.is_some()
-        || raw.script.is_some();
+        || raw.script.is_some()
+        || raw.oee.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -2599,12 +2600,13 @@ fn validate_source(
         + usize::from(raw.aggregate.is_some())
         + usize::from(raw.filter.is_some())
         + usize::from(raw.sample.is_some())
-        + usize::from(raw.script.is_some());
+        + usize::from(raw.script.is_some())
+        + usize::from(raw.oee.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression, aggregate, filter, sample and script",
+            "a point has one of address, expression, aggregate, filter, sample, script and oee",
         );
         ok = false;
     }
@@ -2630,10 +2632,11 @@ fn validate_source(
         (None, Some(a), ..) => validate_aggregate(base, a, problems),
         (None, None, Some(f), _) => validate_filter(base, f, problems),
         (None, None, None, Some(t)) => validate_sample(base, t, problems),
-        (None, None, None, None) => raw
-            .script
-            .as_ref()
-            .and_then(|s| validate_script(base, s, problems)),
+        (None, None, None, None) => match (&raw.script, &raw.oee) {
+            (Some(s), _) => validate_script(base, s, problems),
+            (None, Some(o)) => validate_oee(base, o, problems),
+            (None, None) => None,
+        },
     };
     source
         .filter(|_| ok)
@@ -2729,6 +2732,57 @@ fn validate_script(
         Derived::Script {
             script: script?,
             inputs,
+        },
+    ))
+}
+
+fn validate_oee(base: &str, raw: &RawOee, problems: &mut Problems) -> Option<(String, Derived)> {
+    let base = format!("{base}.oee");
+    let value = match raw.value.value.as_str() {
+        "oee" => Some(OeeValue::Oee),
+        "availability" => Some(OeeValue::Availability),
+        "performance" => Some(OeeValue::Performance),
+        "quality" => Some(OeeValue::Quality),
+        "run_s" => Some(OeeValue::RunSeconds),
+        "down_s" => Some(OeeValue::DownSeconds),
+        "stops" => Some(OeeValue::Stops),
+        _ => {
+            problems.add(
+                format!("{base}.value"),
+                Some(&raw.value),
+                "expected oee, availability, performance, quality, run_s, down_s or stops",
+            );
+            None
+        }
+    };
+    let ideal = raw.ideal_cycle_s;
+    if !(ideal.is_finite() && ideal > 0.0) {
+        problems.add::<()>(
+            format!("{base}.ideal_cycle_s"),
+            None,
+            "must be greater than 0",
+        );
+    }
+    let inputs: Vec<_> = [
+        ("running", Some(&raw.running)),
+        ("total", Some(&raw.total)),
+        ("good", raw.good.as_ref()),
+        ("reset", raw.reset.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, of)| {
+        of.map(|of| input_ref(&format!("{base}.{key}"), &of.value, of, problems))
+    })
+    .collect();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
+    Some((
+        raw.value.value.clone(),
+        Derived::Oee {
+            inputs,
+            good: raw.good.is_some(),
+            reset: raw.reset.is_some(),
+            ideal_cycle_s: ideal,
+            value: value?,
         },
     ))
 }
@@ -2890,7 +2944,11 @@ fn check_inputs(
         for p in &connection.points {
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
-                Some(Derived::Expression { inputs, .. } | Derived::Script { inputs, .. }) => inputs,
+                Some(
+                    Derived::Expression { inputs, .. }
+                    | Derived::Script { inputs, .. }
+                    | Derived::Oee { inputs, .. },
+                ) => inputs,
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => {
                     std::slice::from_ref(of)
                 }
@@ -3001,6 +3059,7 @@ fn check_cycles(connections: &[Option<ConnectionConfig>], problems: &mut Problem
                 Some(
                     Derived::Expression { inputs, .. }
                     | Derived::Script { inputs, .. }
+                    | Derived::Oee { inputs, .. }
                     | Derived::Processor { inputs, .. },
                 ) => inputs.iter().collect(),
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => vec![of],

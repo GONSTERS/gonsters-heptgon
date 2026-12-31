@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use heptgon_config::model::{
-    AggregateFunction, Derived, Edge, FilterFunction, InputRef, PointConfig,
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, OeeValue, PointConfig,
 };
 use heptgon_config::script::Fault;
 use heptgon_connector_sdk::Reading;
@@ -135,6 +135,14 @@ enum Rule {
         /// When the script last gave a value; `None` after anything else.
         ran: Option<Instant>,
     },
+    Oee {
+        inputs: Vec<Source>,
+        good: bool,
+        reset: bool,
+        ideal_cycle_s: f64,
+        value: OeeValue,
+        sums: Production,
+    },
     Aggregate {
         of: Source,
         function: AggregateFunction,
@@ -155,6 +163,54 @@ enum Rule {
         trigger: Option<f64>,
         fired: Fired,
     },
+}
+
+/// What an OEE point has counted since it started or was reset.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Production {
+    run_s: f64,
+    down_s: f64,
+    total: f64,
+    good: f64,
+    stops: u32,
+    /// The signals at the last tick; `None` at the start and after a bad one.
+    before: Option<(Instant, bool, f64, f64)>,
+    /// The value of `reset`.
+    shift: Option<f64>,
+}
+
+impl Production {
+    /// The signals now. The time since the last tick counts as what the machine did then.
+    fn add(&mut self, now: Instant, running: bool, total: f64, good: f64) {
+        if let Some((then, was_running, total_then, good_then)) = self.before {
+            let dt = now.saturating_duration_since(then).as_secs_f64();
+            if was_running {
+                self.run_s += dt;
+                self.stops = self.stops.saturating_add(u32::from(!running));
+            } else {
+                self.down_s += dt;
+            }
+            // A counter that went back started again.
+            let grown = |from: f64, to: f64| if to < from { to } else { to - from };
+            self.total += grown(total_then, total);
+            self.good += grown(good_then, good);
+        }
+        self.before = Some((now, running, total, good));
+    }
+
+    /// Not a number while there is nothing to divide by.
+    fn value(&self, value: OeeValue, ideal_cycle_s: f64) -> f64 {
+        let time = self.run_s + self.down_s;
+        match value {
+            OeeValue::Oee => ideal_cycle_s * self.good / time,
+            OeeValue::Availability => self.run_s / time,
+            OeeValue::Performance => ideal_cycle_s * self.total / self.run_s,
+            OeeValue::Quality => self.good / self.total,
+            OeeValue::RunSeconds => self.run_s,
+            OeeValue::DownSeconds => self.down_s,
+            OeeValue::Stops => f64::from(self.stops),
+        }
+    }
 }
 
 /// An edge waits one tick before its sample, so that the rest of the poll is in.
@@ -221,6 +277,23 @@ impl DerivedPoint {
                 },
                 point.interval,
             ),
+            Derived::Oee {
+                inputs,
+                good,
+                reset,
+                ideal_cycle_s,
+                value,
+            } => (
+                Rule::Oee {
+                    inputs: inputs.iter().map(id).collect(),
+                    good: *good,
+                    reset: *reset,
+                    ideal_cycle_s: *ideal_cycle_s,
+                    value: *value,
+                    sums: Production::default(),
+                },
+                point.interval,
+            ),
             Derived::Aggregate {
                 of,
                 function,
@@ -271,6 +344,7 @@ impl DerivedPoint {
         match &self.rule {
             Rule::Expression { inputs, .. }
             | Rule::Script { inputs, .. }
+            | Rule::Oee { inputs, .. }
             | Rule::Processor { inputs } => inputs.iter().collect(),
             Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => vec![of],
             Rule::Sample { of, on, .. } => vec![of, on],
@@ -282,7 +356,10 @@ impl DerivedPoint {
         match &self.rule {
             Rule::Aggregate { of, .. } | Rule::Filter { of, .. } => Some(of),
             Rule::Sample { on, .. } => Some(on),
-            Rule::Expression { .. } | Rule::Script { .. } | Rule::Processor { .. } => None,
+            Rule::Expression { .. }
+            | Rule::Script { .. }
+            | Rule::Oee { .. }
+            | Rule::Processor { .. } => None,
         }
     }
 
@@ -336,7 +413,10 @@ impl DerivedPoint {
                 }
                 return;
             }
-            Rule::Expression { .. } | Rule::Script { .. } | Rule::Processor { .. } => return,
+            Rule::Expression { .. }
+            | Rule::Script { .. }
+            | Rule::Oee { .. }
+            | Rule::Processor { .. } => return,
         };
         match value.and_then(number).filter(|_| quality == Quality::Good) {
             Some(x) => {
@@ -422,6 +502,35 @@ impl DerivedPoint {
                         return Some(Reading::bad(QualityReason::ConfigError));
                     }
                 }
+            }
+            Rule::Oee {
+                inputs,
+                good,
+                reset,
+                ideal_cycle_s,
+                value,
+                sums,
+            } => {
+                let (values, quality, reason) = match latest(inputs, last)? {
+                    Ok(latest) => latest,
+                    Err(why) => {
+                        sums.before = None;
+                        return Some(Reading::bad(why));
+                    }
+                };
+                let mut values = values.into_iter();
+                let running = values.next()? != 0.0;
+                let total = values.next()?;
+                let good = if *good { values.next()? } else { total };
+                if *reset {
+                    let shift = values.next()?;
+                    if sums.shift.is_some_and(|was| was.total_cmp(&shift).is_ne()) {
+                        *sums = Production::default();
+                    }
+                    sums.shift = Some(shift);
+                }
+                sums.add(now, running, total, good);
+                (sums.value(*value, *ideal_cycle_s), quality, reason)
             }
             // Answered above, or by the program.
             Rule::Sample { .. } | Rule::Processor { .. } => return None,
@@ -629,6 +738,115 @@ connections:
         assert_eq!(value(&mut m, at(25)), (None, Quality::Bad));
         put(&mut m, 0, 1, Quality::Good, at(25));
         assert_eq!(value(&mut m, at(27)), good(10.0));
+    }
+
+    #[test]
+    fn oee_and_downtime_of_a_shift() {
+        let point = |value: &str| {
+            format!(
+                "      - {{ path: {value}, type: float64, oee: {{ running: run, total: total, good: good, reset: shift, ideal_cycle_s: 2, value: {value} }} }}\n"
+            )
+        };
+        let values = [
+            "oee",
+            "availability",
+            "performance",
+            "quality",
+            "run_s",
+            "down_s",
+            "stops",
+        ];
+        let yaml = format!(
+            "node: {{ id: e, enterprise: x, site: y, hierarchy: [asset] }}
+sinks: [{{ id: j, type: mqtt-json, url: 'mqtt://127.0.0.1:1883', queue: {{ overflow: drop_oldest }} }}]
+connections:
+  - id: c
+    connector: sim
+    asset: a
+    points:
+      - {{ path: run, address: counter, type: bool }}
+      - {{ path: total, address: counter, type: int32 }}
+      - {{ path: good, address: counter, type: int32 }}
+      - {{ path: shift, address: counter, type: int16 }}
+{}",
+            values.map(point).concat()
+        );
+        let mut m = Mapper::new(&build_plan(&Config::parse(&yaml).unwrap()).unwrap()).unwrap();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let feed = |m: &mut Mapper, readings: [i64; 4], quality, now| {
+            for (slot, x) in readings.into_iter().enumerate() {
+                let x = if slot == 0 { i64::from(x != 0) } else { x };
+                let reading = match quality {
+                    Quality::Bad => Reading::bad(QualityReason::Timeout),
+                    _ if slot == 0 => Reading::good(Value::Bool(x != 0), None),
+                    _ => Reading::good(Value::I64(x), None),
+                };
+                m.map(slot, reading, ts(), now).unwrap();
+            }
+        };
+        let read = |m: &mut Mapper, now| {
+            let due = tick(m, now);
+            values.map(|name| match of(&due, name) {
+                (Some(Value::F64(x)), _) => Some((x * 1000.0).round() / 1000.0),
+                _ => None,
+            })
+        };
+
+        // The counters are at 100 when the gateway starts: only what is made from now on counts.
+        feed(&mut m, [1, 100, 100, 1], Quality::Good, at(0));
+        tick(&mut m, at(0));
+        assert_eq!(
+            read(&mut m, at(2)),
+            [None, None, None, None, Some(0.0), Some(0.0), Some(0.0)]
+        );
+        // Twelve seconds of running, five parts of which four are good.
+        feed(&mut m, [1, 105, 104, 1], Quality::Good, at(14));
+        assert_eq!(
+            read(&mut m, at(14)),
+            [
+                Some(0.667),
+                Some(1.0),
+                Some(0.833),
+                Some(0.8),
+                Some(12.0),
+                Some(0.0),
+                Some(0.0)
+            ]
+        );
+        // Then four seconds stopped.
+        feed(&mut m, [0, 105, 104, 1], Quality::Good, at(16));
+        read(&mut m, at(16));
+        feed(&mut m, [0, 105, 104, 1], Quality::Good, at(20));
+        assert_eq!(
+            read(&mut m, at(20)),
+            [
+                Some(0.444),
+                Some(0.778),
+                Some(0.714),
+                Some(0.8),
+                Some(14.0),
+                Some(4.0),
+                Some(1.0)
+            ]
+        );
+        // What happens while a signal is bad is not counted, neither time nor parts.
+        feed(&mut m, [0, 0, 0, 1], Quality::Bad, at(22));
+        assert_eq!(read(&mut m, at(22)), [None; 7]);
+        feed(&mut m, [0, 200, 199, 1], Quality::Good, at(100));
+        assert_eq!(
+            read(&mut m, at(100))[4..],
+            [Some(14.0), Some(4.0), Some(1.0)]
+        );
+        // A counter that starts again adds what it shows.
+        feed(&mut m, [0, 3, 3, 1], Quality::Good, at(102));
+        assert_eq!(read(&mut m, at(102))[3], Some(0.875));
+        // A new shift starts from nothing.
+        feed(&mut m, [1, 3, 3, 2], Quality::Good, at(104));
+        assert_eq!(
+            read(&mut m, at(104))[4..],
+            [Some(0.0), Some(0.0), Some(0.0)]
+        );
     }
 
     #[test]

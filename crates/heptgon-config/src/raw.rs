@@ -965,9 +965,37 @@ pub(crate) struct RawPoint {
     /// Computes the point with a script from other points. Needs `node.allow_scripts`.
     #[serde(default)]
     pub(crate) script: Option<RawScript>,
+    /// OEE or downtime of a machine, from its signals.
+    #[serde(default)]
+    pub(crate) oee: Option<RawOee>,
     /// Alarms when the value is above `high` or below `low` (FR-C10).
     #[serde(default)]
     pub(crate) alarm: Option<RawLimits>,
+}
+
+/// OEE and downtime (ADR-0059). Each input is `<path>` or `<connection>:<path>`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOee {
+    /// True or not zero while the machine produces.
+    #[schemars(with = "String")]
+    pub(crate) running: Spanned<String>,
+    /// A counter of all parts.
+    #[schemars(with = "String")]
+    pub(crate) total: Spanned<String>,
+    /// A counter of good parts.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) good: Option<Spanned<String>>,
+    /// When this changes, for example the number of the shift, everything starts at zero.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) reset: Option<Spanned<String>>,
+    /// Seconds that one part takes at full speed.
+    pub(crate) ideal_cycle_s: f64,
+    /// `oee`, `availability`, `performance`, `quality`, `run_s`, `down_s` or `stops`.
+    #[schemars(with = "String")]
+    pub(crate) value: Spanned<String>,
 }
 
 /// A point computed by a script (ADR-0058).

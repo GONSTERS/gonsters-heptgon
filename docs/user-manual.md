@@ -954,6 +954,37 @@ There are no loops. A script has at most 4096 characters, 16 inputs and 10,000 o
 run. A bad input, a result that is not a number, or too many operations give a bad value, and the
 states stay as they were. The script runs once every interval of the point.
 
+### OEE and downtime
+
+The gateway can count how well a machine produces from three or four of its signals. Each point
+gives one number.
+
+```yaml
+- { path: shift/oee, type: float64,
+    oee: { running: running, total: parts, good: parts_ok, reset: shift_no,
+           ideal_cycle_s: 2.5, value: oee } }
+- { path: shift/downtime_s, type: float64,
+    oee: { running: running, total: parts, reset: shift_no, ideal_cycle_s: 2.5, value: down_s } }
+```
+
+| `value` | The point is |
+|---|---|
+| `availability` | running time divided by the whole time |
+| `performance` | all parts times `ideal_cycle_s`, divided by the running time |
+| `quality` | good parts divided by all parts |
+| `oee` | good parts times `ideal_cycle_s`, divided by the whole time |
+| `run_s`, `down_s` | seconds running, seconds stopped |
+| `stops` | how often the machine went from running to stopped |
+
+- The ratios are between 0 and 1. A `performance` above 1 means that `ideal_cycle_s` is too long.
+- `running` is true or not zero while the machine produces. `total` and `good` are counters of the
+  machine; a counter that goes back to zero is followed. Without `good`, every part is good.
+- `reset` is any signal; when it changes, for example to the next shift number, all counts start at
+  zero. Planned breaks are not taken out: they count as stopped time.
+- Time and parts while a signal is bad are not counted.
+- The counts are kept in memory. They start again when the gateway restarts or the connection is
+  reloaded.
+
 ### Limit alarms
 
 For sources that have no alarms of their own (Modbus, S7 and others), the gateway can raise them from

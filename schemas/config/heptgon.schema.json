@@ -1505,6 +1505,52 @@
       },
       "additionalProperties": false
     },
+    "RawOee": {
+      "description": "OEE and downtime (ADR-0059). Each input is `<path>` or `<connection>:<path>`.",
+      "type": "object",
+      "properties": {
+        "good": {
+          "description": "A counter of good parts.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ideal_cycle_s": {
+          "description": "Seconds that one part takes at full speed.",
+          "type": "number",
+          "format": "double"
+        },
+        "reset": {
+          "description": "When this changes, for example the number of the shift, everything starts at zero.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "running": {
+          "description": "True or not zero while the machine produces.",
+          "type": "string"
+        },
+        "total": {
+          "description": "A counter of all parts.",
+          "type": "string"
+        },
+        "value": {
+          "description": "`oee`, `availability`, `performance`, `quality`, `run_s`, `down_s` or `stops`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "running",
+        "total",
+        "ideal_cycle_s",
+        "value"
+      ]
+    },
     "RawOpcUa": {
       "description": "OPC UA client.",
       "type": "object",
@@ -1834,6 +1880,17 @@
           "format": "uint32",
           "default": null,
           "minimum": 0
+        },
+        "oee": {
+          "description": "OEE or downtime of a machine, from its signals.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawOee"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "type": "string"
