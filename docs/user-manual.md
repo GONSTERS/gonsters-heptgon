@@ -268,6 +268,12 @@ as `press01/temp`. Select a point to see its age, address and topic beside the t
 
 Press Ctrl+K (Cmd+K on a Mac) on any page to search connections, points and pages.
 
+### Trend of a point
+
+The details of a point show a small line chart under **Trend**. It holds the values seen while the page
+was open, at most 600 of them. Nothing is stored: close the page and the chart starts again. For long
+history, use an output such as InfluxDB or PostgreSQL.
+
 ### Outputs
 
 Each broker: connected or not, waiting values, space used, age of the oldest value and lost values
@@ -1367,6 +1373,19 @@ queue:
 - `inflight`: messages on the way at once. Raise it to 256 if the queue grows while the broker is well.
 - `replay_max_msgs_per_s`: speed of sending stored values. Keep it well above the number of values a
   second.
+
+### UNS catalogue
+
+The catalogue lists what the gateway publishes: each topic, its type and its unit. It is made from the
+config file. It has no device address and no password. Give it to the people who build on the data.
+
+On the Outputs page, open **UNS catalogue**, then **Download the catalogue as CSV** or
+**Download the catalogue as AsyncAPI**. Without the pages:
+
+```
+heptgonctl catalogue /etc/heptgon/heptgon.yaml > catalogue.csv
+heptgonctl catalogue /etc/heptgon/heptgon.yaml --format asyncapi > asyncapi.json
+```
 
 ## Check, apply, go back
 

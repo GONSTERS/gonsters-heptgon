@@ -270,6 +270,12 @@ Untuk mencari, ketik di **Cari aset atau titik**. Cukup sebagian nama, juga lint
 
 Tekan Ctrl+K (Cmd+K di Mac) di halaman mana pun untuk mencari koneksi, titik, dan halaman.
 
+### Tren sebuah titik
+
+Rincian titik menampilkan grafik garis kecil di bawah **Tren**. Isinya nilai yang terlihat selama
+halaman dibuka, paling banyak 600. Tidak ada yang disimpan: tutup halaman dan grafik mulai lagi. Untuk
+riwayat panjang, pakai tujuan seperti InfluxDB atau PostgreSQL.
+
 ### Tujuan
 
 Tiap broker: tersambung atau tidak, nilai yang menunggu, ruang terpakai, umur nilai tertua, dan
@@ -1368,6 +1374,19 @@ queue:
 - `inflight`: jumlah pesan dalam perjalanan. Naikkan ke 256 kalau antrean tumbuh padahal broker sehat.
 - `replay_max_msgs_per_s`: kecepatan mengirim nilai tersimpan. Jaga jauh di atas jumlah nilai per
   detik.
+
+### Katalog UNS
+
+Katalog memuat apa yang diterbitkan gateway: setiap topic, tipe, dan satuannya. Katalog dibuat dari
+file config. Tidak ada alamat perangkat atau kata sandi di dalamnya. Berikan kepada pengguna datanya.
+
+Di halaman Tujuan, buka **Katalog UNS**, lalu **Unduh katalog sebagai CSV** atau
+**Unduh katalog sebagai AsyncAPI**. Tanpa halaman web:
+
+```
+heptgonctl catalogue /etc/heptgon/heptgon.yaml > catalogue.csv
+heptgonctl catalogue /etc/heptgon/heptgon.yaml --format asyncapi > asyncapi.json
+```
 
 ## Periksa, terapkan, kembali
 
