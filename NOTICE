@@ -25,3 +25,10 @@ others and is licensed under the Eclipse Public License 2.0
 (https://www.eclipse.org/legal/epl-2.0/). It is used only by the test tooling in
 testenv/sparkplug/, is kept unmodified, and is not part of any released binary.
 See docs/adr/0013-mqtt-transport-and-protobuf-source.md.
+
+The container images are built on Debian. Each Debian package in them keeps its licence in
+/usr/share/doc/<package>/copyright; its source is available from Debian.
+
+Product and protocol names, such as OPC UA, MQTT, Sparkplug, Modbus, EtherNet/IP, BACnet, Siemens,
+S7 and SINUMERIK, are trademarks of their owners. Heptgon names them only to say what it can talk
+to. It is not affiliated with, endorsed by or certified by those owners.

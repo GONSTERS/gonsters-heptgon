@@ -74,3 +74,9 @@ All development happens in a Linux dev container (`.devcontainer/`); see
 ## License
 
 Copyright 2026 GONSTERS Lab UG. Licensed under the [Apache License, Version 2.0](LICENSE).
+
+The third-party components keep their own licences: [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) and
+[NOTICE](NOTICE).
+
+Product and protocol names are trademarks of their owners. Heptgon is not affiliated with, endorsed
+by or certified by them.
