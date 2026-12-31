@@ -75,3 +75,10 @@ groups:
           severity: warning
         annotations:
           summary: "The standby config differs from that of the active gateway"
+      - alert: HeptgonCertificateExpiring
+        expr: 'heptgon_certificate_expiry_timestamp_seconds - time() < 30 * 86400'
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "A certificate expires in less than 30 days or has expired"

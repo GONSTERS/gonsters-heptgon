@@ -27,6 +27,7 @@ use heptgon_sink_json::encode::encode_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::certs;
 use crate::connectors::AnyConnector;
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
 use crate::reload::{Lists, ReloadRequest, prepare_reload, restart_only};
@@ -99,7 +100,7 @@ impl Backend {
         }
     }
 
-    fn running(&self) -> Option<Arc<Config>> {
+    pub(crate) fn running(&self) -> Option<Arc<Config>> {
         self.config.lock().ok().map(|c| Arc::clone(&c))
     }
 }
@@ -687,7 +688,11 @@ impl StatusSource for Backend {
     }
 
     fn metrics(&self) -> String {
-        self.status.render_metrics()
+        let mut page = self.status.render_metrics();
+        if let Some(config) = self.running() {
+            page.push_str(&certs::metrics(&config));
+        }
+        page
     }
 
     fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError> {

@@ -1257,6 +1257,14 @@ Set an alarm on these:
 
 The service restarts itself when it hangs for a minute. The queue is kept.
 
+### Certificates that expire soon
+
+From 30 days before the end, the gateway writes a warning to its log once a day for each certificate
+that the config names: the CA and client certificates of outputs and connections, and the OPC UA
+client certificate. The metric is `heptgon_certificate_expiry_timestamp_seconds`, and the alert rule
+`HeptgonCertificateExpiring` is in the alerts file. The certificate of the Heptgon web pages is not
+covered yet.
+
 ### Charts with Prometheus and Grafana
 
 Heptgon does not install them. The packages bring an alert file, a dashboard and a scrape example in

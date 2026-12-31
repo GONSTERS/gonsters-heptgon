@@ -1260,6 +1260,13 @@ Pasang alarm untuk ini:
 
 Layanan mulai ulang sendiri kalau macet satu menit. Antreannya tetap ada.
 
+### Sertifikat yang hampir kedaluwarsa
+
+Mulai 30 hari sebelum habis, gateway menulis satu baris peringatan di log, sekali sehari, untuk tiap
+sertifikat yang disebut di konfigurasi: CA dan sertifikat klien milik tujuan dan koneksi, serta
+sertifikat klien OPC UA. Metriknya `heptgon_certificate_expiry_timestamp_seconds`, dan aturan alarm
+`HeptgonCertificateExpiring` ada di berkas alarm. Sertifikat halaman web Heptgon belum termasuk.
+
 ### Grafik dengan Prometheus dan Grafana
 
 Heptgon tidak memasang keduanya. Paketnya membawa berkas alarm, dashboard, dan contoh scrape di

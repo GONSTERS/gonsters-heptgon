@@ -53,8 +53,10 @@ heptgon-connector-slmp = { path = "../connectors/slmp" }
 heptgon-connector-sim = { path = "../connectors/sim" }
 heptgon-core.workspace = true
 thiserror.workspace = true
+x509-parser = "0.18"
 
 [dev-dependencies]
+rcgen.workspace = true
 proptest.workspace = true
 jsonschema.workspace = true
 tokio = { workspace = true, features = ["test-util", "time", "sync", "signal"] }

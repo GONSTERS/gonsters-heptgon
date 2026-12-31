@@ -1887,12 +1887,14 @@ dependencies = [
  "heptgon-sink-sparkplug",
  "jsonschema",
  "proptest",
+ "rcgen",
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
 ]
 
 [[package]]
