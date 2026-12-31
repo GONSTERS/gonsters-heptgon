@@ -17,7 +17,9 @@ mod link;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_connector_sdk::{
+    Capabilities, Connector, ConnectorError, Identity, PointSpec, Reading,
+};
 use heptgon_connector_words::{Block, Span, blocks};
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
@@ -133,6 +135,19 @@ impl Connector for FinsConnector {
         if let Some(link) = self.link.get_mut().take() {
             link.close().await;
         }
+    }
+
+    async fn identify(&mut self) -> Result<Identity, ConnectorError> {
+        let guard = self.link.get_mut();
+        let Some(mut link) = guard.take() else {
+            return Err(ConnectorError::Connect("not connected".into()));
+        };
+        let out = link.identify().await;
+        // A refusal leaves the link good; anything else drops it.
+        if matches!(out, Ok(_) | Err(LinkError::Refused(_))) {
+            *guard = Some(link);
+        }
+        out.map_err(to_error)
     }
 
     async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {

@@ -1,12 +1,15 @@
 //! AMS/TCP and the ADS requests this connector sends.
 //!
-//! Only four requests can be built: "symbol information by name" and "sum read", as the ADS
+//! Only five requests can be built: "symbol information by name" and "sum read", as the ADS
 //! command `ReadWrite` with a fixed read-only index group (`0xF009`, `0xF080`), and for a browse
-//! the two symbol uploads, as the command `Read` (`0xF00C`, `0xF00B`). There is no builder for the
+//! the two symbol uploads, as the command `Read` (`0xF00C`, `0xF00B`). "Read device information" asks the runtime what it is. There is no builder for the
 //! Write command, for any other index group or for Write Control (FR-M07).
 
+use heptgon_connector_sdk::Identity;
 use heptgon_core::value::{DataType, Value};
 
+/// ADS command `ReadDeviceInfo`.
+pub(crate) const READ_DEVICE_INFO: u16 = 1;
 /// ADS command `ReadWrite`.
 pub(crate) const READ_WRITE: u16 = 9;
 /// ADS command `Read`.
@@ -126,6 +129,34 @@ pub(crate) fn sum_read(route: Route, invoke: u32, symbols: &[Symbol]) -> Vec<u8>
     }
     let count = u32::try_from(symbols.len()).unwrap_or(0);
     read_write(route, invoke, SUM_READ, count, read, &items)
+}
+
+/// Asks the runtime for its name and version.
+pub(crate) fn device_info(route: Route, invoke: u32) -> Vec<u8> {
+    request(route, invoke, READ_DEVICE_INFO, &[])
+}
+
+/// The answer to [`device_info`]: result, version and a name of 16 bytes.
+pub(crate) fn parse_device_info(head: &[u8; HEADER], data: &[u8]) -> Result<Identity, FrameError> {
+    let ams = u32_at(head, 30)?;
+    if ams != 0 {
+        return Err(FrameError::Ads(ams));
+    }
+    let code = u32_at(data, 0)?;
+    if code != 0 {
+        return Err(FrameError::Ads(code));
+    }
+    let Some(body) = data.get(4..).and_then(|d| d.first_chunk::<20>()) else {
+        return Err(bad("short device information"));
+    };
+    let name = body[4..].split(|b| *b == 0).next().unwrap_or_default();
+    let build = u16::from_le_bytes([body[2], body[3]]);
+    Ok(Identity {
+        vendor: Some("Beckhoff".to_owned()),
+        model: Identity::text(name),
+        firmware: Some(format!("{}.{}.{build}", body[0], body[1])),
+        ..Identity::default()
+    })
 }
 
 /// Checks the two headers and returns how much data follows.

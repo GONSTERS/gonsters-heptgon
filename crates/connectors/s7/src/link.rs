@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use heptgon_connector_sdk::Identity;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -123,6 +124,35 @@ impl Link {
         self.send(&frame::read_request(reference, items)).await?;
         let body = self.receive().await?;
         Ok(frame::parse_read_response(&body, reference, items)?)
+    }
+
+    /// One system status list, all its parts.
+    async fn szl(&mut self, id: u16) -> Result<Vec<u8>, LinkError> {
+        // More parts than any identification list has.
+        const MOST: usize = 16;
+        let mut list = Vec::new();
+        let mut more = None;
+        for _ in 0..MOST {
+            let reference = self.next_reference();
+            self.send(&frame::szl_request(reference, id, more)).await?;
+            let (part, next) = frame::parse_szl(&self.receive().await?, reference)?;
+            list.extend(part);
+            more = next;
+            if more.is_none() {
+                return Ok(list);
+            }
+        }
+        Err(LinkError::Protocol("the status list does not end".into()))
+    }
+
+    pub(crate) async fn identify(&mut self) -> Result<Identity, LinkError> {
+        let module = self.szl(0x0011).await?;
+        // Not every CPU has the component list.
+        let component = match self.szl(0x001C).await {
+            Err(LinkError::Refused { .. }) => Vec::new(),
+            other => other?,
+        };
+        Ok(frame::identity(&module, &component))
     }
 
     pub(crate) async fn close(mut self) {

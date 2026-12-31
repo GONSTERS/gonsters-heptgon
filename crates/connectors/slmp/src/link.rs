@@ -1,5 +1,6 @@
 //! The TCP connection to the device: one request at a time.
 
+use heptgon_connector_sdk::Identity;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -79,6 +80,22 @@ impl Link {
             let mut body = vec![0u8; frame::response_length(&head)?];
             stream.read_exact(&mut body).await.map_err(|e| io(&e))?;
             Ok(frame::parse_read(&body, request)?)
+        };
+        timeout(self.wait, exchange)
+            .await
+            .map_err(|_| LinkError::Timeout)?
+    }
+
+    pub(crate) async fn identify(&mut self) -> Result<Identity, LinkError> {
+        let bytes = frame::type_name(self.route, self.timer);
+        let stream = &mut self.stream;
+        let exchange = async {
+            stream.write_all(&bytes).await.map_err(|e| io(&e))?;
+            let mut head = [0u8; RESPONSE_HEAD];
+            stream.read_exact(&mut head).await.map_err(|e| io(&e))?;
+            let mut body = vec![0u8; frame::response_length(&head)?];
+            stream.read_exact(&mut body).await.map_err(|e| io(&e))?;
+            Ok(frame::parse_type_name(&body)?)
         };
         timeout(self.wait, exchange)
             .await

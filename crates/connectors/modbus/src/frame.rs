@@ -106,6 +106,46 @@ pub(crate) fn parse_pdu(f: Func, count: u16, pdu: &[u8]) -> Result<Data, FrameEr
 }
 
 /// The 7-byte MBAP header and the PDU of one TCP request.
+/// "Read device identification" (function 0x2B, interface 0x0E): the only request of that
+/// function this crate can build.
+pub(crate) fn identification_request(tid: u16, unit: u8, level: u8, object: u8) -> [u8; 11] {
+    let t = tid.to_be_bytes();
+    [t[0], t[1], 0, 0, 0, 5, unit, 0x2B, 0x0E, level, object]
+}
+
+/// One answer: its objects, and the object to ask for next when more follow.
+pub(crate) type Objects = (Vec<(u8, Vec<u8>)>, Option<u8>);
+
+pub(crate) fn parse_identification(pdu: &[u8]) -> Result<Objects, FrameError> {
+    let bad = || FrameError::Malformed("not a device identification answer".to_owned());
+    match pdu {
+        [0xAB, code, ..] => Err(FrameError::Exception(*code)),
+        [
+            0x2B,
+            0x0E,
+            _level,
+            _conformity,
+            more,
+            next,
+            count,
+            rest @ ..,
+        ] => {
+            let mut rest = rest;
+            let mut objects = Vec::new();
+            for _ in 0..*count {
+                let [id, len, tail @ ..] = rest else {
+                    return Err(bad());
+                };
+                let (value, after) = tail.split_at_checked(usize::from(*len)).ok_or_else(bad)?;
+                objects.push((*id, value.to_vec()));
+                rest = after;
+            }
+            Ok((objects, (*more == 0xFF).then_some(*next)))
+        }
+        _ => Err(bad()),
+    }
+}
+
 pub(crate) fn tcp_request(tid: u16, unit: u8, f: Func, addr: u16, count: u16) -> [u8; 12] {
     let pdu = request_pdu(f, addr, count);
     let t = tid.to_be_bytes();

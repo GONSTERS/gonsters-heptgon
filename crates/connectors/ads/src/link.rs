@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use heptgon_connector_sdk::Identity;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -145,6 +146,24 @@ impl Link {
         // Eight bytes of result and length come before the list.
         self.answer(request, frame::READ, frame::MAX_UPLOAD + 8)
             .await
+    }
+
+    pub(crate) async fn identify(&mut self) -> Result<Identity, LinkError> {
+        self.invoke = self.invoke.wrapping_add(1);
+        let request = frame::device_info(self.route, self.invoke);
+        let (invoke, stream) = (self.invoke, &mut self.stream);
+        let exchange = async {
+            stream.write_all(&request).await.map_err(|e| io(&e))?;
+            let mut head = [0u8; HEADER];
+            stream.read_exact(&mut head).await.map_err(|e| io(&e))?;
+            let len = frame::header(&head, invoke, frame::READ_DEVICE_INFO, frame::MAX_DATA)?;
+            let mut data = vec![0u8; len];
+            stream.read_exact(&mut data).await.map_err(|e| io(&e))?;
+            Ok(frame::parse_device_info(&head, &data)?)
+        };
+        timeout(self.wait, exchange)
+            .await
+            .map_err(|_| LinkError::Timeout)?
     }
 
     pub(crate) async fn close(mut self) {

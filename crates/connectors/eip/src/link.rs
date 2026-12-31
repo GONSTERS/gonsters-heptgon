@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use heptgon_connector_sdk::Identity;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -80,6 +81,11 @@ impl Link {
         timeout(self.wait, exchange)
             .await
             .map_err(|_| LinkError::Timeout)?
+    }
+
+    pub(crate) async fn identify(&mut self) -> Result<Identity, LinkError> {
+        let (_, data) = self.exchange(frame::LIST_IDENTITY, &[]).await?;
+        Ok(frame::parse_identity(&data)?)
     }
 
     /// Sends a CIP message and returns the `SendRRData` data of the answer.

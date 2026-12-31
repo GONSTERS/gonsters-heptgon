@@ -5,6 +5,8 @@
 //! variant, so no write, download, upload or PLC control request can be built (FR-M07).
 //! Every parser checks every length and never panics on any input.
 
+use heptgon_connector_sdk::Identity;
+
 use crate::address::Area;
 
 /// The S7 functions this crate can send.
@@ -122,6 +124,101 @@ pub(crate) fn read_request(reference: u16, items: &[Item]) -> Vec<u8> {
         p.extend_from_slice(&(it.byte * 8).to_be_bytes()[1..]);
     }
     s7_message(1, reference, &p, &[])
+}
+
+/// A "read system status list" request (userdata, CPU functions). `more` asks for the next part
+/// of an answer that did not fit one PDU.
+pub(crate) fn szl_request(reference: u16, id: u16, more: Option<u8>) -> Vec<u8> {
+    match more {
+        None => {
+            let mut data = vec![0xFF, 0x09, 0x00, 0x04];
+            data.extend_from_slice(&id.to_be_bytes());
+            data.extend_from_slice(&[0, 0]);
+            let params = [0, 1, 0x12, 4, 0x11, 0x44, 1, 0];
+            s7_message(7, reference, &params, &data)
+        }
+        Some(sequence) => {
+            let params = [0, 1, 0x12, 8, 0x12, 0x44, 1, sequence, 0, 0, 0, 0];
+            s7_message(7, reference, &params, &[0x0A, 0, 0, 0])
+        }
+    }
+}
+
+/// One part of a system status list: its bytes, and the sequence number to ask for the next.
+pub(crate) fn parse_szl(
+    payload: &[u8],
+    reference: u16,
+) -> Result<(Vec<u8>, Option<u8>), FrameError> {
+    if payload.get(..3) != Some(&[2, 0xF0, 0x80]) {
+        return bad("not an S7 data frame");
+    }
+    let s7 = &payload[3..];
+    if s7.len() < 10 || s7[0] != 0x32 || s7[1] != 7 {
+        return bad("not a userdata answer");
+    }
+    if u16::from_be_bytes([s7[4], s7[5]]) != reference {
+        return bad("the answer belongs to another request");
+    }
+    let plen = usize::from(u16::from_be_bytes([s7[6], s7[7]]));
+    let dlen = usize::from(u16::from_be_bytes([s7[8], s7[9]]));
+    let rest = &s7[10..];
+    if plen < 12 || plen + dlen > rest.len() || dlen < 4 {
+        return bad("the lengths in the S7 header exceed the frame");
+    }
+    let (params, data) = rest.split_at(plen);
+    let (class, code) = (params[10], params[11]);
+    if class != 0 || code != 0 || data[0] != 0xFF {
+        return Err(FrameError::Refused { class, code });
+    }
+    let len = usize::from(u16::from_be_bytes([data[2], data[3]]));
+    let Some(bytes) = data.get(4..4 + len) else {
+        return bad("the data part is short");
+    };
+    // Byte 9 is zero on the last part.
+    let more = (params[9] != 0).then_some(params[7]);
+    Ok((bytes.to_vec(), more))
+}
+
+/// The records of a list: after its id, index, record length and count.
+fn records(list: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+    let size = list
+        .get(4..6)
+        .map_or(0, |b| usize::from(u16::from_be_bytes([b[0], b[1]])));
+    list.get(8..)
+        .unwrap_or_default()
+        .chunks_exact(size.max(2))
+        .map(|r| (u16::from_be_bytes([r[0], r[1]]), &r[2..]))
+}
+
+/// Module identification (list 0x0011) and component identification (list 0x001C) as one
+/// identity. Either may be empty.
+pub(crate) fn identity(module: &[u8], component: &[u8]) -> Identity {
+    let mut out = Identity {
+        vendor: Some("Siemens".to_owned()),
+        ..Identity::default()
+    };
+    for (index, record) in records(module) {
+        // 20 characters of order number, module type, then two version words.
+        if record.len() < 26 {
+            continue;
+        }
+        match index {
+            1 => out.model = Identity::text(&record[..20]),
+            7 => out.firmware = Some(format!("V{}.{}.{}", record[23], record[24], record[25])),
+            _ => {}
+        }
+    }
+    for (index, record) in records(component) {
+        match index {
+            1 => out.name = Identity::text(record.split(|b| *b == 0).next().unwrap_or_default()),
+            5 => out.serial = Identity::text(record.split(|b| *b == 0).next().unwrap_or_default()),
+            7 if out.model.is_none() => {
+                out.model = Identity::text(record.split(|b| *b == 0).next().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The S7 header of an answer, checked. Returns the parameter and data parts.
