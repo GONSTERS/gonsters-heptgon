@@ -157,6 +157,31 @@ Passwords go into a `Secret` named in `existingSecret`, and the config names the
 `${file:/etc/heptgon/secrets/KEY}`. The pod restarts when the config changes. The chart has not been
 installed on a real cluster.
 
+### Try it without a PLC (demo)
+
+From the source folder, with Docker:
+
+```
+docker compose -f deploy/demo/compose.yaml up --build -d
+```
+
+It runs a simulated machine, the gateway, an MQTT broker (`127.0.0.1:11884`), Prometheus and Grafana
+(`http://127.0.0.1:13000`), without the Heptgon web pages. For trying only: the broker and Grafana
+accept anyone on that computer. Remove it with `docker compose -f deploy/demo/compose.yaml down -v`.
+
+Examples for Node-RED, Power BI and Ignition are in `examples/integrations/`. Devices that users
+report are listed in `docs/device-matrix.md`.
+
+### Update a gateway without internet
+
+1. On a computer with internet: `deploy/offline/bundle.sh 1.4.1 deb amd64 heptgon-update`
+   (choose the version, `deb` or `rpm`, and `amd64` or `arm64`).
+2. Copy the folder `heptgon-update` to the gateway.
+3. On the gateway: `sudo ./heptgon-update/install.sh`. The files are checked against their checksums
+   first; if they differ, nothing is installed.
+
+The gateway needs the package `ca-certificates`; a gateway that already runs Heptgon has it.
+
 ## Reach the pages from another computer
 
 By default only the gateway itself can open them. The simplest way is a tunnel from your computer:

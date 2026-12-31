@@ -157,6 +157,31 @@ Kata sandi ditaruh di `Secret` yang disebut di `existingSecret`, dan config mema
 `${file:/etc/heptgon/secrets/KEY}`. Pod dimulai ulang saat config berubah. Chart ini belum pernah
 dipasang di cluster sungguhan.
 
+### Mencoba tanpa PLC (demo)
+
+Dari folder kode sumber, dengan Docker:
+
+```
+docker compose -f deploy/demo/compose.yaml up --build -d
+```
+
+Isinya mesin simulasi, gateway, broker MQTT (`127.0.0.1:11884`), Prometheus, dan Grafana
+(`http://127.0.0.1:13000`), tanpa halaman web Heptgon. Hanya untuk mencoba: broker dan Grafana
+menerima siapa saja di komputer itu. Hapus dengan `docker compose -f deploy/demo/compose.yaml down -v`.
+
+Contoh untuk Node-RED, Power BI, dan Ignition ada di `examples/integrations/`. Daftar perangkat yang
+dilaporkan pengguna ada di `docs/device-matrix.md`.
+
+### Memperbarui gateway tanpa internet
+
+1. Di komputer yang punya internet: `deploy/offline/bundle.sh 1.4.1 deb amd64 heptgon-update`
+   (ganti versi, `deb` atau `rpm`, dan `amd64` atau `arm64`).
+2. Salin folder `heptgon-update` ke gateway.
+3. Di gateway: `sudo ./heptgon-update/install.sh`. File diperiksa checksum-nya dulu; kalau tidak cocok,
+   tidak ada yang dipasang.
+
+Gateway harus sudah punya paket `ca-certificates`; gateway yang sudah terpasang Heptgon memilikinya.
+
 ## Membuka halaman dari komputer lain
 
 Secara bawaan hanya gateway itu sendiri yang bisa membukanya. Cara termudah adalah tunnel dari
