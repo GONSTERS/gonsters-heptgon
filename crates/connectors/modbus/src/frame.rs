@@ -333,3 +333,20 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod identity_bytes {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..400)) {
+            let _ = parse_identification(&bytes);
+            let mut answer = vec![0x2B, 0x0E];
+            answer.extend(&bytes);
+            let _ = parse_identification(&answer);
+        }
+    }
+}

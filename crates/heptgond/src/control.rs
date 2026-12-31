@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use heptgon_api::{
     AlarmPage, ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues,
-    DiagnosticReport, EventPage, MAX_TEST_READ_POINTS, PointValue, QualityReport, Readiness,
-    ReloadResult, Report, SecretList, StatusSource, TestReadResult, TestReading, ValuesQuery,
+    DiagnosticReport, EventPage, IdentityResult, MAX_TEST_READ_POINTS, PointValue, QualityReport,
+    Readiness, ReloadResult, Report, SecretList, StatusSource, TestReadResult, TestReading,
+    ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{
@@ -526,6 +527,40 @@ async fn browse_once(
     })
 }
 
+/// Asks the source what it is through a temporary connector: read-only, nothing is published.
+async fn identify_once(
+    conn: &ConnectionConfig,
+    mut connector: AnyConnector,
+) -> Result<IdentityResult, ApiError> {
+    let timeout = conn.schedule.timeout;
+    open(&mut connector, timeout).await?;
+    // A device may need several requests.
+    let found = tokio::time::timeout(timeout * 4, connector.identify()).await;
+    close(&mut connector, timeout).await;
+    let found = match found {
+        Ok(Ok(found)) => found,
+        Ok(Err(ConnectorError::Unsupported(_))) => {
+            return Err(ApiError::new(
+                501,
+                "not_supported",
+                format!(
+                    "the {} connector cannot tell what the device is",
+                    conn.connector.as_str()
+                ),
+            ));
+        }
+        _ => return Err(source_error("identity")),
+    };
+    Ok(IdentityResult {
+        connection: conn.id.to_string(),
+        vendor: found.vendor,
+        model: found.model,
+        firmware: found.firmware,
+        serial: found.serial,
+        name: found.name,
+    })
+}
+
 /// A draft that cannot be run, answered as a reload would.
 fn draft_invalid(message: String, mut diagnostics: Vec<DiagnosticReport>) -> ApiError {
     if diagnostics.is_empty() {
@@ -853,6 +888,23 @@ impl StatusSource for Backend {
         let connector = temporary(&config.node, conn, &point_specs(conn))
             .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
         browse_once(conn, connector).await
+    }
+
+    async fn identity(&self, connection: &str) -> Result<IdentityResult, ApiError> {
+        let config = self
+            .running()
+            .ok_or_else(|| ApiError::new(500, "internal", "no config"))?;
+        let conn = config
+            .connections
+            .iter()
+            .find(|c| c.id.as_str() == connection)
+            .ok_or_else(|| ApiError::not_found("connection"))?;
+        self.rate_limit(&format!("identity:{connection}"))?;
+        let (_busy, conn) = self.start_saved(conn)?;
+        let conn = &conn;
+        let connector = temporary(&config.node, conn, &point_specs(conn))
+            .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+        identify_once(conn, connector).await
     }
 
     async fn test_read(

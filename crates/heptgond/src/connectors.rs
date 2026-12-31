@@ -22,7 +22,7 @@ use heptgon_connector_opcua::OpcUaConnector;
 use heptgon_connector_s7::S7Connector;
 use heptgon_connector_sdk::push::Subscription;
 use heptgon_connector_sdk::{
-    BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
+    BrowseNode, Capabilities, Connector, ConnectorError, Health, Identity, PointSpec, Reading,
 };
 use heptgon_connector_sim::SimConnector;
 use heptgon_connector_slmp::SlmpConnector;
@@ -108,6 +108,10 @@ impl Connector for AnyConnector {
 
     async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {
         delegate!(self, c => c.browse().await)
+    }
+
+    async fn identify(&mut self) -> Result<Identity, ConnectorError> {
+        delegate!(self, c => c.identify().await)
     }
 
     fn health(&self) -> Health {

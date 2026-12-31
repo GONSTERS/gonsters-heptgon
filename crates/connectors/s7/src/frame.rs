@@ -430,3 +430,21 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod identity_bytes {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..400)) {
+            let _ = parse_szl(&bytes, 1);
+            let mut answer = vec![2, 0xF0, 0x80, 0x32, 7, 0, 0, 0, 1];
+            answer.extend(&bytes);
+            let _ = parse_szl(&answer, 1);
+            let _ = identity(&bytes, &bytes);
+        }
+    }
+}

@@ -198,6 +198,12 @@ pub const ROUTES: &[Route] = &[
         handler: || get(values),
     },
     Route {
+        method: "POST",
+        path: "/api/connections/{id}/identity",
+        session: true,
+        handler: || post(identity),
+    },
+    Route {
         method: "GET",
         path: "/api/events",
         session: true,
@@ -1270,6 +1276,30 @@ pub(crate) fn values_path(id: &str, query: &ValuesQuery) -> Option<String> {
     ))
 }
 
+/// Asks the device of a connection what it is. An Engineer only: it opens a connection to the
+/// source, as a browse does.
+async fn identity(
+    State(state): State<AppState>,
+    writer: Writer,
+    id: Result<Path<String>, PathRejection>,
+) -> Result<Response, Failure> {
+    let id = id.ok().and_then(|Path(id)| Segment::new(&id).ok());
+    let id = id.ok_or(Failure::NotFound)?;
+    let action = format!("identity:{id}");
+    let path = format!("/v1/connections/{id}/identity");
+    // A task, so that it is audited also when the client leaves.
+    let asking = tokio::spawn(async move {
+        match state.0.daemon.browse(&path).await {
+            Ok(answer) => Ok(passed_on(&state, &writer, &action, answer)),
+            Err(error) => {
+                state.audit(&writer.user, &action, "failed", writer.peer);
+                Err(Failure::Daemon(error))
+            }
+        }
+    });
+    asking.await.map_err(internal)?
+}
+
 async fn alarms(State(state): State<AppState>) -> Result<Response, Failure> {
     state.forward("/v1/alarms").await
 }
@@ -1330,6 +1360,7 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/script" => "config-script",
             "/api/config/test-read" => "config-test-read",
             "/api/config/browse" => "config-browse",
+            "/api/connections/{id}/identity" => "identity",
             "/api/secrets" => "secret-list",
             "/api/secrets/{name}" => "secret-set",
             "/api/users" if parts.method == Method::POST => "user-add",

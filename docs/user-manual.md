@@ -831,6 +831,27 @@ sudo systemctl daemon-reload && sudo systemctl restart heptgond
 
 Serial lines were tested without real devices.
 
+### Device inventory
+
+Heptgon can ask a device what it is: maker, model, firmware, serial number and name. It only reads.
+
+| Protocol | What the device must allow |
+|---|---|
+| Siemens S7 | PUT/GET access, as for reading values |
+| EtherNet/IP | nothing extra |
+| Modbus TCP | "read device identification" (function 43/14); many devices lack it |
+| Mitsubishi, Omron, Beckhoff | nothing extra |
+| OPC UA | the server answers about itself, not about the machine behind it |
+| SNMP | `system` objects; maker, firmware and serial need ENTITY-MIB |
+
+Other protocols, and serial lines, cannot tell.
+
+On the Connections page (Engineer), open **Device inventory**, then **Read device identities** and
+**Download the inventory as CSV**. Without the pages: `heptgonctl inventory > inventory.csv`.
+
+The text comes from the device. Treat it as a claim, not as proof. These requests are tested against
+simulators only, not against real equipment.
+
 ## Passwords
 
 A config never holds a password, only a reference to it.

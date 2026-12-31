@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use heptgon_config::Config;
+use heptgon_config::catalogue::csv_field;
 
 /// Heptgon command-line management tool.
 #[derive(Debug, Parser)]
@@ -83,6 +84,11 @@ enum Command {
         id: String,
         /// Point paths. Without them the first 50 points are read.
         points: Vec<String>,
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Ask every connection's device what it is, read-only, and print CSV.
+    Inventory {
         #[command(flatten)]
         api: Api,
     },
@@ -687,6 +693,47 @@ fn browse(api: &Api, id: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     0
 }
 
+/// One CSV line for each connection: what its device says it is.
+fn inventory(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let list = match call(api, "GET", "/v1/connections", None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let _ = writeln!(out, "connection,vendor,model,firmware,serial,name,note");
+    for connection in items(&list.json) {
+        let id = text(connection, "id");
+        // A connection that cannot tell is a line with a note, not the end of the list.
+        let refused = [404, 409, 429, 500, 501, 502];
+        let path = format!("/v1/connections/{id}/identity");
+        let a = match call(api, "GET", &path, None, &refused, err) {
+            Ok(a) => a,
+            Err(code) => return code,
+        };
+        let cell = |key: &str| {
+            a.json
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(String::new, csv_field)
+        };
+        let note = if a.code == 200 {
+            String::new()
+        } else {
+            cell("code")
+        };
+        let _ = writeln!(
+            out,
+            "{},{},{},{},{},{},{note}",
+            csv_field(id),
+            cell("vendor"),
+            cell("model"),
+            cell("firmware"),
+            cell("serial"),
+            cell("name"),
+        );
+    }
+    0
+}
+
 fn reload(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // 422 carries the diagnostics of the file, so it is handled here.
     let a = match call(api, "POST", "/v1/reload", None, &[422], err) {
@@ -759,6 +806,7 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::Sinks { id, api } => list(api, "sinks", id.as_deref(), out, err),
         Command::TestRead { id, points, api } => test_read(api, id, points, out, err),
         Command::Browse { id, api } => browse(api, id, out, err),
+        Command::Inventory { api } => inventory(api, out, err),
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
         Command::Backup { out: file, dirs } => backup::backup(file, dirs, out, err),
@@ -1107,6 +1155,54 @@ mod tests {
         let request = daemon.join().unwrap();
         std::fs::remove_file(token).unwrap();
         (code, out, err, request)
+    }
+
+    #[test]
+    fn inventory_is_csv_that_no_spreadsheet_runs() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let daemon = std::thread::spawn(move || {
+            for (status, body) in [
+                ("200 OK", r#"[{"id":"plc1"},{"id":"sim01"}]"#),
+                (
+                    "200 OK",
+                    r#"{"connection":"plc1","model":"=cmd,1","firmware":"V4.5"}"#,
+                ),
+                (
+                    "501 Not Implemented",
+                    r#"{"error":"no","code":"not_supported"}"#,
+                ),
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = s.read(&mut request).unwrap();
+                write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let token = token_file("inventory", "tok");
+        let (code, out, err) = exec(&[
+            "heptgonctl",
+            "inventory",
+            "--addr",
+            &addr,
+            "--token-file",
+            token.to_str().unwrap(),
+        ]);
+        daemon.join().unwrap();
+        std::fs::remove_file(token).unwrap();
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            out,
+            "connection,vendor,model,firmware,serial,name,note\n\
+             plc1,,\"'=cmd,1\",V4.5,,,\n\
+             sim01,,,,,,not_supported\n"
+        );
     }
 
     #[test]

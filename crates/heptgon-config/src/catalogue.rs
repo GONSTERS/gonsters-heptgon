@@ -46,8 +46,10 @@ fn entries(config: &Config) -> impl Iterator<Item = Entry<'_>> {
     })
 }
 
-/// A CSV field; a text that a spreadsheet would run as a formula gets a `'` in front.
-fn field(text: &str) -> String {
+/// One cell of a CSV file. A cell a spreadsheet would run as a formula gets a `'` first: much
+/// of what Heptgon exports is text from a config file or a device.
+#[must_use]
+pub fn csv_field(text: &str) -> String {
     let inert = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{text}")
     } else {
@@ -68,13 +70,13 @@ pub fn csv(config: &Config) -> String {
     );
     for e in entries(config) {
         let cells = [
-            field(&e.data),
-            field(&e.meta),
-            field(&e.kind()),
-            field(e.point.unit.as_deref().unwrap_or_default()),
-            field(e.point.description.as_deref().unwrap_or_default()),
-            field(e.connection.id.as_str()),
-            field(e.connection.connector.as_str()),
+            csv_field(&e.data),
+            csv_field(&e.meta),
+            csv_field(&e.kind()),
+            csv_field(e.point.unit.as_deref().unwrap_or_default()),
+            csv_field(e.point.description.as_deref().unwrap_or_default()),
+            csv_field(e.connection.id.as_str()),
+            csv_field(e.connection.connector.as_str()),
             e.point.interval.as_millis().to_string(),
             e.point.derived.is_some().to_string(),
         ];

@@ -833,6 +833,28 @@ sudo systemctl daemon-reload && sudo systemctl restart heptgond
 
 Jalur serial belum diuji dengan perangkat asli.
 
+### Inventaris perangkat
+
+Heptgon bisa menanyakan identitas perangkat: pembuat, model, firmware, nomor seri, dan nama. Hanya
+membaca.
+
+| Protokol | Syarat di perangkat |
+|---|---|
+| Siemens S7 | akses PUT/GET, sama seperti membaca nilai |
+| EtherNet/IP | tidak ada syarat tambahan |
+| Modbus TCP | "read device identification" (fungsi 43/14); banyak perangkat tidak punya |
+| Mitsubishi, Omron, Beckhoff | tidak ada syarat tambahan |
+| OPC UA | server menjawab tentang dirinya, bukan tentang mesin di belakangnya |
+| SNMP | objek `system`; pembuat, firmware, dan nomor seri memerlukan ENTITY-MIB |
+
+Protokol lain, dan jalur serial, tidak bisa.
+
+Di halaman Koneksi (Engineer), buka **Inventaris perangkat**, lalu **Baca identitas perangkat** dan
+**Unduh inventaris sebagai CSV**. Tanpa halaman web: `heptgonctl inventory > inventory.csv`.
+
+Teksnya berasal dari perangkat. Anggap sebagai pengakuan, bukan bukti. Permintaan ini baru diuji
+terhadap simulator, bukan peralatan asli.
+
 ## Kata sandi
 
 Config tidak pernah berisi kata sandi, hanya rujukannya.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Inventory from '../components/Inventory.svelte';
   import Mark from '../components/Mark.svelte';
   import Notice from '../components/Notice.svelte';
   import { protocol, rateText, stateText } from '../lib/connections';
@@ -137,6 +138,9 @@
       {/if}
     {/if}
   </div>
+  {#if session.user?.role === 'engineer' && all.length}
+    <Inventory ids={all.map(({ connection }) => connection.id)} />
+  {/if}
 {/if}
 
 <style>

@@ -147,6 +147,23 @@ paths:
         "429": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}/identity:
+    get:
+      summary: What the device says it is (read-only, nothing is published)
+      description: Opens a temporary connection to the source and asks for its maker, model, firmware and serial number. Siemens S7, EtherNet/IP, Modbus TCP, Mitsubishi, Omron, Beckhoff, OPC UA and SNMP can answer; the others give 501. The text comes from the device. At most one request per second per connection.
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The identity. A field the device does not report is left out.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IdentityResult" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /v1/connections/{id}/values:
     get:
       summary: Last value and age of each point
@@ -627,6 +644,16 @@ components:
               address: { type: string, description: "Put this in a point's address." }
               name: { type: string }
               data_type: { type: [string, "null"] }
+    IdentityResult:
+      type: object
+      required: [connection]
+      properties:
+        connection: { type: string }
+        vendor: { type: string }
+        model: { type: string }
+        firmware: { type: string }
+        serial: { type: string }
+        name: { type: string }
     ReloadResult:
       type: object
       required: [result, added, removed, restarted, unchanged]

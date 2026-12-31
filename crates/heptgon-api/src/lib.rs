@@ -257,6 +257,28 @@ pub struct BrowseResult {
     pub nodes: Vec<BrowseEntry>,
 }
 
+/// What a source says it is. Text from the device: treat it as untrusted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityResult {
+    /// Connection id.
+    pub connection: String,
+    /// Manufacturer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// Model, product name or order number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Firmware or software version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    /// Serial number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    /// The name somebody gave the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// What a reload changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReloadResult {
@@ -601,6 +623,12 @@ pub trait StatusSource: Send + Sync + 'static {
         &self,
         connection: &str,
     ) -> impl Future<Output = Result<BrowseResult, ApiError>> + Send;
+    /// What the source says it is, through a temporary connector. Read-only. `501` when the
+    /// connector cannot tell, `404` for an unknown connection.
+    fn identity(
+        &self,
+        connection: &str,
+    ) -> impl Future<Output = Result<IdentityResult, ApiError>> + Send;
     /// One read of `points` through a temporary connector. Read-only, not published.
     fn test_read(
         &self,
@@ -640,6 +668,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/connections/{id}"),
     ("post", "/v1/connections/{id}/test-read"),
     ("get", "/v1/connections/{id}/browse"),
+    ("get", "/v1/connections/{id}/identity"),
     ("get", "/v1/connections/{id}/values"),
     ("get", "/v1/sinks"),
     ("get", "/v1/sinks/{id}"),
@@ -950,6 +979,26 @@ async fn browse<S: StatusSource>(
         audit(
             &token_id(&app.token),
             "browse",
+            &id,
+            if result.is_ok() { "ok" } else { "failed" },
+        );
+        match result {
+            Ok(r) => axum::Json(r).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+}
+
+async fn identity<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    guarded!(app, headers, {
+        let result = app.source.identity(&id).await;
+        audit(
+            &token_id(&app.token),
+            "identity",
             &id,
             if result.is_ok() { "ok" } else { "failed" },
         );
@@ -1312,6 +1361,7 @@ pub fn router<S: StatusSource>(tokens: impl Into<Tokens>, source: Arc<S>) -> Rou
         .route("/v1/connections/{id}", get(connection::<S>))
         .route("/v1/connections/{id}/test-read", post(test_read::<S>))
         .route("/v1/connections/{id}/browse", get(browse::<S>))
+        .route("/v1/connections/{id}/identity", get(identity::<S>))
         .route("/v1/connections/{id}/values", get(values::<S>))
         .route("/v1/sinks", get(sinks::<S>))
         .route("/v1/sinks/{id}", get(sink::<S>))
@@ -1469,6 +1519,16 @@ mod tests {
         }
         fn config(&self) -> serde_json::Value {
             serde_json::json!({ "node": { "id": "edge-01" } })
+        }
+        async fn identity(&self, connection: &str) -> Result<IdentityResult, ApiError> {
+            match connection {
+                "c1" => Ok(IdentityResult {
+                    connection: "c1".into(),
+                    model: Some("PLC-1".into()),
+                    ..IdentityResult::default()
+                }),
+                _ => Err(ApiError::not_found("connection")),
+            }
         }
         async fn browse(&self, connection: &str) -> Result<BrowseResult, ApiError> {
             match connection {
