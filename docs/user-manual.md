@@ -125,7 +125,14 @@ sudo dnf install ./heptgon-<version>.x86_64.rpm ./heptgon-ui-<version>.x86_64.rp
 
 ### In containers
 
-The two images are built from the source of Heptgon, and `deploy/containers/compose.yaml` runs them
+Each release from 1.4.0 publishes two images for x86_64 and aarch64:
+
+```
+docker pull ghcr.io/gonsters/heptgon:<version>
+docker pull ghcr.io/gonsters/heptgon-ui:<version>
+```
+
+`deploy/containers/compose.yaml` in the source of Heptgon builds them there and runs them
 together. Put `heptgon.yaml` and `heptgon-ui.yaml` (with `listen`, `hosts` and `tls` as in the next
 chapter) beside it, readable by everybody (mode 0644), then:
 
@@ -137,6 +144,18 @@ docker compose up -d
 
 In containers the pages show the state only: there is no first start, and the config is changed in the
 file. After `heptgond` restarted by itself, run `docker compose restart heptgon-ui`.
+
+### On Kubernetes or k3s
+
+The Helm chart in `deploy/helm/` runs one gateway, without the web pages:
+
+```
+helm install line-a deploy/helm/heptgon --set-file config=line-a.yaml
+```
+
+Passwords go into a `Secret` named in `existingSecret`, and the config names them as
+`${file:/etc/heptgon/secrets/KEY}`. The pod restarts when the config changes. The chart has not been
+installed on a real cluster.
 
 ## Reach the pages from another computer
 
@@ -881,6 +900,9 @@ connections:
 Several outputs can run at once. Each has its own queue, so one that is away does not hold up the
 others.
 
+The form has three steps: **Identity**, **Destination** and **Queue**, and shows the settings of the chosen
+`type` only. Rarely changed settings are under **More settings**.
+
 1. Open **Outputs** and select **Add an output**.
 2. Give an `id` and choose the `type`. The types are explained below.
 3. Fill in the address and the sign-in.
@@ -992,6 +1014,16 @@ Sends the JSON messages in POST requests, as a list of `topic` and `payload`.
 
 The measurement is `heptgon` with the tags `asset` and `point`. Numbers are in the field `value`, others
 in `value_bool` or `value_text`. Tested with InfluxDB 2.7.
+
+The web form asks for the **InfluxDB version** and the **Sign-in**, and writes the URL for you:
+
+```
+1.x   https://HOST:8086/write?db=DATABASE                  user name and password
+2.x   https://HOST:8086/api/v2/write?org=ORG&bucket=BUCKET API token
+3.x   https://HOST:8181/api/v2/write?bucket=DATABASE       API token
+```
+
+With a token, leave `username` out: `password` holds the token. Only 2.7 is tested.
 
 ### PostgreSQL and TimescaleDB (postgresql)
 
@@ -1200,6 +1232,51 @@ Set an alarm on these:
 
 The service restarts itself when it hangs for a minute. The queue is kept.
 
+### Charts with Prometheus and Grafana
+
+Heptgon does not install them. The packages bring an alert file, a dashboard and a scrape example in
+`/usr/share/doc/heptgon/monitoring/`. Prometheus has to run on the gateway itself.
+
+1. Make a token that reads the numbers and nothing else. Do not give Prometheus the API key.
+
+```
+openssl rand -hex 32 | sudo tee /etc/heptgon/metrics-token >/dev/null
+sudo chown root:heptgon /etc/heptgon/metrics-token
+sudo chmod 0640 /etc/heptgon/metrics-token
+```
+
+2. Add it to the config of the gateway, then `sudo systemctl restart heptgond`.
+
+```
+node:
+  api:
+    metrics_token_file: /etc/heptgon/metrics-token
+```
+
+3. Give Prometheus a copy that only it can read, as `/etc/prometheus/heptgon-metrics-token`.
+4. Add this job to the config of Prometheus, copy `heptgon-alerts.yml` beside it and name it under
+   `rule_files`. Restart Prometheus.
+
+```
+scrape_configs:
+  - job_name: heptgon
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+    authorization:
+      credentials_file: /etc/prometheus/heptgon-metrics-token
+```
+
+5. In Grafana add Prometheus as a data source, then import `heptgon-dashboard.json` and choose that
+   source.
+6. In Prometheus, the target `heptgon` has to be `UP`. The alerts are shown there; sending them out
+   needs Alertmanager, which is not part of these files.
+
+To look from another computer, keep Grafana on `127.0.0.1` and use a tunnel:
+
+```
+ssh -L 3000:127.0.0.1:3000 user@gateway
+```
+
 ## Many gateways and standby
 
 ### See many gateways
@@ -1222,6 +1299,33 @@ needs to read `enterprise/site/_heptgon/#`. A gateway that sends Sparkplug only 
 
 Run one gateway for each area or line, each with its own `node.id`. If one fails, only its area is
 missing. Two gateways must not publish the same asset, except as a standby.
+
+### One change for many gateways
+
+`deploy/fleet/apply.sh` writes the config of several gateways over SSH. Put what all have in one file
+and what one has in its own:
+
+```
+fleet/shared.yaml
+fleet/gateways/line-a.yaml
+fleet/gateways/line-b.yaml
+fleet/inventory
+```
+
+`inventory` has one line `NAME SSH-TARGET` for each gateway. The first command checks every config and
+says what would change; the second writes and reloads them one after the other, and stops at the first
+that fails.
+
+```
+./deploy/fleet/apply.sh fleet
+./deploy/fleet/apply.sh --yes fleet
+```
+
+- The SSH user needs `sudo` without a password. That is full control of the gateway: keep that key as
+  you keep a root password.
+- Secrets have to be on each gateway already, named as `${env:…}` or `${file:…}`.
+- It refuses a gateway whose config the web pages manage, and a change of `node`, which needs a
+  restart.
 
 ### A standby gateway
 
@@ -1407,6 +1511,16 @@ sudo systemctl restart heptgond
 
 Use `dnf install` with both `.rpm` files on Fedora and similar. Values are not read between the two
 commands. What waits in the queue stays.
+
+### Your own apt or dnf repository
+
+Heptgon hosts no package repository. `deploy/repo/build-repo.sh` turns the packages of a release into
+a signed repository for your own web server. It needs your own signing key; put both architectures in
+`packages` and check them with `sha256sum -c SHA256SUMS` first.
+
+```
+./deploy/repo/build-repo.sh packages repo KEY_ID
+```
 
 ### Be told about new versions
 

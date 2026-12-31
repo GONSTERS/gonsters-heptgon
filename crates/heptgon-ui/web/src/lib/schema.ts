@@ -24,6 +24,8 @@ export interface Schema {
  */
 export interface Field {
   key: string;
+  /** Shown in place of the key. */
+  label?: string;
   kind: 'text' | 'number' | 'bool' | 'choice' | 'list' | 'object';
   required: boolean;
   help: string;

@@ -9,6 +9,9 @@ For the maintainer. Nothing here runs by itself except the build; **the tag, the
 3. The version is set in `Cargo.toml` (`[workspace.package] version`) and `Cargo.lock` is committed. Set the same version for `heptgon` in the package metadata of `crates/heptgon-ui/Cargo.toml` (twice: `1.2.3-1` for deb, `1.2.3` for rpm); `deploy/packaging/smoke.sh` fails otherwise. `CHANGELOG` or the release notes list the changes.
 4. The benchmark numbers quoted were measured on the hardware you name in the notes (NFR-01, 02, 03, 04, 05).
 
+5. The user manual, in English and Indonesian, covers every change a user can see or use. This is
+   also due at the end of each phase, in the pull request of the phase.
+
 ## Tag and build
 
 ```

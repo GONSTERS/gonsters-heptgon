@@ -166,7 +166,7 @@
       {const error = $derived(problem(f, v) || (errors[f.key] ?? ''))}
       {const described = $derived([f.help && `${id}-help`, error && `${id}-error`].filter(Boolean).join(' '))}
       <div class="field">
-        <label class="m" for={id}>{f.key}</label>
+        <label class="m" for={id}>{f.label ?? f.key}</label>
         {#if f.kind === 'bool' || f.kind === 'choice'}
           <select
             {id}
