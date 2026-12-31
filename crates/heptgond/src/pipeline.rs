@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use heptgon_api::PointsNow;
+use heptgon_api::{PointsNow, QualityPoint};
 use heptgon_config::Config;
 use heptgon_config::model::{
     ConnectorKind, LimitSettings, Parity as ConfigParity, SerialSettings, TransformSettings,
@@ -1084,6 +1084,7 @@ struct PointInfo {
     derived: Option<DerivedPoint>,
     /// Set for a point with alarm limits.
     limits: Option<LimitState>,
+    counts: Counts,
     /// Slots of the derived points that collect the readings of this one.
     feeds: Vec<usize>,
     last: Option<LastReading>,
@@ -1114,6 +1115,27 @@ fn recount(
     {
         *counter(now, before) -= 1;
         *counter(now, after) += 1;
+    }
+}
+
+/// What was read of a point since the daemon started.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    readings: u64,
+    uncertain: u64,
+    bad: u64,
+    /// Times it was marked stale because the source was silent.
+    stale: u64,
+    /// Times it turned bad.
+    outages: u64,
+}
+
+impl Counts {
+    fn add(&mut self, before: Option<Quality>, quality: Quality) {
+        self.readings += 1;
+        self.uncertain += u64::from(quality == Quality::Uncertain);
+        self.bad += u64::from(quality == Quality::Bad);
+        self.outages += u64::from(quality == Quality::Bad && before != Some(Quality::Bad));
     }
 }
 
@@ -1297,12 +1319,15 @@ impl Mapper {
             transform: PointTransform::new(transform),
             derived,
             limits: transform.limits.map(LimitState::new),
+            counts: Counts::default(),
             feeds: Vec::new(),
             last: None,
             configured: true,
         };
         if let Some(&slot) = self.slots.get(&spec.id) {
-            self.points[slot] = info;
+            // The counts are of the point, not of the config that runs.
+            let counts = self.points[slot].counts;
+            self.points[slot] = PointInfo { counts, ..info };
             slot
         } else {
             let slot = self.sequencer.add_point();
@@ -1310,6 +1335,23 @@ impl Mapper {
             self.slots.insert(spec.id.clone(), slot);
             slot
         }
+    }
+
+    /// The counts of the points that run, in the order of their slots.
+    pub(crate) fn quality(&self) -> Vec<QualityPoint> {
+        self.points
+            .iter()
+            .filter(|p| p.configured)
+            .map(|p| QualityPoint {
+                connection: p.connection.to_string(),
+                point: p.id.to_string(),
+                readings: p.counts.readings,
+                uncertain: p.counts.uncertain,
+                bad: p.counts.bad,
+                stale: p.counts.stale,
+                outages: p.counts.outages,
+            })
+            .collect()
     }
 
     /// The alarms of the limits that readings passed since the last call.
@@ -1382,6 +1424,9 @@ impl Mapper {
             }
             let online = self.online.get(&p.connection).copied().unwrap_or(false);
             if let Some(s) = p.transform.tick(now, online) {
+                if s.reason == Some(QualityReason::Stale) {
+                    p.counts.stale += 1;
+                }
                 if let Some(last) = &mut p.last {
                     let before = last.quality;
                     last.quality = s.quality;
@@ -1495,6 +1540,7 @@ impl Mapper {
         last.quality = quality;
         last.reason = reason;
         last.read_ts = edge_ts;
+        info.counts.add(before, quality);
         recount(&mut self.points_now, info, before, Some(quality));
         // Before the deadband too: a value past a limit counts even if it is not published.
         if quality == Quality::Good
@@ -1640,6 +1686,32 @@ connections:
             "within the deadband"
         );
         assert_eq!(m.take_alarms()[0].alarm.active, Some(false));
+    }
+
+    #[test]
+    fn the_quality_of_each_point_is_counted_and_kept_over_a_reload() {
+        let (mut m, plan) = mapper();
+        for (value, quality) in [
+            (Some(1.0), Quality::Good),
+            (None, Quality::Bad),
+            (None, Quality::Bad),
+            (Some(2.0), Quality::Uncertain),
+            (None, Quality::Bad),
+        ] {
+            let reading = Reading {
+                value: value.map(Value::F64),
+                quality,
+                reason: None,
+                source_ts: None,
+            };
+            m.map(0, reading, now(), Instant::now()).unwrap();
+        }
+        m.register(&plan[0]);
+        let report = m.quality();
+        let f = &report[0];
+        assert_eq!((f.connection.as_str(), f.point.as_str()), ("c1", "a1/f"));
+        assert_eq!((f.readings, f.bad, f.uncertain, f.outages), (5, 3, 1, 2));
+        assert_eq!((report.len(), report[1].readings), (3, 0));
     }
 
     #[test]

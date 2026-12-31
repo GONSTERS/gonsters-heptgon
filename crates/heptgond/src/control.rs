@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use heptgon_api::{
     AlarmPage, ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues,
-    DiagnosticReport, EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report,
-    SecretList, StatusSource, TestReadResult, TestReading, ValuesQuery,
+    DiagnosticReport, EventPage, MAX_TEST_READ_POINTS, PointValue, QualityReport, Readiness,
+    ReloadResult, Report, SecretList, StatusSource, TestReadResult, TestReading, ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{
@@ -60,6 +60,8 @@ pub(crate) struct Backend {
     mapper: Arc<Mutex<Mapper>>,
     state_dir: PathBuf,
     secrets: Store,
+    /// When the daemon started, for what is counted since then.
+    since: String,
 }
 
 /// Clears the busy flag of a reload or a draft test when the request ends, however it ends.
@@ -90,6 +92,7 @@ impl Backend {
             mapper,
             secrets: Store::new(&state_dir),
             state_dir,
+            since: heptgon_core::time::UtcTime::now().to_rfc3339_millis(),
         }
     }
 
@@ -685,6 +688,13 @@ impl StatusSource for Backend {
 
     fn events(&self, after: u64) -> EventPage {
         self.status.events(after)
+    }
+
+    fn quality(&self) -> QualityReport {
+        QualityReport {
+            since: self.since.clone(),
+            points: self.mapper.lock().map(|m| m.quality()).unwrap_or_default(),
+        }
     }
 
     fn metrics(&self) -> String {

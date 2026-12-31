@@ -57,6 +57,11 @@ enum Command {
         #[command(flatten)]
         api: Api,
     },
+    /// How well each point was read since the daemon started, as CSV: for a handover record.
+    Quality {
+        #[command(flatten)]
+        api: Api,
+    },
     /// List the sinks of the running daemon, or show one (with its queue).
     Sinks {
         /// Sink id. Without it all sinks are listed.
@@ -523,6 +528,55 @@ fn status(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     }
 }
 
+/// `quality`: one CSV line for each point.
+fn quality(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match call(api, "GET", "/v1/quality", None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
+    } else {
+        render_quality(&a.json, out);
+    }
+    0
+}
+
+fn render_quality(report: &serde_json::Value, out: &mut dyn Write) {
+    let _ = writeln!(
+        out,
+        "since,connection,point,readings,good_percent,uncertain,bad,stale,outages"
+    );
+    // Quoted, and never taken as a formula by a spreadsheet.
+    let cell = |text: String| {
+        let guard = if text.starts_with(['=', '+', '-', '@']) {
+            "'"
+        } else {
+            ""
+        };
+        format!("\"{guard}{}\"", text.replace('"', "\"\""))
+    };
+    let since = text(report, "since").to_owned();
+    for p in items(&report["points"]) {
+        let n = |key: &str| p[key].as_u64().unwrap_or(0);
+        let (readings, uncertain, bad) = (n("readings"), n("uncertain"), n("bad"));
+        let good = if readings == 0 {
+            String::new()
+        } else {
+            let good = readings.saturating_sub(uncertain + bad);
+            format!("{:.2}", good as f64 * 100.0 / readings as f64)
+        };
+        let _ = writeln!(
+            out,
+            "{since},{},{},{readings},{good},{uncertain},{bad},{},{}",
+            cell(escape_c1(text(p, "connection"))),
+            cell(escape_c1(text(p, "point"))),
+            n("stale"),
+            n("outages")
+        );
+    }
+}
+
 /// `connections` and `sinks`: one or all.
 fn list(api: &Api, kind: &str, id: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let path = id.map_or(format!("/v1/{kind}"), |i| format!("/v1/{kind}/{i}"));
@@ -686,6 +740,7 @@ fn show_config(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match &cli.command {
         Command::Status { api } => status(api, out, err),
+        Command::Quality { api } => quality(api, out, err),
         Command::Connections { id, api } => list(api, "connections", id.as_deref(), out, err),
         Command::Sinks { id, api } => list(api, "sinks", id.as_deref(), out, err),
         Command::TestRead { id, points, api } => test_read(api, id, points, out, err),
@@ -1135,5 +1190,28 @@ mod answer_tests {
         assert!(read_answer(std::io::repeat(b'a'), 1 << 20, soon).is_err());
         assert_eq!(escape_c1("\"a\u{9b}b\u{7f}\""), "\"a\\u009bb\\u007f\"");
         assert_eq!(printable_lines("a\u{1b}[2J\nb"), "a\u{fffd}[2J\nb");
+    }
+
+    #[test]
+    fn the_quality_report_is_csv_that_a_spreadsheet_does_not_run() {
+        let report = serde_json::json!({
+            "since": "2026-01-01T00:00:00.000Z",
+            "points": [
+                {"connection": "c", "point": "=1+1", "readings": 8, "uncertain": 1, "bad": 1, "stale": 0, "outages": 1},
+                {"connection": "c", "point": "a/b", "readings": 0, "uncertain": 0, "bad": 0, "stale": 0, "outages": 0},
+            ],
+        });
+        let mut out = Vec::new();
+        super::render_quality(&report, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "2026-01-01T00:00:00.000Z,\"c\",\"'=1+1\",8,75.00,1,1,0,1"
+        );
+        assert_eq!(
+            lines[2],
+            "2026-01-01T00:00:00.000Z,\"c\",\"a/b\",0,,0,0,0,0"
+        );
     }
 }

@@ -470,6 +470,34 @@ pub struct AlarmPage {
     pub alarms: Vec<AlarmEntry>,
 }
 
+/// How well one point was read since the gateway started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityPoint {
+    /// Connection id.
+    pub connection: String,
+    /// Asset and point path.
+    pub point: String,
+    /// Readings of the point.
+    pub readings: u64,
+    /// Of them uncertain.
+    pub uncertain: u64,
+    /// Of them bad.
+    pub bad: u64,
+    /// Times it was marked stale.
+    pub stale: u64,
+    /// Times it turned bad.
+    pub outages: u64,
+}
+
+/// The answer of `GET /v1/quality`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityReport {
+    /// When the counting began (RFC 3339).
+    pub since: String,
+    /// Every point that runs.
+    pub points: Vec<QualityPoint>,
+}
+
 /// The query of `GET /v1/events`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -554,6 +582,8 @@ pub trait StatusSource: Send + Sync + 'static {
     fn events(&self, after: u64) -> EventPage;
     /// The latest state of the alarms the sources reported since the daemon started.
     fn alarms(&self) -> AlarmPage;
+    /// How well each point was read.
+    fn quality(&self) -> QualityReport;
     /// The Prometheus text page for `GET /metrics`.
     fn metrics(&self) -> String;
     /// Readiness checks.
@@ -884,6 +914,14 @@ async fn alarms<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: Header
         app,
         headers,
         axum::Json(app.source.alarms()).into_response()
+    )
+}
+
+async fn quality<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.quality()).into_response()
     )
 }
 
@@ -1279,6 +1317,7 @@ pub fn router<S: StatusSource>(tokens: impl Into<Tokens>, source: Arc<S>) -> Rou
         .route("/v1/sinks/{id}", get(sink::<S>))
         .route("/v1/events", get(events::<S>))
         .route("/v1/alarms", get(alarms::<S>))
+        .route("/v1/quality", get(quality::<S>))
         .route("/v1/config", get(config::<S>))
         .route(
             "/v1/config/check",
@@ -1410,6 +1449,12 @@ mod tests {
         }
         fn alarms(&self) -> AlarmPage {
             AlarmPage { alarms: vec![] }
+        }
+        fn quality(&self) -> QualityReport {
+            QualityReport {
+                since: String::new(),
+                points: vec![],
+            }
         }
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()

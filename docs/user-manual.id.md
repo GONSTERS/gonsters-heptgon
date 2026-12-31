@@ -1297,6 +1297,17 @@ hampir kedaluwarsa. Isinya JSON dengan `node`, `kind`, `target`, `state`, `messa
 Kalau pengiriman gagal, dicoba lagi. `token` hanya boleh dengan `https` atau ke gateway itu sendiri.
 Setelah gateway dimulai ulang, masalah yang masih ada dilaporkan lagi.
 
+### Laporan kualitas data
+
+Untuk bukti mutu data, misalnya saat serah terima:
+
+```
+sudo heptgonctl quality -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token > kualitas.csv
+```
+
+Satu baris per titik sejak gateway dimulai: jumlah pembacaan, persen baik, jumlah tidak pasti, buruk,
+berapa kali basi, dan berapa kali menjadi buruk. Hitungannya kembali nol saat gateway dimulai ulang.
+
 ### Sertifikat yang hampir kedaluwarsa
 
 Mulai 30 hari sebelum habis, gateway menulis satu baris peringatan di log, sekali sehari, untuk tiap

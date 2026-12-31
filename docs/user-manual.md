@@ -1293,6 +1293,18 @@ expires soon. The body is JSON with `node`, `kind`, `target`, `state`, `message`
 fails is tried again. A `token` needs `https`, or a webhook on the gateway itself. After a restart of
 the gateway, problems that are still there are reported again.
 
+### Data quality report
+
+For a record of data quality, at a handover for example:
+
+```
+sudo heptgonctl quality -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token > quality.csv
+```
+
+One line for each point since the gateway started: the number of readings, the good percentage, how
+many were uncertain and bad, how often it went stale, and how often it turned bad. The counts start
+again at zero when the gateway restarts.
+
 ### Certificates that expire soon
 
 From 30 days before the end, the gateway writes a warning to its log once a day for each certificate
