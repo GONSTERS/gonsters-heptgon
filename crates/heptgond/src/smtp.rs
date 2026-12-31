@@ -233,4 +233,35 @@ mod tests {
         assert!(send(&to, None, "s", "t").await.is_err());
         assert_eq!(task.await.unwrap(), "EHLO heptgon\r\nSTARTTLS\r\n");
     }
+
+    /// Against a real mail server that the person running it started, all over one of the three
+    /// kinds of connection: `HEPTGON_SMTP_TEST="plain|tls|starttls host port [ca.pem]"`. The server
+    /// must accept any user; the password is `PATH`, which is always set.
+    #[tokio::test]
+    #[ignore = "needs a mail server: set HEPTGON_SMTP_TEST"]
+    async fn a_real_server_takes_the_mail() {
+        let wanted = std::env::var("HEPTGON_SMTP_TEST").unwrap();
+        let mut wanted = wanted.split_whitespace();
+        let security = match wanted.next().unwrap() {
+            "plain" => SmtpSecurity::Plain,
+            "tls" => SmtpSecurity::Tls,
+            "starttls" => SmtpSecurity::StartTls,
+            other => panic!("{other}"),
+        };
+        let host = wanted.next().unwrap().to_owned();
+        let port = wanted.next().unwrap().parse().unwrap();
+        let ca = wanted.next().map(std::path::PathBuf::from);
+        let login = ca.as_ref().map(|_| {
+            let password = heptgon_config::secret::SecretRef::Env("PATH".to_owned());
+            ("gateway".to_owned(), password)
+        });
+        let to = EmailSettings {
+            host,
+            login,
+            ..settings(port, security)
+        };
+        send(&to, ca.as_deref(), "Heptgon test", "one\n.\ntwo")
+            .await
+            .unwrap();
+    }
 }

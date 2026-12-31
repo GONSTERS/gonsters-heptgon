@@ -22,6 +22,7 @@ fixed release is out.
 
 | Date | Record | Result |
 |---|---|---|
+| 2027-01-01 | [E-mail notification against a mail server](2027-01-01-notify-smtp.md) | no findings |
 | 2027-01-01 | [Review of the device inventory](2027-01-01-device-inventory.md) | no findings |
 | 2026-12-31 | [Checks of the signal scripts](2026-12-31-signal-scripts.md) | one gap, fixed before release |
 | 2026-12-31 | [Checks of the AMQP output](2026-12-31-amqp-output.md) | no findings |
