@@ -14,6 +14,7 @@ servers do **not** prove. Option tables are in [../config.md](../config.md).
 | `eip` (EtherNet/IP) | [eip.md](eip.md) | read (poll) | own code ([ADR-0021](../adr/0021-ethernet-ip-client.md)) | a Python test server, an in-process server |
 | `ads` (Beckhoff) | [ads.md](ads.md) | read (poll) | own code ([ADR-0022](../adr/0022-ads-client.md)) | a Python test server, an in-process server, the `pyads` test server |
 | `iec104` (IEC 60870-5-104) | [iec104.md](iec104.md) | read (interrogation) | own code ([ADR-0023](../adr/0023-iec104-client.md)) | a Python test station, an in-process station |
+| `knx` (KNXnet/IP tunnelling) | [knx.md](knx.md) | subscribe (group telegrams) | own code ([ADR-0062](../adr/0062-knx-client.md)) | an in-process test interface |
 | `bacnet` (BACnet/IP) | [bacnet.md](bacnet.md) | read (poll) | own code ([ADR-0024](../adr/0024-bacnet-client.md)) | a Python test device, an in-process device |
 | `snmp` | [snmp.md](snmp.md) | read (GET) | own code, RustCrypto primitives ([ADR-0025](../adr/0025-snmp-client.md)) | net-snmp |
 | `dnp3` | [dnp3.md](dnp3.md) | read (class 0) | own code ([ADR-0026](../adr/0026-dnp3-client.md)) | own test servers; opendnp3 once by hand |

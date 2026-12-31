@@ -275,6 +275,17 @@
           "default": null,
           "minimum": 0
         },
+        "knx": {
+          "description": "`knx` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawKnx"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "max_batch": {
           "type": [
             "integer",
@@ -935,6 +946,38 @@
           "default": null,
           "maximum": 65535,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawKnx": {
+      "description": "KNXnet/IP interface, used for tunnelling.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "UDP port. Default 3671.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "read_at_start": {
+          "description": "Ask the bus once for each group address after connecting. Default false: listen only.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false

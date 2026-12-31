@@ -2292,6 +2292,7 @@ fn validate_connection(
         "eip" => Some(ConnectorKind::Eip),
         "ads" => Some(ConnectorKind::Ads),
         "iec104" => Some(ConnectorKind::Iec104),
+        "knx" => Some(ConnectorKind::Knx),
         "bacnet" => Some(ConnectorKind::Bacnet),
         "snmp" => Some(ConnectorKind::Snmp),
         "dnp3" => Some(ConnectorKind::Dnp3),
@@ -2306,7 +2307,7 @@ fn validate_connection(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file, sparkplug or plugin"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, knx, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file, sparkplug or plugin"
                 ),
             );
             None
@@ -2426,6 +2427,7 @@ fn validate_connection(
         eip: blocks.as_ref().and_then(|b| b.eip.clone()),
         ads: blocks.as_ref().and_then(|b| b.ads.clone()),
         iec104: blocks.as_ref().and_then(|b| b.iec104.clone()),
+        knx: blocks.as_ref().and_then(|b| b.knx.clone()),
         bacnet: blocks.as_ref().and_then(|b| b.bacnet.clone()),
         snmp: blocks.as_ref().and_then(|b| b.snmp.clone()),
         dnp3: blocks.as_ref().and_then(|b| b.dnp3.clone()),

@@ -634,6 +634,27 @@ The address is the information object address. Each reading asks the station for
 a long interval. Single and double points are `bool`, scaled values `int16`, normalised and short
 float values `float32`, counters `int32`.
 
+### KNX (knx)
+
+For building and utility values through a KNXnet/IP interface or router.
+
+```
+connector: knx
+knx: { host: 192.0.2.30, read_at_start: true }
+points:
+  - { path: room/temperature, address: 3/1/10, type: float32 }
+  - { path: pump/running, address: 1/2/3, type: bool }
+```
+
+- The address is a group address from the ETS project: `main/middle/sub`.
+- The type is chosen by the size of the value: `bool` for 1 bit, `uint8` for 1 byte, `float32` for
+  2-byte and 4-byte floating point, `int32` or `uint32` for 4-byte counters, `string` for text.
+- Values arrive when a telegram is on the bus. Until then the point is **Bad**. With
+  `read_at_start: true` the gateway asks once for each group after connecting; an object answers
+  only if its read flag is set in ETS.
+- The gateway cannot write to the bus. It takes one of the tunnels of the interface.
+- KNX Secure is not supported. Tested only against a simulator written for this project.
+
 ### DNP3 (dnp3), experimental
 
 ```

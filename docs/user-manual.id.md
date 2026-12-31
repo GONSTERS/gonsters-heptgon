@@ -636,6 +636,27 @@ Alamatnya adalah information object address. Setiap pembacaan meminta semua nila
 pilih interval panjang. Single dan double point adalah `bool`, nilai scaled `int16`, normalised dan
 short float `float32`, counter `int32`.
 
+### KNX (knx)
+
+Untuk nilai gedung dan utilitas lewat interface atau router KNXnet/IP.
+
+```
+connector: knx
+knx: { host: 192.0.2.30, read_at_start: true }
+points:
+  - { path: room/temperature, address: 3/1/10, type: float32 }
+  - { path: pump/running, address: 1/2/3, type: bool }
+```
+
+- Alamatnya adalah group address dari proyek ETS: `main/middle/sub`.
+- Tipe dipilih menurut ukuran nilai: `bool` untuk 1 bit, `uint8` untuk 1 byte, `float32` untuk
+  floating point 2 byte dan 4 byte, `int32` atau `uint32` untuk counter 4 byte, `string` untuk teks.
+- Nilai datang saat ada telegram di bus. Sebelum itu titik berstatus **Buruk**. Dengan
+  `read_at_start: true` gateway bertanya sekali untuk tiap group setelah tersambung; objek hanya
+  menjawab jika read flag-nya aktif di ETS.
+- Gateway tidak bisa menulis ke bus. Ia memakai satu tunnel dari interface.
+- KNX Secure tidak didukung. Baru diuji dengan simulator buatan proyek ini.
+
 ### DNP3 (dnp3), eksperimental
 
 ```

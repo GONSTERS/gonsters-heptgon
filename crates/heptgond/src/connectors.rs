@@ -13,6 +13,7 @@ use heptgon_connector_fins::FinsConnector;
 use heptgon_connector_hostlink::HostlinkConnector;
 use heptgon_connector_http::HttpConnector;
 use heptgon_connector_iec104::Iec104Connector;
+use heptgon_connector_knx::KnxConnector;
 use heptgon_connector_mbus::MbusConnector;
 use heptgon_connector_mewtocol::MewtocolConnector;
 use heptgon_connector_modbus::ModbusConnector;
@@ -43,6 +44,7 @@ pub(crate) enum AnyConnector {
     Eip(EipConnector),
     Ads(AdsConnector),
     Iec104(Iec104Connector),
+    Knx(KnxConnector),
     Bacnet(BacnetConnector),
     Snmp(SnmpConnector),
     Dnp3(Dnp3Connector),
@@ -70,6 +72,7 @@ macro_rules! delegate {
             AnyConnector::Eip($c) => $call,
             AnyConnector::Ads($c) => $call,
             AnyConnector::Iec104($c) => $call,
+            AnyConnector::Knx($c) => $call,
             AnyConnector::Bacnet($c) => $call,
             AnyConnector::Snmp($c) => $call,
             AnyConnector::Dnp3($c) => $call,

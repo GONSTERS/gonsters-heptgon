@@ -468,6 +468,8 @@ pub enum ConnectorKind {
     Ads,
     /// IEC 60870-5-104.
     Iec104,
+    /// KNXnet/IP tunnelling.
+    Knx,
     /// BACnet/IP.
     Bacnet,
     /// SNMP.
@@ -509,6 +511,7 @@ impl ConnectorKind {
             Self::Eip => "eip",
             Self::Ads => "ads",
             Self::Iec104 => "iec104",
+            Self::Knx => "knx",
             Self::Bacnet => "bacnet",
             Self::Snmp => "snmp",
             Self::Dnp3 => "dnp3",
@@ -825,6 +828,17 @@ pub struct AdsSettings {
     pub source_net_id: Option<[u8; 6]>,
 }
 
+/// Settings of a KNX connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnxSettings {
+    /// Host name or address of the KNXnet/IP interface.
+    pub host: String,
+    /// UDP port.
+    pub port: u16,
+    /// Ask the bus once for each group after connecting.
+    pub read_at_start: bool,
+}
+
 /// Settings of an IEC 60870-5-104 connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Iec104Settings {
@@ -1024,6 +1038,8 @@ pub struct ConnectionConfig {
     pub ads: Option<AdsSettings>,
     /// Settings of `connector: iec104`.
     pub iec104: Option<Iec104Settings>,
+    /// Settings of `connector: knx`.
+    pub knx: Option<KnxSettings>,
     /// Settings of `connector: bacnet`.
     pub bacnet: Option<BacnetSettings>,
     /// Settings of `connector: snmp`.

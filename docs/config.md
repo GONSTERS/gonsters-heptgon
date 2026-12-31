@@ -457,7 +457,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:`, `sparkplug:`, `plugin:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `knx:`, `ads:`, `eip:`, `fins:`, `sparkplug:`, `plugin:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -548,6 +548,14 @@ where the network is not yours alone.
 |---|---|---|
 | `host`, `common_address` | required | address of the station and its common (ASDU) address |
 | `port` | 2404 | |
+
+**`knx`** (no writes, see [connectors/knx.md](connectors/knx.md))
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | KNXnet/IP interface or router with tunnelling |
+| `port` | 3671 | UDP |
+| `read_at_start` | `false` | ask the bus once for each group after connecting |
 
 **`bacnet`** (reads only)
 

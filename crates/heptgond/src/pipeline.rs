@@ -22,6 +22,7 @@ use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransp
 use heptgon_connector_hostlink::{HostlinkConnector, HostlinkOptions};
 use heptgon_connector_http::{HttpAuth, HttpConnector, HttpOptions};
 use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
+use heptgon_connector_knx::{KnxConnector, KnxOptions};
 use heptgon_connector_mbus::{MbusConnector, MbusOptions};
 use heptgon_connector_mewtocol::{MewtocolConnector, MewtocolOptions};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
@@ -171,6 +172,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
         ConnectorKind::Ads => build_ads(conn, specs).map(AnyConnector::Ads),
         ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
+        ConnectorKind::Knx => build_knx(conn, specs).map(AnyConnector::Knx),
         ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
         ConnectorKind::Snmp => build_snmp(conn, specs).map(AnyConnector::Snmp),
         ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
@@ -323,6 +325,27 @@ fn build_iec104(
         timeout: conn.schedule.timeout,
     };
     Iec104Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_knx(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<KnxConnector, ConnectorError> {
+    let s = conn.knx.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing knx settings", conn.id))
+    })?;
+    let options = KnxOptions {
+        host: s.host.clone(),
+        port: s.port,
+        read_at_start: s.read_at_start,
+        timeout: conn.schedule.timeout,
+    };
+    KnxConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }

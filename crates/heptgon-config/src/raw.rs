@@ -345,6 +345,9 @@ pub(crate) struct RawConnection {
     /// `iec104` connections only.
     #[serde(default)]
     pub(crate) iec104: Option<RawIec104>,
+    /// `knx` connections only.
+    #[serde(default)]
+    pub(crate) knx: Option<RawKnx>,
     /// `bacnet` connections only.
     #[serde(default)]
     pub(crate) bacnet: Option<RawBacnet>,
@@ -706,6 +709,19 @@ pub(crate) struct RawIec104 {
     /// Common (ASDU) address of the station, 1 to 65534.
     #[serde(default)]
     pub(crate) common_address: Option<u16>,
+}
+
+/// KNXnet/IP interface, used for tunnelling.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawKnx {
+    pub(crate) host: Option<String>,
+    /// UDP port. Default 3671.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Ask the bus once for each group address after connecting. Default false: listen only.
+    #[serde(default)]
+    pub(crate) read_at_start: Option<bool>,
 }
 
 /// BACnet/IP device.

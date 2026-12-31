@@ -4,7 +4,7 @@
 
 Heptgon is an industrial edge connectivity gateway for Linux (x86_64 and aarch64).
 It reads data from southbound industrial sources (OPC UA, Modbus TCP/RTU, Siemens S7, Mitsubishi SLMP,
-Omron FINS, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, BACnet/IP, SNMP and MQTT), normalises it into a canonical model, maps it into an
+Omron FINS, EtherNet/IP, Beckhoff ADS, IEC 60870-5-104, KNX, BACnet/IP, SNMP and MQTT), normalises it into a canonical model, maps it into an
 ISA-95-inspired asset hierarchy, and publishes it to an external MQTT broker as a
 Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 

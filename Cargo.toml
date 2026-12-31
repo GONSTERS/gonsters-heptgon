@@ -39,6 +39,7 @@ members = [
     "crates/connectors/snmp",
     "crates/connectors/bacnet",
     "crates/connectors/iec104",
+    "crates/connectors/knx",
     "crates/connectors/ads",
     "crates/connectors/eip",
     "crates/connectors/fins",
