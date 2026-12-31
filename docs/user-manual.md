@@ -1275,6 +1275,24 @@ Set an alarm on these:
 
 The service restarts itself when it hangs for a minute. The queue is kept.
 
+### Notifications by webhook
+
+The gateway can tell another system (a webhook of Teams, Slack or n8n, for example) about problems:
+
+```
+node:
+  notify:
+    url: https://hooks.example/heptgon
+    token: ${env:HOOK_TOKEN}   # optional, sent as a bearer token
+    after_s: 60
+```
+
+It is sent once when a problem starts (`raised`) and once when it ends (`cleared`): a connection or
+output down for longer than `after_s` seconds, a queue more than 80% full, and a certificate that
+expires soon. The body is JSON with `node`, `kind`, `target`, `state`, `message` and `ts`. A send that
+fails is tried again. A `token` needs `https`, or a webhook on the gateway itself. After a restart of
+the gateway, problems that are still there are reported again.
+
 ### Certificates that expire soon
 
 From 30 days before the end, the gateway writes a warning to its log once a day for each certificate

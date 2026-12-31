@@ -45,6 +45,28 @@ pub(crate) struct RawNode {
     /// Warm standby: read the devices only while another gateway is away.
     #[serde(default)]
     pub(crate) standby: Option<RawStandby>,
+    /// A webhook that is told about problems.
+    #[serde(default)]
+    pub(crate) notify: Option<RawNotify>,
+}
+
+/// Where problems of the gateway are reported.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawNotify {
+    /// `https://host/path`, or `http://` on a trusted network.
+    #[schemars(with = "String")]
+    pub(crate) url: Spanned<String>,
+    /// Sent as a bearer token; only with `https` or to this host.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) token: Option<Spanned<String>>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) ca_file: Option<Spanned<String>>,
+    /// Seconds a connection or output must be down: 10 to 86400, default 60.
+    #[serde(default)]
+    pub(crate) after_s: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

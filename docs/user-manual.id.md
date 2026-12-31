@@ -1278,6 +1278,25 @@ Pasang alarm untuk ini:
 
 Layanan mulai ulang sendiri kalau macet satu menit. Antreannya tetap ada.
 
+### Pemberitahuan lewat webhook
+
+Gateway bisa memberi tahu sistem lain (misalnya lewat Teams, Slack, atau n8n yang menerima webhook)
+saat ada masalah:
+
+```
+node:
+  notify:
+    url: https://hooks.example/heptgon
+    token: ${env:HOOK_TOKEN}   # opsional, dikirim sebagai Bearer
+    after_s: 60
+```
+
+Dikirim satu kali saat masalah mulai (`raised`) dan satu kali saat selesai (`cleared`): koneksi atau
+tujuan putus lebih lama dari `after_s` detik, antrean terisi lebih dari 80%, dan sertifikat yang
+hampir kedaluwarsa. Isinya JSON dengan `node`, `kind`, `target`, `state`, `message`, dan `ts`.
+Kalau pengiriman gagal, dicoba lagi. `token` hanya boleh dengan `https` atau ke gateway itu sendiri.
+Setelah gateway dimulai ulang, masalah yang masih ada dilaporkan lagi.
+
 ### Sertifikat yang hampir kedaluwarsa
 
 Mulai 30 hari sebelum habis, gateway menulis satu baris peringatan di log, sekali sehari, untuk tiap

@@ -15,6 +15,7 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
+use crate::model::NotifySettings;
 use crate::model::StandbyConfig;
 use crate::model::{
     AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
@@ -487,6 +488,45 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
         api: api?,
         time: time?,
         standby: validate_standby(raw, problems),
+        notify: validate_notify(raw, problems),
+    })
+}
+
+fn validate_notify(raw: &RawNode, problems: &mut Problems) -> Option<NotifySettings> {
+    let notify = raw.notify.as_ref()?;
+    let url = match parse_http_url(&notify.url.value) {
+        Ok(url) => Some(url),
+        Err(message) => {
+            problems.add("node.notify.url".into(), Some(&notify.url), message);
+            None
+        }
+    };
+    let token = notify
+        .token
+        .as_ref()
+        .and_then(|t| match SecretRef::parse(&t.value) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                problems.add("node.notify.token".into(), Some(t), e.to_string());
+                None
+            }
+        });
+    let after = notify.after_s.unwrap_or(60);
+    if !(10..=86_400).contains(&after) {
+        let why = format!("after_s {after} is out of range; expected 10 to 86400");
+        problems.add::<()>("node.notify.after_s".into(), None, why);
+    }
+    let (url, path) = url?;
+    if notify.token.is_some() && url.leaks_passwords() {
+        let why = "a token goes only over https, or to this host";
+        problems.add("node.notify.url".into(), Some(&notify.url), why);
+    }
+    Some(NotifySettings {
+        url,
+        path,
+        token,
+        ca_file: notify.ca_file.as_ref().map(|p| PathBuf::from(&p.value)),
+        after: Duration::from_secs(after),
     })
 }
 

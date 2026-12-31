@@ -1362,6 +1362,17 @@
         "id": {
           "type": "string"
         },
+        "notify": {
+          "description": "A webhook that is told about problems.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawNotify"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "site": {
           "type": "string"
         },
@@ -1393,6 +1404,45 @@
         "id",
         "enterprise",
         "site"
+      ]
+    },
+    "RawNotify": {
+      "description": "Where problems of the gateway are reported.",
+      "type": "object",
+      "properties": {
+        "after_s": {
+          "description": "Seconds a connection or output must be down: 10 to 86400, default 60.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "token": {
+          "description": "Sent as a bearer token; only with `https` or to this host.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "url": {
+          "description": "`https://host/path`, or `http://` on a trusted network.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url"
       ]
     },
     "RawOpcUa": {

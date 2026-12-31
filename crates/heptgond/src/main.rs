@@ -14,6 +14,7 @@ mod limits;
 mod log_noise;
 mod notify;
 mod pipeline;
+mod problems;
 mod processors;
 mod reload;
 mod runtime;
@@ -315,6 +316,7 @@ async fn main() -> ExitCode {
             }
         }
     });
+    let problems = tokio::spawn(problems::watch(Arc::clone(&backend)));
     let applied = {
         let backend = Arc::clone(&backend);
         Box::new(move |c: Arc<Config>| backend.set_config(c))
@@ -340,6 +342,7 @@ async fn main() -> ExitCode {
     .await;
     api.abort();
     certificates.abort();
+    problems.abort();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

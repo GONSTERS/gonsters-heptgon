@@ -17,6 +17,12 @@ pub(crate) struct Entry {
     path: PathBuf,
 }
 
+impl Entry {
+    pub(crate) fn used_by(&self) -> &str {
+        &self.used_by
+    }
+}
+
 fn entries(config: &Config) -> Vec<Entry> {
     let mut all = Vec::new();
     let mut add = |used_by: String, kind: &'static str, path: Option<&PathBuf>| {

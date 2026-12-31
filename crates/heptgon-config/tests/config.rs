@@ -1282,3 +1282,31 @@ fn alarm_limits_that_make_no_sense_are_refused() {
         assert!(message.contains(why), "{alarm}: {message}");
     }
 }
+
+#[test]
+fn a_notify_webhook_is_read_and_a_token_needs_https() {
+    let with_notify = |notify: &str| {
+        with(
+            "  hierarchy: [area, line, asset]",
+            &format!("  hierarchy: [area, line, asset]\n  notify: {notify}"),
+        )
+    };
+    let config = Config::parse(&with_notify("{ url: 'https://hooks.example/x?a=1' }")).unwrap();
+    let notify = config.node.notify.unwrap();
+    assert_eq!((notify.url.port, notify.path.as_str()), (443, "/x?a=1"));
+    assert_eq!(notify.after.as_secs(), 60);
+    for (notify, why) in [
+        (
+            "{ url: 'ftp://x' }",
+            "expected a URL like https://host/path",
+        ),
+        ("{ url: 'https://x', after_s: 5 }", "expected 10 to 86400"),
+        (
+            "{ url: 'http://hooks.example', token: '${env:T}' }",
+            "a token goes only over https",
+        ),
+    ] {
+        let message = err(&with_notify(notify));
+        assert!(message.contains(why), "{notify}: {message}");
+    }
+}

@@ -59,6 +59,23 @@ pub struct NodeConfig {
     pub time: TimeConfig,
     /// Warm standby of another gateway. `None`: this one always reads.
     pub standby: Option<StandbyConfig>,
+    /// Who is told about problems. `None`: nobody.
+    pub notify: Option<NotifySettings>,
+}
+
+/// Where problems of the gateway are reported (NFR-06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifySettings {
+    /// Server of the webhook.
+    pub url: BrokerUrl,
+    /// Path and query of the webhook.
+    pub path: String,
+    /// Bearer token.
+    pub token: Option<SecretRef>,
+    /// CA file for `https`.
+    pub ca_file: Option<PathBuf>,
+    /// How long a connection or output must be down before it is reported.
+    pub after: Duration,
 }
 
 /// What the gateway and source clocks are compared with (FR-R08).
