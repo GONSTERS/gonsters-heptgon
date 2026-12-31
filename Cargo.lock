@@ -2305,8 +2305,15 @@ version = "1.4.1"
 dependencies = [
  "clap",
  "heptgon-config",
+ "heptgon-connector-eip",
+ "heptgon-connector-fins",
+ "heptgon-connector-modbus",
+ "heptgon-connector-s7",
+ "heptgon-connector-sdk",
+ "heptgon-connector-slmp",
  "rustix 1.1.7",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

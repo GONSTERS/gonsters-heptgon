@@ -856,6 +856,23 @@ On the Connections page (Engineer), open **Device inventory**, then **Read devic
 The text comes from the device. Treat it as a claim, not as proof. These requests are tested against
 simulators only, not against real equipment.
 
+### Find devices on a network
+
+Before you write connections, Heptgon can look which controllers answer:
+
+```
+heptgonctl discover 192.168.1.0/24 > found.csv
+```
+
+Run it only on a network you are allowed to probe, and best while the line is stopped: some old
+devices react badly to any probe.
+
+It asks one address at a time, pauses 500 ms before each connection, and only reads. It takes one
+private network of at most /24 per run; a full one takes minutes. It tries Modbus (502), S7 (102),
+EtherNet/IP (44818), Mitsubishi (5007), Omron over TCP (9600) and notes an open OPC UA port (4840).
+`--protocol s7,modbus` looks for fewer, `--port modbus=1502` for another port, `--delay-ms 2000` is
+gentler. There is no button for this in the pages, and agents cannot do it.
+
 ## Passwords
 
 A config never holds a password, only a reference to it.

@@ -4,6 +4,7 @@
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
 mod backup;
+mod discover;
 mod support;
 
 #[cfg(test)]
@@ -91,6 +92,23 @@ enum Command {
     Inventory {
         #[command(flatten)]
         api: Api,
+    },
+    /// Look for devices on a private network, slowly and read-only, and print CSV.
+    Discover {
+        /// One address or a network, at most /24: 192.168.1.0/24.
+        target: String,
+        /// Look only for these. Default: all.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        protocol: Vec<discover::Protocol>,
+        /// A port other than the usual one, for example modbus=1502. Repeat for more.
+        #[arg(long, value_name = "PROTOCOL=PORT", value_parser = discover::port_override)]
+        port: Vec<(discover::Protocol, u16)>,
+        /// Pause before each connection, in milliseconds.
+        #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u64).range(100..=60_000))]
+        delay_ms: u64,
+        /// Longest wait for a connection or an answer, in milliseconds.
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(100..=10_000))]
+        timeout_ms: u64,
     },
     /// List the variables of a connection's source (OPC UA), read-only. Exit 1 if the connector cannot browse.
     Browse {
@@ -807,6 +825,40 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Command::TestRead { id, points, api } => test_read(api, id, points, out, err),
         Command::Browse { id, api } => browse(api, id, out, err),
         Command::Inventory { api } => inventory(api, out, err),
+        Command::Discover {
+            target,
+            protocol,
+            port,
+            delay_ms,
+            timeout_ms,
+        } => {
+            let hosts = match discover::hosts(target) {
+                Ok(hosts) => hosts,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    return EXIT_CONFIG;
+                }
+            };
+            let wanted = if protocol.is_empty() {
+                &discover::Protocol::ALL[..]
+            } else {
+                protocol
+            };
+            let ports = wanted
+                .iter()
+                .map(|p| {
+                    let chosen = port.iter().rev().find(|(q, _)| q == p);
+                    (*p, chosen.map_or_else(|| p.port(), |c| c.1))
+                })
+                .collect();
+            let search = discover::Search {
+                hosts,
+                ports,
+                delay: Duration::from_millis(*delay_ms),
+                timeout: Duration::from_millis(*timeout_ms),
+            };
+            discover::discover(&search, out, err)
+        }
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
         Command::Backup { out: file, dirs } => backup::backup(file, dirs, out, err),

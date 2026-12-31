@@ -859,6 +859,24 @@ Di halaman Koneksi (Engineer), buka **Inventaris perangkat**, lalu **Baca identi
 Teksnya berasal dari perangkat. Anggap sebagai pengakuan, bukan bukti. Permintaan ini baru diuji
 terhadap simulator, bukan peralatan asli.
 
+### Mencari perangkat di jaringan
+
+Sebelum menulis koneksi, Heptgon bisa melihat pengendali mana yang menjawab:
+
+```
+heptgonctl discover 192.168.1.0/24 > found.csv
+```
+
+Jalankan hanya pada jaringan yang boleh Anda periksa, sebaiknya saat lini berhenti: sebagian
+perangkat lama bereaksi buruk terhadap pemeriksaan apa pun.
+
+Satu alamat diperiksa pada satu waktu, ada jeda 500 ms sebelum tiap koneksi, dan hanya membaca. Satu
+kali jalan mencakup satu jaringan privat paling besar /24; jaringan penuh butuh beberapa menit. Yang
+dicoba: Modbus (502), S7 (102), EtherNet/IP (44818), Mitsubishi (5007), Omron lewat TCP (9600), dan
+port OPC UA (4840) hanya dicatat terbuka. `--protocol s7,modbus` untuk sebagian saja,
+`--port modbus=1502` untuk port lain, `--delay-ms 2000` lebih halus. Tidak ada tombol untuk ini di
+halaman web, dan agen tidak bisa melakukannya.
+
 ## Kata sandi
 
 Config tidak pernah berisi kata sandi, hanya rujukannya.
