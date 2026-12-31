@@ -75,7 +75,7 @@ fn number(text: &str, ty: &DataType) -> Option<Value> {
 }
 
 /// Text of a CSV cell. An empty cell is a value that the writer did not have.
-fn cell(text: &str, ty: &DataType) -> Result<Value, QualityReason> {
+pub(crate) fn typed(text: &str, ty: &DataType) -> Result<Value, QualityReason> {
     let mismatch = QualityReason::TypeMismatch;
     if *ty == DataType::String {
         return Ok(Value::String(text.to_owned()));
@@ -116,7 +116,7 @@ impl Content {
                 .iter()
                 .find(|(name, _)| name == address)
                 .ok_or(QualityReason::SourceReported)
-                .and_then(|(_, text)| cell(text, ty)),
+                .and_then(|(_, text)| typed(text, ty)),
         };
         match value {
             Ok(value) => Reading::good(value, at),
@@ -142,9 +142,9 @@ mod tests {
             ])
         );
         assert_eq!(fields("\"open"), None);
-        assert_eq!(cell(" 7 ", &DataType::Int8), Ok(Value::I8(7)));
+        assert_eq!(typed(" 7 ", &DataType::Int8), Ok(Value::I8(7)));
         assert_eq!(
-            cell("18446744073709551615", &DataType::UInt64),
+            typed("18446744073709551615", &DataType::UInt64),
             Ok(Value::U64(u64::MAX))
         );
         for (text, ty) in [
@@ -153,7 +153,7 @@ mod tests {
             ("NaN", DataType::Float64),
             ("yes", DataType::Bool),
         ] {
-            assert_eq!(cell(text, &ty), Err(QualityReason::TypeMismatch), "{text}");
+            assert_eq!(typed(text, &ty), Err(QualityReason::TypeMismatch), "{text}");
         }
     }
 
@@ -162,7 +162,7 @@ mod tests {
         fn random_lines_never_panic(line in "\\PC{0,80}") {
             if let Some(f) = fields(&line) {
                 for text in f {
-                    let _ = cell(&text, &DataType::Float32);
+                    let _ = typed(&text, &DataType::Float32);
                 }
             }
         }

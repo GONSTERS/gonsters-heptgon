@@ -572,6 +572,7 @@ fn build_file(
         root: ingest_dir(),
         name: s.name.clone(),
         timeout: conn.schedule.timeout,
+        replay: s.replay,
     };
     FileConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => named(msg),

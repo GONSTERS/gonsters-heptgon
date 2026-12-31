@@ -845,6 +845,9 @@ pub(crate) struct RawHttp {
 pub(crate) struct RawFile {
     /// Relative path that ends in `.csv` or `.json`.
     pub(crate) name: Option<String>,
+    /// Plays a recording back: a CSV of the file output.
+    #[serde(default)]
+    pub(crate) replay: bool,
 }
 
 /// M-Bus meters behind a TCP gateway (read only).

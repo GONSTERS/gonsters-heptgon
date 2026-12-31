@@ -750,6 +750,32 @@ In a `.csv` file the first line names the columns, and the last complete line is
 column. In a `.json` file the address is a JSON pointer. Set `stale_after_s` to notice a writer that
 stopped.
 
+### Record and replay
+
+Play recorded signals back to try scripts, alarms and dashboards with real data.
+
+1. Record: add a file output with `format: csv` (see *CSV and Parquet files, and S3*). Each file it
+   writes is one recording.
+2. Copy a file into the ingest directory of the gateway that replays it.
+3. Name it with `replay: true`:
+
+```yaml
+connector: file
+file: { name: recordings/monday.csv, replay: true }
+points:
+  - { path: temp, address: 'line1:temp', type: float64 }
+  - { path: running, address: 'running', type: bool }
+```
+
+The address is the point as the recording names it, or `asset:point` when the recording holds the
+same point of several assets. The rows are played as far apart as they were recorded, and one second
+after the last row the recording starts again. A quality of `bad` or `uncertain` is played too.
+Before the first row of a point its value is bad. A recording is at most 16 MiB and is read when the
+connection starts.
+
+Replayed values are published like live ones, with the time of the replay. Give the connection an
+asset of its own, so that nobody takes them for the machine.
+
 ### SQL database (plugin), experimental
 
 Reads one row from PostgreSQL. The package brings the program.

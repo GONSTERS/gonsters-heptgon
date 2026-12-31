@@ -1617,8 +1617,13 @@ fn file(base: &str, raw: Option<&RawFile>, problems: &mut Problems) -> Option<Fi
         );
         return None;
     }
+    if raw.replay && !name.ends_with(".csv") {
+        add(problems, path, "a recording to replay ends in .csv");
+        return None;
+    }
     Some(FileSettings {
         name: name.to_owned(),
+        replay: raw.replay,
     })
 }
 

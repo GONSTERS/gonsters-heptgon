@@ -753,6 +753,31 @@ Pada file `.csv`, baris pertama menamai kolom dan baris lengkap terakhir yang di
 kolom. Pada file `.json`, alamatnya JSON pointer. Isi `stale_after_s` supaya ketahuan kalau penulisnya
 berhenti.
 
+### Rekam dan putar ulang
+
+Putar ulang sinyal yang direkam untuk mencoba skrip, alarm, dan dasbor dengan data nyata.
+
+1. Rekam: tambahkan output file dengan `format: csv` (lihat bagian output file CSV dan Parquet). Tiap
+   file yang ditulisnya adalah satu rekaman.
+2. Salin satu file ke direktori ingest di gateway yang memutarnya.
+3. Sebutkan dengan `replay: true`:
+
+```yaml
+connector: file
+file: { name: recordings/monday.csv, replay: true }
+points:
+  - { path: temp, address: 'line1:temp', type: float64 }
+  - { path: running, address: 'running', type: bool }
+```
+
+Alamatnya nama titik seperti di rekaman, atau `asset:titik` kalau rekaman berisi titik yang sama dari
+beberapa asset. Baris diputar dengan jarak waktu seperti saat direkam, dan satu detik setelah baris
+terakhir rekaman mulai lagi. Kualitas `bad` atau `uncertain` ikut diputar. Sebelum baris pertama
+suatu titik, nilainya buruk. Rekaman paling besar 16 MiB dan dibaca saat koneksi mulai.
+
+Nilai putar ulang diterbitkan seperti nilai langsung, dengan waktu saat diputar. Beri koneksinya asset
+sendiri, supaya tidak ada yang mengiranya data mesin.
+
 ### Database SQL (plugin), eksperimental
 
 Membaca satu baris dari PostgreSQL. Programnya sudah ada di paket.

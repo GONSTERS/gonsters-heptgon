@@ -118,6 +118,19 @@ fn csv(file: &mut File, len: u64) -> Result<Content, ConnectorError> {
     Ok(Content::Csv(names.into_iter().zip(values).collect()))
 }
 
+/// Largest recording that is played back.
+const MAX_RECORDING: u64 = 16 * 1024 * 1024;
+
+/// The whole of a recording.
+pub(crate) fn recording(root: &Path, name: &str) -> Result<Vec<u8>, ConnectorError> {
+    let (mut file, _) = open(root, name)?;
+    let text = part(&mut file, 0, MAX_RECORDING + 1)?;
+    if text.len() as u64 > MAX_RECORDING {
+        return Err(bad("the recording is larger than 16 MiB"));
+    }
+    Ok(text)
+}
+
 pub(crate) fn read(
     root: &Path,
     name: &str,

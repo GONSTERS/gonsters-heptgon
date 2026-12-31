@@ -904,6 +904,8 @@ pub struct MtconnectSettings {
 pub struct FileSettings {
     /// Path below the ingest directory of the host.
     pub name: String,
+    /// The file is a recording to play back.
+    pub replay: bool,
 }
 
 /// Settings of an HTTP polling connection.

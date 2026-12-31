@@ -575,6 +575,7 @@ where the network is not yours alone.
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | required | path below the ingest directory, ending in `.csv` or `.json` |
+| `replay` | `false` | the file is a recording (the CSV of the file output), at most 16 MiB, played back at its own pace and again from the start; the address of a point is `point` or `asset:point` |
 
 The ingest directory is `/var/lib/heptgon-ingest`, or `HEPTGON_INGEST_DIR` in the environment of the
 daemon. The configuration cannot change it.

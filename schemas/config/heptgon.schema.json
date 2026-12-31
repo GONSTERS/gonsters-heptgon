@@ -676,6 +676,11 @@
             "string",
             "null"
           ]
+        },
+        "replay": {
+          "description": "Plays a recording back: a CSV of the file output.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
