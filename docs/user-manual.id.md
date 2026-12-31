@@ -226,6 +226,10 @@ sudo openssl x509 -in /var/lib/heptgon-ui/tls/cert.pem -noout -fingerprint -sha2
 
 Berlaku 820 hari. Untuk memperbarui, ulangi langkah 2 di atas.
 
+Layanan menulis peringatan ke log mulai 30 hari sebelum sertifikat ini berakhir, lalu sekali sehari.
+Sertifikat dibaca dari file pada tiap pemeriksaan. Sertifikat baru dipakai setelah `heptgon-ui`
+dijalankan ulang.
+
 ### Memakai sertifikat sendiri
 
 Letakkan sertifikat (PEM, beserta rantainya, milikmu paling atas) dan kuncinya di tempat yang bisa

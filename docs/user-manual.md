@@ -225,6 +225,10 @@ sudo openssl x509 -in /var/lib/heptgon-ui/tls/cert.pem -noout -fingerprint -sha2
 
 It is valid for 820 days. To renew it, repeat step 2 above.
 
+The service writes a warning to its log 30 days before this certificate ends, and once a day after.
+The certificate is read from the file at each check. A new one is used after a restart of
+`heptgon-ui`.
+
 ### Use your own certificate
 
 Put the certificate (PEM, with the chain, yours first) and its key where the web service can read

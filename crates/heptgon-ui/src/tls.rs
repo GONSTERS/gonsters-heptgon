@@ -166,6 +166,25 @@ pub fn create(settings: &Settings, hosts: &[String]) -> Result<Created, TlsError
     Ok(Created { files, fingerprint })
 }
 
+/// A warning from this many days before the certificate ends, as the gateway does for the others.
+const WARN_DAYS: i64 = 30;
+
+/// The whole days left of the certificate to serve with, when a warning is due (NFR-06). `None`
+/// when there is time, or the file holds no certificate.
+#[must_use]
+pub fn expires_soon(cert: &Path, now: OffsetDateTime) -> Option<i64> {
+    let ends = CertificateDer::pem_file_iter(cert)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|der| {
+            let (_, parsed) = x509_parser::parse_x509_certificate(&der).ok()?;
+            Some(parsed.validity().not_after.timestamp())
+        })
+        .min()?;
+    let days = (ends - now.unix_timestamp()).div_euclid(86_400);
+    (days < WARN_DAYS).then_some(days)
+}
+
 fn pem_error<E>(path: &Path, what: &'static str) -> impl FnOnce(E) -> TlsError {
     let path = path.to_owned();
     move |_| TlsError::Pem { path, what }
@@ -326,6 +345,25 @@ fn write_new(path: &Path, mode: u32, bytes: &[u8]) -> Result<(), TlsError> {
 mod tests {
     use super::*;
     use rcgen::SanType;
+
+    #[test]
+    fn a_warning_is_due_30_days_before_the_end() {
+        let dir = std::env::temp_dir().join(format!("heptgon-ui-expiry-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cert = dir.join("cert.pem");
+        let now = OffsetDateTime::now_utc();
+        let params = params(&["gw.example".to_owned()], now).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        fs::write(&cert, params.self_signed(&key).unwrap().pem()).unwrap();
+        let ends = params.not_after;
+        assert_eq!(expires_soon(&cert, now), None);
+        assert_eq!(expires_soon(&cert, ends - Duration::days(31)), None);
+        let soon = ends - Duration::days(10) - Duration::hours(1);
+        assert_eq!(expires_soon(&cert, soon), Some(10));
+        assert_eq!(expires_soon(&cert, ends + Duration::days(2)), Some(-2));
+        assert_eq!(expires_soon(&dir.join("none.pem"), now), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_server_certificate_for_the_hosts_valid_820_days() {
