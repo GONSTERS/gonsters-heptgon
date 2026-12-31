@@ -879,6 +879,55 @@ The point becomes `motor/speed`. Its topic moves, and the old retained message s
 - For your own program over several signals, add `processors` to the connection in the config
   file (experimental). The program is installed on the gateway by an administrator.
 
+### Signal scripts
+
+When an expression is not enough, a point can be computed by a short script that you write. It is a
+function: named inputs go in, one value comes out. It cannot read files, use the network or change
+anything on a device.
+
+An administrator turns scripts on in the config file, with `node.allow_scripts: true`. The web page
+cannot turn them on.
+
+```yaml
+node:
+  allow_scripts: true               # only in the config file
+
+connections:
+  - id: line1
+    points:
+      - path: energy_kwh
+        type: float64
+        script:
+          inputs: { power: power_kw, run: meter:running }
+          code: |
+            fn kwh(kw, seconds) { kw * seconds / 3600 }
+            state total = 0;
+            if run > 0 { total = total + kwh(power, dt); }
+            total
+```
+
+In the web page, open the connection, and in the points table use **Script** on the row of the
+point. Name each input and the point it reads, write the code, and give sample values. **Try the
+script** runs it on those values without saving or reading anything. **Add an input**, **Remove the
+script** and **Close the script** do what they say. Save the change like any other; the activity
+list records it.
+
+The language:
+
+- `let x = a * 2;` names a value. `x = x + 1;` changes it.
+- `state total = 0;` keeps a value from one run to the next. It starts again when the gateway
+  restarts or the connection is reloaded.
+- `dt` is the number of seconds since the last run; it is 0 on the first run and after a bad input.
+- `if a > 10 { 1 } else if a > 5 { 2 } else { 3 }`.
+- `fn scale(v, k) { v * k }` is your own function. It can call the functions above it, not itself.
+- `abs`, `round`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `min`, `max`, `pow`, the operators of
+  `expression`, and comments after `//`.
+- The last line is the value of the point.
+
+There are no loops. A script has at most 4096 characters, 16 inputs and 10,000 operations for one
+run. A bad input, a result that is not a number, or too many operations give a bad value, and the
+states stay as they were. The script runs once every interval of the point.
+
 ### Limit alarms
 
 For sources that have no alarms of their own (Modbus, S7 and others), the gateway can raise them from

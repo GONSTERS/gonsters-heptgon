@@ -881,6 +881,55 @@ Titik menjadi `motor/speed`. Topic-nya pindah, dan pesan retained lama tetap ada
 - Untuk program sendiri atas beberapa sinyal, tambahkan `processors` pada koneksi di file
   konfigurasi (eksperimental). Programnya dipasang di gateway oleh administrator.
 
+### Skrip olah sinyal
+
+Kalau expression tidak cukup, sebuah titik bisa dihitung oleh skrip pendek yang Anda tulis. Skrip ini
+berbentuk fungsi: input bernama masuk, satu nilai keluar. Skrip tidak bisa membaca file, memakai
+jaringan, atau mengubah apa pun di perangkat.
+
+Administrator menyalakan skrip di file konfigurasi, dengan `node.allow_scripts: true`. Halaman web
+tidak bisa menyalakannya.
+
+```yaml
+node:
+  allow_scripts: true               # hanya di file konfigurasi
+
+connections:
+  - id: line1
+    points:
+      - path: energy_kwh
+        type: float64
+        script:
+          inputs: { power: power_kw, run: meter:running }
+          code: |
+            fn kwh(kw, seconds) { kw * seconds / 3600 }
+            state total = 0;
+            if run > 0 { total = total + kwh(power, dt); }
+            total
+```
+
+Di halaman web, buka koneksinya, lalu di tabel titik pakai **Skrip** pada baris titiknya. Beri nama
+tiap input dan titik yang dibacanya, tulis kodenya, dan isi nilai contoh. **Coba skrip** menjalankannya
+pada nilai itu tanpa menyimpan atau membaca apa pun. **Tambah input**, **Hapus skrip**, dan **Tutup
+skrip** sesuai namanya. Simpan perubahan seperti biasa; daftar aktivitas mencatatnya.
+
+Bahasanya:
+
+- `let x = a * 2;` memberi nama pada nilai. `x = x + 1;` mengubahnya.
+- `state total = 0;` menyimpan nilai dari satu jalan ke jalan berikutnya. Mulai lagi dari awal saat
+  gateway di-restart atau koneksinya dimuat ulang.
+- `dt` adalah jumlah detik sejak jalan terakhir; nilainya 0 pada jalan pertama dan setelah input buruk.
+- `if a > 10 { 1 } else if a > 5 { 2 } else { 3 }`.
+- `fn scale(v, k) { v * k }` adalah fungsi buatan sendiri. Ia bisa memanggil fungsi di atasnya, bukan
+  dirinya sendiri.
+- `abs`, `round`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `min`, `max`, `pow`, operator milik
+  `expression`, dan komentar setelah `//`.
+- Baris terakhir adalah nilai titik.
+
+Tidak ada loop. Skrip paling banyak 4096 karakter, 16 input, dan 10.000 operasi sekali jalan. Input
+buruk, hasil yang bukan angka, atau operasi terlalu banyak memberi nilai buruk, dan state tetap
+seperti semula. Skrip jalan sekali setiap interval titik.
+
 ### Alarm batas nilai
 
 Untuk sumber yang tidak punya alarm sendiri (Modbus, S7, dan lain-lain), gateway bisa membuatnya dari

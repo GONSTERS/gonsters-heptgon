@@ -22,6 +22,7 @@ fixed release is out.
 
 | Date | Record | Result |
 |---|---|---|
+| 2026-12-31 | [Checks of the signal scripts](2026-12-31-signal-scripts.md) | one gap, fixed before release |
 | 2026-12-31 | [Checks of the AMQP output](2026-12-31-amqp-output.md) | no findings |
 | 2026-12-31 | [Checks of the file output](2026-12-31-file-output.md) | no findings |
 | 2026-12-31 | [Checks of the SQL Server output](2026-12-31-sql-server-driver.md) | no findings |

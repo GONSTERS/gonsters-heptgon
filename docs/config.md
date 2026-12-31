@@ -362,6 +362,21 @@ They are computed inputs first. Points that use each other in a circle are refus
 `aggregate: { of: 'meter:power', function: mean, window_s: 60 }`. The two are polled on their own, so
 their values are not from the same instant.
 
+### Scripts
+
+`script` computes a point with code (ADR-0058). It needs `node.allow_scripts: true`; the default is
+`false`, and the web page cannot set it.
+
+| Key | Meaning |
+|---|---|
+| `inputs` | Map of the names in the code to points: `<path>` or `<connection>:<path>`. 1 to 16. |
+| `code` | The script, at most 4096 characters. Its last line is the value. |
+
+The type of the point is a number or `bool`. The language is the expression language with `let`,
+`state`, `if`/`else`, `fn`, `dt` and `sqrt`, `exp`, `ln`, `floor`, `ceil`, `pow`; see the
+[user manual](user-manual.md#signal-scripts). There are no loops and no recursion, and one run has at
+most 10,000 operations. A template fills its parameters into `inputs`, not into `code`.
+
 ### Asset templates
 
 A template is a named point list. Connections that name it get its points, with their own parameters
