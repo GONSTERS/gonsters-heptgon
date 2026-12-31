@@ -1549,6 +1549,13 @@ Untuk menghapus semuanya, jalankan juga `sudo apt purge heptgon-ui heptgon`, lal
 `/etc/heptgon-ui`, `/var/lib/heptgon`, dan `/var/lib/heptgon-ui`. Nilai yang belum terkirim ikut
 terhapus.
 
+### Lisensi komponen
+
+Heptgon berlisensi Apache-2.0. Teks lisensi dan copyright komponen di dalam program ada di
+`THIRD-PARTY-LICENSES`, di samping `LICENSE` dan `NOTICE`: di `/usr/share/doc/heptgon/` dan
+`/usr/share/doc/heptgon-ui/` pada paket dan image, serta di dalam tarball. Image Debian minimal tidak
+memasang dokumentasi saat memasang paket; baca file-nya langsung dari paket dengan `dpkg-deb`.
+
 ## Kalau ada masalah
 
 ### Koneksi tidak tersambung

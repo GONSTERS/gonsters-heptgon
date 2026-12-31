@@ -21,6 +21,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The images carry the licence, the notice and the third party texts (NFR-06).
+licences() { # image, directory name
+  docker run --rm --read-only --entrypoint /bin/sh "$1" -c \
+    "cd /usr/share/doc/$2 && test -s LICENSE && test -s NOTICE && test -s THIRD-PARTY-LICENSES" \
+    || { echo "FAIL: $1 lacks a licence file"; exit 1; }
+}
+licences "$IMAGE" heptgon
+[ -z "${UI_IMAGE:-}" ] || licences "$UI_IMAGE" heptgon-ui
+echo "licence files in the image: ok"
+
 cat > "$dir/heptgon.yaml" <<YAML
 node: { id: smoke, enterprise: smoke$$, site: demo, hierarchy: [line, asset], api: { bind: '127.0.0.1:8080' } }
 sinks:

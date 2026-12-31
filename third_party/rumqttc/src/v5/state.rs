@@ -1,3 +1,4 @@
+// Modified by GONSTERS Lab UG, 2026. See third_party/rumqttc/PATCHES.md.
 use super::mqttbytes::v5::{
     ConnAck, ConnectReturnCode, Disconnect, DisconnectReasonCode, Packet, PingReq, PubAck,
     PubAckReason, PubComp, PubCompReason, PubRec, PubRecReason, PubRel, PubRelReason, Publish,

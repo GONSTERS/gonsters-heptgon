@@ -1,3 +1,4 @@
+# Modified by GONSTERS Lab UG, 2026. See third_party/rumqttc/PATCHES.md.
 # Vendored from https://github.com/bytebeamio/rumqtt (rumqttc) with a Heptgon security patch.
 # See PATCHES.md and docs/adr/0004-mqtt-client.md. Do not edit without updating PATCHES.md.
 

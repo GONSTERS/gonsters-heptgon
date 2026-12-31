@@ -1544,6 +1544,14 @@ To remove everything, also run `sudo apt purge heptgon-ui heptgon`, then delete 
 `/etc/heptgon-ui`, `/var/lib/heptgon` and `/var/lib/heptgon-ui`. This also deletes values that were not
 sent yet.
 
+### Licences of the components
+
+Heptgon is under Apache-2.0. The licence and copyright texts of the components inside the programs are
+in `THIRD-PARTY-LICENSES`, next to `LICENSE` and `NOTICE`: in `/usr/share/doc/heptgon/` and
+`/usr/share/doc/heptgon-ui/` of the packages and images, and in the tarball. The minimal Debian image
+leaves documentation out when it installs a package; read the file from the package then, with
+`dpkg-deb`.
+
 ## When something is wrong
 
 ### A connection has no link

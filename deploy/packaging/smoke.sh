@@ -26,6 +26,18 @@ check='
   sleep 2
   grep -q "SIGTERM received" /tmp/run.log && echo "clean stop on SIGTERM: ok" || { echo "FAIL: no clean stop"; cat /tmp/run.log; exit 1; }
 '
+# Every package carries the licence, the notice and the third party texts (NFR-06). The slim Debian
+# image does not install documentation, so the package itself is listed.
+echo "== licence files in the packages"
+for name in heptgon heptgon-ui; do
+  [ "$name" = heptgon ] && { d="$deb"; r="$rpm"; } || { d="$ui_deb"; r="$ui_rpm"; }
+  docker run --rm -v "$d:/p.deb:ro" debian:bookworm-slim dpkg-deb -c /p.deb > /tmp/heptgon-list.txt
+  docker run --rm -v "$r:/p.rpm:ro" fedora:latest rpm -qlp /p.rpm >> /tmp/heptgon-list.txt
+  for file in LICENSE NOTICE THIRD-PARTY-LICENSES; do
+    [ "$(grep -c "usr/share/doc/$name/$file\$" /tmp/heptgon-list.txt)" = 2 ] || { echo "FAIL: $name lacks $file"; exit 1; }
+  done
+  echo "$name: ok"
+done
 echo "== deb on debian:bookworm-slim"
 docker run --rm -v "$deb:/p/heptgon.deb:ro" debian:bookworm-slim bash -c "
   apt-get update -qq >/dev/null && apt-get install -y -qq procps /p/heptgon.deb >/dev/null 2>&1 || { apt-get install -y /p/heptgon.deb; exit 1; }

@@ -66,6 +66,7 @@ assets = [
     ["../../examples/heptgon-ui.yaml", "etc/heptgon-ui/heptgon-ui.yaml.example", "644"],
     ["../../LICENSE", "usr/share/doc/heptgon-ui/", "644"],
     ["../../NOTICE", "usr/share/doc/heptgon-ui/", "644"],
+    ["../../THIRD-PARTY-LICENSES", "usr/share/doc/heptgon-ui/", "644"],
 ]
 maintainer-scripts = "../../deploy/packaging/ui/"
 
@@ -86,6 +87,7 @@ assets = [
     { source = "../../examples/heptgon-ui.yaml", dest = "/etc/heptgon-ui/heptgon-ui.yaml.example", mode = "644" },
     { source = "../../LICENSE", dest = "/usr/share/doc/heptgon-ui/LICENSE", mode = "644", doc = true },
     { source = "../../NOTICE", dest = "/usr/share/doc/heptgon-ui/NOTICE", mode = "644", doc = true },
+    { source = "../../THIRD-PARTY-LICENSES", dest = "/usr/share/doc/heptgon-ui/THIRD-PARTY-LICENSES", mode = "644", doc = true },
 ]
 [package.metadata.generate-rpm.requires]
 heptgon = "= 1.4.1"

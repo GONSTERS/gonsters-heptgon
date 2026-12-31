@@ -1,3 +1,4 @@
+// Modified by GONSTERS Lab UG, 2026. See third_party/rumqttc/PATCHES.md.
 #[cfg(feature = "use-rustls-no-provider")]
 use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 #[cfg(feature = "use-rustls-no-provider")]

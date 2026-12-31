@@ -8,6 +8,9 @@
 | Decision | [ADR-0004](../../docs/adr/0004-mqtt-client.md) |
 | Full diff vs. base | [`heptgon-security.patch`](heptgon-security.patch) |
 
+Each modified file says so in its first line (Apache-2.0 section 4(b)); those lines are not in
+`heptgon-security.patch`.
+
 ## Why
 
 Upstream `rumqttc` 0.25.1 (and `main`) depends on `rustls-webpki` 0.102.8, which has five

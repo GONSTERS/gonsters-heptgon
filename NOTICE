@@ -4,8 +4,9 @@ Copyright 2026 GONSTERS Lab UG
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes software developed by GONSTERS Lab UG and Heptgon contributors.
-Third-party components and their licences are listed in the software bill of
-materials (SBOM) published with each release.
+The licence and copyright texts of the third-party components are in
+THIRD-PARTY-LICENSES. The components are also listed in the software bill of materials
+(SBOM) published with each release.
 
 This product includes a modified copy of rumqttc (https://github.com/bytebeamio/rumqtt),
 licensed under the Apache License, Version 2.0. Modifications by GONSTERS Lab UG are described in
