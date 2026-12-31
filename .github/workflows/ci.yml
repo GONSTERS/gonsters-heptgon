@@ -165,6 +165,8 @@ jobs:
           node-version: 26
       - run: npm ci --ignore-scripts
       - run: node scripts/licenses.mjs
+      # The licence texts shipped with every artefact match the two lockfiles (NFR-06).
+      - run: node scripts/third-party.mjs --check
       - run: npm audit --audit-level=high
       - run: npm run check
       # Also refuses {@html}, style="..." and http addresses in the sources (src/rules.test.ts).

@@ -1514,13 +1514,130 @@ commands. What waits in the queue stays.
 
 ### Your own apt or dnf repository
 
+With a repository, a gateway installs and upgrades Heptgon with `apt` or `dnf`, and checks the
+signature by itself. It is optional: without one, download the files of a release and install them.
 Heptgon hosts no package repository. `deploy/repo/build-repo.sh` turns the packages of a release into
-a signed repository for your own web server. It needs your own signing key; put both architectures in
-`packages` and check them with `sha256sum -c SHA256SUMS` first.
+a signed repository for your own web server.
+
+Whoever has the secret key can give every gateway that uses the repository any package. Protect it
+with a strong passphrase, keep a backup offline, never send it to anyone and never commit it.
+
+#### 1. Make the signing key (once)
+
+On Linux, install `gnupg`. On macOS, the passphrase window needs `pinentry-mac`; without it the key
+generation can end with `agent_genkey failed: Timeout`.
 
 ```
-./deploy/repo/build-repo.sh packages repo KEY_ID
+brew install gnupg pinentry-mac
+mkdir -p -m 700 ~/.gnupg
+echo "pinentry-program $(brew --prefix)/bin/pinentry-mac" >> ~/.gnupg/gpg-agent.conf
+gpgconf --kill gpg-agent
 ```
+
+Make the key. The name and the address are published with the public key.
+
+```
+gpg --quick-generate-key "Heptgon packages <you@example.com>" rsa4096 sign 2y
+gpg --list-secret-keys --keyid-format long
+```
+
+The 40 characters under `sec` are the fingerprint, `KEY_ID` below.
+
+Back up the key and the revocation certificate in `~/.gnupg/openpgp-revocs.d/` to offline media, then
+remove `heptgon-key-backup.asc` from the computer.
+
+```
+gpg --armor --export-secret-keys KEY_ID > heptgon-key-backup.asc
+```
+
+#### 2. Get the packages
+
+```
+mkdir -p ~/heptgon-repo/packages && cd ~/heptgon-repo
+gh release download vX.Y.Z --repo GONSTERS/gonsters-heptgon --dir packages -p '*.deb' -p '*.rpm' -p SHA256SUMS
+(cd packages && sha256sum -c SHA256SUMS --ignore-missing)
+```
+
+Every line must end with `OK`. On macOS use `shasum -a 256` in place of `sha256sum`.
+
+#### 3. Build the repository
+
+On Debian or Ubuntu, with `apt-utils`, `createrepo-c`, `rpm` and `gnupg` installed and the key in your
+keyring, from a copy of this project:
+
+```
+./deploy/repo/build-repo.sh ~/heptgon-repo/packages ~/heptgon-repo/repo KEY_ID
+```
+
+On another system, use a Debian container. Export the key for it (still protected by the passphrase):
+
+```
+gpg --armor --export-secret-keys KEY_ID > ~/heptgon-repo/secret.asc
+docker run --rm -it -v "$PWD/deploy/repo:/s:ro" -v ~/heptgon-repo:/w debian:bookworm-slim bash
+```
+
+Run `docker run` from the folder of the project. In the container:
+
+```
+apt-get update && apt-get install -y --no-install-recommends apt-utils createrepo-c rpm gnupg pinentry-curses
+export GPG_TTY=$(tty)
+gpg --import /w/secret.asc
+sh /s/build-repo.sh /w/packages /w/repo KEY_ID
+exit
+```
+
+Then remove the export: `rm ~/heptgon-repo/secret.asc`.
+
+The result ends with `repository written to`. The output folder must not exist before.
+
+#### 4. Publish it
+
+`repo` is a tree of static files: copy it to any web server with HTTPS. With GitHub Pages of a
+repository of your own (the files become public):
+
+```
+cd ~/heptgon-repo/repo && touch .nojekyll
+git init -b gh-pages && git add -A && git commit -m "apt and dnf repository"
+git remote add origin https://github.com/OWNER/REPOSITORY.git
+git push -f origin gh-pages
+```
+
+Then, on GitHub: "Settings, Pages, Deploy from a branch", branch `gh-pages`, folder `/`.
+
+Publish the fingerprint of the key in a second place, not only in the repository.
+
+#### 5. Use it on a gateway
+
+Replace `https://packages.example` with your address. Compare the fingerprint first.
+
+Debian, Ubuntu:
+
+```
+sudo curl -fsSo /usr/share/keyrings/heptgon.asc https://packages.example/heptgon.asc
+gpg --show-keys /usr/share/keyrings/heptgon.asc
+printf 'Types: deb\nURIs: https://packages.example/apt\nSuites: stable\nComponents: main\nSigned-By: /usr/share/keyrings/heptgon.asc\n' |
+  sudo tee /etc/apt/sources.list.d/heptgon.sources
+sudo apt update && sudo apt install heptgon heptgon-ui
+```
+
+Fedora and relatives, file `/etc/yum.repos.d/heptgon.repo`:
+
+```
+[heptgon]
+name=Heptgon
+baseurl=https://packages.example/rpm/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://packages.example/heptgon.asc
+```
+
+Then `sudo dnf install heptgon heptgon-ui`.
+
+#### For each new release
+
+Do steps 2 to 4 again with new `packages` and `repo` folders. Gateways then upgrade with
+`sudo apt update && sudo apt upgrade`, or `sudo dnf upgrade`.
 
 ### Be told about new versions
 
@@ -1543,6 +1660,14 @@ The gateway service goes on. Settings, users and certificate stay.
 To remove everything, also run `sudo apt purge heptgon-ui heptgon`, then delete `/etc/heptgon`,
 `/etc/heptgon-ui`, `/var/lib/heptgon` and `/var/lib/heptgon-ui`. This also deletes values that were not
 sent yet.
+
+### Licences of the components
+
+Heptgon is under Apache-2.0. The licence and copyright texts of the components inside the programs are
+in `THIRD-PARTY-LICENSES`, next to `LICENSE` and `NOTICE`: in `/usr/share/doc/heptgon/` and
+`/usr/share/doc/heptgon-ui/` of the packages and images, and in the tarball. The minimal Debian image
+leaves documentation out when it installs a package; read the file from the package then, with
+`dpkg-deb`.
 
 ## When something is wrong
 

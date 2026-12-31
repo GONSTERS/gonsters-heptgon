@@ -1519,13 +1519,131 @@ ada nilai yang dibaca. Yang menunggu di antrean tetap ada.
 
 ### Repositori apt atau dnf sendiri
 
-Heptgon tidak menyediakan repositori paket. `deploy/repo/build-repo.sh` mengubah paket sebuah rilis
-menjadi repositori bertanda tangan untuk web server-mu sendiri. Perlu kunci tanda tanganmu sendiri;
-taruh kedua arsitektur di `packages` dan periksa dulu dengan `sha256sum -c SHA256SUMS`.
+Dengan repositori, gateway memasang dan meng-upgrade Heptgon lewat `apt` atau `dnf`, dan memeriksa
+tanda tangannya sendiri. Ini opsional: tanpa repositori, unduh file rilis lalu pasang. Heptgon tidak
+menyediakan repositori paket. `deploy/repo/build-repo.sh` mengubah paket sebuah rilis menjadi
+repositori bertanda tangan untuk web server-mu sendiri.
+
+Siapa pun yang memegang kunci rahasia bisa mengirim paket apa saja ke semua gateway yang memakai
+repositori itu. Lindungi dengan passphrase kuat, simpan cadangan offline, jangan kirim ke siapa pun,
+dan jangan commit.
+
+#### 1. Buat kunci tanda tangan (sekali)
+
+Di Linux, pasang `gnupg`. Di macOS, jendela passphrase perlu `pinentry-mac`; tanpa itu pembuatan kunci
+bisa berakhir dengan `agent_genkey failed: Timeout`.
 
 ```
-./deploy/repo/build-repo.sh packages repo KEY_ID
+brew install gnupg pinentry-mac
+mkdir -p -m 700 ~/.gnupg
+echo "pinentry-program $(brew --prefix)/bin/pinentry-mac" >> ~/.gnupg/gpg-agent.conf
+gpgconf --kill gpg-agent
 ```
+
+Buat kuncinya. Nama dan alamat ikut terbit bersama kunci publik.
+
+```
+gpg --quick-generate-key "Heptgon packages <kamu@example.com>" rsa4096 sign 2y
+gpg --list-secret-keys --keyid-format long
+```
+
+40 karakter di bawah `sec` adalah fingerprint, di bawah ini disebut `KEY_ID`.
+
+Cadangkan kunci dan sertifikat pencabutan di `~/.gnupg/openpgp-revocs.d/` ke media offline, lalu hapus
+`heptgon-key-backup.asc` dari komputer.
+
+```
+gpg --armor --export-secret-keys KEY_ID > heptgon-key-backup.asc
+```
+
+#### 2. Ambil paketnya
+
+```
+mkdir -p ~/heptgon-repo/packages && cd ~/heptgon-repo
+gh release download vX.Y.Z --repo GONSTERS/gonsters-heptgon --dir packages -p '*.deb' -p '*.rpm' -p SHA256SUMS
+(cd packages && sha256sum -c SHA256SUMS --ignore-missing)
+```
+
+Semua baris harus berakhir `OK`. Di macOS pakai `shasum -a 256` sebagai ganti `sha256sum`.
+
+#### 3. Bangun repositorinya
+
+Di Debian atau Ubuntu, dengan `apt-utils`, `createrepo-c`, `rpm` dan `gnupg` terpasang serta kunci ada
+di keyring, dari salinan proyek ini:
+
+```
+./deploy/repo/build-repo.sh ~/heptgon-repo/packages ~/heptgon-repo/repo KEY_ID
+```
+
+Di sistem lain, pakai container Debian. Ekspor kunci untuknya (tetap terlindung passphrase):
+
+```
+gpg --armor --export-secret-keys KEY_ID > ~/heptgon-repo/secret.asc
+docker run --rm -it -v "$PWD/deploy/repo:/s:ro" -v ~/heptgon-repo:/w debian:bookworm-slim bash
+```
+
+Jalankan `docker run` dari folder proyek. Di dalam container:
+
+```
+apt-get update && apt-get install -y --no-install-recommends apt-utils createrepo-c rpm gnupg pinentry-curses
+export GPG_TTY=$(tty)
+gpg --import /w/secret.asc
+sh /s/build-repo.sh /w/packages /w/repo KEY_ID
+exit
+```
+
+Lalu hapus ekspornya: `rm ~/heptgon-repo/secret.asc`.
+
+Hasilnya berakhir dengan `repository written to`. Folder keluaran harus belum ada.
+
+#### 4. Publikasikan
+
+`repo` berisi file statis: salin ke web server mana pun yang ber-HTTPS. Dengan GitHub Pages dari
+repositori milikmu (file menjadi publik):
+
+```
+cd ~/heptgon-repo/repo && touch .nojekyll
+git init -b gh-pages && git add -A && git commit -m "apt and dnf repository"
+git remote add origin https://github.com/OWNER/REPOSITORY.git
+git push -f origin gh-pages
+```
+
+Lalu di GitHub: "Settings, Pages, Deploy from a branch", branch `gh-pages`, folder `/`.
+
+Cantumkan fingerprint kunci di tempat kedua, bukan hanya di repositori.
+
+#### 5. Pakai di gateway
+
+Ganti `https://packages.example` dengan alamatmu. Bandingkan fingerprint dulu.
+
+Debian, Ubuntu:
+
+```
+sudo curl -fsSo /usr/share/keyrings/heptgon.asc https://packages.example/heptgon.asc
+gpg --show-keys /usr/share/keyrings/heptgon.asc
+printf 'Types: deb\nURIs: https://packages.example/apt\nSuites: stable\nComponents: main\nSigned-By: /usr/share/keyrings/heptgon.asc\n' |
+  sudo tee /etc/apt/sources.list.d/heptgon.sources
+sudo apt update && sudo apt install heptgon heptgon-ui
+```
+
+Fedora dan turunannya, file `/etc/yum.repos.d/heptgon.repo`:
+
+```
+[heptgon]
+name=Heptgon
+baseurl=https://packages.example/rpm/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://packages.example/heptgon.asc
+```
+
+Lalu `sudo dnf install heptgon heptgon-ui`.
+
+#### Tiap rilis baru
+
+Ulangi langkah 2 sampai 4 dengan folder `packages` dan `repo` baru. Gateway lalu upgrade dengan
+`sudo apt update && sudo apt upgrade`, atau `sudo dnf upgrade`.
 
 ### Diberi tahu tentang versi baru
 
@@ -1548,6 +1666,13 @@ Layanan gateway tetap berjalan. Pengaturan, pengguna, dan sertifikat tetap ada.
 Untuk menghapus semuanya, jalankan juga `sudo apt purge heptgon-ui heptgon`, lalu hapus `/etc/heptgon`,
 `/etc/heptgon-ui`, `/var/lib/heptgon`, dan `/var/lib/heptgon-ui`. Nilai yang belum terkirim ikut
 terhapus.
+
+### Lisensi komponen
+
+Heptgon berlisensi Apache-2.0. Teks lisensi dan copyright komponen di dalam program ada di
+`THIRD-PARTY-LICENSES`, di samping `LICENSE` dan `NOTICE`: di `/usr/share/doc/heptgon/` dan
+`/usr/share/doc/heptgon-ui/` pada paket dan image, serta di dalam tarball. Image Debian minimal tidak
+memasang dokumentasi saat memasang paket; baca file-nya langsung dari paket dengan `dpkg-deb`.
 
 ## Kalau ada masalah
 

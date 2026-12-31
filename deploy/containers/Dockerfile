@@ -39,6 +39,7 @@ RUN groupadd --system --gid 10001 heptgon \
     && install -d -m 0755 /etc/heptgon-ui
 COPY --from=build-ui /out/usr/bin/ /usr/bin/
 COPY examples/heptgon-ui.yaml /etc/heptgon-ui/heptgon-ui.yaml.example
+COPY LICENSE NOTICE THIRD-PARTY-LICENSES /usr/share/doc/heptgon-ui/
 # Without a group here, the container gets both groups.
 USER 10002
 ENV STATE_DIRECTORY=/var/lib/heptgon-ui NO_COLOR=1
@@ -65,6 +66,7 @@ RUN apt-get update \
     && install -d -m 0755 /etc/heptgon
 COPY --from=build /out/usr/bin/ /usr/bin/
 COPY examples/sim-demo.yaml /etc/heptgon/heptgon.yaml.example
+COPY LICENSE NOTICE THIRD-PARTY-LICENSES /usr/share/doc/heptgon/
 USER 10001:10001
 ENV STATE_DIRECTORY=/var/lib/heptgon
 VOLUME ["/var/lib/heptgon"]

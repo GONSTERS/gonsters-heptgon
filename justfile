@@ -44,6 +44,11 @@ web-ci:
     npm test
     npm run build
 
+# Rewrites THIRD-PARTY-LICENSES after a change of a lockfile. Needs cargo and `npm ci`.
+[working-directory: 'crates/heptgon-ui/web']
+third-party:
+    node scripts/third-party.mjs
+
 # The pages in a browser against the real services; needs the test broker. The dev image has no browser.
 # Once, in crates/heptgon-ui/web: `npx playwright install --only-shell chromium`, and as root `npx playwright install-deps chromium`.
 ui-e2e: web-build

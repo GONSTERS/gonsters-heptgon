@@ -45,6 +45,11 @@ Other `cargo-deny` checks:
 Some good libraries need an ADR before use, which slows Phase 2.5 and Phase 3 slightly
 but keeps licence decisions explicit and reviewable.
 
+**Attribution.** MIT, BSD, ISC and Apache-2.0 require their texts in a binary distribution. The
+repository file `THIRD-PARTY-LICENSES` holds them; `crates/heptgon-ui/web/scripts/third-party.mjs`
+writes it, CI fails when it is out of date, and every package, archive and image carries it. Until
+1.4.1 the releases listed the components in the SBOM but did not carry these texts.
+
 ## Compatibility and licensing impact
 
 Defines it. Release SBOMs (CycloneDX) list every component and licence.
