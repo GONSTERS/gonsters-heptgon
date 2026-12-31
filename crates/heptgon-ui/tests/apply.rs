@@ -485,6 +485,29 @@ async fn the_web_page_cannot_turn_scripts_on() {
 }
 
 #[tokio::test]
+async fn the_catalogue_of_what_the_file_publishes() {
+    let ui = Ui::new().await;
+    std::fs::write(ui.file(), config("c", "sim", "", "counter")).unwrap();
+    let page = ui.get("/api/catalogue?format=csv").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.body["name"], "uns-catalogue.csv");
+    assert!(
+        page.body["text"].as_str().unwrap().contains("/data/"),
+        "{}",
+        page.body
+    );
+    let page = ui.get("/api/catalogue?format=asyncapi").await;
+    assert_eq!(page.body["name"], "uns-asyncapi.json");
+    ui.get("/api/catalogue?format=xml")
+        .await
+        .is(400, "bad_request");
+    std::fs::write(ui.file(), "a: [").unwrap();
+    ui.get("/api/catalogue?format=csv")
+        .await
+        .is(422, "file_unparsable");
+}
+
+#[tokio::test]
 async fn a_new_secret_reference_never_reaches_the_daemon() {
     let ui = Ui::new().await;
     for text in [

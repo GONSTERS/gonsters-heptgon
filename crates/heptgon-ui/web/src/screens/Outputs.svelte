@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Catalogue from '../components/Catalogue.svelte';
   import Mark from '../components/Mark.svelte';
   import Notice from '../components/Notice.svelte';
   import { age, amount, clock, formatNumber, moment, plain, span } from '../lib/format';
@@ -178,6 +179,8 @@
     {/if}
   </div>
 {/if}
+
+{#if gateway.status}<Catalogue />{/if}
 
 <style>
   .add {

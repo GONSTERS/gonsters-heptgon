@@ -4,6 +4,7 @@
 //! ADR-0008 (parser). Use [`Config::load`] for files and [`Config::parse`] for text.
 
 pub mod api_proof;
+pub mod catalogue;
 pub mod csv;
 mod edit;
 mod error;

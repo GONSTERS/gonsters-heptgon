@@ -169,6 +169,12 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/catalogue",
+        session: true,
+        handler: || get(catalogue),
+    },
+    Route {
+        method: "GET",
         path: "/api/status",
         session: true,
         handler: || get(status),
@@ -1180,6 +1186,48 @@ async fn fleet(State(state): State<AppState>, _: SignedIn) -> Json<FleetView> {
 
 async fn update(State(state): State<AppState>, _: SignedIn) -> Json<Update> {
     Json(state.0.updates.get().await)
+}
+
+#[derive(Deserialize)]
+struct CatalogueQuery {
+    format: CatalogueFormat,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CatalogueFormat {
+    Csv,
+    Asyncapi,
+}
+
+/// What the config file publishes: topics, types and units, for those who consume the data.
+async fn catalogue(
+    State(state): State<AppState>,
+    _: SignedIn,
+    query: Result<Query<CatalogueQuery>, QueryRejection>,
+) -> Result<Response, Failure> {
+    let format = known(query)?.format;
+    let text = match apply::current(&state.0.store).await {
+        Ok((text, _)) => text,
+        Err(refused) => return Ok(refused.into_response()),
+    };
+    in_turn(&state, move || {
+        let Ok(config) = heptgon_config::Config::parse(&text) else {
+            return Ok(Err(Unusable::new(
+                "file_unparsable",
+                "the config file has problems",
+            )));
+        };
+        let (name, text) = match format {
+            CatalogueFormat::Csv => ("uns-catalogue.csv", heptgon_config::catalogue::csv(&config)),
+            CatalogueFormat::Asyncapi => (
+                "uns-asyncapi.json",
+                heptgon_config::catalogue::asyncapi(&config),
+            ),
+        };
+        Ok(Ok(serde_json::json!({ "name": name, "text": text })))
+    })
+    .await
 }
 
 async fn status(State(state): State<AppState>) -> Result<Response, Failure> {

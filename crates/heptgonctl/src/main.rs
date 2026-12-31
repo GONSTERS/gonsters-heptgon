@@ -37,6 +37,14 @@ enum Command {
     },
     /// Print the JSON Schema of the config file.
     Schema,
+    /// List what a config publishes: topics, types and units, for those who consume the data.
+    Catalogue {
+        /// Path to the YAML config file.
+        file: PathBuf,
+        /// A CSV table, or an AsyncAPI 3.0 document.
+        #[arg(long, value_enum, default_value_t = CatalogueFormat::Csv)]
+        format: CatalogueFormat,
+    },
     /// Turn a point list into the `points:` block of a connection, on standard output.
     Import {
         #[command(flatten)]
@@ -737,6 +745,12 @@ fn show_config(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     0
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CatalogueFormat {
+    Csv,
+    Asyncapi,
+}
+
 fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match &cli.command {
         Command::Status { api } => status(api, out, err),
@@ -758,6 +772,20 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             0
         }
         Command::Import { source, db_number } => import(source, *db_number, out, err),
+        Command::Catalogue { file, format } => match Config::load(file) {
+            Err(e) => {
+                let _ = writeln!(err, "{}", printable_lines(&e.to_string()));
+                EXIT_CONFIG
+            }
+            Ok(config) => {
+                let text = match format {
+                    CatalogueFormat::Csv => heptgon_config::catalogue::csv(&config),
+                    CatalogueFormat::Asyncapi => heptgon_config::catalogue::asyncapi(&config),
+                };
+                let _ = out.write_all(text.as_bytes());
+                0
+            }
+        },
         Command::Validate {
             file,
             check_secrets,
@@ -852,6 +880,27 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn lists_what_the_example_publishes() {
+        let (code, out, err) = exec(&["heptgonctl", "catalogue", &example()]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(
+            out.starts_with("data_topic,") && out.lines().count() > 1,
+            "{out}"
+        );
+        let (code, out, _) = exec(&[
+            "heptgonctl",
+            "catalogue",
+            &example(),
+            "--format",
+            "asyncapi",
+        ]);
+        assert!(
+            code == 0 && out.contains("\"asyncapi\": \"3.0.0\""),
+            "{out}"
+        );
     }
 
     #[test]
