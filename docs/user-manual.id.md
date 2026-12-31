@@ -1524,8 +1524,8 @@ tanda tangannya sendiri. Ini opsional: tanpa repositori, unduh file rilis lalu p
 menyediakan repositori paket. `deploy/repo/build-repo.sh` mengubah paket sebuah rilis menjadi
 repositori bertanda tangan untuk web server-mu sendiri.
 
-**Siapa pun yang memegang kunci rahasia bisa mengirim paket apa saja ke semua gateway yang memakai
-repositori itu.** Lindungi dengan passphrase kuat, simpan cadangan offline, jangan kirim ke siapa pun,
+Siapa pun yang memegang kunci rahasia bisa mengirim paket apa saja ke semua gateway yang memakai
+repositori itu. Lindungi dengan passphrase kuat, simpan cadangan offline, jangan kirim ke siapa pun,
 dan jangan commit.
 
 #### 1. Buat kunci tanda tangan (sekali)
@@ -1608,7 +1608,7 @@ git remote add origin https://github.com/OWNER/REPOSITORY.git
 git push -f origin gh-pages
 ```
 
-Lalu di GitHub: **Settings, Pages, Deploy from a branch**, branch `gh-pages`, folder `/`.
+Lalu di GitHub: "Settings, Pages, Deploy from a branch", branch `gh-pages`, folder `/`.
 
 Cantumkan fingerprint kunci di tempat kedua, bukan hanya di repositori.
 

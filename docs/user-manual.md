@@ -1519,7 +1519,7 @@ signature by itself. It is optional: without one, download the files of a releas
 Heptgon hosts no package repository. `deploy/repo/build-repo.sh` turns the packages of a release into
 a signed repository for your own web server.
 
-**Whoever has the secret key can give every gateway that uses the repository any package.** Protect it
+Whoever has the secret key can give every gateway that uses the repository any package. Protect it
 with a strong passphrase, keep a backup offline, never send it to anyone and never commit it.
 
 #### 1. Make the signing key (once)
@@ -1602,7 +1602,7 @@ git remote add origin https://github.com/OWNER/REPOSITORY.git
 git push -f origin gh-pages
 ```
 
-Then, on GitHub: **Settings, Pages, Deploy from a branch**, branch `gh-pages`, folder `/`.
+Then, on GitHub: "Settings, Pages, Deploy from a branch", branch `gh-pages`, folder `/`.
 
 Publish the fingerprint of the key in a second place, not only in the repository.
 
