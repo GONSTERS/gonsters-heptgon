@@ -3,5 +3,5 @@ name: heptgon
 description: Heptgon edge connectivity daemon, one gateway per release
 type: application
 version: 0.1.0
-appVersion: "1.4.0"
+appVersion: "1.5.0"
 home: https://github.com/GONSTERS/gonsters-heptgon
