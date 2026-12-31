@@ -627,6 +627,45 @@
       },
       "additionalProperties": false
     },
+    "RawEmail": {
+      "description": "The mail server that sends each problem.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "description": "`smtps://host:465` (TLS) or `smtp://host:587` (STARTTLS).",
+          "type": "string"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "from",
+        "to"
+      ]
+    },
     "RawFile": {
       "description": "A file under the ingest directory (read only).",
       "type": "object",
@@ -1427,8 +1466,18 @@
           ],
           "default": null
         },
+        "email": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawEmail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "token": {
-          "description": "Sent as a bearer token; only with `https` or to this host.",
+          "description": "Sent to the webhook as a bearer token; only with `https` or to this host.",
           "type": [
             "string",
             "null"
@@ -1436,14 +1485,15 @@
           "default": null
         },
         "url": {
-          "description": "`https://host/path`, or `http://` on a trusted network.",
-          "type": "string"
+          "description": "Webhook: `https://host/path`, or `http://` on a trusted network.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "url"
-      ]
+      "additionalProperties": false
     },
     "RawOpcUa": {
       "description": "OPC UA client.",

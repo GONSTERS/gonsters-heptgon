@@ -66,16 +66,53 @@ pub struct NodeConfig {
 /// Where problems of the gateway are reported (NFR-06).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotifySettings {
+    /// An HTTP endpoint that gets each problem as JSON.
+    pub webhook: Option<WebhookSettings>,
+    /// A mail server that sends each problem.
+    pub email: Option<EmailSettings>,
+    /// CA file for the TLS of both.
+    pub ca_file: Option<PathBuf>,
+    /// How long a connection or output must be down before it is reported.
+    pub after: Duration,
+}
+
+/// The webhook of [`NotifySettings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookSettings {
     /// Server of the webhook.
     pub url: BrokerUrl,
     /// Path and query of the webhook.
     pub path: String,
     /// Bearer token.
     pub token: Option<SecretRef>,
-    /// CA file for `https`.
-    pub ca_file: Option<PathBuf>,
-    /// How long a connection or output must be down before it is reported.
-    pub after: Duration,
+}
+
+/// The mail server of [`NotifySettings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailSettings {
+    /// Mail server.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// How the connection is protected.
+    pub security: SmtpSecurity,
+    /// User name and password of `AUTH PLAIN`.
+    pub login: Option<(String, SecretRef)>,
+    /// Sender address.
+    pub from: String,
+    /// Receivers, at least one.
+    pub to: Vec<String>,
+}
+
+/// How a connection to a mail server is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpSecurity {
+    /// TLS from the first byte (`smtps://`).
+    Tls,
+    /// `STARTTLS`, and nothing else is sent without it (`smtp://`).
+    StartTls,
+    /// Not protected: only to this host.
+    Plain,
 }
 
 /// What the gateway and source clocks are compared with (FR-R08).

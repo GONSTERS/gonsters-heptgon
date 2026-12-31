@@ -3,17 +3,19 @@
 //! reported when it starts and when it ends.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use heptgon_api::Report;
 use heptgon_config::Config;
-use heptgon_config::model::NotifySettings;
+use heptgon_config::model::{NotifySettings, WebhookSettings};
 use heptgon_core::time::UtcTime;
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::control::Backend;
@@ -72,19 +74,30 @@ impl Open {
     }
 }
 
-fn body(node: &str, note: &Note, ts: &str) -> String {
+fn message(note: &Note) -> String {
     let what = match note.problem.kind {
         "connection_down" => ("the connection", "is down"),
         "output_down" => ("the output", "is not connected"),
         "queue_full" => ("the queue of", "is more than 80% full"),
         _ => ("the certificate of", "expires soon or has expired"),
     };
+    format!(
+        "{}: {} {} {}",
+        note.state, what.0, note.problem.target, what.1
+    )
+}
+
+fn subject(node: &str, note: &Note) -> String {
+    format!("Heptgon {node}: {}", message(note))
+}
+
+fn body(node: &str, note: &Note, ts: &str) -> String {
     serde_json::json!({
         "node": node,
         "kind": note.problem.kind,
         "target": note.problem.target,
         "state": note.state,
-        "message": format!("{}: {} {} {}", note.state, what.0, note.problem.target, what.1),
+        "message": message(note),
         "ts": ts,
     })
     .to_string()
@@ -134,7 +147,7 @@ fn current(
 }
 
 /// POSTs `body` to the webhook. An answer of 2xx is success.
-async fn post(to: &NotifySettings, body: String) -> Result<(), String> {
+async fn post(to: &WebhookSettings, ca_file: Option<&Path>, body: String) -> Result<(), String> {
     let mut request = Request::post(to.path.as_str())
         .header("host", format!("{}:{}", to.url.host, to.url.port))
         .header("content-type", "application/json")
@@ -148,20 +161,7 @@ async fn post(to: &NotifySettings, body: String) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let status = if to.url.tls {
-        let ca_pem = match &to.ca_file {
-            Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| e.to_string())?),
-            None => None,
-        };
-        let tls = heptgon_sink_http::client_config(&heptgon_mqtt::client::TlsSettings {
-            ca_pem,
-            identity: None,
-        })
-        .map_err(|e| e.to_string())?;
-        let name = ServerName::try_from(to.url.host.clone()).map_err(|e| e.to_string())?;
-        let stream = TlsConnector::from(Arc::new(tls))
-            .connect(name, stream)
-            .await
-            .map_err(|e| e.to_string())?;
+        let stream = tls(ca_file, &to.url.host, stream).await?;
         send(stream, request).await?
     } else {
         send(stream, request).await?
@@ -171,6 +171,28 @@ async fn post(to: &NotifySettings, body: String) -> Result<(), String> {
     } else {
         Err(format!("the webhook answered {status}"))
     }
+}
+
+/// TLS to `host` over `stream`, checked against `ca_file` or the certificates of the system.
+pub(crate) async fn tls(
+    ca_file: Option<&Path>,
+    host: &str,
+    stream: TcpStream,
+) -> Result<TlsStream<TcpStream>, String> {
+    let ca_pem = match ca_file {
+        Some(path) => Some(heptgon_config::read_small_file(path).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let config = heptgon_sink_http::client_config(&heptgon_mqtt::client::TlsSettings {
+        ca_pem,
+        identity: None,
+    })
+    .map_err(|e| e.to_string())?;
+    let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
+    TlsConnector::from(Arc::new(config))
+        .connect(name, stream)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn send<S>(stream: S, request: Request<String>) -> Result<hyper::StatusCode, String>
@@ -186,9 +208,53 @@ where
     answer.map(|r| r.status()).map_err(|e| e.to_string())
 }
 
-/// Looks at the running config and its state, and tells the webhook, until it is aborted.
+/// Tells one receiver what it does not know yet. What did not arrive is kept for the next round.
+async fn tell(
+    open: &mut Open,
+    now: &BTreeSet<Problem>,
+    node: &str,
+    to: &NotifySettings,
+    channel: Channel,
+) {
+    let mut lost = Vec::new();
+    for note in open.observe(now) {
+        let ts = UtcTime::now().to_rfc3339_millis();
+        let ca = to.ca_file.as_deref();
+        let sent = tokio::time::timeout(TIMEOUT, async {
+            match channel {
+                Channel::Webhook => match &to.webhook {
+                    Some(hook) => post(hook, ca, body(node, &note, &ts)).await,
+                    None => Ok(()),
+                },
+                Channel::Email => match &to.email {
+                    Some(email) => {
+                        let text = body(node, &note, &ts);
+                        crate::smtp::send(email, ca, &subject(node, &note), &text).await
+                    }
+                    None => Ok(()),
+                },
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("timed out".to_owned()));
+        if let Err(error) = sent {
+            tracing::warn!(%error, ?channel, "cannot tell about a problem; trying again");
+            lost.push(note);
+        }
+    }
+    open.failed(&lost);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Channel {
+    Webhook,
+    Email,
+}
+
+/// Looks at the running config and its state, and tells about problems, until it is aborted.
 pub(crate) async fn watch(backend: Arc<Backend>) {
-    let mut open = Open::default();
+    // Each receiver has its own memory, so that one that fails does not repeat for the other.
+    let (mut hook, mut mail) = (Open::default(), Open::default());
     let mut down = BTreeMap::new();
     let mut every = tokio::time::interval(EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -201,23 +267,14 @@ pub(crate) async fn watch(backend: Arc<Backend>) {
             continue;
         };
         let report = backend.status.report();
-        let notes = open.observe(&current(&config, &report, &mut down, to.after));
-        let mut lost = Vec::new();
-        for note in notes {
-            let body = body(
-                config.node.id.as_str(),
-                &note,
-                &UtcTime::now().to_rfc3339_millis(),
-            );
-            let sent = tokio::time::timeout(TIMEOUT, post(&to, body))
-                .await
-                .unwrap_or_else(|_| Err("timed out".to_owned()));
-            if let Err(error) = sent {
-                tracing::warn!(%error, "cannot tell the webhook about a problem; trying again");
-                lost.push(note);
-            }
+        let now = current(&config, &report, &mut down, to.after);
+        let node = config.node.id.as_str();
+        if to.webhook.is_some() {
+            tell(&mut hook, &now, node, &to, Channel::Webhook).await;
         }
-        open.failed(&lost);
+        if to.email.is_some() {
+            tell(&mut mail, &now, node, &to, Channel::Email).await;
+        }
     }
 }
 
@@ -309,9 +366,9 @@ connections:
             token.display()
         ))
         .unwrap();
-        let to = config.node.notify.unwrap();
-        post(&to, "{}".to_owned()).await.unwrap();
-        let refused = post(&to, "{}".to_owned()).await.unwrap_err();
+        let to = config.node.notify.unwrap().webhook.unwrap();
+        post(&to, None, "{}".to_owned()).await.unwrap();
+        let refused = post(&to, None, "{}".to_owned()).await.unwrap_err();
         assert!(refused.contains("500"), "{refused}");
         let seen = server.await.unwrap();
         assert!(

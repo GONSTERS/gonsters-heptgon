@@ -1293,8 +1293,9 @@ fn a_notify_webhook_is_read_and_a_token_needs_https() {
     };
     let config = Config::parse(&with_notify("{ url: 'https://hooks.example/x?a=1' }")).unwrap();
     let notify = config.node.notify.unwrap();
-    assert_eq!((notify.url.port, notify.path.as_str()), (443, "/x?a=1"));
     assert_eq!(notify.after.as_secs(), 60);
+    let hook = notify.webhook.unwrap();
+    assert_eq!((hook.url.port, hook.path.as_str()), (443, "/x?a=1"));
     for (notify, why) in [
         (
             "{ url: 'ftp://x' }",
@@ -1309,4 +1310,54 @@ fn a_notify_webhook_is_read_and_a_token_needs_https() {
         let message = err(&with_notify(notify));
         assert!(message.contains(why), "{notify}: {message}");
     }
+}
+
+#[test]
+fn a_notify_mail_server_is_protected_unless_it_is_this_host() {
+    use heptgon_config::model::SmtpSecurity;
+
+    let mail = |url: &str, rest: &str| {
+        with(
+            "  hierarchy: [area, line, asset]",
+            &format!(
+                "  hierarchy: [area, line, asset]\n  notify: {{ email: {{ url: '{url}', {rest} }} }}"
+            ),
+        )
+    };
+    let ok = "from: gw@example.com, to: [ops@example.com]";
+    for (url, port, security) in [
+        ("smtps://mail.example", 465, SmtpSecurity::Tls),
+        ("smtp://mail.example", 587, SmtpSecurity::StartTls),
+        ("smtp://127.0.0.1:2525", 2525, SmtpSecurity::Plain),
+    ] {
+        let config = Config::parse(&mail(url, ok)).unwrap();
+        let email = config.node.notify.unwrap().email.unwrap();
+        assert_eq!((email.port, email.security), (port, security), "{url}");
+    }
+    for (rest, why) in [
+        (
+            "from: gw, to: [ops@example.com]",
+            "from is not a mail address",
+        ),
+        (
+            "from: gw@example.com, to: []",
+            "to needs one or more mail addresses",
+        ),
+        (
+            "from: gw@example.com, to: ['a@b.c> x']",
+            "to needs one or more mail addresses",
+        ),
+        (
+            "from: gw@example.com, to: [a@b.c], username: u",
+            "set username and password together",
+        ),
+    ] {
+        let message = err(&mail("smtps://mail.example", rest));
+        assert!(message.contains(why), "{rest}: {message}");
+    }
+    let message = err(&mail("https://mail.example", ok));
+    assert!(
+        message.contains("expected a URL like smtps://"),
+        "{message}"
+    );
 }

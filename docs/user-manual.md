@@ -1275,7 +1275,7 @@ Set an alarm on these:
 
 The service restarts itself when it hangs for a minute. The queue is kept.
 
-### Notifications by webhook
+### Notifications by webhook and e-mail
 
 The gateway can tell another system (a webhook of Teams, Slack or n8n, for example) about problems:
 
@@ -1292,6 +1292,22 @@ output down for longer than `after_s` seconds, a queue more than 80% full, and a
 expires soon. The body is JSON with `node`, `kind`, `target`, `state`, `message` and `ts`. A send that
 fails is tried again. A `token` needs `https`, or a webhook on the gateway itself. After a restart of
 the gateway, problems that are still there are reported again.
+
+It can also be sent by e-mail, alone or with the webhook:
+
+```
+node:
+  notify:
+    email:
+      url: smtp://mail.example:587    # STARTTLS; smtps://...:465 for TLS from the start
+      username: gateway
+      password: ${env:MAIL_PASSWORD}
+      from: gateway@example.com
+      to: [ops@example.com]
+```
+
+The connection is always encrypted, unless the mail server is on the gateway itself. The only login is
+`AUTH PLAIN`; a server that asks for OAuth2 does not work. It has not been tried with a real mail server.
 
 ### Data quality report
 

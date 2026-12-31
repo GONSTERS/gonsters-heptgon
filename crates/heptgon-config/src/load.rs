@@ -15,7 +15,6 @@ use serde_saphyr::Spanned;
 use crate::error::{ConfigError, Diagnostic};
 use crate::expression;
 use crate::model::FaultWindow;
-use crate::model::NotifySettings;
 use crate::model::StandbyConfig;
 use crate::model::{
     AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
@@ -31,9 +30,10 @@ use crate::model::{
     ScheduleSettings, SimSettings, SinkConfig, SinkKind, SparkplugSettings, TimeConfig,
     TransformSettings,
 };
+use crate::model::{EmailSettings, NotifySettings, SmtpSecurity, WebhookSettings};
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawProcessor, RawQueue,
-    RawSample, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawPoint, RawProcessor,
+    RawQueue, RawSample, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -494,39 +494,130 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
 
 fn validate_notify(raw: &RawNode, problems: &mut Problems) -> Option<NotifySettings> {
     let notify = raw.notify.as_ref()?;
-    let url = match parse_http_url(&notify.url.value) {
-        Ok(url) => Some(url),
-        Err(message) => {
-            problems.add("node.notify.url".into(), Some(&notify.url), message);
-            None
-        }
-    };
-    let token = notify
-        .token
-        .as_ref()
-        .and_then(|t| match SecretRef::parse(&t.value) {
-            Ok(r) => Some(r),
-            Err(e) => {
-                problems.add("node.notify.token".into(), Some(t), e.to_string());
-                None
-            }
-        });
+    if notify.url.is_none() && notify.email.is_none() {
+        let why = "set url (a webhook), email or both";
+        problems.add::<()>("node.notify".into(), None, why);
+    }
     let after = notify.after_s.unwrap_or(60);
     if !(10..=86_400).contains(&after) {
         let why = format!("after_s {after} is out of range; expected 10 to 86400");
         problems.add::<()>("node.notify.after_s".into(), None, why);
     }
-    let (url, path) = url?;
-    if notify.token.is_some() && url.leaks_passwords() {
-        let why = "a token goes only over https, or to this host";
-        problems.add("node.notify.url".into(), Some(&notify.url), why);
-    }
     Some(NotifySettings {
-        url,
-        path,
-        token,
+        webhook: notify
+            .url
+            .as_ref()
+            .and_then(|url| validate_webhook(url, notify.token.as_ref(), problems)),
+        email: notify
+            .email
+            .as_ref()
+            .and_then(|email| validate_email(email, problems)),
         ca_file: notify.ca_file.as_ref().map(|p| PathBuf::from(&p.value)),
         after: Duration::from_secs(after),
+    })
+}
+
+fn secret(path: &str, value: &Spanned<String>, problems: &mut Problems) -> Option<SecretRef> {
+    match SecretRef::parse(&value.value) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            problems.add(path.into(), Some(value), e.to_string());
+            None
+        }
+    }
+}
+
+fn validate_webhook(
+    url: &Spanned<String>,
+    token: Option<&Spanned<String>>,
+    problems: &mut Problems,
+) -> Option<WebhookSettings> {
+    let (server, path) = match parse_http_url(&url.value) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            problems.add("node.notify.url".into(), Some(url), message);
+            return None;
+        }
+    };
+    if token.is_some() && server.leaks_passwords() {
+        let why = "a token goes only over https, or to this host";
+        problems.add("node.notify.url".into(), Some(url), why);
+    }
+    Some(WebhookSettings {
+        url: server,
+        path,
+        token: token.and_then(|t| secret("node.notify.token", t, problems)),
+    })
+}
+
+/// A mail address that can go into a command and a header as it is.
+fn is_address(text: &str) -> bool {
+    text.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && text
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !"<>,;\"".contains(c))
+}
+
+fn validate_email(raw: &RawEmail, problems: &mut Problems) -> Option<EmailSettings> {
+    let at = "node.notify.email";
+    let (implicit, rest, default_port) = if let Some(rest) = raw.url.value.strip_prefix("smtps://")
+    {
+        (true, rest, 465)
+    } else if let Some(rest) = raw.url.value.strip_prefix("smtp://") {
+        (false, rest, 587)
+    } else {
+        let why = "expected a URL like smtps://host:465 or smtp://host:587";
+        problems.add(format!("{at}.url"), Some(&raw.url), why);
+        return None;
+    };
+    // Host and port are read as those of a broker.
+    let mut server = match parse_url(&format!("mqtt://{rest}")) {
+        Ok(server) => server,
+        Err(message) => {
+            problems.add(format!("{at}.url"), Some(&raw.url), message);
+            return None;
+        }
+    };
+    let given = rest
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        server.port = default_port;
+    }
+    let security = if implicit {
+        SmtpSecurity::Tls
+    } else if server.leaks_passwords() {
+        SmtpSecurity::StartTls
+    } else {
+        SmtpSecurity::Plain
+    };
+    let login = match (&raw.username, &raw.password) {
+        (Some(user), Some(password)) => {
+            secret(&format!("{at}.password"), password, problems).map(|p| (user.clone(), p))
+        }
+        (None, None) => None,
+        _ => {
+            let why = "set username and password together";
+            problems.add::<()>(at.into(), None, why);
+            None
+        }
+    };
+    if !is_address(&raw.from) {
+        let why = "from is not a mail address";
+        problems.add::<()>(format!("{at}.from"), None, why);
+    }
+    if raw.to.is_empty() || !raw.to.iter().all(|a| is_address(a)) {
+        let why = "to needs one or more mail addresses";
+        problems.add::<()>(format!("{at}.to"), None, why);
+    }
+    Some(EmailSettings {
+        host: server.host,
+        port: server.port,
+        security,
+        login,
+        from: raw.from.clone(),
+        to: raw.to.clone(),
     })
 }
 

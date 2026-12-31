@@ -1278,7 +1278,7 @@ Pasang alarm untuk ini:
 
 Layanan mulai ulang sendiri kalau macet satu menit. Antreannya tetap ada.
 
-### Pemberitahuan lewat webhook
+### Pemberitahuan lewat webhook dan email
 
 Gateway bisa memberi tahu sistem lain (misalnya lewat Teams, Slack, atau n8n yang menerima webhook)
 saat ada masalah:
@@ -1296,6 +1296,22 @@ tujuan putus lebih lama dari `after_s` detik, antrean terisi lebih dari 80%, dan
 hampir kedaluwarsa. Isinya JSON dengan `node`, `kind`, `target`, `state`, `message`, dan `ts`.
 Kalau pengiriman gagal, dicoba lagi. `token` hanya boleh dengan `https` atau ke gateway itu sendiri.
 Setelah gateway dimulai ulang, masalah yang masih ada dilaporkan lagi.
+
+Bisa juga lewat email, sendiri atau bersama webhook:
+
+```
+node:
+  notify:
+    email:
+      url: smtp://mail.example:587    # STARTTLS; smtps://...:465 untuk TLS langsung
+      username: gateway
+      password: ${env:MAIL_PASSWORD}
+      from: gateway@example.com
+      to: [ops@example.com]
+```
+
+Sambungan selalu terenkripsi, kecuali server email ada di gateway itu sendiri. Login hanya
+`AUTH PLAIN`; server yang meminta OAuth2 belum bisa. Belum diuji dengan server email asli.
 
 ### Laporan kualitas data
 

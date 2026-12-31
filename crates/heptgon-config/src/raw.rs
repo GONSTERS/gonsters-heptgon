@@ -54,19 +54,38 @@ pub(crate) struct RawNode {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawNotify {
-    /// `https://host/path`, or `http://` on a trusted network.
-    #[schemars(with = "String")]
-    pub(crate) url: Spanned<String>,
-    /// Sent as a bearer token; only with `https` or to this host.
+    /// Webhook: `https://host/path`, or `http://` on a trusted network.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) url: Option<Spanned<String>>,
+    /// Sent to the webhook as a bearer token; only with `https` or to this host.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) token: Option<Spanned<String>>,
+    #[serde(default)]
+    pub(crate) email: Option<RawEmail>,
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) ca_file: Option<Spanned<String>>,
     /// Seconds a connection or output must be down: 10 to 86400, default 60.
     #[serde(default)]
     pub(crate) after_s: Option<u64>,
+}
+
+/// The mail server that sends each problem.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawEmail {
+    /// `smtps://host:465` (TLS) or `smtp://host:587` (STARTTLS).
+    #[schemars(with = "String")]
+    pub(crate) url: Spanned<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) password: Option<Spanned<String>>,
+    pub(crate) from: String,
+    pub(crate) to: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
