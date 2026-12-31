@@ -23,6 +23,7 @@ fixed release is out.
 | Date | Record | Result |
 |---|---|---|
 | 2027-01-01 | [Review of device discovery](2027-01-01-device-discovery.md) | no findings |
+| 2027-01-01 | [Checks of the OPC UA server output](2027-01-01-opcua-server.md) | no findings; accepts any client certificate by design |
 | 2027-01-01 | [E-mail notification against a mail server](2027-01-01-notify-smtp.md) | no findings |
 | 2027-01-01 | [Review of the device inventory](2027-01-01-device-inventory.md) | no findings |
 | 2026-12-31 | [Checks of the signal scripts](2026-12-31-signal-scripts.md) | one gap, fixed before release |

@@ -1373,6 +1373,46 @@ dicoba lagi, dan sampel baru menunggu di antrean. File di spool tetap ada jika o
 - Sertifikat klien tidak didukung. AMQP 1.0 adalah protokol yang berbeda dan tidak didukung.
 - Diuji dengan RabbitMQ 4.
 
+### Server OPC UA (opcua-server)
+
+Untuk sistem SCADA atau MES yang membaca lewat OPC UA. Gateway menjadi servernya; sistem lain
+tersambung dan membaca. Tidak ada yang bisa ditulis.
+
+1. Buat sertifikat untuk server. Sertifikat harus menyebut application URI, yaitu `urn:heptgon:`
+   diikuti node id:
+
+```
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=heptgon \
+  -addext "subjectAltName=URI:urn:heptgon:edge-01,IP:192.0.2.10" \
+  -keyout opcua.key -out opcua.pem
+sudo install -m 0640 -g heptgon opcua.pem opcua.key /etc/heptgon/certs/
+```
+
+2. Tambahkan output, dengan alamat gateway di jaringan sistem tersebut:
+
+```
+- id: ua
+  type: opcua-server
+  url: opc.tcp://192.0.2.10:4840
+  username: scada
+  password: ${env:OPCUA_PASSWORD}
+  server_cert_file: /etc/heptgon/certs/opcua.pem
+  server_key_file: /etc/heptgon/certs/opcua.key
+  queue: { overflow: drop_oldest }
+```
+
+3. Buka port di firewall hanya untuk sistem itu.
+4. Di klien, pilih `Basic256Sha256`, sign and encrypt, serta username dan password. Percayai
+   sertifikat gateway.
+
+- Titik data ada di bawah `Objects`, dalam folder yang mengikuti topik:
+  `enterprise/site/line/asset/point`.
+- Klien mana pun yang punya password bisa membaca semua titik. Gateway tidak memeriksa sertifikat
+  yang ditunjukkan klien.
+- Titik muncul setelah nilai pertamanya. Setelah restart, server kosong sampai nilai datang.
+- Hanya nilai terkini: tidak ada riwayat dan alarm.
+- Baru diuji dengan klien dari pustaka `async-opcua`.
+
 ### AWS IoT Core
 
 1. Buat thing beserta sertifikat di AWS. Policy-nya harus mengizinkan `iot:Connect` untuk client id itu,

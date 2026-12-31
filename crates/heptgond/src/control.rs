@@ -144,6 +144,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                     heptgon_config::model::SinkKind::File => "file",
                     heptgon_config::model::SinkKind::Amqp => "amqp",
                     heptgon_config::model::SinkKind::Kafka => "kafka",
+                    heptgon_config::model::SinkKind::OpcUaServer => "opcua-server",
                 },
                 "sparkplug": sparkplug,
                 "url": match &s.http {
@@ -157,6 +158,9 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                             }
                         }
                     }),
+                    _ if s.opcua_server.is_some() => {
+                        format!("opc.tcp://{}:{}", s.url.host, s.url.port)
+                    }
                     _ if s.amqp.is_some() => format!(
                         "{}://{}:{}",
                         if s.url.tls { "amqps" } else { "amqp" },
@@ -205,6 +209,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "password": s.password.as_ref().map(|p| format!("{p:?}")),
                 "ca_file": s.ca_file.as_ref().map(|p| p.display().to_string()),
                 "client_cert_file": s.client_cert_file.as_ref().map(|p| p.display().to_string()),
+                "server_cert_file": s.opcua_server.as_ref().map(|o| o.certificate.display().to_string()),
                 "client_key_file": s.client_key_file.as_ref().map(|p| p.display().to_string()),
                 "retain": s.retain,
                 "retained_refresh": s.retained_refresh,

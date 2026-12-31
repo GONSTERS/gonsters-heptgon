@@ -37,7 +37,12 @@ fn entries(config: &Config) -> Vec<Entry> {
     for sink in &config.sinks {
         let used_by = format!("sink:{}", sink.id);
         add(used_by.clone(), "ca", sink.ca_file.as_ref());
-        add(used_by, "client", sink.client_cert_file.as_ref());
+        add(used_by.clone(), "client", sink.client_cert_file.as_ref());
+        add(
+            used_by,
+            "server",
+            sink.opcua_server.as_ref().map(|o| &o.certificate),
+        );
     }
     for c in &config.connections {
         let used_by = format!("connection:{}", c.id);

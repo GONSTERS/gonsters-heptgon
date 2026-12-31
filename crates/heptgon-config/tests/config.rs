@@ -684,7 +684,7 @@ fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
         e.contains(
-            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file or amqp"
+            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file, amqp or opcua-server"
         ),
         "{e}"
     );
@@ -1496,4 +1496,45 @@ fn a_notify_mail_server_is_protected_unless_it_is_this_host() {
         message.contains("expected a URL like smtps://"),
         "{message}"
     );
+}
+
+#[test]
+fn an_opcua_server_output_takes_an_address_a_user_and_its_certificate() {
+    let server = PUSH
+        .replace("type: http-push", "type: opcua-server")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "opc.tcp://192.0.2.10",
+        );
+    let server = server.replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let e = err(&server);
+    for key in [
+        "username",
+        "password",
+        "server_cert_file",
+        "server_key_file",
+    ] {
+        assert!(e.contains(&format!("{key} is required")), "{key}: {e}");
+    }
+    let full = server.replace(
+        "    queue:",
+        "    username: reader\n    password: ${env:OPCUA_PASSWORD}\n    server_cert_file: /c.pem\n    server_key_file: /k.pem\n    queue:",
+    );
+    let sink = &Config::parse(&full).unwrap().sinks[0];
+    assert_eq!(sink.url.port, 4840);
+    let settings = sink.opcua_server.as_ref().unwrap();
+    assert!(settings.application_uri.starts_with("urn:heptgon:"));
+    assert_eq!(settings.batch_max, 500);
+    let e = err(&full.replace("    queue:", "    ca_file: /ca.pem\n    queue:"));
+    assert!(
+        e.contains("ca_file is not used by type opcua-server"),
+        "{e}"
+    );
+    let e = err(&full.replace("opc.tcp://192.0.2.10", "opc.tcp://192.0.2.10/path"));
+    assert!(e.contains("opc.tcp://"), "{e}");
+    let e = err(&with(
+        "    qos: 1\n",
+        "    qos: 1\n    server_cert_file: /c.pem\n",
+    ));
+    assert!(e.contains("only valid for type opcua-server"), "{e}");
 }

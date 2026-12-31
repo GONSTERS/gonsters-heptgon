@@ -8,6 +8,7 @@ members = [
     "crates/heptgon-core",
     "crates/heptgon-config",
     "crates/heptgon-connector-sdk",
+    "crates/heptgon-sink-opcua",
     "crates/heptgon-buffer",
     "crates/heptgon-mqtt",
     "crates/heptgon-sparkplug-proto",
@@ -84,6 +85,7 @@ heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-serial = { path = "crates/heptgon-serial" }
 heptgon-sink-kafka = { path = "crates/heptgon-sink-kafka" }
 heptgon-sink-amqp = { path = "crates/heptgon-sink-amqp" }
+heptgon-sink-opcua = { path = "crates/heptgon-sink-opcua" }
 heptgon-sink-file = { path = "crates/heptgon-sink-file" }
 heptgon-sink-mssql = { path = "crates/heptgon-sink-mssql" }
 heptgon-sink-postgres = { path = "crates/heptgon-sink-postgres" }

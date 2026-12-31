@@ -324,8 +324,11 @@ checksum = "6972de207d9e546f35c2210a52226a212c652f3f754dcd1cb0760fb80ef478c3"
 dependencies = [
  "async-opcua-client",
  "async-opcua-core",
+ "async-opcua-core-namespace",
  "async-opcua-crypto",
  "async-opcua-macros",
+ "async-opcua-nodes",
+ "async-opcua-server",
  "async-opcua-types",
  "chrono",
 ]
@@ -372,6 +375,16 @@ dependencies = [
  "tracing",
  "url",
  "yaml_serde",
+]
+
+[[package]]
+name = "async-opcua-core-namespace"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dbf8e672ae3be66f82e4046fc26ff35ce51d6275e4ce42611947d16408b5abf7"
+dependencies = [
+ "async-opcua-nodes",
+ "async-opcua-types",
 ]
 
 [[package]]
@@ -426,6 +439,33 @@ dependencies = [
  "regex",
  "thiserror 2.0.27",
  "tracing",
+]
+
+[[package]]
+name = "async-opcua-server"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9e09e3e505028b395758776d4ad18aec1ba46dc5b9b2f6950e0cfaf01d11fc4"
+dependencies = [
+ "arc-swap",
+ "async-opcua-core",
+ "async-opcua-core-namespace",
+ "async-opcua-crypto",
+ "async-opcua-nodes",
+ "async-opcua-types",
+ "async-trait",
+ "bitflags",
+ "chrono",
+ "futures",
+ "hashbrown 0.15.5",
+ "parking_lot",
+ "postcard",
+ "regex",
+ "serde",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-futures",
 ]
 
 [[package]]
@@ -933,6 +973,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "codepage"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1316,6 +1365,18 @@ checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "encoding_rs"
@@ -2229,6 +2290,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heptgon-sink-opcua"
+version = "1.4.1"
+dependencies = [
+ "async-opcua",
+ "heptgon-mqtt",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+]
+
+[[package]]
 name = "heptgon-sink-postgres"
 version = "1.4.1"
 dependencies = [
@@ -2357,6 +2429,7 @@ dependencies = [
  "heptgon-sink-json",
  "heptgon-sink-kafka",
  "heptgon-sink-mssql",
+ "heptgon-sink-opcua",
  "heptgon-sink-postgres",
  "heptgon-sink-sparkplug",
  "hyper",
@@ -3632,6 +3705,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]
@@ -5375,6 +5460,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 dependencies = [
  "valuable",
+]
+
+[[package]]
+name = "tracing-futures"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97d095ae15e245a057c8e8451bab9b3ee1e1f68e9ba2b4fbc18d0ac5237835f2"
+dependencies = [
+ "pin-project",
+ "tracing",
 ]
 
 [[package]]

@@ -196,6 +196,19 @@ pub(crate) struct RawSink {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) exchange: Option<Spanned<String>>,
+    /// `opcua-server` only: PEM or DER certificate of the server. Its subject alternative names
+    /// must hold `application_uri`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) server_cert_file: Option<Spanned<String>>,
+    /// `opcua-server` only: the RSA private key of that certificate, PEM, not encrypted.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) server_key_file: Option<Spanned<String>>,
+    /// `opcua-server` only: default `urn:heptgon:<node id>`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) application_uri: Option<Spanned<String>>,
     /// `file` only: `csv` (default) or `parquet`.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
@@ -213,7 +226,7 @@ pub(crate) struct RawSink {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) s3_endpoint: Option<Spanned<String>>,
-    /// `http-push`, `influxdb`, `postgresql`, `mssql`, `kafka` and `amqp`: most messages in one request or statement,
+    /// `http-push`, `influxdb`, `postgresql`, `mssql`, `kafka`, `amqp` and `opcua-server`: most messages in one request or statement,
     /// 1 to 1000 (default 100 for `http-push`, else 500).
     #[serde(default)]
     #[schemars(with = "Option<u16>")]

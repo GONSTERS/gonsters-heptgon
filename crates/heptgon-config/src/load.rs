@@ -20,7 +20,7 @@ use crate::model::{
     AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, OeeValue,
     ProcessorSettings, SaslMechanism,
 };
-use crate::model::{AmqpSettings, FileSinkSettings, FileSinkTarget};
+use crate::model::{AmqpSettings, FileSinkSettings, FileSinkTarget, OpcUaServerSettings};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -797,12 +797,13 @@ fn validate_sink(
         "kafka" => Some(SinkKind::Kafka),
         "file" => Some(SinkKind::File),
         "amqp" => Some(SinkKind::Amqp),
+        "opcua-server" => Some(SinkKind::OpcUaServer),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file or amqp"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file, amqp or opcua-server"
                 ),
             );
             None
@@ -829,6 +830,7 @@ fn validate_sink(
             Some(SinkKind::Amqp) => {
                 parse_amqp_url(&raw.url.value).map(|(url, vhost)| (url, Some(vhost)))
             }
+            Some(SinkKind::OpcUaServer) => parse_opcua_url(&raw.url.value).map(|url| (url, None)),
             // Read by `validate_file`, which has reported what is wrong with it.
             Some(SinkKind::File) => Ok((
                 file.as_ref()
@@ -909,7 +911,14 @@ fn validate_sink(
         ok = false;
     }
 
-    if raw.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+    if raw.ca_file.is_some() && kind == Some(SinkKind::OpcUaServer) {
+        problems.add::<()>(
+            format!("{base}.ca_file"),
+            None,
+            "ca_file is not used by type opcua-server",
+        );
+        ok = false;
+    } else if raw.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
         problems.add(
             format!("{base}.ca_file"),
             Some(&raw.url),
@@ -1015,7 +1024,8 @@ fn validate_sink(
             | SinkKind::Mssql
             | SinkKind::Kafka
             | SinkKind::File
-            | SinkKind::Amqp),
+            | SinkKind::Amqp
+            | SinkKind::OpcUaServer),
         ) => {
             let type_name = match other {
                 SinkKind::HttpPush => "http-push",
@@ -1024,6 +1034,7 @@ fn validate_sink(
                 SinkKind::Mssql => "mssql",
                 SinkKind::File => "file",
                 SinkKind::Amqp => "amqp",
+                SinkKind::OpcUaServer => "opcua-server",
                 _ => "postgresql",
             };
             for (key, set) in [
@@ -1092,6 +1103,31 @@ fn validate_sink(
                             format!("{base}.{key}"),
                             None,
                             format!("{key} is not used by type file"),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            if other == SinkKind::OpcUaServer {
+                if raw.client_cert_file.is_some() {
+                    problems.add::<()>(
+                        format!("{base}.client_cert_file"),
+                        None,
+                        "client_cert_file is not used by type opcua-server",
+                    );
+                    ok = false;
+                }
+                for (key, set) in [
+                    ("username", raw.username.is_some()),
+                    ("password", raw.password.is_some()),
+                    ("server_cert_file", raw.server_cert_file.is_some()),
+                    ("server_key_file", raw.server_key_file.is_some()),
+                ] {
+                    if !set {
+                        problems.add::<()>(
+                            format!("{base}.{key}"),
+                            None,
+                            format!("{key} is required"),
                         );
                         ok = false;
                     }
@@ -1194,6 +1230,41 @@ fn validate_sink(
             None
         }
     };
+    for (key, value) in [
+        ("server_cert_file", &raw.server_cert_file),
+        ("server_key_file", &raw.server_key_file),
+        ("application_uri", &raw.application_uri),
+    ] {
+        if let Some(value) = value
+            && kind != Some(SinkKind::OpcUaServer)
+        {
+            problems.add(
+                format!("{base}.{key}"),
+                Some(value),
+                format!("{key} is only valid for type opcua-server"),
+            );
+            ok = false;
+        }
+    }
+    let application_uri = match raw.application_uri.as_ref() {
+        None => node.map(|n| format!("urn:heptgon:{}", n.id)),
+        Some(u)
+            if u.value.len() <= 255
+                && u.value.starts_with("urn:")
+                && u.value.chars().all(|c| c.is_ascii_graphic()) =>
+        {
+            Some(u.value.clone())
+        }
+        Some(u) => {
+            problems.add(
+                format!("{base}.application_uri"),
+                Some(u),
+                "expected a URN like urn:heptgon:plant-gateway",
+            );
+            ok = false;
+            None
+        }
+    };
     let batch_max = match raw.batch_max.as_ref() {
         None if kind == Some(SinkKind::HttpPush) => Some(DEFAULT_BATCH_MAX),
         None => Some(DEFAULT_DATABASE_BATCH_MAX),
@@ -1279,6 +1350,15 @@ fn validate_sink(
             Some(vhost) if kind == Some(SinkKind::Amqp) => Some(AmqpSettings {
                 vhost,
                 exchange: exchange?,
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
+        opcua_server: match kind {
+            Some(SinkKind::OpcUaServer) => Some(OpcUaServerSettings {
+                certificate: PathBuf::from(&raw.server_cert_file.as_ref()?.value),
+                private_key: PathBuf::from(&raw.server_key_file.as_ref()?.value),
+                application_uri: application_uri?,
                 batch_max: batch_max?,
             }),
             _ => None,
@@ -2041,6 +2121,25 @@ fn parse_amqp_url(text: &str) -> Result<(BrokerUrl, String), String> {
     }
     let vhost = if vhost.is_empty() { "/" } else { vhost };
     Ok((url, vhost.to_owned()))
+}
+
+/// `opc.tcp://host[:port]`: the address the OPC UA server listens on.
+fn parse_opcua_url(text: &str) -> Result<BrokerUrl, String> {
+    let expected = "expected a URL like opc.tcp://192.0.2.10:4840";
+    let authority = text.strip_prefix("opc.tcp://").ok_or(expected)?;
+    if authority.contains(['/', '?', '#', '@']) {
+        return Err(expected.into());
+    }
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    // The one security policy encrypts.
+    url.tls = true;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = 4840;
+    }
+    Ok(url)
 }
 
 /// `http(s)://host[:port][/path]`: the server, and the path and query.

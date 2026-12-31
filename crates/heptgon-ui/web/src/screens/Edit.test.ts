@@ -1094,7 +1094,7 @@ test('an output is edited one step at a time like a connection', async () => {
 test('an output offers every type and shows the fields of the chosen one', async () => {
   await open('#edit/sink/uns');
   const types = [...(control('type') as unknown as HTMLSelectElement).options].map((o) => o.value);
-  expect(types.filter(Boolean)).toEqual(['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'file', 'amqp']);
+  expect(types.filter(Boolean)).toEqual(['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'file', 'amqp', 'opcua-server']);
   expect(labels()).toContain('retain');
   expect(labels()).not.toContain('topic');
   expect(labels()).not.toContain('group_id');

@@ -1,5 +1,6 @@
 //! Turns validated config into what the sink and the MQTT client need.
 
+use std::path::Path;
 use std::time::Duration;
 
 use heptgon_config::Config;
@@ -350,6 +351,34 @@ pub(crate) fn amqp_options(sink: &SinkConfig) -> Result<heptgon_sink_amqp::Optio
         tls,
         batch_max: usize::from(amqp.batch_max),
         timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the OPC UA server is given. Its PKI folder is under the state folder.
+pub(crate) fn opcua_server_options(
+    sink: &SinkConfig,
+    state_dir: &Path,
+) -> Result<heptgon_sink_opcua::Options, StartError> {
+    let server = sink.opcua_server.as_ref().ok_or_else(|| {
+        StartError::Other(format!("sink '{}' has no OPC UA server settings", sink.id))
+    })?;
+    let (password, _) = credentials(sink)?;
+    let (Some(username), Some(password)) = (sink.username.clone(), password) else {
+        return Err(StartError::Other(format!(
+            "sink '{}' has no user name and password",
+            sink.id
+        )));
+    };
+    Ok(heptgon_sink_opcua::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        username,
+        password,
+        certificate: server.certificate.clone(),
+        private_key: server.private_key.clone(),
+        pki_dir: state_dir.join("opcua-pki").join(sink.id.as_str()),
+        application_uri: server.application_uri.clone(),
+        batch_max: usize::from(server.batch_max),
     })
 }
 

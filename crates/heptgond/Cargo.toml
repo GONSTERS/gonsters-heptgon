@@ -31,6 +31,7 @@ heptgon-sink-json.workspace = true
 heptgon-sink-kafka.workspace = true
 heptgon-serial.workspace = true
 heptgon-sink-amqp.workspace = true
+heptgon-sink-opcua.workspace = true
 heptgon-sink-file.workspace = true
 heptgon-sink-mssql.workspace = true
 heptgon-sink-postgres.workspace = true

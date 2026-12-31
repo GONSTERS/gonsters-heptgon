@@ -220,6 +220,31 @@ dropped alone and counted; any other error keeps the data in the queue.
 `client_key_file` work as for MQTT. `batch_max` is 1 to 1000 (default 500). No compression.
 Tested against Apache Kafka 4.1.0 without TLS; TLS, SCRAM and managed services are not tested.
 
+### OPC UA server (`type: opcua-server`)
+
+A server that SCADA and MES systems read (ADR-0061). Each data topic is a variable; its levels are
+folders. Read only: no writes, no methods.
+
+```yaml
+  - id: ua
+    type: opcua-server
+    url: opc.tcp://192.0.2.10:4840
+    username: scada
+    password: ${env:OPCUA_PASSWORD}
+    server_cert_file: /etc/heptgon/certs/opcua.pem
+    server_key_file: /etc/heptgon/certs/opcua.key
+    queue: { overflow: drop_oldest }
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `url` | yes | Address and port to listen on. The port is 4840 if not given. |
+| `username`, `password` | yes | The one user that may connect. |
+| `server_cert_file` | yes | Certificate of the server, PEM or DER. |
+| `server_key_file` | yes | Its RSA private key, PEM, not encrypted. |
+| `application_uri` | no | A URN that the certificate names. Default `urn:heptgon:<node id>`. |
+| `batch_max` | no | Most messages applied together, 1 to 1000 (default 500). |
+
 ### `sinks[].queue`
 
 Every sink has its own queue (FR-S06). While the broker is unreachable, or slow, data is stored

@@ -17,7 +17,8 @@ use crate::control::diagnostics;
 use crate::pipeline::{ConnectionPlan, build_plan};
 use crate::settings::{
     amqp_options, file_options, http_options, kafka_options, link_settings, mssql_options,
-    node_info, postgres_options, queue_dir, queue_error, sparkplug_link_settings, sparkplug_setup,
+    node_info, opcua_server_options, postgres_options, queue_dir, queue_error,
+    sparkplug_link_settings, sparkplug_setup,
 };
 
 /// A reload asked for by the API or by SIGHUP.
@@ -143,6 +144,11 @@ pub(crate) fn prepare_reload(
                 let options = amqp_options(sink).map_err(|e| invalid(e.to_string()))?;
                 heptgon_sink_amqp::check(options)
                     .map_err(|e| invalid(format!("sink '{id}': {e}")))?;
+            } else if sink.kind == SinkKind::OpcUaServer {
+                let options =
+                    opcua_server_options(sink, state_dir).map_err(|e| invalid(e.to_string()))?;
+                heptgon_sink_opcua::check(&options)
+                    .map_err(|e| invalid(format!("sink '{id}': {e}")))?;
             } else if sink.kind == SinkKind::Kafka {
                 let options = kafka_options(sink).map_err(|e| invalid(e.to_string()))?;
                 heptgon_sink_kafka::check(options)
@@ -162,7 +168,8 @@ pub(crate) fn prepare_reload(
             | SinkKind::Mssql
             | SinkKind::Kafka
             | SinkKind::File
-            | SinkKind::Amqp => {
+            | SinkKind::Amqp
+            | SinkKind::OpcUaServer => {
                 continue;
             }
             SinkKind::MqttJson => {

@@ -22,6 +22,7 @@
     mssql: 'SQL Server',
     file: 'CSV / Parquet',
     amqp: 'AMQP (RabbitMQ)',
+    'opcua-server': 'OPC UA server',
     kafka: 'Kafka',
   };
 

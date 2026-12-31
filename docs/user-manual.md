@@ -1370,6 +1370,46 @@ the output.
 - A client certificate is not supported. AMQP 1.0 is a different protocol and is not supported.
 - Tested with RabbitMQ 4.
 
+### OPC UA server (opcua-server)
+
+For a SCADA or MES system that reads over OPC UA. The gateway is the server; the other system
+connects to it and reads. Nothing can be written.
+
+1. Make a certificate for the server. It has to name the application URI, which is
+   `urn:heptgon:` followed by the node id:
+
+```
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=heptgon \
+  -addext "subjectAltName=URI:urn:heptgon:edge-01,IP:192.0.2.10" \
+  -keyout opcua.key -out opcua.pem
+sudo install -m 0640 -g heptgon opcua.pem opcua.key /etc/heptgon/certs/
+```
+
+2. Add the output, with the address of the gateway on the network of that system:
+
+```
+- id: ua
+  type: opcua-server
+  url: opc.tcp://192.0.2.10:4840
+  username: scada
+  password: ${env:OPCUA_PASSWORD}
+  server_cert_file: /etc/heptgon/certs/opcua.pem
+  server_key_file: /etc/heptgon/certs/opcua.key
+  queue: { overflow: drop_oldest }
+```
+
+3. Open the port in the firewall for that system only.
+4. In the client, choose `Basic256Sha256`, sign and encrypt, and the user name and password. Trust
+   the certificate of the gateway.
+
+- The points are under `Objects`, in folders that follow the topic:
+  `enterprise/site/line/asset/point`.
+- Any client with the password can read all points. The gateway does not check which certificate
+  the client shows.
+- A point appears after its first value. After a restart the server is empty until values arrive.
+- Only the present value is served: no history and no alarms.
+- Tested with the client of the `async-opcua` library only.
+
 ### AWS IoT Core
 
 1. Create a thing with a certificate in AWS. Its policy has to allow `iot:Connect` for the client id, and

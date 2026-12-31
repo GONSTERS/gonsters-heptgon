@@ -1,0 +1,24 @@
+[package]
+name = "heptgon-sink-opcua"
+description = "A read-only OPC UA server over the messages of JSON UNS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# ADR-0061: the server half of the OPC UA library of ADR-0017. MPL-2.0 exceptions in deny.toml.
+async-opcua = { version = "~0.20", default-features = false, features = ["server"] }
+heptgon-mqtt.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros"] }
+
+[dev-dependencies]
+async-opcua = { version = "~0.20", default-features = false, features = ["client"] }

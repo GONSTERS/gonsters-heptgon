@@ -2314,8 +2314,16 @@
           ],
           "default": null
         },
+        "application_uri": {
+          "description": "`opcua-server` only: default `urn:heptgon:<node id>`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "batch_max": {
-          "description": "`http-push`, `influxdb`, `postgresql`, `mssql`, `kafka` and `amqp`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
+          "description": "`http-push`, `influxdb`, `postgresql`, `mssql`, `kafka`, `amqp` and `opcua-server`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
             "integer",
             "null"
@@ -2503,6 +2511,22 @@
         },
         "sasl": {
           "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "server_cert_file": {
+          "description": "`opcua-server` only: PEM or DER certificate of the server. Its subject alternative names\nmust hold `application_uri`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "server_key_file": {
+          "description": "`opcua-server` only: the RSA private key of that certificate, PEM, not encrypted.",
           "type": [
             "string",
             "null"

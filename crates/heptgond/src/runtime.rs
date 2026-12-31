@@ -36,9 +36,9 @@ use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
     StartError, amqp_options, connection_devices, connection_metas, file_options, http_options,
-    kafka_options, link_settings, mssql_options, node_info, postgres_options, queue_config,
-    queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices, sparkplug_link_settings,
-    sparkplug_setup,
+    kafka_options, link_settings, mssql_options, node_info, opcua_server_options, postgres_options,
+    queue_config, queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices,
+    sparkplug_link_settings, sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
 use crate::standby::{Compare, watch_active};
@@ -178,6 +178,7 @@ where
             SinkKind::Kafka => self.open_kafka_sink(config, sink),
             SinkKind::File => self.open_file_sink(config, sink),
             SinkKind::Amqp => self.open_amqp_sink(config, sink),
+            SinkKind::OpcUaServer => self.open_opcua_server_sink(config, sink),
         }
     }
 
@@ -310,6 +311,19 @@ where
     ) -> Result<Launch<P, E, F>, RunError> {
         let node = node_info(config, sink, self.epoch, self.started);
         let (publisher, events) = heptgon_sink_amqp::connect(amqp_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// The read-only OPC UA server, with a queue of its own like every output (FR-S06).
+    fn open_opcua_server_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let options = opcua_server_options(sink, &self.state_dir)?;
+        let (publisher, events) = heptgon_sink_opcua::connect(options)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
         self.launch_json(config, sink, node, publisher, events)
     }

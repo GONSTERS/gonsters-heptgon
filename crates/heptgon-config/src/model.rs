@@ -190,6 +190,8 @@ pub enum SinkKind {
     Amqp,
     /// JSON UNS messages as records of a Kafka topic.
     Kafka,
+    /// A read-only OPC UA server with the last value of each point.
+    OpcUaServer,
 }
 
 impl SinkKind {
@@ -275,6 +277,21 @@ pub struct SinkConfig {
     pub file: Option<FileSinkSettings>,
     /// Exchange settings. `Some` exactly for [`SinkKind::Amqp`].
     pub amqp: Option<AmqpSettings>,
+    /// Server settings. `Some` exactly for [`SinkKind::OpcUaServer`].
+    pub opcua_server: Option<OpcUaServerSettings>,
+}
+
+/// Settings only the OPC UA server has. The URL is the address it listens on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcUaServerSettings {
+    /// Certificate of the server, PEM or DER.
+    pub certificate: PathBuf,
+    /// Its RSA private key, PEM.
+    pub private_key: PathBuf,
+    /// Application URI, which the certificate names (default `urn:heptgon:<node id>`).
+    pub application_uri: String,
+    /// Most messages applied together (default 500).
+    pub batch_max: u16,
 }
 
 /// Settings only the AMQP output has.
