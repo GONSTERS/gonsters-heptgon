@@ -141,6 +141,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                     heptgon_config::model::SinkKind::Postgres => "postgresql",
                     heptgon_config::model::SinkKind::Mssql => "mssql",
                     heptgon_config::model::SinkKind::File => "file",
+                    heptgon_config::model::SinkKind::Amqp => "amqp",
                     heptgon_config::model::SinkKind::Kafka => "kafka",
                 },
                 "sparkplug": sparkplug,
@@ -155,6 +156,12 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                             }
                         }
                     }),
+                    _ if s.amqp.is_some() => format!(
+                        "{}://{}:{}",
+                        if s.url.tls { "amqps" } else { "amqp" },
+                        s.url.host,
+                        s.url.port,
+                    ),
                     Some(h) => format!(
                         "{}://{}:{}{}",
                         if s.url.tls { "https" } else { "http" },

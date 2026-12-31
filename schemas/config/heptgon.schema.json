@@ -2215,7 +2215,7 @@
           "default": null
         },
         "batch_max": {
-          "description": "`http-push`, `influxdb`, `postgresql`, `mssql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
+          "description": "`http-push`, `influxdb`, `postgresql`, `mssql`, `kafka` and `amqp`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
             "integer",
             "null"
@@ -2263,8 +2263,8 @@
           ],
           "default": null
         },
-        "endpoint": {
-          "description": "`file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.",
+        "exchange": {
+          "description": "`amqp` only: an existing exchange (default `amq.topic`).",
           "type": [
             "string",
             "null"
@@ -2392,6 +2392,14 @@
           "format": "uint32",
           "default": null,
           "minimum": 0
+        },
+        "s3_endpoint": {
+          "description": "`file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "sasl": {
           "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",

@@ -189,6 +189,10 @@ pub(crate) struct RawSink {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) table: Option<Spanned<String>>,
+    /// `amqp` only: an existing exchange (default `amq.topic`).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) exchange: Option<Spanned<String>>,
     /// `file` only: `csv` (default) or `parquet`.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
@@ -205,8 +209,8 @@ pub(crate) struct RawSink {
     /// `file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
-    pub(crate) endpoint: Option<Spanned<String>>,
-    /// `http-push`, `influxdb`, `postgresql`, `mssql` and `kafka`: most messages in one request or statement,
+    pub(crate) s3_endpoint: Option<Spanned<String>>,
+    /// `http-push`, `influxdb`, `postgresql`, `mssql`, `kafka` and `amqp`: most messages in one request or statement,
     /// 1 to 1000 (default 100 for `http-push`, else 500).
     #[serde(default)]
     #[schemars(with = "Option<u16>")]

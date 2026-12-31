@@ -1169,7 +1169,7 @@ supported. Tested with SQL Server 2022. Azure SQL was not tested.
 | `format` | `csv` (default) or `parquet` |
 | `rotate_s` | A file is finished this long after its first sample: 10 to 86400 seconds, default 300 |
 | `region` | Required with `s3://` |
-| `endpoint` | Another server with the S3 API, like `https://minio.plant:9000` |
+| `s3_endpoint` | Another server with the S3 API, like `https://minio.plant:9000` |
 | `username`, `password` | With `s3://`: the access key id and the secret key. The key needs only `s3:PutObject` |
 
 The columns are `time`, `asset`, `point`, `value`, `value_bool`, `value_text`, `quality`, `seq` and
@@ -1188,9 +1188,35 @@ the output.
 - The service may write only to `/var/lib/heptgon`, which only the user `heptgon` and root can
   read. For another folder add `ReadWritePaths=` with `sudo systemctl edit heptgond`, and give the
   user `heptgon` the right to write there.
-- `endpoint` with `http://` sends the data without TLS.
+- `s3_endpoint` with `http://` sends the data without TLS.
 - S3 was tested with `versitygw`, a server with the same API. AWS itself was not tested.
+### RabbitMQ and other AMQP 0-9-1 brokers (amqp)
 
+1. Create the user, and bind a queue to the exchange. Messages that no queue is bound for are
+   dropped by the broker.
+2. Add the output:
+
+```
+- id: rabbit
+  type: amqp
+  url: amqps://rabbit.example:5671/plant
+  username: heptgon
+  password: ${env:AMQP_PASSWORD}
+  exchange: amq.topic
+  queue: { overflow: drop_oldest }
+```
+
+- The messages are those of JSON UNS. The routing key is the topic with `.` instead of `/`, so
+  bind for example `enterprise.site.#`.
+- The exchange has to exist. It is `amq.topic` when `exchange` is not set. The path of the `url` is
+  the virtual host.
+- A message is acknowledged once the broker confirmed it, so it can arrive twice after a failure.
+- With `amqp://` there is no TLS, and no user name and password: the broker uses `guest`, which
+  RabbitMQ accepts only from the same computer. Name a private certificate authority with `ca_file`.
+- A client certificate is not supported. AMQP 1.0 is a different protocol and is not supported.
+- Tested with RabbitMQ 4.
+
+### AWS IoT Core
 
 1. Create a thing with a certificate in AWS. Its policy has to allow `iot:Connect` for the client id, and
    `iot:Publish` and `iot:RetainPublish` for your topics.

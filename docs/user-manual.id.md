@@ -1171,7 +1171,7 @@ SQL belum diuji.
 | `format` | `csv` (bawaan) atau `parquet` |
 | `rotate_s` | File diselesaikan sekian detik setelah sampel pertamanya: 10 sampai 86400, bawaan 300 |
 | `region` | Wajib untuk `s3://` |
-| `endpoint` | Server lain dengan API S3, misalnya `https://minio.plant:9000` |
+| `s3_endpoint` | Server lain dengan API S3, misalnya `https://minio.plant:9000` |
 | `username`, `password` | Untuk `s3://`: access key id dan secret key. Kunci itu cukup punya `s3:PutObject` |
 
 Kolomnya `time`, `asset`, `point`, `value`, `value_bool`, `value_text`, `quality`, `seq`, dan
@@ -1189,9 +1189,36 @@ dicoba lagi, dan sampel baru menunggu di antrean. File di spool tetap ada jika o
 - Layanan hanya boleh menulis ke `/var/lib/heptgon`, yang hanya bisa dibaca pengguna `heptgon` dan
   root. Untuk folder lain, tambahkan `ReadWritePaths=` lewat `sudo systemctl edit heptgond`, dan
   beri pengguna `heptgon` hak tulis di sana.
-- `endpoint` dengan `http://` mengirim data tanpa TLS.
+- `s3_endpoint` dengan `http://` mengirim data tanpa TLS.
 - S3 diuji dengan `versitygw`, server dengan API yang sama. AWS sendiri belum diuji.
+### RabbitMQ dan broker AMQP 0-9-1 lain (amqp)
 
+1. Buat penggunanya, lalu ikat (bind) sebuah antrean ke exchange. Pesan yang tidak punya antrean
+   terikat dibuang oleh broker.
+2. Tambahkan output:
+
+```
+- id: rabbit
+  type: amqp
+  url: amqps://rabbit.example:5671/plant
+  username: heptgon
+  password: ${env:AMQP_PASSWORD}
+  exchange: amq.topic
+  queue: { overflow: drop_oldest }
+```
+
+- Pesannya sama dengan JSON UNS. Routing key adalah topik dengan `.` sebagai ganti `/`, jadi ikat
+  misalnya `enterprise.site.#`.
+- Exchange harus sudah ada. Jika `exchange` tidak diisi, dipakai `amq.topic`. Path pada `url`
+  adalah virtual host.
+- Pesan diakui setelah dikonfirmasi broker, jadi setelah gangguan bisa sampai dua kali.
+- Dengan `amqp://` tidak ada TLS, dan tidak bisa memakai username dan password: broker memakai
+  `guest`, yang oleh RabbitMQ hanya diterima dari komputer yang sama. CA privat disebutkan dengan
+  `ca_file`.
+- Sertifikat klien tidak didukung. AMQP 1.0 adalah protokol yang berbeda dan tidak didukung.
+- Diuji dengan RabbitMQ 4.
+
+### AWS IoT Core
 
 1. Buat thing beserta sertifikat di AWS. Policy-nya harus mengizinkan `iot:Connect` untuk client id itu,
    serta `iot:Publish` dan `iot:RetainPublish` untuk topic-mu.

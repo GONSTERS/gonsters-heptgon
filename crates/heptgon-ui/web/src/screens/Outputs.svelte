@@ -20,6 +20,7 @@
     postgresql: 'PostgreSQL',
     mssql: 'SQL Server',
     file: 'CSV / Parquet',
+    amqp: 'AMQP (RabbitMQ)',
     kafka: 'Kafka',
   };
 

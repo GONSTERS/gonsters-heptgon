@@ -33,7 +33,7 @@ temporary credentials (session token), no server-side encryption headers.
 
 ## Compatibility and licensing impact
 
-`parquet` is Apache-2.0. New sink type and keys `format`, `rotate_s`, `region`, `endpoint`.
+`parquet` is Apache-2.0. New sink type and keys `format`, `rotate_s`, `region`, `s3_endpoint`.
 
 ## Evidence
 

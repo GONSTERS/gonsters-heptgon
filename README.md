@@ -19,7 +19,7 @@ Unified Namespace (UNS) in **both JSON and Sparkplug B** formats.
 > and its MCP access for AI agents ([`docs/mcp.md`](docs/mcp.md)) came in 1.2.0,
 > as did an experimental plugin protocol. New in 1.3.0: a warm standby, a view of many gateways, alarms
 > and events from OPC UA, TIA Portal import, backup and support bundle, users in the web UI, outputs to
-> Kafka, HTTPS, InfluxDB, PostgreSQL and SQL Server, CSV and Parquet files and S3, serial lines for Host Link, MEWTOCOL, M-Bus and DNP3, processor
+> Kafka, HTTPS, InfluxDB, PostgreSQL and SQL Server, CSV and Parquet files and S3, AMQP (RabbitMQ), serial lines for Host Link, MEWTOCOL, M-Bus and DNP3, processor
 > plugins, browsing of EtherNet/IP and ADS, sign-in with a directory (LDAP) or single sign-on (OpenID
 > Connect), and guides for [AWS](docs/aws.md) and [Azure](docs/azure.md).
 > Security policy: [`SECURITY.md`](SECURITY.md).
@@ -43,7 +43,7 @@ UNS consumers are separate software.
 ```
 OPC UA | S7 | SLMP | M-Bus | MTConnect | DNP3 | SNMP | BACnet/IP | 60870-5-104 | ADS | EtherNet/IP | FINS | Modbus | MQTT | simulator
    -> connector runtime -> canonical samples -> mapping / processing
-   -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink / optional outputs (Kafka, HTTPS, InfluxDB, PostgreSQL, SQL Server, files and S3)
+   -> durable per-sink queue -> JSON UNS sink / Sparkplug B sink / optional outputs (Kafka, HTTPS, InfluxDB, PostgreSQL, SQL Server, files and S3, AMQP)
    -> external MQTT broker (UNS) or database, stream, endpoint -> separate consumer products
 ```
 

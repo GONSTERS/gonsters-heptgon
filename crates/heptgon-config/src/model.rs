@@ -184,6 +184,8 @@ pub enum SinkKind {
     Mssql,
     /// Samples as CSV or Parquet files, in a folder or in S3.
     File,
+    /// The messages of JSON UNS to an AMQP 0-9-1 exchange, as of RabbitMQ.
+    Amqp,
     /// JSON UNS messages as records of a Kafka topic.
     Kafka,
 }
@@ -269,6 +271,19 @@ pub struct SinkConfig {
     pub kafka: Option<KafkaSettings>,
     /// File settings. `Some` exactly for [`SinkKind::File`].
     pub file: Option<FileSinkSettings>,
+    /// Exchange settings. `Some` exactly for [`SinkKind::Amqp`].
+    pub amqp: Option<AmqpSettings>,
+}
+
+/// Settings only the AMQP output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmqpSettings {
+    /// Virtual host.
+    pub vhost: String,
+    /// Exchange to publish to. It must exist.
+    pub exchange: String,
+    /// Most messages that wait for their confirmation together (default 500).
+    pub batch_max: u16,
 }
 
 /// Settings only the file output has.

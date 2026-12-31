@@ -684,7 +684,7 @@ fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
         e.contains(
-            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka or file"
+            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file or amqp"
         ),
         "{e}"
     );
@@ -1151,7 +1151,7 @@ fn a_file_output_takes_a_folder_or_a_bucket() {
         ("format: parquet", "format: xlsx", "expected csv or parquet"),
         (
             "    queue:",
-            "    endpoint: host\n    queue:",
+            "    s3_endpoint: host\n    queue:",
             "like https://host:9000",
         ),
         (
@@ -1167,6 +1167,49 @@ fn a_file_output_takes_a_folder_or_a_bucket() {
     assert!(e.contains("expected a folder"), "{e}");
     let e = err(&with("    qos: 1\n", "    qos: 1\n    format: csv\n"));
     assert!(e.contains("format is only valid for type file"), "{e}");
+}
+
+#[test]
+fn an_amqp_output_takes_a_broker_a_virtual_host_and_an_exchange() {
+    let amqp = PUSH
+        .replace("type: http-push", "type: amqp")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "amqps://broker",
+        )
+        .replace("    queue:", "    username: u\n    queue:");
+    let sink = &Config::parse(&amqp).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (5671, true));
+    let settings = sink.amqp.as_ref().unwrap();
+    assert_eq!(
+        (settings.vhost.as_str(), settings.exchange.as_str()),
+        ("/", "amq.topic")
+    );
+    let named = amqp
+        .replace("amqps://broker", "amqps://broker:7000/plant")
+        .replace("    queue:", "    exchange: uns\n    queue:");
+    let sink = &Config::parse(&named).unwrap().sinks[0];
+    assert_eq!(sink.url.port, 7000);
+    assert_eq!(sink.amqp.as_ref().unwrap().vhost, "plant");
+    for (from, to, why) in [
+        ("amqps://", "amqp://", "only sent over amqps://"),
+        ("    username: u\n", "", "together"),
+        (
+            "amqps://broker",
+            "amqps://broker/a/b",
+            "expected a URL like amqps://",
+        ),
+        (
+            "    queue:",
+            "    qos: 1\n    queue:",
+            "qos is not used by type amqp",
+        ),
+    ] {
+        let e = err(&amqp.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    exchange: x\n"));
+    assert!(e.contains("exchange is only valid for type amqp"), "{e}");
 }
 
 #[test]

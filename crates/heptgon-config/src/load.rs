@@ -20,6 +20,7 @@ use crate::model::{
     AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
     SaslMechanism,
 };
+use crate::model::{AmqpSettings, FileSinkSettings, FileSinkTarget};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
@@ -31,7 +32,6 @@ use crate::model::{
     TransformSettings,
 };
 use crate::model::{EmailSettings, NotifySettings, SmtpSecurity, WebhookSettings};
-use crate::model::{FileSinkSettings, FileSinkTarget};
 use crate::raw::{
     RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawPoint, RawProcessor,
     RawQueue, RawSample, RawSim, RawSink,
@@ -794,12 +794,13 @@ fn validate_sink(
         "mssql" => Some(SinkKind::Mssql),
         "kafka" => Some(SinkKind::Kafka),
         "file" => Some(SinkKind::File),
+        "amqp" => Some(SinkKind::Amqp),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka or file"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file or amqp"
                 ),
             );
             None
@@ -823,6 +824,9 @@ fn validate_sink(
                 }
             }),
             Some(SinkKind::Kafka) => parse_kafka_url(&raw.url.value).map(|url| (url, None)),
+            Some(SinkKind::Amqp) => {
+                parse_amqp_url(&raw.url.value).map(|(url, vhost)| (url, Some(vhost)))
+            }
             // Read by `validate_file`, which has reported what is wrong with it.
             Some(SinkKind::File) => Ok((
                 file.as_ref()
@@ -913,7 +917,8 @@ fn validate_sink(
                     "ca_file needs TLS: remove sslmode=disable"
                 }
                 Some(SinkKind::Kafka) => "ca_file needs a kafkas:// URL",
-                Some(SinkKind::File) => "ca_file needs s3:// without an http:// endpoint",
+                Some(SinkKind::Amqp) => "ca_file needs an amqps:// URL",
+                Some(SinkKind::File) => "ca_file needs s3:// without an http:// s3_endpoint",
                 _ => "ca_file needs an mqtts:// URL",
             },
         );
@@ -1007,7 +1012,8 @@ fn validate_sink(
             | SinkKind::Postgres
             | SinkKind::Mssql
             | SinkKind::Kafka
-            | SinkKind::File),
+            | SinkKind::File
+            | SinkKind::Amqp),
         ) => {
             let type_name = match other {
                 SinkKind::HttpPush => "http-push",
@@ -1015,6 +1021,7 @@ fn validate_sink(
                 SinkKind::Kafka => "kafka",
                 SinkKind::Mssql => "mssql",
                 SinkKind::File => "file",
+                SinkKind::Amqp => "amqp",
                 _ => "postgresql",
             };
             for (key, set) in [
@@ -1088,6 +1095,24 @@ fn validate_sink(
                     }
                 }
             }
+            if other == SinkKind::Amqp {
+                if raw.client_cert_file.is_some() {
+                    problems.add::<()>(
+                        format!("{base}.client_cert_file"),
+                        None,
+                        "client_cert_file is not used by type amqp",
+                    );
+                    ok = false;
+                }
+                if raw.username.is_some() != raw.password.is_some() {
+                    problems.add::<()>(
+                        format!("{base}.password"),
+                        None,
+                        "amqp takes a username and a password together",
+                    );
+                    ok = false;
+                }
+            }
             if !database
                 && other != SinkKind::File
                 && (raw.password.is_some() || raw.username.is_some())
@@ -1098,6 +1123,8 @@ fn validate_sink(
                     Some(&raw.url),
                     if other == SinkKind::Kafka {
                         "credentials are only sent over kafkas://"
+                    } else if other == SinkKind::Amqp {
+                        "credentials are only sent over amqps://"
                     } else {
                         "credentials are only sent over https://"
                     },
@@ -1142,6 +1169,29 @@ fn validate_sink(
         problems.add::<()>(format!("{base}.password"), None, "password is required");
         ok = false;
     }
+    let exchange = match raw.exchange.as_ref() {
+        None => Some("amq.topic".to_owned()),
+        Some(e) if kind != Some(SinkKind::Amqp) => {
+            problems.add(
+                format!("{base}.exchange"),
+                Some(e),
+                "exchange is only valid for type amqp",
+            );
+            ok = false;
+            None
+        }
+        Some(e) if e.value.len() <= 127 && !e.value.chars().any(char::is_control) => {
+            Some(e.value.clone())
+        }
+        Some(e) => {
+            problems.add(
+                format!("{base}.exchange"),
+                Some(e),
+                "expected at most 127 characters",
+            );
+            None
+        }
+    };
     let batch_max = match raw.batch_max.as_ref() {
         None if kind == Some(SinkKind::HttpPush) => Some(DEFAULT_BATCH_MAX),
         None => Some(DEFAULT_DATABASE_BATCH_MAX),
@@ -1212,7 +1262,7 @@ fn validate_sink(
             }),
             _ => None,
         },
-        database: match http_path {
+        database: match http_path.clone() {
             Some(name) if matches!(kind, Some(SinkKind::Postgres | SinkKind::Mssql)) => {
                 Some(DatabaseSettings {
                     name,
@@ -1223,6 +1273,14 @@ fn validate_sink(
             _ => None,
         },
         file: file.map(|(_, settings)| settings),
+        amqp: match http_path {
+            Some(vhost) if kind == Some(SinkKind::Amqp) => Some(AmqpSettings {
+                vhost,
+                exchange: exchange?,
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -1247,7 +1305,7 @@ fn validate_file(
             ("format", raw.format.is_some()),
             ("rotate_s", raw.rotate_s.is_some()),
             ("region", raw.region.is_some()),
-            ("endpoint", raw.endpoint.is_some()),
+            ("s3_endpoint", raw.s3_endpoint.is_some()),
         ] {
             if set {
                 problems.add::<()>(
@@ -1282,7 +1340,7 @@ fn validate_file(
     }
     let url = &raw.url.value;
     let (server, target) = if let Some(path) = url.strip_prefix("file://") {
-        for (key, set) in [("region", &raw.region), ("endpoint", &raw.endpoint)] {
+        for (key, set) in [("region", &raw.region), ("s3_endpoint", &raw.s3_endpoint)] {
             if let Some(value) = set {
                 problems.add(
                     format!("{base}.{key}"),
@@ -1332,7 +1390,7 @@ fn validate_file(
             );
         }
         let region = region.unwrap_or_default();
-        let server = match &raw.endpoint {
+        let server = match &raw.s3_endpoint {
             None => BrokerUrl {
                 host: format!("s3.{region}.amazonaws.com"),
                 port: 443,
@@ -1342,7 +1400,7 @@ fn validate_file(
                 Ok((server, path)) if path == "/" => server,
                 _ => {
                     problems.add(
-                        format!("{base}.endpoint"),
+                        format!("{base}.s3_endpoint"),
                         Some(endpoint),
                         "expected a server like https://host:9000",
                     );
@@ -1954,6 +2012,33 @@ fn parse_database_url(text: &str, scheme: &str, port: u16) -> Result<(BrokerUrl,
         url.port = port;
     }
     Ok((url, name.to_owned()))
+}
+
+/// `amqp[s]://host[:port][/vhost]`: the server and the virtual host, `/` when none is named.
+fn parse_amqp_url(text: &str) -> Result<(BrokerUrl, String), String> {
+    let expected = "expected a URL like amqps://host:5671 or amqps://host:5671/vhost";
+    let (tls, rest) = if let Some(rest) = text.strip_prefix("amqps://") {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix("amqp://") {
+        (false, rest)
+    } else {
+        return Err(expected.into());
+    };
+    let (authority, vhost) = rest.split_once('/').unwrap_or((rest, ""));
+    let name_ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    if vhost.len() > 127 || !vhost.chars().all(name_ok) {
+        return Err(expected.into());
+    }
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    url.tls = tls;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = if tls { 5671 } else { 5672 };
+    }
+    let vhost = if vhost.is_empty() { "/" } else { vhost };
+    Ok((url, vhost.to_owned()))
 }
 
 /// `http(s)://host[:port][/path]`: the server, and the path and query.

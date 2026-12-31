@@ -333,6 +333,26 @@ pub(crate) fn file_options(
     })
 }
 
+/// What the transport of an `amqp` sink is given.
+pub(crate) fn amqp_options(sink: &SinkConfig) -> Result<heptgon_sink_amqp::Options, StartError> {
+    let amqp = sink
+        .amqp
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no AMQP settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_amqp::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        vhost: amqp.vhost.clone(),
+        exchange: amqp.exchange.clone(),
+        username: sink.username.clone(),
+        password,
+        tls,
+        batch_max: usize::from(amqp.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
 /// What the transport of a `kafka` sink is given.
 pub(crate) fn kafka_options(sink: &SinkConfig) -> Result<heptgon_sink_kafka::Options, StartError> {
     let kafka = sink
