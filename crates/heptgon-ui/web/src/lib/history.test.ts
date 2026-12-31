@@ -59,11 +59,11 @@ test('after a pause of the page only a new value makes a gap', () => {
   expect(seen(after(reading(0, '5'), rare, reading(62, '6')))![1]).toEqual([62, 6, false]);
 });
 
-test('at most 120 values are kept, the lowest and highest of all', () => {
-  const h = after(...Array.from({ length: 200 }, (_, i) => reading(i, String(i))));
-  expect(h!.points).toHaveLength(120);
-  expect(h!.points[0]!.n).toBe(80);
-  expect([h!.low.value, h!.high.value]).toEqual(['0', '199']);
+test('at most 600 values are kept, the lowest and highest of all', () => {
+  const h = after(...Array.from({ length: 700 }, (_, i) => reading(i, String(i))));
+  expect(h!.points).toHaveLength(600);
+  expect(h!.points[0]!.n).toBe(100);
+  expect([h!.low.value, h!.high.value]).toEqual(['0', '699']);
 });
 
 test('only finite numbers have a line, and every digit of the extremes is kept', () => {

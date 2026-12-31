@@ -1,7 +1,7 @@
 import { age, isNumber } from './format';
 import type { ConnectionValues, PointValue } from './types';
 
-const MOST = 120;
+const MOST = 600;
 
 type Entry = { t: number; n: number; gap: boolean };
 type Extreme = { n: number; value: string };
@@ -66,7 +66,7 @@ const EDGE = 3;
 const round = (n: number) => Math.round(n * 10) / 10;
 
 /** The path of a line through the entries, broken at each gap. An entry alone is a dot. */
-export function line(points: Entry[]): string {
+export function line(points: Entry[], width = WIDTH, height = HEIGHT): string {
   const [first, last] = [points[0]!.t, points.at(-1)!.t];
   // Halves, because the distance of two large numbers can be infinite.
   const halves = points.map((p) => p.n / 2);
@@ -74,9 +74,9 @@ export function line(points: Entry[]): string {
   const range = Math.max(...halves) - low;
   return points
     .map(({ t, gap }, i) => {
-      const x = round(last > first ? ((t - first) / (last - first)) * WIDTH : WIDTH);
-      const up = range > 0 ? ((halves[i]! - low) / range) * (HEIGHT - 2 * EDGE) : HEIGHT / 2 - EDGE;
-      const y = round(HEIGHT - EDGE - up);
+      const x = round(last > first ? ((t - first) / (last - first)) * width : width);
+      const up = range > 0 ? ((halves[i]! - low) / range) * (height - 2 * EDGE) : height / 2 - EDGE;
+      const y = round(height - EDGE - up);
       return i === 0 || gap ? `M${x} ${y}h0` : `L${x} ${y}`;
     })
     .join('');
