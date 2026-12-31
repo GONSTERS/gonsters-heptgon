@@ -8,6 +8,7 @@
   import { asCsv } from '../lib/paste';
   import { readValue, type Field } from '../lib/schema';
   import Mark from './Mark.svelte';
+  import ScriptEditor from './ScriptEditor.svelte';
 
   type Values = Record<string, unknown>;
   /** `undefined` for no points. A point that was not touched is the object that came in. */
@@ -32,6 +33,8 @@
   const FIRST = ['path', 'address', 'type', 'dataset'];
   const rank = (f: Field) => FIRST.indexOf(f.key) + 1 || FIRST.length + 1;
   const every = untrack(() => fields)
+    // Code and a map do not fit a cell: a script has its own editor.
+    .filter((f) => f.key !== 'script')
     .toSorted((a, b) => rank(a) - rank(b))
     .flatMap((f) =>
       f.fields
@@ -44,7 +47,7 @@
   const PROCESS = ['bit', 'scale', 'deadband', 'range', 'sample', 'aggregate', 'filter', 'expression', 'alarm'];
   const optional = untrack(() => fields)
     .map((f) => f.key)
-    .filter((key) => !CORE.includes(key));
+    .filter((key) => !CORE.includes(key) && key !== 'script');
   const groups = [
     { label: 'columns_process' as const, keys: optional.filter((k) => PROCESS.includes(k)) },
     { label: 'columns_other' as const, keys: optional.filter((k) => !PROCESS.includes(k)) },
@@ -126,6 +129,8 @@
   const current = $derived(Math.min(page, pages - 1));
   const rows = $derived(matches.slice(current * ROWS, (current + 1) * ROWS));
 
+  /** The row whose script is open. */
+  let scripted = $state<number>();
   let table = $state<HTMLTableElement>();
   let adder: HTMLButtonElement;
 
@@ -164,6 +169,7 @@
 
   function insert(at: number, point: Values) {
     put(own.toSpliced(at, 0, point));
+    scripted = undefined;
     revision++;
     show(at);
   }
@@ -202,6 +208,7 @@
   function remove(i: number) {
     const at = matches.indexOf(i);
     put(own.toSpliced(i, 1));
+    scripted = undefined;
     revision++;
     // No match left: `show` finds no row and takes the button that adds one.
     show(matches[Math.min(at, matches.length - 1)] ?? -1, '.delete');
@@ -316,6 +323,7 @@
         paths.add(pathOf(point));
       }
       put(replace ? answer.points : [...own, ...answer.points]);
+      if (replace) scripted = undefined;
       revision++;
       query = '';
       page = Math.floor(first / ROWS);
@@ -473,6 +481,9 @@
               </td>
             {/each}
             <td class="do">
+              <button type="button" class="l" onclick={() => (scripted = i)}>
+                {t('script_open')} <span class="unseen">{t('points_of_row', { n: String(i + 1) })}</span>
+              </button>
               <button type="button" class="l" onclick={() => duplicate(i)}>
                 {t('points_duplicate')} <span class="unseen">{t('points_of_row', { n: String(i + 1) })}</span>
               </button>
@@ -500,6 +511,19 @@
   </div>
 {:else}
   <p>{t('edit_no_points')}</p>
+{/if}
+
+{#if scripted !== undefined && own[scripted]}
+  <div oninput={quiet} onchange={quiet}>
+    {#key scripted}
+      <ScriptEditor
+        point={block(own[scripted])}
+        name={pathOf(own[scripted])}
+        onchange={(next) => put(own.with(scripted!, next))}
+        onclose={() => (scripted = undefined)}
+      />
+    {/key}
+  </div>
 {/if}
 
 <div class="acts">

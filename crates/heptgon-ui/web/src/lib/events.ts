@@ -54,6 +54,7 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['config-change', ['audit_change', 'audit_change_not']],
   ['config-csv', ['audit_csv', 'audit_csv_not']],
   ['config-tia', ['audit_tia', 'audit_tia_not']],
+  ['config-script', ['audit_script', 'audit_script_not']],
   ['config-test-read', ['audit_test_read', 'audit_test_read_not']],
   ['config-browse', ['audit_browse', 'audit_browse_not']],
   ['secret-list', ['audit_secrets', 'audit_secrets_not']],

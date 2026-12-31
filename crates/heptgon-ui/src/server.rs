@@ -1,6 +1,7 @@
 //! The web server: sign-in, sessions and browser protection (ADR-0032), and what signed-in browsers
 //! may read from the daemon (ADR-0029). Also the routes that change its config (ADR-0031).
 
+use std::collections::BTreeMap;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
@@ -24,6 +25,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use heptgon_api::{
     DiagnosticReport, EventPage, EventRecord, EventsQuery, ValuesQuery, valid_secret_name,
 };
+use heptgon_config::script::{Fault, MAX_STEPS};
 use heptgon_config::{ConfigError, EditError, Item, MAX_CONFIG_BYTES};
 use heptgon_core::epoch::{Epoch, EpochError};
 use heptgon_core::names::Segment;
@@ -260,6 +262,12 @@ pub const ROUTES: &[Route] = &[
         path: "/api/config/csv",
         session: true,
         handler: || post(config_csv).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
+    },
+    Route {
+        method: "POST",
+        path: "/api/config/script",
+        session: true,
+        handler: || post(config_script).layer(DefaultBodyLimit::max(MAX_CONFIG_BODY)),
     },
     Route {
         method: "POST",
@@ -1271,6 +1279,7 @@ impl FromRequestParts<AppState> for Writer {
             "/api/config/change" => "config-change",
             "/api/config/csv" => "config-csv",
             "/api/config/tia" => "config-tia",
+            "/api/config/script" => "config-script",
             "/api/config/test-read" => "config-test-read",
             "/api/config/browse" => "config-browse",
             "/api/secrets" => "secret-list",
@@ -1751,6 +1760,69 @@ async fn config_csv(
         Ok(serde_json::json!({ "points": points }))
     })
     .await
+}
+
+/// A script and the sample values to try it with.
+#[derive(Deserialize)]
+struct Script {
+    code: String,
+    inputs: BTreeMap<String, f64>,
+    /// Seconds between the runs.
+    #[serde(default)]
+    dt: f64,
+    /// How often it runs, to show what its states do.
+    #[serde(default = "once")]
+    runs: u8,
+}
+
+const fn once() -> u8 {
+    1
+}
+
+/// Most runs of one try.
+const MAX_RUNS: u8 = 100;
+
+/// Runs a script on sample values, so that it can be tried before it is saved.
+async fn config_script(
+    State(state): State<AppState>,
+    _: Writer,
+    Body(Script {
+        code,
+        inputs,
+        dt,
+        runs,
+    }): Body<Script>,
+) -> Result<Response, Failure> {
+    in_turn(&state, move || Ok(try_script(&code, &inputs, dt, runs))).await
+}
+
+fn try_script(
+    code: &str,
+    inputs: &BTreeMap<String, f64>,
+    dt: f64,
+    runs: u8,
+) -> Result<serde_json::Value, Unusable> {
+    let wrong = |message: String| Unusable::new("script", message);
+    if runs == 0 || runs > MAX_RUNS {
+        return Err(wrong(format!("runs are 1 to {MAX_RUNS}")));
+    }
+    let names: Vec<&str> = inputs.keys().map(String::as_str).collect();
+    let script = heptgon_config::script::compile(code, &names).map_err(wrong)?;
+    let samples: Vec<f64> = inputs.values().copied().collect();
+    let mut kept = script.initial_state();
+    let mut values = Vec::with_capacity(runs.into());
+    for run in 0..runs {
+        // As in the daemon: no time has passed at the first run.
+        let since = if run == 0 { 0.0 } else { dt };
+        let value = script.run(&samples, since, &mut kept).map_err(|fault| {
+            wrong(match fault {
+                Fault::NotFinite => "the result, a state or a condition is not a number".into(),
+                Fault::TooManySteps => format!("more than {MAX_STEPS} operations"),
+            })
+        })?;
+        values.push(value);
+    }
+    Ok(serde_json::json!({ "values": values }))
 }
 
 /// A file of TIA Portal, as the browser read it.

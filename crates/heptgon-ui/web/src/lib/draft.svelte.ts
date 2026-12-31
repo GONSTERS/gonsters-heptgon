@@ -25,6 +25,7 @@ export const UNTOUCHED = new Set([
   'file_unreadable',
   'file_unparsable',
   'new_secret_reference',
+  'scripts_admin',
   'invalid',
   'daemon_unreachable',
   'daemon_refused',

@@ -462,6 +462,28 @@ async fn the_file_its_versions_and_an_apply() {
     assert!(log().contains("action=config-apply"), "{}", log());
 }
 
+/// Only somebody with the file on the gateway says that it runs scripts.
+#[tokio::test]
+async fn the_web_page_cannot_turn_scripts_on() {
+    let ui = Ui::new().await;
+    for text in [
+        "node: { allow_scripts: true }",
+        "a: &n { allow_scripts: true }\nnode: { <<: *n }",
+    ] {
+        for page in [ui.check(text).await, ui.apply(text).await] {
+            page.is(422, "scripts_admin");
+        }
+        assert_eq!(ui.drafts_sent(), [""; 0], "{text}");
+        assert_eq!(ui.on_disk(), OLD);
+    }
+    ui.audited("config-apply", "scripts_admin").await;
+
+    // Once it is in the file, a draft keeps it.
+    std::fs::write(ui.file(), "node: { allow_scripts: true }").unwrap();
+    let page = ui.check("node: { allow_scripts: true }\na: 2").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+}
+
 #[tokio::test]
 async fn a_new_secret_reference_never_reaches_the_daemon() {
     let ui = Ui::new().await;
