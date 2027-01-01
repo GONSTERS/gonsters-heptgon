@@ -54,6 +54,8 @@
   }
 
   const configured = (sink: SinkReport) => gateway.config?.sinks.find((s) => s.id === sink.id);
+  // The status only tells the two MQTT kinds apart; the type is in the running config.
+  const typeOf = (sink: SinkReport) => configured(sink)?.type ?? sink.kind;
 
   function host(sink: SinkReport): Key | undefined {
     const { connected, sparkplug } = sink;
@@ -78,6 +80,7 @@
 {#snippet facts(output: Output, status: Status)}
   {const { sink, tank } = $derived(output)}
   {const url = $derived(configured(sink)?.url)}
+  {const mqtt = $derived(typeOf(sink).startsWith('mqtt-'))}
   {const primary = $derived(sink.sparkplug && host(sink))}
   {const { queue, sparkplug } = $derived(sink)}
   <div>
@@ -89,10 +92,10 @@
           <Mark state={output.state} />{state(output, status.now)}
         </dd>
       </div>
-      {#if url}{@render row(t('broker'), plain(url))}{/if}
+      {#if url}{@render row(t(mqtt ? 'broker' : 'destination'), plain(url))}{/if}
       {#if sink.last_error}{@render row(t('last_error'), plain(sink.last_error))}{/if}
       {@render row(t('connects'), number(sink.connects))}
-      {@render row(t('acked'), number(sink.acked))}
+      {@render row(t(mqtt ? 'acked' : 'acked_other'), number(sink.acked))}
     </dl>
   </div>
   <div>
@@ -109,7 +112,8 @@
   <div>
     <h3>{t('lost_values')}</h3>
     <dl>
-      {#each lost(sink) as [reason, n] (reason)}{@render row(lostLabel(reason), number(n))}
+      {#each lost(sink) as [reason, n] (reason)}
+        {@render row(!mqtt && reason === 'rejected' ? t('lost_rejected_other') : lostLabel(reason), number(n))}
       {:else}{@render row(t('number'), number(0))}{/each}
     </dl>
   </div>
@@ -151,7 +155,7 @@
       <section>
         <div>
           <h2>{plain(output.sink.id)}</h2>
-          <p class="soft">{KINDS[output.sink.kind] ?? output.sink.kind}</p>
+          <p class="soft">{KINDS[typeOf(output.sink)] ?? plain(typeOf(output.sink))}</p>
           {#if engineer}
             <p>
               <a class="l" href={editHash('sink', output.sink.id)}

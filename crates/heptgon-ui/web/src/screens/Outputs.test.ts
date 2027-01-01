@@ -52,6 +52,18 @@ const facts = (n: number) =>
     ]),
   );
 
+test('an output that is not MQTT is named by its type and has no broker', async () => {
+  const sinks = gateway.config!.sinks;
+  gateway.config = {
+    ...gateway.config!,
+    sinks: [{ ...sinks[0]!, type: 'opcua-server', url: 'opc.tcp://192.0.2.10:4840' }, ...sinks.slice(1)],
+  };
+  await open('brokerDown', (s) => (s.sinks[0]!.rejected = 7));
+  expect(words($('section .soft'))).toBe('OPC UA server');
+  expect(facts(0)).toMatchObject({ Address: 'opc.tcp://192.0.2.10:4840', 'Values confirmed': '1,170,000', Refused: '7' });
+  expect(Object.keys(facts(0)).join()).not.toContain('broker');
+});
+
 test('each output has its own section with what waits, what was lost and why', async () => {
   await open('brokerDown', (s) => {
     s.sinks[0]!.queue.dropped.size = 4200;

@@ -282,8 +282,8 @@ riwayat panjang, pakai tujuan seperti InfluxDB atau PostgreSQL.
 
 ### Tujuan
 
-Tiap broker: tersambung atau tidak, nilai yang menunggu, ruang terpakai, umur nilai tertua, dan
-nilai yang hilang beserta sebabnya.
+Tiap tujuan dengan jenisnya: tersambung atau tidak, alamatnya, nilai yang menunggu, ruang terpakai,
+umur nilai tertua, dan nilai yang hilang beserta sebabnya.
 
 ### Alarm
 
