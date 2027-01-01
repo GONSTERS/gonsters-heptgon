@@ -56,7 +56,7 @@ maintainer = "GONSTERS Lab UG and Heptgon contributors <barlian.gumay@gonsters.c
 section = "net"
 priority = "optional"
 extended-description = "Optional web UI of the Heptgon edge connectivity gateway. Read-only, with its own service, user and accounts."
-depends = "$auto, heptgon (= 1.4.1-1), adduser"
+depends = "$auto, heptgon (= 1.5.0-1), adduser"
 assets = [
     ["target/release/heptgon-ui", "usr/bin/", "755"],
     ["../../deploy/systemd/heptgon-ui.service", "usr/lib/systemd/system/", "644"],
@@ -91,4 +91,4 @@ assets = [
     { source = "../../THIRD-PARTY-LICENSES", dest = "/usr/share/doc/heptgon-ui/THIRD-PARTY-LICENSES", mode = "644", doc = true },
 ]
 [package.metadata.generate-rpm.requires]
-heptgon = "= 1.4.1"
+heptgon = "= 1.5.0"

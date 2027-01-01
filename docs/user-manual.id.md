@@ -174,7 +174,7 @@ dilaporkan pengguna ada di `docs/device-matrix.md`.
 
 ### Memperbarui gateway tanpa internet
 
-1. Di komputer yang punya internet: `deploy/offline/bundle.sh 1.4.1 deb amd64 heptgon-update`
+1. Di komputer yang punya internet: `deploy/offline/bundle.sh 1.5.0 deb amd64 heptgon-update`
    (ganti versi, `deb` atau `rpm`, dan `amd64` atau `arm64`).
 2. Salin folder `heptgon-update` ke gateway.
 3. Di gateway: `sudo ./heptgon-update/install.sh`. File diperiksa checksum-nya dulu; kalau tidak cocok,

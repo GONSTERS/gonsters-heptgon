@@ -1,6 +1,6 @@
 # Demo only: heptgond from the released .deb, so that nothing has to be compiled.
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS fetch
-ARG VERSION=1.4.1
+ARG VERSION=1.5.0
 ARG TARGETARCH
 ADD https://github.com/GONSTERS/gonsters-heptgon/releases/download/v${VERSION}/heptgon_${VERSION}-1_${TARGETARCH}.deb /tmp/heptgon.deb
 # Checksums of SHA256SUMS of that release. A new version needs new ones.
