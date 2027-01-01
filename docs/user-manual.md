@@ -1666,10 +1666,11 @@ again at zero when the gateway restarts.
 ### Certificates that expire soon
 
 From 30 days before the end, the gateway writes a warning to its log once a day for each certificate
-that the config names: the CA and client certificates of outputs and connections, and the OPC UA
-client certificate. The metric is `heptgon_certificate_expiry_timestamp_seconds`, and the alert rule
-`HeptgonCertificateExpiring` is in the alerts file. The certificate of the Heptgon web pages is not
-covered yet.
+that the config names: the CA and client certificates of outputs and connections, the OPC UA client
+certificate, and the certificate of the OPC UA server. The metric is
+`heptgon_certificate_expiry_timestamp_seconds`, and the alert rule `HeptgonCertificateExpiring` is in
+the alerts file. The certificate of the Heptgon web pages is not in this metric: `heptgon-ui` writes
+its own warning to its log (see "Check the certificate").
 
 ### Charts with Prometheus and Grafana
 
