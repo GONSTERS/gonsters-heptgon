@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::Deserialize;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_saphyr::NonFiniteFloatPolicy;
 
@@ -110,6 +111,32 @@ impl<'de> Visitor<'de> for Walk<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether `node.allow_scripts` of `text` is true, read as the loader reads it.
+///
+/// # Errors
+/// The text is not YAML, or the value is not a bool.
+pub fn allows_scripts(text: &str) -> Result<bool, ConfigError> {
+    #[derive(Deserialize, Default)]
+    struct Node {
+        #[serde(default)]
+        allow_scripts: bool,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(default)]
+        node: Option<Node>,
+    }
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ConfigError::single("", "file is larger than the limit"));
+    }
+    let options = serde_saphyr::options! {
+        non_finite_float_policy: NonFiniteFloatPolicy::AsString,
+    };
+    serde_saphyr::from_str_with_options::<File>(text, options)
+        .map(|file| file.node.unwrap_or_default().allow_scripts)
+        .map_err(|e| syntax_error(&e))
 }
 
 #[cfg(test)]

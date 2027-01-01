@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use heptgon_connector_sdk::push::{self, Subscription};
 use heptgon_connector_sdk::{
-    BrowseNode, Capabilities, Connector, ConnectorError, PointSpec, Reading,
+    BrowseNode, Capabilities, Connector, ConnectorError, Identity, PointSpec, Reading,
 };
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
@@ -639,6 +639,35 @@ impl Connector for OpcUaConnector {
             tx.close(ConnectorError::Connect("the session ended".into()));
         });
         Ok(subscription)
+    }
+
+    async fn identify(&mut self) -> Result<Identity, ConnectorError> {
+        let session = self.session()?;
+        // BuildInfo of the server: manufacturer, product name, software version.
+        let items: Vec<ReadValueId> = [2263u32, 2261, 2264]
+            .iter()
+            .map(|id| ReadValueId::new_value(NodeId::new(0, *id)))
+            .collect();
+        let values = tokio::time::timeout(
+            self.options.timeout,
+            session.read(&items, TimestampsToReturn::Neither, 0.0),
+        )
+        .await
+        .map_err(|_| ConnectorError::Timeout("read".into()))?
+        .map_err(|e| convert::error(e.status(), "read"))?;
+        let text = |i: usize| match values.get(i).and_then(|v| v.value.as_ref()) {
+            Some(opcua::types::Variant::String(s)) => s
+                .value()
+                .as_ref()
+                .and_then(|s| Identity::text(s.as_bytes())),
+            _ => None,
+        };
+        Ok(Identity {
+            vendor: text(0),
+            model: text(1),
+            firmware: text(2),
+            ..Identity::default()
+        })
     }
 
     async fn browse(&mut self) -> Result<Vec<BrowseNode>, ConnectorError> {

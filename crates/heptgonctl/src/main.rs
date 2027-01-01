@@ -4,6 +4,7 @@
 //! API (FR-M04): `status`, `connections`, `sinks`, `test-read`, `browse`, `reload` and `config`.
 
 mod backup;
+mod discover;
 mod support;
 
 #[cfg(test)]
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use heptgon_config::Config;
+use heptgon_config::catalogue::csv_field;
 
 /// Heptgon command-line management tool.
 #[derive(Debug, Parser)]
@@ -37,6 +39,14 @@ enum Command {
     },
     /// Print the JSON Schema of the config file.
     Schema,
+    /// List what a config publishes: topics, types and units, for those who consume the data.
+    Catalogue {
+        /// Path to the YAML config file.
+        file: PathBuf,
+        /// A CSV table, or an AsyncAPI 3.0 document.
+        #[arg(long, value_enum, default_value_t = CatalogueFormat::Csv)]
+        format: CatalogueFormat,
+    },
     /// Turn a point list into the `points:` block of a connection, on standard output.
     Import {
         #[command(flatten)]
@@ -57,6 +67,11 @@ enum Command {
         #[command(flatten)]
         api: Api,
     },
+    /// How well each point was read since the daemon started, as CSV: for a handover record.
+    Quality {
+        #[command(flatten)]
+        api: Api,
+    },
     /// List the sinks of the running daemon, or show one (with its queue).
     Sinks {
         /// Sink id. Without it all sinks are listed.
@@ -72,6 +87,28 @@ enum Command {
         points: Vec<String>,
         #[command(flatten)]
         api: Api,
+    },
+    /// Ask every connection's device what it is, read-only, and print CSV.
+    Inventory {
+        #[command(flatten)]
+        api: Api,
+    },
+    /// Look for devices on a private network, slowly and read-only, and print CSV.
+    Discover {
+        /// One address or a network, at most /24: 192.168.1.0/24.
+        target: String,
+        /// Look only for these. Default: all.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        protocol: Vec<discover::Protocol>,
+        /// A port other than the usual one, for example modbus=1502. Repeat for more.
+        #[arg(long, value_name = "PROTOCOL=PORT", value_parser = discover::port_override)]
+        port: Vec<(discover::Protocol, u16)>,
+        /// Pause before each connection, in milliseconds.
+        #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u64).range(100..=60_000))]
+        delay_ms: u64,
+        /// Longest wait for a connection or an answer, in milliseconds.
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(100..=10_000))]
+        timeout_ms: u64,
     },
     /// List the variables of a connection's source (OPC UA), read-only. Exit 1 if the connector cannot browse.
     Browse {
@@ -523,6 +560,55 @@ fn status(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     }
 }
 
+/// `quality`: one CSV line for each point.
+fn quality(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match call(api, "GET", "/v1/quality", None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    if api.json {
+        let _ = writeln!(out, "{}", escape_c1(&a.body));
+    } else {
+        render_quality(&a.json, out);
+    }
+    0
+}
+
+fn render_quality(report: &serde_json::Value, out: &mut dyn Write) {
+    let _ = writeln!(
+        out,
+        "since,connection,point,readings,good_percent,uncertain,bad,stale,outages"
+    );
+    // Quoted, and never taken as a formula by a spreadsheet.
+    let cell = |text: String| {
+        let guard = if text.starts_with(['=', '+', '-', '@']) {
+            "'"
+        } else {
+            ""
+        };
+        format!("\"{guard}{}\"", text.replace('"', "\"\""))
+    };
+    let since = text(report, "since").to_owned();
+    for p in items(&report["points"]) {
+        let n = |key: &str| p[key].as_u64().unwrap_or(0);
+        let (readings, uncertain, bad) = (n("readings"), n("uncertain"), n("bad"));
+        let good = if readings == 0 {
+            String::new()
+        } else {
+            let good = readings.saturating_sub(uncertain + bad);
+            format!("{:.2}", good as f64 * 100.0 / readings as f64)
+        };
+        let _ = writeln!(
+            out,
+            "{since},{},{},{readings},{good},{uncertain},{bad},{},{}",
+            cell(escape_c1(text(p, "connection"))),
+            cell(escape_c1(text(p, "point"))),
+            n("stale"),
+            n("outages")
+        );
+    }
+}
+
 /// `connections` and `sinks`: one or all.
 fn list(api: &Api, kind: &str, id: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let path = id.map_or(format!("/v1/{kind}"), |i| format!("/v1/{kind}/{i}"));
@@ -625,6 +711,47 @@ fn browse(api: &Api, id: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     0
 }
 
+/// One CSV line for each connection: what its device says it is.
+fn inventory(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let list = match call(api, "GET", "/v1/connections", None, &[], err) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let _ = writeln!(out, "connection,vendor,model,firmware,serial,name,note");
+    for connection in items(&list.json) {
+        let id = text(connection, "id");
+        // A connection that cannot tell is a line with a note, not the end of the list.
+        let refused = [404, 409, 429, 500, 501, 502];
+        let path = format!("/v1/connections/{id}/identity");
+        let a = match call(api, "GET", &path, None, &refused, err) {
+            Ok(a) => a,
+            Err(code) => return code,
+        };
+        let cell = |key: &str| {
+            a.json
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(String::new, csv_field)
+        };
+        let note = if a.code == 200 {
+            String::new()
+        } else {
+            cell("code")
+        };
+        let _ = writeln!(
+            out,
+            "{},{},{},{},{},{},{note}",
+            csv_field(id),
+            cell("vendor"),
+            cell("model"),
+            cell("firmware"),
+            cell("serial"),
+            cell("name"),
+        );
+    }
+    0
+}
+
 fn reload(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // 422 carries the diagnostics of the file, so it is handled here.
     let a = match call(api, "POST", "/v1/reload", None, &[422], err) {
@@ -683,13 +810,55 @@ fn show_config(api: &Api, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     0
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CatalogueFormat {
+    Csv,
+    Asyncapi,
+}
+
 fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match &cli.command {
         Command::Status { api } => status(api, out, err),
+        Command::Quality { api } => quality(api, out, err),
         Command::Connections { id, api } => list(api, "connections", id.as_deref(), out, err),
         Command::Sinks { id, api } => list(api, "sinks", id.as_deref(), out, err),
         Command::TestRead { id, points, api } => test_read(api, id, points, out, err),
         Command::Browse { id, api } => browse(api, id, out, err),
+        Command::Inventory { api } => inventory(api, out, err),
+        Command::Discover {
+            target,
+            protocol,
+            port,
+            delay_ms,
+            timeout_ms,
+        } => {
+            let hosts = match discover::hosts(target) {
+                Ok(hosts) => hosts,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    return EXIT_CONFIG;
+                }
+            };
+            let wanted = if protocol.is_empty() {
+                &discover::Protocol::ALL[..]
+            } else {
+                protocol
+            };
+            let ports = wanted
+                .iter()
+                .map(|p| {
+                    let chosen = port.iter().rev().find(|(q, _)| q == p);
+                    (*p, chosen.map_or_else(|| p.port(), |c| c.1))
+                })
+                .collect();
+            let search = discover::Search {
+                hosts,
+                ports,
+                delay: Duration::from_millis(*delay_ms),
+                timeout: Duration::from_millis(*timeout_ms),
+            };
+            discover::discover(&search, out, err)
+        }
         Command::Reload { api } => reload(api, out, err),
         Command::Config { api } => show_config(api, out, err),
         Command::Backup { out: file, dirs } => backup::backup(file, dirs, out, err),
@@ -703,6 +872,20 @@ fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             0
         }
         Command::Import { source, db_number } => import(source, *db_number, out, err),
+        Command::Catalogue { file, format } => match Config::load(file) {
+            Err(e) => {
+                let _ = writeln!(err, "{}", printable_lines(&e.to_string()));
+                EXIT_CONFIG
+            }
+            Ok(config) => {
+                let text = match format {
+                    CatalogueFormat::Csv => heptgon_config::catalogue::csv(&config),
+                    CatalogueFormat::Asyncapi => heptgon_config::catalogue::asyncapi(&config),
+                };
+                let _ = out.write_all(text.as_bytes());
+                0
+            }
+        },
         Command::Validate {
             file,
             check_secrets,
@@ -797,6 +980,27 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn lists_what_the_example_publishes() {
+        let (code, out, err) = exec(&["heptgonctl", "catalogue", &example()]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(
+            out.starts_with("data_topic,") && out.lines().count() > 1,
+            "{out}"
+        );
+        let (code, out, _) = exec(&[
+            "heptgonctl",
+            "catalogue",
+            &example(),
+            "--format",
+            "asyncapi",
+        ]);
+        assert!(
+            code == 0 && out.contains("\"asyncapi\": \"3.0.0\""),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1006,6 +1210,54 @@ mod tests {
     }
 
     #[test]
+    fn inventory_is_csv_that_no_spreadsheet_runs() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let daemon = std::thread::spawn(move || {
+            for (status, body) in [
+                ("200 OK", r#"[{"id":"plc1"},{"id":"sim01"}]"#),
+                (
+                    "200 OK",
+                    r#"{"connection":"plc1","model":"=cmd,1","firmware":"V4.5"}"#,
+                ),
+                (
+                    "501 Not Implemented",
+                    r#"{"error":"no","code":"not_supported"}"#,
+                ),
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = s.read(&mut request).unwrap();
+                write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let token = token_file("inventory", "tok");
+        let (code, out, err) = exec(&[
+            "heptgonctl",
+            "inventory",
+            "--addr",
+            &addr,
+            "--token-file",
+            token.to_str().unwrap(),
+        ]);
+        daemon.join().unwrap();
+        std::fs::remove_file(token).unwrap();
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            out,
+            "connection,vendor,model,firmware,serial,name,note\n\
+             plc1,,\"'=cmd,1\",V4.5,,,\n\
+             sim01,,,,,,not_supported\n"
+        );
+    }
+
+    #[test]
     fn connections_and_sinks_list_and_show_one() {
         let conns = r#"[{"id":"sim01","state":"online","since":"t","error_code":null,"points":4,"reads":9,"read_errors":{"timeout":2},"samples":{}}]"#;
         let (code, out, _, req) = against("200 OK", conns, &["connections"]);
@@ -1135,5 +1387,28 @@ mod answer_tests {
         assert!(read_answer(std::io::repeat(b'a'), 1 << 20, soon).is_err());
         assert_eq!(escape_c1("\"a\u{9b}b\u{7f}\""), "\"a\\u009bb\\u007f\"");
         assert_eq!(printable_lines("a\u{1b}[2J\nb"), "a\u{fffd}[2J\nb");
+    }
+
+    #[test]
+    fn the_quality_report_is_csv_that_a_spreadsheet_does_not_run() {
+        let report = serde_json::json!({
+            "since": "2026-01-01T00:00:00.000Z",
+            "points": [
+                {"connection": "c", "point": "=1+1", "readings": 8, "uncertain": 1, "bad": 1, "stale": 0, "outages": 1},
+                {"connection": "c", "point": "a/b", "readings": 0, "uncertain": 0, "bad": 0, "stale": 0, "outages": 0},
+            ],
+        });
+        let mut out = Vec::new();
+        super::render_quality(&report, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "2026-01-01T00:00:00.000Z,\"c\",\"'=1+1\",8,75.00,1,1,0,1"
+        );
+        assert_eq!(
+            lines[2],
+            "2026-01-01T00:00:00.000Z,\"c\",\"a/b\",0,,0,0,0,0"
+        );
     }
 }

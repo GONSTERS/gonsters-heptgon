@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use heptgon_connector_sdk::Identity;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -136,6 +137,61 @@ impl TcpLink {
             .await
             .map_err(|_| LinkError::Timeout)??;
         Ok(frame::parse_pdu(f, count, &pdu)?)
+    }
+
+    /// The vendor, product, revision and names a device reports (function 0x2B/0x0E).
+    pub(crate) async fn identify(&mut self) -> Result<Identity, LinkError> {
+        // The regular objects first; a device with only the basic ones refuses that.
+        let objects = match self.identification(0x02).await {
+            Err(LinkError::Exception(_)) => self.identification(0x01).await?,
+            other => other?,
+        };
+        let text = |id: u8| {
+            objects
+                .iter()
+                .find(|o| o.0 == id)
+                .and_then(|o| Identity::text(&o.1))
+        };
+        Ok(Identity {
+            vendor: text(0),
+            model: text(5).or_else(|| text(4)).or_else(|| text(1)),
+            firmware: text(2),
+            serial: None,
+            name: text(6),
+        })
+    }
+
+    async fn identification(&mut self, level: u8) -> Result<Vec<(u8, Vec<u8>)>, LinkError> {
+        // More answers than any device needs.
+        const MOST: usize = 8;
+        let mut found = Vec::new();
+        let mut object = 0;
+        for _ in 0..MOST {
+            self.tid = self.tid.wrapping_add(1);
+            let tid = self.tid;
+            let request = frame::identification_request(tid, self.unit, level, object);
+            let unit = self.unit;
+            let stream = &mut self.stream;
+            let io = async move {
+                let failed = |e: std::io::Error| LinkError::Io(e.to_string());
+                stream.write_all(&request).await.map_err(failed)?;
+                let mut header = [0u8; 7];
+                stream.read_exact(&mut header).await.map_err(failed)?;
+                let mut pdu = vec![0u8; frame::parse_mbap(header, tid, unit)?];
+                stream.read_exact(&mut pdu).await.map_err(failed)?;
+                Ok::<_, LinkError>(pdu)
+            };
+            let pdu = timeout(self.timeout, io)
+                .await
+                .map_err(|_| LinkError::Timeout)??;
+            let (objects, next) = frame::parse_identification(&pdu)?;
+            found.extend(objects);
+            match next {
+                Some(n) if n > object => object = n,
+                _ => return Ok(found),
+            }
+        }
+        Ok(found)
     }
 
     async fn close(mut self) {

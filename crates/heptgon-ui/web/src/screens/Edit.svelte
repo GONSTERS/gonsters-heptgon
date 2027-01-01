@@ -33,9 +33,9 @@
   let { kind, id }: { kind: 'connection' | 'sink'; id?: string } = $props();
 
   /** The sink types that the daemon knows. */
-  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'kafka'];
+  const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'file', 'amqp', 'opcua-server'];
   const MQTT = ['mqtt-json', 'mqtt-sparkplug'];
-  const PUSH = ['http-push', 'influxdb', 'postgresql', 'kafka'];
+  const PUSH = ['http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'amqp', 'opcua-server'];
   /** The types that take a setting, as the daemon checks it. A setting not listed is taken by all. */
   const ONLY: Record<string, string[]> = {
     client_id: MQTT,
@@ -53,7 +53,15 @@
     batch_max: PUSH,
     topic: ['kafka'],
     sasl: ['kafka'],
-    table: ['postgresql'],
+    table: ['postgresql', 'mssql'],
+    exchange: ['amqp'],
+    server_cert_file: ['opcua-server'],
+    server_key_file: ['opcua-server'],
+    application_uri: ['opcua-server'],
+    format: ['file'],
+    rotate_s: ['file'],
+    region: ['file'],
+    s3_endpoint: ['file'],
   };
   const takes = (type: string, key: string) => ONLY[key]?.includes(type) ?? true;
   const ROWS = 200;

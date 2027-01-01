@@ -54,8 +54,10 @@ const CONFIG = new Map<string, [Key, Key]>([
   ['config-change', ['audit_change', 'audit_change_not']],
   ['config-csv', ['audit_csv', 'audit_csv_not']],
   ['config-tia', ['audit_tia', 'audit_tia_not']],
+  ['config-script', ['audit_script', 'audit_script_not']],
   ['config-test-read', ['audit_test_read', 'audit_test_read_not']],
   ['config-browse', ['audit_browse', 'audit_browse_not']],
+  ['identity', ['audit_identity', 'audit_identity_not']],
   ['secret-list', ['audit_secrets', 'audit_secrets_not']],
   ['secret-set', ['audit_secret_set', 'audit_secret_set_not']],
   ['user-list', ['audit_users', 'audit_users_not']],
@@ -81,6 +83,7 @@ const CONFIG = new Map<string, [Key, Key]>([
 const ON_CONNECTION = new Map<string, [Key, Key]>([
   ['config-test-read', ['audit_test_read_of', 'audit_test_read_not_of']],
   ['config-browse', ['audit_browse_of', 'audit_browse_not_of']],
+  ['identity', ['audit_identity_of', 'audit_identity_not_of']],
   ['user-add', ['audit_user_add_of', 'audit_user_add_not_of']],
   ['user-change', ['audit_user_change_of', 'audit_user_change_not_of']],
   ['user-remove', ['audit_user_remove_of', 'audit_user_remove_not_of']],

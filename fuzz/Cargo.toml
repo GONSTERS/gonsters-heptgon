@@ -20,6 +20,7 @@ heptgon-connector-fins = { path = "../crates/connectors/fins" }
 heptgon-connector-file = { path = "../crates/connectors/file" }
 heptgon-connector-hostlink = { path = "../crates/connectors/hostlink" }
 heptgon-connector-iec104 = { path = "../crates/connectors/iec104" }
+heptgon-connector-knx = { path = "../crates/connectors/knx" }
 heptgon-connector-mbus = { path = "../crates/connectors/mbus" }
 heptgon-connector-mewtocol = { path = "../crates/connectors/mewtocol" }
 heptgon-connector-modbus = { path = "../crates/connectors/modbus" }
@@ -89,6 +90,13 @@ bench = false
 [[bin]]
 name = "mbus"
 path = "fuzz_targets/mbus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "knx"
+path = "fuzz_targets/knx.rs"
 test = false
 doc = false
 bench = false

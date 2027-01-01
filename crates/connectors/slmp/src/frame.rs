@@ -2,9 +2,11 @@
 //!
 //! The only request that can be built is batch read (command `0x0401`). There is no builder for
 //! any write, remote control or file command (FR-M07).
+use heptgon_connector_sdk::Identity;
 
 /// Batch read.
 const BATCH_READ: u16 = 0x0401;
+const READ_TYPE_NAME: u16 = 0x0101;
 /// Subheader of a 3E request and of its response.
 const REQUEST: [u8; 2] = [0x50, 0x00];
 const RESPONSE: [u8; 2] = [0xD0, 0x00];
@@ -60,6 +62,39 @@ pub(crate) fn batch_read(route: Route, timer: u16, r: Request) -> Vec<u8> {
     frame.extend(u16::try_from(body.len()).unwrap_or(0).to_le_bytes());
     frame.extend(body);
     frame
+}
+
+/// Builds "read type name": which CPU answers.
+pub(crate) fn type_name(route: Route, timer: u16) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(RESPONSE_HEAD + 6);
+    frame.extend(REQUEST);
+    frame.extend([route.network, route.station]);
+    frame.extend(route.module_io.to_le_bytes());
+    frame.push(0);
+    frame.extend(6u16.to_le_bytes());
+    frame.extend(timer.to_le_bytes());
+    frame.extend(READ_TYPE_NAME.to_le_bytes());
+    frame.extend(0u16.to_le_bytes());
+    frame
+}
+
+/// The answer to [`type_name`]: end code, 16 characters of model name, model code.
+pub(crate) fn parse_type_name(body: &[u8]) -> Result<Identity, FrameError> {
+    let Some((end, data)) = body.split_first_chunk::<2>() else {
+        return Err(FrameError::Malformed("response has no end code".into()));
+    };
+    let end = u16::from_le_bytes(*end);
+    if end != 0 {
+        return Err(FrameError::EndCode(end));
+    }
+    let Some(name) = data.first_chunk::<16>() else {
+        return Err(FrameError::Malformed("short type name".into()));
+    };
+    Ok(Identity {
+        vendor: Some("Mitsubishi Electric".to_owned()),
+        model: Identity::text(name),
+        ..Identity::default()
+    })
 }
 
 /// Checks the fixed part of a response and returns how many bytes follow.

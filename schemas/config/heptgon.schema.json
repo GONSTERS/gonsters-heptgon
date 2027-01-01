@@ -275,6 +275,17 @@
           "default": null,
           "minimum": 0
         },
+        "knx": {
+          "description": "`knx` connections only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawKnx"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "max_batch": {
           "type": [
             "integer",
@@ -627,6 +638,45 @@
       },
       "additionalProperties": false
     },
+    "RawEmail": {
+      "description": "The mail server that sends each problem.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "description": "`smtps://host:465` (TLS) or `smtp://host:587` (STARTTLS).",
+          "type": "string"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "from",
+        "to"
+      ]
+    },
     "RawFile": {
       "description": "A file under the ingest directory (read only).",
       "type": "object",
@@ -637,6 +687,11 @@
             "string",
             "null"
           ]
+        },
+        "replay": {
+          "description": "Plays a recording back: a CSV of the file output.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
@@ -883,6 +938,79 @@
         },
         "port": {
           "description": "Default 2404.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawKnx": {
+      "description": "KNXnet/IP interface, used for tunnelling.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "description": "UDP port. Default 3671.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "read_at_start": {
+          "description": "Ask the bus once for each group address after connecting. Default false: listen only.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawLimits": {
+      "description": "The alarm limits of a numeric point.",
+      "type": "object",
+      "properties": {
+        "high": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "hysteresis": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "low": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "severity": {
           "type": [
             "integer",
             "null"
@@ -1295,6 +1423,11 @@
     "RawNode": {
       "type": "object",
       "properties": {
+        "allow_scripts": {
+          "description": "Allows points that are computed by a script.",
+          "type": "boolean",
+          "default": false
+        },
         "api": {
           "anyOf": [
             {
@@ -1320,6 +1453,17 @@
         },
         "id": {
           "type": "string"
+        },
+        "notify": {
+          "description": "A webhook that is told about problems.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawNotify"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "site": {
           "type": "string"
@@ -1352,6 +1496,102 @@
         "id",
         "enterprise",
         "site"
+      ]
+    },
+    "RawNotify": {
+      "description": "Where problems of the gateway are reported.",
+      "type": "object",
+      "properties": {
+        "after_s": {
+          "description": "Seconds a connection or output must be down: 10 to 86400, default 60.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "ca_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "email": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawEmail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "token": {
+          "description": "Sent to the webhook as a bearer token; only with `https` or to this host.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "url": {
+          "description": "Webhook: `https://host/path`, or `http://` on a trusted network.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawOee": {
+      "description": "OEE and downtime (ADR-0059). Each input is `<path>` or `<connection>:<path>`.",
+      "type": "object",
+      "properties": {
+        "good": {
+          "description": "A counter of good parts.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ideal_cycle_s": {
+          "description": "Seconds that one part takes at full speed.",
+          "type": "number",
+          "format": "double"
+        },
+        "reset": {
+          "description": "When this changes, for example the number of the shift, everything starts at zero.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "running": {
+          "description": "True or not zero while the machine produces.",
+          "type": "string"
+        },
+        "total": {
+          "description": "A counter of all parts.",
+          "type": "string"
+        },
+        "value": {
+          "description": "`oee`, `availability`, `performance`, `quality`, `run_s`, `down_s` or `stops`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "running",
+        "total",
+        "ideal_cycle_s",
+        "value"
       ]
     },
     "RawOpcUa": {
@@ -1601,6 +1841,17 @@
             }
           ]
         },
+        "alarm": {
+          "description": "Alarms when the value is above `high` or below `low` (FR-C10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "bit": {
           "type": [
             "integer",
@@ -1673,6 +1924,17 @@
           "default": null,
           "minimum": 0
         },
+        "oee": {
+          "description": "OEE or downtime of a machine, from its signals.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawOee"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
           "type": "string"
         },
@@ -1701,6 +1963,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RawScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "script": {
+          "description": "Computes the point with a script from other points. Needs `node.allow_scripts`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawScript"
             },
             {
               "type": "null"
@@ -1993,6 +2266,28 @@
       },
       "additionalProperties": false
     },
+    "RawScript": {
+      "description": "A point computed by a script (ADR-0058).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The script.",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "The name the script uses, and the point: `<path>` or `<connection>:<path>`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "inputs",
+        "code"
+      ]
+    },
     "RawSim": {
       "type": "object",
       "properties": {
@@ -2062,8 +2357,16 @@
           ],
           "default": null
         },
+        "application_uri": {
+          "description": "`opcua-server` only: default `urn:heptgon:<node id>`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "batch_max": {
-          "description": "`http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
+          "description": "`http-push`, `influxdb`, `postgresql`, `mssql`, `kafka`, `amqp` and `opcua-server`: most messages in one request or statement,\n1 to 1000 (default 100 for `http-push`, else 500).",
           "type": [
             "integer",
             "null"
@@ -2105,6 +2408,22 @@
         },
         "edge_node_id": {
           "description": "`mqtt-sparkplug` only: edge node id (default the node id).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "exchange": {
+          "description": "`amqp` only: an existing exchange (default `amq.topic`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "format": {
+          "description": "`file` only: `csv` (default) or `parquet`.",
           "type": [
             "string",
             "null"
@@ -2192,6 +2511,14 @@
           "default": null,
           "minimum": 0
         },
+        "region": {
+          "description": "`file` with `s3://` only: the region the request is signed for, like `eu-central-1`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "retain": {
           "type": [
             "boolean",
@@ -2207,6 +2534,24 @@
           ],
           "default": null
         },
+        "rotate_s": {
+          "description": "`file` only: a file is finished this many seconds after its first sample, 10 to 86400\n(default 300).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "s3_endpoint": {
+          "description": "`file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "sasl": {
           "description": "`kafka` only: `plain` (default), `scram-sha-256` or `scram-sha-512`.",
           "type": [
@@ -2215,8 +2560,24 @@
           ],
           "default": null
         },
+        "server_cert_file": {
+          "description": "`opcua-server` only: PEM or DER certificate of the server. Its subject alternative names\nmust hold `application_uri`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "server_key_file": {
+          "description": "`opcua-server` only: the RSA private key of that certificate, PEM, not encrypted.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "table": {
-          "description": "`postgresql` only: `table` or `schema.table` (default `heptgon_samples`).",
+          "description": "`postgresql` and `mssql` only: `table` or `schema.table` (default `heptgon_samples`).",
           "type": [
             "string",
             "null"

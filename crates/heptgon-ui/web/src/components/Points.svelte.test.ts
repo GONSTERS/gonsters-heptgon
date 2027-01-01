@@ -107,3 +107,15 @@ test('filter is offered with the other preprocessing, one column for each of its
   expect(heads).toEqual(expect.arrayContaining(['filter.of', 'filter.function', 'filter.samples', 'filter.tau_s']));
   localStorage.clear();
 });
+
+test('a script is edited for one point and is not a column', () => {
+  const props = show([{ path: 'total', address: '', type: 'float64' }]);
+  expect(document.querySelector('thead')!.textContent).not.toContain('script');
+  button('Script row 1').click();
+  flushSync();
+  const code = document.querySelector<HTMLTextAreaElement>('#script-code')!;
+  code.value = '1';
+  code.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  expect(props.points).toEqual([{ path: 'total', type: 'float64', script: { inputs: {}, code: '1' } }]);
+});

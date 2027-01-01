@@ -17,7 +17,9 @@ mod usm;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use heptgon_connector_sdk::{Capabilities, Connector, ConnectorError, PointSpec, Reading};
+use heptgon_connector_sdk::{
+    Capabilities, Connector, ConnectorError, Identity, PointSpec, Reading,
+};
 use heptgon_core::epoch::Epoch;
 use heptgon_core::quality::QualityReason;
 use heptgon_core::value::DataType;
@@ -89,6 +91,17 @@ pub struct SnmpOptions {
     /// Longest wait for one answer, repeats included.
     pub timeout: Duration,
 }
+
+/// sysDescr, sysName, then manufacturer, model, firmware, software and serial of entity 1.
+const IDENTITY_OIDS: [&str; 7] = [
+    "1.3.6.1.2.1.1.1.0",
+    "1.3.6.1.2.1.1.5.0",
+    "1.3.6.1.2.1.47.1.1.1.1.12.1",
+    "1.3.6.1.2.1.47.1.1.1.1.13.1",
+    "1.3.6.1.2.1.47.1.1.1.1.9.1",
+    "1.3.6.1.2.1.47.1.1.1.1.10.1",
+    "1.3.6.1.2.1.47.1.1.1.1.11.1",
+];
 
 #[derive(Debug)]
 struct Link {
@@ -352,6 +365,37 @@ impl Connector for SnmpConnector {
 
     async fn disconnect(&mut self) {
         self.link.get_mut().take();
+    }
+
+    async fn identify(&mut self) -> Result<Identity, ConnectorError> {
+        let mut guard = self.link.lock().await;
+        let Some(mut link) = guard.take() else {
+            return Err(ConnectorError::Connect("not connected".into()));
+        };
+        // MIB-2 system, then the first entity of ENTITY-MIB. An object the agent lacks is
+        // only absent from the answer.
+        let oids: Vec<Vec<u8>> = IDENTITY_OIDS.iter().filter_map(|o| ber::oid(o)).collect();
+        let oids: Vec<&[u8]> = oids.iter().map(Vec::as_slice).collect();
+        let answer = link.get(&self.options.security, &oids).await?;
+        *guard = Some(link);
+        if answer.error_status != 0 {
+            return Err(ConnectorError::Protocol(
+                "the agent refused the request".into(),
+            ));
+        }
+        let text = |i: usize| {
+            let oid = oids.get(i)?;
+            let (_, tag, value) = answer.binds.iter().find(|b| b.0 == *oid)?;
+            // 0x04 is an octet string.
+            (*tag == 0x04).then(|| Identity::text(value)).flatten()
+        };
+        Ok(Identity {
+            vendor: text(2),
+            model: text(3).or_else(|| text(0)),
+            firmware: text(4).or_else(|| text(5)),
+            serial: text(6),
+            name: text(1),
+        })
     }
 
     async fn read(&self, points: &[PointSpec]) -> Result<Vec<Reading>, ConnectorError> {

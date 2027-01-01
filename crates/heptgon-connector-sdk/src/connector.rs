@@ -142,6 +142,38 @@ pub struct BrowseNode {
     pub data_type: Option<DataType>,
 }
 
+/// What a device says it is. Every field comes from the device and is untrusted text.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Identity {
+    /// Manufacturer.
+    pub vendor: Option<String>,
+    /// Model, product name or order number.
+    pub model: Option<String>,
+    /// Firmware or software version.
+    pub firmware: Option<String>,
+    /// Serial number.
+    pub serial: Option<String>,
+    /// The name somebody gave the device.
+    pub name: Option<String>,
+}
+
+impl Identity {
+    /// The longest text kept of one field.
+    pub const MAX_FIELD: usize = 128;
+
+    /// One field as a device sent it: control characters out, spaces trimmed, length capped.
+    /// `None` when nothing is left.
+    #[must_use]
+    pub fn text(raw: &[u8]) -> Option<String> {
+        let kept: String = String::from_utf8_lossy(raw)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        let kept: String = kept.trim().chars().take(Self::MAX_FIELD).collect();
+        (!kept.is_empty()).then_some(kept)
+    }
+}
+
 /// Connector health, for the status API.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Health {
@@ -203,6 +235,14 @@ pub trait Connector: Send + Sync + 'static {
     /// The default returns [`ConnectorError::Unsupported`].
     fn browse(&mut self) -> impl Future<Output = Result<Vec<BrowseNode>, ConnectorError>> + Send {
         async { Err(ConnectorError::Unsupported("browse".into())) }
+    }
+
+    /// Asks the connected device what it is. Optional, and only a read.
+    ///
+    /// # Errors
+    /// The default returns [`ConnectorError::Unsupported`].
+    fn identify(&mut self) -> impl Future<Output = Result<Identity, ConnectorError>> + Send {
+        async { Err(ConnectorError::Unsupported("identify".into())) }
     }
 
     /// Current health.

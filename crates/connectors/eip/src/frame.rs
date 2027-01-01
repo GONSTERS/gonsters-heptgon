@@ -4,6 +4,8 @@
 //! it: Multiple Service Packet (`0x0A`) and Unconnected Send (`0x52`). There is no builder for
 //! Write Tag, reset, run, stop or any other service (FR-M07).
 
+use heptgon_connector_sdk::Identity;
+
 const READ_TAG: u8 = 0x4C;
 /// Get Instance Attribute List, of the Symbol class: the names and types of the tags.
 const LIST_SYMBOLS: u8 = 0x55;
@@ -13,6 +15,8 @@ const UNCONNECTED_SEND: u8 = 0x52;
 pub(crate) const REGISTER_SESSION: u16 = 0x65;
 pub(crate) const UNREGISTER_SESSION: u16 = 0x66;
 pub(crate) const SEND_RR_DATA: u16 = 0x6F;
+/// Asks a device what it is. Needs no session.
+pub(crate) const LIST_IDENTITY: u16 = 0x63;
 /// Bytes of the encapsulation header.
 pub(crate) const HEADER: usize = 24;
 /// Largest encapsulation data accepted.
@@ -70,6 +74,29 @@ pub(crate) fn header(
 
 /// Data of `RegisterSession`: protocol version 1, no options.
 pub(crate) const REGISTER_DATA: [u8; 4] = [1, 0, 0, 0];
+
+/// The identity item of a `ListIdentity` answer (CIP Identity object).
+pub(crate) fn parse_identity(data: &[u8]) -> Result<Identity, FrameError> {
+    // Item count, item type, length, encapsulation version and socket address come first.
+    let item = data.get(..4).filter(|h| h[2..4] == [0x0C, 0x00]);
+    let body = item.and_then(|_| data.get(24..));
+    let Some(fixed) = body.and_then(|b| b.first_chunk::<15>()) else {
+        return Err(bad("no identity in the answer"));
+    };
+    let vendor = u16::from_le_bytes([fixed[0], fixed[1]]);
+    let serial = u32::from_le_bytes([fixed[10], fixed[11], fixed[12], fixed[13]]);
+    let name = body.and_then(|b| b.get(15..15 + usize::from(fixed[14])));
+    Ok(Identity {
+        vendor: Some(match vendor {
+            1 => "Rockwell Automation / Allen-Bradley".to_owned(),
+            other => format!("CIP vendor {other}"),
+        }),
+        model: name.and_then(Identity::text),
+        firmware: Some(format!("{}.{}", fixed[6], fixed[7])),
+        serial: Some(format!("{serial:08X}")),
+        name: None,
+    })
+}
 
 fn read_tag(path: &[u8]) -> Vec<u8> {
     let mut m = vec![READ_TAG, u8::try_from(path.len() / 2).unwrap_or(0)];
@@ -280,6 +307,23 @@ mod tests {
             let mut h = [0u8; HEADER];
             h.copy_from_slice(&head);
             let _ = header(&h, SEND_RR_DATA, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod identity_bytes {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..400)) {
+            let _ = parse_identity(&bytes);
+            let mut answer = vec![1, 0, 0x0C, 0];
+            answer.extend(&bytes);
+            let _ = parse_identity(&answer);
         }
     }
 }

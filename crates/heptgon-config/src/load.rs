@@ -17,21 +17,24 @@ use crate::expression;
 use crate::model::FaultWindow;
 use crate::model::StandbyConfig;
 use crate::model::{
-    AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, ProcessorSettings,
-    SaslMechanism,
+    AggregateFunction, Derived, Edge, FilterFunction, InputRef, KafkaSettings, OeeValue,
+    ProcessorSettings, SaslMechanism,
 };
+use crate::model::{AmqpSettings, FileSinkSettings, FileSinkTarget, OpcUaServerSettings};
 use crate::model::{
     ApiConfig, BrokerUrl, Config, ConnectionConfig, ConnectorKind, DEFAULT_FSYNC_INTERVAL_MS,
     DEFAULT_HEARTBEAT_S, DEFAULT_INFLIGHT, DEFAULT_INTERVAL_MS, DEFAULT_MAX_BATCH,
     DEFAULT_QUEUE_AGE_S, DEFAULT_QUEUE_BYTES, DEFAULT_REBIRTH_MIN_INTERVAL_S,
     DEFAULT_REPLAY_MAX_MSGS_PER_S, DEFAULT_TIMEOUT_MS, DatabaseSettings, Deadband, FsyncPolicy,
-    HttpPushSettings, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES, MqttVersion, NodeConfig,
-    OverflowPolicy, PointConfig, QueueSettings, Range, Scale, ScheduleSettings, SimSettings,
-    SinkConfig, SinkKind, SparkplugSettings, TimeConfig, TransformSettings,
+    HttpPushSettings, LimitSettings, MAX_INTERVAL_MS, MIN_INTERVAL_MS, MIN_QUEUE_BYTES,
+    MqttVersion, NodeConfig, OverflowPolicy, PointConfig, QueueSettings, Range, Scale,
+    ScheduleSettings, SimSettings, SinkConfig, SinkKind, SparkplugSettings, TimeConfig,
+    TransformSettings,
 };
+use crate::model::{EmailSettings, NotifySettings, SmtpSecurity, WebhookSettings};
 use crate::raw::{
-    RawAggregate, RawConfig, RawConnection, RawFilter, RawNode, RawPoint, RawProcessor, RawQueue,
-    RawSample, RawSim, RawSink,
+    RawAggregate, RawConfig, RawConnection, RawEmail, RawFilter, RawNode, RawOee, RawPoint,
+    RawProcessor, RawQueue, RawSample, RawScript, RawSim, RawSink,
 };
 use crate::secret::SecretRef;
 
@@ -282,6 +285,7 @@ fn validate(raw: &RawConfig, mut problems: Problems) -> Result<Config, ConfigErr
 
     check_inputs(&raw.connections, &connections, &mut problems);
     check_cycles(&connections, &mut problems);
+    check_scripts_allowed(node.as_ref(), &connections, &mut problems);
     check_sparkplug_identities(&sinks, &raw.connections, &connections, &mut problems);
     check_ingest_namespaces(node.as_ref(), &raw.connections, &connections, &mut problems);
 
@@ -486,6 +490,137 @@ fn validate_node(raw: &RawNode, problems: &mut Problems) -> Option<NodeConfig> {
         api: api?,
         time: time?,
         standby: validate_standby(raw, problems),
+        notify: validate_notify(raw, problems),
+        allow_scripts: raw.allow_scripts,
+    })
+}
+
+fn validate_notify(raw: &RawNode, problems: &mut Problems) -> Option<NotifySettings> {
+    let notify = raw.notify.as_ref()?;
+    if notify.url.is_none() && notify.email.is_none() {
+        let why = "set url (a webhook), email or both";
+        problems.add::<()>("node.notify".into(), None, why);
+    }
+    let after = notify.after_s.unwrap_or(60);
+    if !(10..=86_400).contains(&after) {
+        let why = format!("after_s {after} is out of range; expected 10 to 86400");
+        problems.add::<()>("node.notify.after_s".into(), None, why);
+    }
+    Some(NotifySettings {
+        webhook: notify
+            .url
+            .as_ref()
+            .and_then(|url| validate_webhook(url, notify.token.as_ref(), problems)),
+        email: notify
+            .email
+            .as_ref()
+            .and_then(|email| validate_email(email, problems)),
+        ca_file: notify.ca_file.as_ref().map(|p| PathBuf::from(&p.value)),
+        after: Duration::from_secs(after),
+    })
+}
+
+fn secret(path: &str, value: &Spanned<String>, problems: &mut Problems) -> Option<SecretRef> {
+    match SecretRef::parse(&value.value) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            problems.add(path.into(), Some(value), e.to_string());
+            None
+        }
+    }
+}
+
+fn validate_webhook(
+    url: &Spanned<String>,
+    token: Option<&Spanned<String>>,
+    problems: &mut Problems,
+) -> Option<WebhookSettings> {
+    let (server, path) = match parse_http_url(&url.value) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            problems.add("node.notify.url".into(), Some(url), message);
+            return None;
+        }
+    };
+    if token.is_some() && server.leaks_passwords() {
+        let why = "a token goes only over https, or to this host";
+        problems.add("node.notify.url".into(), Some(url), why);
+    }
+    Some(WebhookSettings {
+        url: server,
+        path,
+        token: token.and_then(|t| secret("node.notify.token", t, problems)),
+    })
+}
+
+/// A mail address that can go into a command and a header as it is.
+fn is_address(text: &str) -> bool {
+    text.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && text
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !"<>,;\"".contains(c))
+}
+
+fn validate_email(raw: &RawEmail, problems: &mut Problems) -> Option<EmailSettings> {
+    let at = "node.notify.email";
+    let (implicit, rest, default_port) = if let Some(rest) = raw.url.value.strip_prefix("smtps://")
+    {
+        (true, rest, 465)
+    } else if let Some(rest) = raw.url.value.strip_prefix("smtp://") {
+        (false, rest, 587)
+    } else {
+        let why = "expected a URL like smtps://host:465 or smtp://host:587";
+        problems.add(format!("{at}.url"), Some(&raw.url), why);
+        return None;
+    };
+    // Host and port are read as those of a broker.
+    let mut server = match parse_url(&format!("mqtt://{rest}")) {
+        Ok(server) => server,
+        Err(message) => {
+            problems.add(format!("{at}.url"), Some(&raw.url), message);
+            return None;
+        }
+    };
+    let given = rest
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        server.port = default_port;
+    }
+    let security = if implicit {
+        SmtpSecurity::Tls
+    } else if server.leaks_passwords() {
+        SmtpSecurity::StartTls
+    } else {
+        SmtpSecurity::Plain
+    };
+    let login = match (&raw.username, &raw.password) {
+        (Some(user), Some(password)) => {
+            secret(&format!("{at}.password"), password, problems).map(|p| (user.clone(), p))
+        }
+        (None, None) => None,
+        _ => {
+            let why = "set username and password together";
+            problems.add::<()>(at.into(), None, why);
+            None
+        }
+    };
+    if !is_address(&raw.from) {
+        let why = "from is not a mail address";
+        problems.add::<()>(format!("{at}.from"), None, why);
+    }
+    if raw.to.is_empty() || !raw.to.iter().all(|a| is_address(a)) {
+        let why = "to needs one or more mail addresses";
+        problems.add::<()>(format!("{at}.to"), None, why);
+    }
+    Some(EmailSettings {
+        host: server.host,
+        port: server.port,
+        security,
+        login,
+        from: raw.from.clone(),
+        to: raw.to.clone(),
     })
 }
 
@@ -658,13 +793,17 @@ fn validate_sink(
         "http-push" => Some(SinkKind::HttpPush),
         "influxdb" => Some(SinkKind::InfluxDb),
         "postgresql" => Some(SinkKind::Postgres),
+        "mssql" => Some(SinkKind::Mssql),
         "kafka" => Some(SinkKind::Kafka),
+        "file" => Some(SinkKind::File),
+        "amqp" => Some(SinkKind::Amqp),
+        "opcua-server" => Some(SinkKind::OpcUaServer),
         other => {
             problems.add(
                 format!("{base}.type"),
                 Some(&raw.kind),
                 format!(
-                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"
+                    "unknown sink type '{other}'; expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file, amqp or opcua-server"
                 ),
             );
             None
@@ -672,11 +811,13 @@ fn validate_sink(
     };
 
     let http_kind = matches!(kind, Some(SinkKind::HttpPush | SinkKind::InfluxDb));
+    let file = validate_file(&base, raw, kind, problems);
     let parsed =
         match kind {
-            Some(SinkKind::Postgres) => {
-                parse_database_url(&raw.url.value).map(|(url, name)| (url, Some(name)))
-            }
+            Some(SinkKind::Postgres) => parse_database_url(&raw.url.value, "postgresql", 5432)
+                .map(|(url, name)| (url, Some(name))),
+            Some(SinkKind::Mssql) => parse_database_url(&raw.url.value, "mssql", 1433)
+                .map(|(url, name)| (url, Some(name))),
             Some(SinkKind::InfluxDb) => parse_http_url(&raw.url.value).and_then(|(url, path)| {
                 if path.starts_with('/') && path.len() > 1 && !path.starts_with("/?") {
                     Ok((url, Some(path)))
@@ -686,6 +827,16 @@ fn validate_sink(
                 }
             }),
             Some(SinkKind::Kafka) => parse_kafka_url(&raw.url.value).map(|url| (url, None)),
+            Some(SinkKind::Amqp) => {
+                parse_amqp_url(&raw.url.value).map(|(url, vhost)| (url, Some(vhost)))
+            }
+            Some(SinkKind::OpcUaServer) => parse_opcua_url(&raw.url.value).map(|url| (url, None)),
+            // Read by `validate_file`, which has reported what is wrong with it.
+            Some(SinkKind::File) => Ok((
+                file.as_ref()
+                    .map_or_else(folder_url, |(url, _)| url.clone()),
+                None,
+            )),
             _ if http_kind => parse_http_url(&raw.url.value).map(|(url, path)| (url, Some(path))),
             _ => parse_url(&raw.url.value).map(|url| (url, None)),
         };
@@ -760,14 +911,25 @@ fn validate_sink(
         ok = false;
     }
 
-    if raw.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
+    if raw.ca_file.is_some() && kind == Some(SinkKind::OpcUaServer) {
+        problems.add::<()>(
+            format!("{base}.ca_file"),
+            None,
+            "ca_file is not used by type opcua-server",
+        );
+        ok = false;
+    } else if raw.ca_file.is_some() && url.as_ref().is_some_and(|u| !u.tls) {
         problems.add(
             format!("{base}.ca_file"),
             Some(&raw.url),
             match kind {
                 Some(SinkKind::HttpPush | SinkKind::InfluxDb) => "ca_file needs an https:// URL",
-                Some(SinkKind::Postgres) => "ca_file needs TLS: remove sslmode=disable",
+                Some(SinkKind::Postgres | SinkKind::Mssql) => {
+                    "ca_file needs TLS: remove sslmode=disable"
+                }
                 Some(SinkKind::Kafka) => "ca_file needs a kafkas:// URL",
+                Some(SinkKind::Amqp) => "ca_file needs an amqps:// URL",
+                Some(SinkKind::File) => "ca_file needs s3:// without an http:// s3_endpoint",
                 _ => "ca_file needs an mqtts:// URL",
             },
         );
@@ -856,13 +1018,23 @@ fn validate_sink(
             None
         }
         Some(
-            other
-            @ (SinkKind::HttpPush | SinkKind::InfluxDb | SinkKind::Postgres | SinkKind::Kafka),
+            other @ (SinkKind::HttpPush
+            | SinkKind::InfluxDb
+            | SinkKind::Postgres
+            | SinkKind::Mssql
+            | SinkKind::Kafka
+            | SinkKind::File
+            | SinkKind::Amqp
+            | SinkKind::OpcUaServer),
         ) => {
             let type_name = match other {
                 SinkKind::HttpPush => "http-push",
                 SinkKind::InfluxDb => "influxdb",
                 SinkKind::Kafka => "kafka",
+                SinkKind::Mssql => "mssql",
+                SinkKind::File => "file",
+                SinkKind::Amqp => "amqp",
+                SinkKind::OpcUaServer => "opcua-server",
                 _ => "postgresql",
             };
             for (key, set) in [
@@ -888,11 +1060,99 @@ fn validate_sink(
                     ok = false;
                 }
             }
-            if other == SinkKind::Postgres && raw.username.is_none() {
+            let database = matches!(other, SinkKind::Postgres | SinkKind::Mssql);
+            if database && raw.username.is_none() {
                 problems.add::<()>(format!("{base}.username"), None, "username is required");
                 ok = false;
             }
-            if other != SinkKind::Postgres
+            if other == SinkKind::Mssql && raw.client_cert_file.is_some() {
+                problems.add::<()>(
+                    format!("{base}.client_cert_file"),
+                    None,
+                    "client_cert_file is not used by type mssql",
+                );
+                ok = false;
+            }
+            if other == SinkKind::File {
+                let s3 = matches!(
+                    file.as_ref().map(|(_, f)| &f.target),
+                    Some(FileSinkTarget::S3 { .. })
+                );
+                if s3 && (raw.username.is_none() || raw.password.is_none()) {
+                    problems.add::<()>(
+                        format!("{base}.password"),
+                        None,
+                        "s3 needs the access key id as username and the secret key as password",
+                    );
+                    ok = false;
+                }
+                if !s3 && (raw.username.is_some() || raw.password.is_some()) {
+                    problems.add::<()>(
+                        format!("{base}.username"),
+                        None,
+                        "a folder takes no username and password",
+                    );
+                    ok = false;
+                }
+                for (key, set) in [
+                    ("client_cert_file", raw.client_cert_file.is_some()),
+                    ("batch_max", raw.batch_max.is_some()),
+                ] {
+                    if set {
+                        problems.add::<()>(
+                            format!("{base}.{key}"),
+                            None,
+                            format!("{key} is not used by type file"),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            if other == SinkKind::OpcUaServer {
+                if raw.client_cert_file.is_some() {
+                    problems.add::<()>(
+                        format!("{base}.client_cert_file"),
+                        None,
+                        "client_cert_file is not used by type opcua-server",
+                    );
+                    ok = false;
+                }
+                for (key, set) in [
+                    ("username", raw.username.is_some()),
+                    ("password", raw.password.is_some()),
+                    ("server_cert_file", raw.server_cert_file.is_some()),
+                    ("server_key_file", raw.server_key_file.is_some()),
+                ] {
+                    if !set {
+                        problems.add::<()>(
+                            format!("{base}.{key}"),
+                            None,
+                            format!("{key} is required"),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            if other == SinkKind::Amqp {
+                if raw.client_cert_file.is_some() {
+                    problems.add::<()>(
+                        format!("{base}.client_cert_file"),
+                        None,
+                        "client_cert_file is not used by type amqp",
+                    );
+                    ok = false;
+                }
+                if raw.username.is_some() != raw.password.is_some() {
+                    problems.add::<()>(
+                        format!("{base}.password"),
+                        None,
+                        "amqp takes a username and a password together",
+                    );
+                    ok = false;
+                }
+            }
+            if !database
+                && other != SinkKind::File
                 && (raw.password.is_some() || raw.username.is_some())
                 && url.as_ref().is_some_and(|u| !u.tls)
             {
@@ -901,6 +1161,8 @@ fn validate_sink(
                     Some(&raw.url),
                     if other == SinkKind::Kafka {
                         "credentials are only sent over kafkas://"
+                    } else if other == SinkKind::Amqp {
+                        "credentials are only sent over amqps://"
                     } else {
                         "credentials are only sent over https://"
                     },
@@ -921,11 +1183,11 @@ fn validate_sink(
     }
     let table = match raw.table.as_ref() {
         None => Some(DEFAULT_TABLE.to_owned()),
-        Some(t) if kind != Some(SinkKind::Postgres) => {
+        Some(t) if !matches!(kind, Some(SinkKind::Postgres | SinkKind::Mssql)) => {
             problems.add(
                 format!("{base}.table"),
                 Some(t),
-                "table is only valid for type postgresql",
+                "table is only valid for type postgresql or mssql",
             );
             ok = false;
             None
@@ -945,6 +1207,64 @@ fn validate_sink(
         problems.add::<()>(format!("{base}.password"), None, "password is required");
         ok = false;
     }
+    let exchange = match raw.exchange.as_ref() {
+        None => Some("amq.topic".to_owned()),
+        Some(e) if kind != Some(SinkKind::Amqp) => {
+            problems.add(
+                format!("{base}.exchange"),
+                Some(e),
+                "exchange is only valid for type amqp",
+            );
+            ok = false;
+            None
+        }
+        Some(e) if e.value.len() <= 127 && !e.value.chars().any(char::is_control) => {
+            Some(e.value.clone())
+        }
+        Some(e) => {
+            problems.add(
+                format!("{base}.exchange"),
+                Some(e),
+                "expected at most 127 characters",
+            );
+            None
+        }
+    };
+    for (key, value) in [
+        ("server_cert_file", &raw.server_cert_file),
+        ("server_key_file", &raw.server_key_file),
+        ("application_uri", &raw.application_uri),
+    ] {
+        if let Some(value) = value
+            && kind != Some(SinkKind::OpcUaServer)
+        {
+            problems.add(
+                format!("{base}.{key}"),
+                Some(value),
+                format!("{key} is only valid for type opcua-server"),
+            );
+            ok = false;
+        }
+    }
+    let application_uri = match raw.application_uri.as_ref() {
+        None => node.map(|n| format!("urn:heptgon:{}", n.id)),
+        Some(u)
+            if u.value.len() <= 255
+                && u.value.starts_with("urn:")
+                && u.value.chars().all(|c| c.is_ascii_graphic()) =>
+        {
+            Some(u.value.clone())
+        }
+        Some(u) => {
+            problems.add(
+                format!("{base}.application_uri"),
+                Some(u),
+                "expected a URN like urn:heptgon:plant-gateway",
+            );
+            ok = false;
+            None
+        }
+    };
     let batch_max = match raw.batch_max.as_ref() {
         None if kind == Some(SinkKind::HttpPush) => Some(DEFAULT_BATCH_MAX),
         None => Some(DEFAULT_DATABASE_BATCH_MAX),
@@ -958,6 +1278,9 @@ fn validate_sink(
             None
         }
     };
+    if kind == Some(SinkKind::File) && file.is_none() {
+        ok = false;
+    }
     if kind == Some(SinkKind::MqttSparkplug) && sparkplug.is_none() {
         ok = false;
     }
@@ -1012,14 +1335,184 @@ fn validate_sink(
             }),
             _ => None,
         },
-        database: match http_path {
-            Some(name) if kind == Some(SinkKind::Postgres) => Some(DatabaseSettings {
-                name,
-                table: table?,
+        database: match http_path.clone() {
+            Some(name) if matches!(kind, Some(SinkKind::Postgres | SinkKind::Mssql)) => {
+                Some(DatabaseSettings {
+                    name,
+                    table: table?,
+                    batch_max: batch_max?,
+                })
+            }
+            _ => None,
+        },
+        file: file.map(|(_, settings)| settings),
+        amqp: match http_path {
+            Some(vhost) if kind == Some(SinkKind::Amqp) => Some(AmqpSettings {
+                vhost,
+                exchange: exchange?,
                 batch_max: batch_max?,
             }),
             _ => None,
         },
+        opcua_server: match kind {
+            Some(SinkKind::OpcUaServer) => Some(OpcUaServerSettings {
+                certificate: PathBuf::from(&raw.server_cert_file.as_ref()?.value),
+                private_key: PathBuf::from(&raw.server_key_file.as_ref()?.value),
+                application_uri: application_uri?,
+                batch_max: batch_max?,
+            }),
+            _ => None,
+        },
+    })
+}
+
+/// The server of a folder: none.
+fn folder_url() -> BrokerUrl {
+    BrokerUrl {
+        host: String::new(),
+        port: 0,
+        tls: false,
+    }
+}
+
+/// The keys of a `file` output, and the server its URL means.
+fn validate_file(
+    base: &str,
+    raw: &RawSink,
+    kind: Option<SinkKind>,
+    problems: &mut Problems,
+) -> Option<(BrokerUrl, FileSinkSettings)> {
+    if kind != Some(SinkKind::File) {
+        for (key, set) in [
+            ("format", raw.format.is_some()),
+            ("rotate_s", raw.rotate_s.is_some()),
+            ("region", raw.region.is_some()),
+            ("s3_endpoint", raw.s3_endpoint.is_some()),
+        ] {
+            if set {
+                problems.add::<()>(
+                    format!("{base}.{key}"),
+                    None,
+                    format!("{key} is only valid for type file"),
+                );
+            }
+        }
+        return None;
+    }
+    let before = problems.0.len();
+    let parquet = match raw.format.as_ref().map(|f| f.value.as_str()) {
+        None | Some("csv") => false,
+        Some("parquet") => true,
+        Some(_) => {
+            problems.add(
+                format!("{base}.format"),
+                raw.format.as_ref(),
+                "expected csv or parquet",
+            );
+            false
+        }
+    };
+    let rotate = raw.rotate_s.as_ref().map_or(300, |r| r.value);
+    if !(10..=86400).contains(&rotate) {
+        problems.add(
+            format!("{base}.rotate_s"),
+            raw.rotate_s.as_ref(),
+            format!("rotate_s {rotate} is out of range; expected 10 to 86400"),
+        );
+    }
+    let url = &raw.url.value;
+    let (server, target) = if let Some(path) = url.strip_prefix("file://") {
+        for (key, set) in [("region", &raw.region), ("s3_endpoint", &raw.s3_endpoint)] {
+            if let Some(value) = set {
+                problems.add(
+                    format!("{base}.{key}"),
+                    Some(value),
+                    format!("{key} is only used with s3://"),
+                );
+            }
+        }
+        if !path.starts_with('/') || path.len() < 2 || path.contains("/..") {
+            problems.add(
+                format!("{base}.url"),
+                Some(&raw.url),
+                "expected a folder like file:///var/lib/heptgon/export",
+            );
+        }
+        (folder_url(), FileSinkTarget::Folder(PathBuf::from(path)))
+    } else if let Some(rest) = url.strip_prefix("s3://") {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        let prefix = prefix.trim_end_matches('/');
+        let bucket_ok = (3..=63).contains(&bucket.len())
+            && bucket
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            && bucket.starts_with(|c: char| c.is_ascii_alphanumeric());
+        let prefix_ok = prefix.len() <= 512
+            && !prefix.split('/').any(|p| p == "." || p == "..")
+            && !prefix.contains(['?', '#'])
+            && !prefix.chars().any(char::is_control);
+        if !bucket_ok || !prefix_ok {
+            problems.add(
+                format!("{base}.url"),
+                Some(&raw.url),
+                "expected s3://bucket or s3://bucket/folder",
+            );
+        }
+        let region = raw.region.as_ref().map(|r| r.value.clone());
+        let region_ok = region.as_ref().is_some_and(|r| {
+            (1..=32).contains(&r.len())
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if !region_ok {
+            problems.add(
+                format!("{base}.region"),
+                raw.region.as_ref(),
+                "region is required with s3://, like eu-central-1",
+            );
+        }
+        let region = region.unwrap_or_default();
+        let server = match &raw.s3_endpoint {
+            None => BrokerUrl {
+                host: format!("s3.{region}.amazonaws.com"),
+                port: 443,
+                tls: true,
+            },
+            Some(endpoint) => match parse_http_url(&endpoint.value) {
+                Ok((server, path)) if path == "/" => server,
+                _ => {
+                    problems.add(
+                        format!("{base}.s3_endpoint"),
+                        Some(endpoint),
+                        "expected a server like https://host:9000",
+                    );
+                    folder_url()
+                }
+            },
+        };
+        let target = FileSinkTarget::S3 {
+            region,
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+        };
+        (server, target)
+    } else {
+        problems.add(
+            format!("{base}.url"),
+            Some(&raw.url),
+            "expected file:///folder or s3://bucket/folder",
+        );
+        return None;
+    };
+    (problems.0.len() == before).then(|| {
+        (
+            server,
+            FileSinkSettings {
+                parquet,
+                rotate: Duration::from_secs(u64::from(rotate)),
+                target,
+            },
+        )
     })
 }
 
@@ -1442,6 +1935,36 @@ fn validate_transform(
         }
         out.bit = Some(bit.value);
     }
+    if let Some(alarm) = &raw.alarm {
+        let hysteresis = alarm.hysteresis.unwrap_or(0.0);
+        let severity = alarm.severity.unwrap_or(500);
+        let limits = [alarm.high, alarm.low];
+        let message = if !numeric || raw.bit.is_some() {
+            Some("alarm needs a numeric type")
+        } else if limits.iter().all(Option::is_none) {
+            Some("set high, low or both")
+        } else if limits.iter().flatten().any(|v| !v.is_finite()) {
+            Some("high and low must be finite numbers")
+        } else if alarm.high.zip(alarm.low).is_some_and(|(h, l)| h <= l) {
+            Some("high must be above low")
+        } else if !hysteresis.is_finite() || hysteresis < 0.0 {
+            Some("hysteresis must not be negative")
+        } else if !(1..=1000).contains(&severity) {
+            Some("severity must be 1 to 1000")
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            problems.add::<()>(format!("{base}.alarm"), None, message);
+            ok = false;
+        }
+        out.limits = Some(LimitSettings {
+            high: alarm.high,
+            low: alarm.low,
+            hysteresis,
+            severity,
+        });
+    }
     ok.then_some(out)
 }
 
@@ -1545,15 +2068,17 @@ fn table_name_ok(name: &str) -> bool {
     parts.len() <= 2 && parts.iter().all(|p| part(p))
 }
 
-/// `postgresql://host[:port]/database[?sslmode=require|disable]`: TLS unless disabled.
-fn parse_database_url(text: &str) -> Result<(BrokerUrl, String), String> {
-    let expected = "expected a URL like postgresql://host:5432/database";
-    let rest = text.strip_prefix("postgresql://").ok_or(expected)?;
-    let (authority, tail) = rest.split_once('/').ok_or(expected)?;
+/// `scheme://host[:port]/database[?sslmode=require|disable]`: TLS unless disabled.
+fn parse_database_url(text: &str, scheme: &str, port: u16) -> Result<(BrokerUrl, String), String> {
+    let expected = format!("expected a URL like {scheme}://host:{port}/database");
+    let rest = text
+        .strip_prefix(&format!("{scheme}://"))
+        .ok_or_else(|| expected.clone())?;
+    let (authority, tail) = rest.split_once('/').ok_or_else(|| expected.clone())?;
     let (name, query) = tail.split_once('?').unwrap_or((tail, ""));
     let name_ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if name.is_empty() || name.len() > 63 || !name.chars().all(name_ok) {
-        return Err(expected.into());
+        return Err(expected);
     }
     let tls = match query {
         "" | "sslmode=require" => true,
@@ -1566,9 +2091,55 @@ fn parse_database_url(text: &str) -> Result<(BrokerUrl, String), String> {
         .rsplit_once(':')
         .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
     if !given {
-        url.port = 5432;
+        url.port = port;
     }
     Ok((url, name.to_owned()))
+}
+
+/// `amqp[s]://host[:port][/vhost]`: the server and the virtual host, `/` when none is named.
+fn parse_amqp_url(text: &str) -> Result<(BrokerUrl, String), String> {
+    let expected = "expected a URL like amqps://host:5671 or amqps://host:5671/vhost";
+    let (tls, rest) = if let Some(rest) = text.strip_prefix("amqps://") {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix("amqp://") {
+        (false, rest)
+    } else {
+        return Err(expected.into());
+    };
+    let (authority, vhost) = rest.split_once('/').unwrap_or((rest, ""));
+    let name_ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    if vhost.len() > 127 || !vhost.chars().all(name_ok) {
+        return Err(expected.into());
+    }
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    url.tls = tls;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = if tls { 5671 } else { 5672 };
+    }
+    let vhost = if vhost.is_empty() { "/" } else { vhost };
+    Ok((url, vhost.to_owned()))
+}
+
+/// `opc.tcp://host[:port]`: the address the OPC UA server listens on.
+fn parse_opcua_url(text: &str) -> Result<BrokerUrl, String> {
+    let expected = "expected a URL like opc.tcp://192.0.2.10:4840";
+    let authority = text.strip_prefix("opc.tcp://").ok_or(expected)?;
+    if authority.contains(['/', '?', '#', '@']) {
+        return Err(expected.into());
+    }
+    let mut url = parse_url(&format!("mqtt://{authority}"))?;
+    // The one security policy encrypts.
+    url.tls = true;
+    let given = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    if !given {
+        url.port = 4840;
+    }
+    Ok(url)
 }
 
 /// `http(s)://host[:port][/path]`: the server, and the path and query.
@@ -1721,6 +2292,7 @@ fn validate_connection(
         "eip" => Some(ConnectorKind::Eip),
         "ads" => Some(ConnectorKind::Ads),
         "iec104" => Some(ConnectorKind::Iec104),
+        "knx" => Some(ConnectorKind::Knx),
         "bacnet" => Some(ConnectorKind::Bacnet),
         "snmp" => Some(ConnectorKind::Snmp),
         "dnp3" => Some(ConnectorKind::Dnp3),
@@ -1735,7 +2307,7 @@ fn validate_connection(
                 format!("{base}.connector"),
                 Some(&raw.connector),
                 format!(
-                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file, sparkplug or plugin"
+                    "unknown connector '{other}'; expected sim, modbus, mqtt, opcua, s7, slmp, fins, eip, ads, iec104, knx, bacnet, snmp, dnp3, mtconnect, mbus, hostlink, mewtocol, http, file, sparkplug or plugin"
                 ),
             );
             None
@@ -1855,6 +2427,7 @@ fn validate_connection(
         eip: blocks.as_ref().and_then(|b| b.eip.clone()),
         ads: blocks.as_ref().and_then(|b| b.ads.clone()),
         iec104: blocks.as_ref().and_then(|b| b.iec104.clone()),
+        knx: blocks.as_ref().and_then(|b| b.knx.clone()),
         bacnet: blocks.as_ref().and_then(|b| b.bacnet.clone()),
         snmp: blocks.as_ref().and_then(|b| b.snmp.clone()),
         dnp3: blocks.as_ref().and_then(|b| b.dnp3.clone()),
@@ -2106,7 +2679,9 @@ fn validate_source(
     let derived = raw.expression.is_some()
         || raw.aggregate.is_some()
         || raw.filter.is_some()
-        || raw.sample.is_some();
+        || raw.sample.is_some()
+        || raw.script.is_some()
+        || raw.oee.is_some();
     if !derived {
         return match &raw.address {
             Some(a) if !a.value.trim().is_empty() => Some((a.value.clone(), None)),
@@ -2125,12 +2700,14 @@ fn validate_source(
         + usize::from(raw.expression.is_some())
         + usize::from(raw.aggregate.is_some())
         + usize::from(raw.filter.is_some())
-        + usize::from(raw.sample.is_some());
+        + usize::from(raw.sample.is_some())
+        + usize::from(raw.script.is_some())
+        + usize::from(raw.oee.is_some());
     if sources > 1 {
         problems.add::<()>(
             base.to_owned(),
             None,
-            "a point has one of address, expression, aggregate, filter and sample",
+            "a point has one of address, expression, aggregate, filter, sample, script and oee",
         );
         ok = false;
     }
@@ -2156,7 +2733,11 @@ fn validate_source(
         (None, Some(a), ..) => validate_aggregate(base, a, problems),
         (None, None, Some(f), _) => validate_filter(base, f, problems),
         (None, None, None, Some(t)) => validate_sample(base, t, problems),
-        (None, None, None, None) => None,
+        (None, None, None, None) => match (&raw.script, &raw.oee) {
+            (Some(s), _) => validate_script(base, s, problems),
+            (None, Some(o)) => validate_oee(base, o, problems),
+            (None, None) => None,
+        },
     };
     source
         .filter(|_| ok)
@@ -2212,6 +2793,99 @@ fn validate_expression(
         .collect::<Vec<_>>();
     let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
     Some((raw.value.clone(), Derived::Expression { expr, inputs }))
+}
+
+fn validate_script(
+    base: &str,
+    raw: &RawScript,
+    problems: &mut Problems,
+) -> Option<(String, Derived)> {
+    let base = format!("{base}.script");
+    let at = &raw.code;
+    let count = raw.inputs.len();
+    if count == 0 || count > expression::MAX_INPUTS {
+        problems.add::<()>(
+            format!("{base}.inputs"),
+            None,
+            format!(
+                "a script has at least one input and at most {}",
+                expression::MAX_INPUTS
+            ),
+        );
+        return None;
+    }
+    let names: Vec<&str> = raw.inputs.keys().map(String::as_str).collect();
+    let script = match crate::script::compile(&at.value, &names) {
+        Ok(script) => Some(script),
+        Err(message) => {
+            problems.add(format!("{base}.code"), Some(at), message);
+            None
+        }
+    };
+    let inputs: Vec<_> = raw
+        .inputs
+        .iter()
+        .map(|(name, of)| input_ref(&format!("{base}.inputs.{name}"), of, at, problems))
+        .collect();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
+    Some((
+        at.value.clone(),
+        Derived::Script {
+            script: script?,
+            inputs,
+        },
+    ))
+}
+
+fn validate_oee(base: &str, raw: &RawOee, problems: &mut Problems) -> Option<(String, Derived)> {
+    let base = format!("{base}.oee");
+    let value = match raw.value.value.as_str() {
+        "oee" => Some(OeeValue::Oee),
+        "availability" => Some(OeeValue::Availability),
+        "performance" => Some(OeeValue::Performance),
+        "quality" => Some(OeeValue::Quality),
+        "run_s" => Some(OeeValue::RunSeconds),
+        "down_s" => Some(OeeValue::DownSeconds),
+        "stops" => Some(OeeValue::Stops),
+        _ => {
+            problems.add(
+                format!("{base}.value"),
+                Some(&raw.value),
+                "expected oee, availability, performance, quality, run_s, down_s or stops",
+            );
+            None
+        }
+    };
+    let ideal = raw.ideal_cycle_s;
+    if !(ideal.is_finite() && ideal > 0.0) {
+        problems.add::<()>(
+            format!("{base}.ideal_cycle_s"),
+            None,
+            "must be greater than 0",
+        );
+    }
+    let inputs: Vec<_> = [
+        ("running", Some(&raw.running)),
+        ("total", Some(&raw.total)),
+        ("good", raw.good.as_ref()),
+        ("reset", raw.reset.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, of)| {
+        of.map(|of| input_ref(&format!("{base}.{key}"), &of.value, of, problems))
+    })
+    .collect();
+    let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
+    Some((
+        raw.value.value.clone(),
+        Derived::Oee {
+            inputs,
+            good: raw.good.is_some(),
+            reset: raw.reset.is_some(),
+            ideal_cycle_s: ideal,
+            value: value?,
+        },
+    ))
 }
 
 fn validate_aggregate(
@@ -2371,7 +3045,11 @@ fn check_inputs(
         for p in &connection.points {
             let inputs: &[InputRef] = match &p.derived {
                 None => continue,
-                Some(Derived::Expression { inputs, .. }) => inputs,
+                Some(
+                    Derived::Expression { inputs, .. }
+                    | Derived::Script { inputs, .. }
+                    | Derived::Oee { inputs, .. },
+                ) => inputs,
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => {
                     std::slice::from_ref(of)
                 }
@@ -2445,6 +3123,30 @@ fn check_inputs(
 }
 
 /// A point by its connection and path.
+/// A script is code that somebody typed, so an administrator says whether this gateway runs any.
+fn check_scripts_allowed(
+    node: Option<&NodeConfig>,
+    connections: &[Option<ConnectionConfig>],
+    problems: &mut Problems,
+) {
+    if node.is_some_and(|n| n.allow_scripts) {
+        return;
+    }
+    for (i, connection) in connections.iter().enumerate() {
+        let scripts = connection
+            .iter()
+            .flat_map(|c| &c.points)
+            .any(|p| matches!(p.derived, Some(Derived::Script { .. })));
+        if scripts {
+            problems.add::<()>(
+                format!("connections[{i}].points"),
+                None,
+                "scripts are off; set node.allow_scripts: true to run them",
+            );
+        }
+    }
+}
+
 type Name<'a> = (&'a Segment, &'a PointPath);
 
 /// Refuses derived points that use each other in a circle, over all connections (FR-D13).
@@ -2455,9 +3157,12 @@ fn check_cycles(connections: &[Option<ConnectionConfig>], problems: &mut Problem
         for p in &c.points {
             let inputs: Vec<&InputRef> = match &p.derived {
                 None => continue,
-                Some(Derived::Expression { inputs, .. } | Derived::Processor { inputs, .. }) => {
-                    inputs.iter().collect()
-                }
+                Some(
+                    Derived::Expression { inputs, .. }
+                    | Derived::Script { inputs, .. }
+                    | Derived::Oee { inputs, .. }
+                    | Derived::Processor { inputs, .. },
+                ) => inputs.iter().collect(),
                 Some(Derived::Aggregate { of, .. } | Derived::Filter { of, .. }) => vec![of],
                 Some(Derived::Sample { of, on, .. }) => vec![of, on],
             };

@@ -35,9 +35,10 @@ use crate::notify::{Notifier, watchdog, watchdog_interval};
 use crate::pipeline::{ConnectionPlan, Mapper, build_plan};
 use crate::reload::{Diff, Lists, Prepared, ReloadRequest, prepare_reload};
 use crate::settings::{
-    StartError, connection_devices, connection_metas, http_options, kafka_options, link_settings,
-    node_info, postgres_options, queue_config, queue_dir, queue_error, queue_fsync, sink_setup,
-    sparkplug_devices, sparkplug_link_settings, sparkplug_setup,
+    StartError, amqp_options, connection_devices, connection_metas, file_options, http_options,
+    kafka_options, link_settings, mssql_options, node_info, opcua_server_options, postgres_options,
+    queue_config, queue_dir, queue_error, queue_fsync, sink_setup, sparkplug_devices,
+    sparkplug_link_settings, sparkplug_setup,
 };
 use crate::sparkplug_feed::{Model, feed};
 use crate::standby::{Compare, watch_active};
@@ -173,7 +174,11 @@ where
             SinkKind::MqttSparkplug => self.open_sparkplug_sink(config, sink),
             SinkKind::HttpPush | SinkKind::InfluxDb => self.open_http_sink(config, sink),
             SinkKind::Postgres => self.open_postgres_sink(config, sink),
+            SinkKind::Mssql => self.open_mssql_sink(config, sink),
             SinkKind::Kafka => self.open_kafka_sink(config, sink),
+            SinkKind::File => self.open_file_sink(config, sink),
+            SinkKind::Amqp => self.open_amqp_sink(config, sink),
+            SinkKind::OpcUaServer => self.open_opcua_server_sink(config, sink),
         }
     }
 
@@ -270,6 +275,55 @@ where
     ) -> Result<Launch<P, E, F>, RunError> {
         let node = node_info(config, sink, self.epoch, self.started);
         let (publisher, events) = heptgon_sink_postgres::connect(postgres_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// Rows in SQL Server, with a queue and replay of its own (FR-S06).
+    fn open_mssql_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_mssql::connect(mssql_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// CSV or Parquet files, with a queue and replay of its own (FR-S06).
+    fn open_file_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_file::connect(file_options(sink, &self.state_dir)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// Messages to an AMQP exchange, with a queue and replay of its own (FR-S06).
+    fn open_amqp_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let (publisher, events) = heptgon_sink_amqp::connect(amqp_options(sink)?)
+            .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
+        self.launch_json(config, sink, node, publisher, events)
+    }
+
+    /// The read-only OPC UA server, with a queue of its own like every output (FR-S06).
+    fn open_opcua_server_sink(
+        &self,
+        config: &Config,
+        sink: &SinkConfig,
+    ) -> Result<Launch<P, E, F>, RunError> {
+        let node = node_info(config, sink, self.epoch, self.started);
+        let options = opcua_server_options(sink, &self.state_dir)?;
+        let (publisher, events) = heptgon_sink_opcua::connect(options)
             .map_err(|e| StartError::Other(format!("sink '{}': {e}", sink.id)))?;
         self.launch_json(config, sink, node, publisher, events)
     }
@@ -447,6 +501,8 @@ where
         let forwarder = tokio::spawn(async move {
             let mut source_clock = SourceClock::default();
             while let Some(event) = rx.recv().await {
+                // Alarms of the limits that this reading passed.
+                let mut raised = Vec::new();
                 let input = match event {
                     Event::State(change) => {
                         tracing::info!(
@@ -463,11 +519,11 @@ where
                             );
                             m.set_online(&change.connection, up, Instant::now());
                         }
-                        Input::Connection(change)
+                        Some(Input::Connection(change))
                     }
                     Event::Alarm(report) => {
                         status.alarm(&report);
-                        Input::Alarm(report)
+                        Some(Input::Alarm(report))
                     }
                     Event::Reading(r) => {
                         if mute.load(Ordering::Relaxed) {
@@ -487,7 +543,11 @@ where
                             status.source_offset(status_id.as_str(), offset, max_source_offset);
                         }
                         let mapped = match mapper.lock() {
-                            Ok(mut m) => m.map(slot, r.reading, r.edge_ts, Instant::now()),
+                            Ok(mut m) => {
+                                let mapped = m.map(slot, r.reading, r.edge_ts, Instant::now());
+                                raised = m.take_alarms();
+                                mapped
+                            }
                             Err(_) => return,
                         };
                         match mapped {
@@ -497,22 +557,32 @@ where
                                     Quality::Uncertain => conn_metrics.uncertain.inc(),
                                     Quality::Bad => conn_metrics.bad.inc(),
                                 }
-                                Input::Sample(sample)
+                                Some(Input::Sample(sample))
                             }
                             // A transform suppressed it (deadband): nothing to publish.
-                            Ok(None) => continue,
+                            Ok(None) => None,
                             Err(e) => {
                                 tracing::error!(error = %e, "dropping a reading");
-                                continue;
+                                None
                             }
                         }
                     }
                 };
+                let mut inputs: Vec<Input> = input.into_iter().collect();
+                for report in raised {
+                    status.alarm(&report);
+                    inputs.push(Input::Alarm(Box::new(report)));
+                }
                 let targets = sinks_rx.borrow_and_update().clone();
-                for tx in targets.iter() {
+                // Every input to every sink, in order.
+                let pairs: Vec<_> = inputs
+                    .iter()
+                    .flat_map(|input| targets.iter().map(|tx| (input.clone(), tx)))
+                    .collect();
+                for (input, tx) in pairs {
                     // A sink that is stopping closes its channel; that is not an error here.
                     // One stuck sink must not stop the others and the connectors (sink isolation).
-                    if tokio::time::timeout(Duration::from_secs(2), tx.send(input.clone()))
+                    if tokio::time::timeout(Duration::from_secs(2), tx.send(input))
                         .await
                         .is_err()
                     {
@@ -957,10 +1027,17 @@ where
                 if let Some(step) = clock.observe(UtcTime::now().unix_nanos(), Instant::now()) {
                     status.clock_step(step);
                 }
-                let due = match mapper.lock() {
-                    Ok(mut m) => m.tick(Instant::now(), UtcTime::now()),
+                let (due, raised) = match mapper.lock() {
+                    Ok(mut m) => (m.tick(Instant::now(), UtcTime::now()), m.take_alarms()),
                     Err(_) => return,
                 };
+                for report in raised {
+                    status.alarm(&report);
+                    let targets = sinks_rx.borrow_and_update().clone();
+                    for tx in targets.iter() {
+                        let _ = tx.send(Input::Alarm(Box::new(report.clone()))).await;
+                    }
+                }
                 match due {
                     Ok(samples) => {
                         let targets = sinks_rx.borrow_and_update().clone();

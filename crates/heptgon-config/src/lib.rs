@@ -4,6 +4,7 @@
 //! ADR-0008 (parser). Use [`Config::load`] for files and [`Config::parse`] for text.
 
 pub mod api_proof;
+pub mod catalogue;
 pub mod csv;
 mod edit;
 mod error;
@@ -12,6 +13,7 @@ mod load;
 pub mod model;
 mod raw;
 mod refs;
+pub mod script;
 pub mod secret;
 pub mod tia;
 
@@ -19,7 +21,7 @@ pub use edit::{Change, EditError, Item, ItemKind, change, items};
 pub use error::{ConfigError, Diagnostic};
 pub use load::MAX_CONFIG_BYTES;
 pub use model::Config;
-pub use refs::secret_references;
+pub use refs::{allows_scripts, secret_references};
 
 /// `O_NONBLOCK` on Linux x86_64 and aarch64, the two targets.
 #[cfg(target_os = "linux")]

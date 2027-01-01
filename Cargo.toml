@@ -8,12 +8,16 @@ members = [
     "crates/heptgon-core",
     "crates/heptgon-config",
     "crates/heptgon-connector-sdk",
+    "crates/heptgon-sink-opcua",
     "crates/heptgon-buffer",
     "crates/heptgon-mqtt",
     "crates/heptgon-sparkplug-proto",
     "crates/heptgon-obs",
+    "crates/heptgon-sink-amqp",
+    "crates/heptgon-sink-file",
     "crates/heptgon-sink-http",
     "crates/heptgon-sink-json",
+    "crates/heptgon-sink-mssql",
     "crates/heptgon-sink-postgres",
     "crates/heptgon-sink-kafka",
     "crates/heptgon-serial",
@@ -35,6 +39,7 @@ members = [
     "crates/connectors/snmp",
     "crates/connectors/bacnet",
     "crates/connectors/iec104",
+    "crates/connectors/knx",
     "crates/connectors/ads",
     "crates/connectors/eip",
     "crates/connectors/fins",
@@ -80,6 +85,10 @@ heptgon-sink-http = { path = "crates/heptgon-sink-http" }
 heptgon-sink-json = { path = "crates/heptgon-sink-json" }
 heptgon-serial = { path = "crates/heptgon-serial" }
 heptgon-sink-kafka = { path = "crates/heptgon-sink-kafka" }
+heptgon-sink-amqp = { path = "crates/heptgon-sink-amqp" }
+heptgon-sink-opcua = { path = "crates/heptgon-sink-opcua" }
+heptgon-sink-file = { path = "crates/heptgon-sink-file" }
+heptgon-sink-mssql = { path = "crates/heptgon-sink-mssql" }
 heptgon-sink-postgres = { path = "crates/heptgon-sink-postgres" }
 heptgon-sink-sparkplug = { path = "crates/heptgon-sink-sparkplug" }
 heptgon-api = { path = "crates/heptgon-api" }
@@ -145,5 +154,7 @@ strip = "symbols"
 
 # Security patch for rumqttc until upstream releases the fix (ADR-0004).
 [patch.crates-io]
+# The ring provider instead of aws-lc (ADR-0055, third_party/tiberius/PATCHES.md).
+tiberius = { path = "third_party/tiberius" }
 rumqttc = { path = "third_party/rumqttc" }
 

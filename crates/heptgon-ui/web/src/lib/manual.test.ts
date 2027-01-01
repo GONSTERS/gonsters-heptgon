@@ -22,6 +22,13 @@ describe('the manual', () => {
     ]);
   });
 
+  it('reads a table', () => {
+    const plain = (text: string) => [{ text, kind: 'plain' }];
+    expect(blocks('| a | b |\n|---|:--|\n| 1 | `x|y` |')).toEqual([
+      { kind: 'table', head: [plain('a'), plain('b')], rows: [[plain('1'), [{ text: 'x|y', kind: 'code' }]]] },
+    ]);
+  });
+
   it('has the same parts in both languages', () => {
     const shape = (text: string) => blocks(text).map((b) => (b.kind === 'ul' || b.kind === 'ol' ? `${b.kind}${b.items.length}` : b.kind));
     expect(shape(id)).toEqual(shape(en));
@@ -33,7 +40,7 @@ describe('the manual', () => {
   ] as const)('names only what the pages call it (%s)', (lang, text) => {
     const labels = new Set<string>(Object.values(tables[lang]));
     const bold = blocks(text)
-      .flatMap((b) => (b.kind === 'code' ? [] : 'items' in b ? b.items.flat() : b.spans))
+      .flatMap((b) => (b.kind === 'code' ? [] : 'items' in b ? b.items.flat() : 'rows' in b ? [b.head, ...b.rows].flat(2) : b.spans))
       .filter((s) => s.kind === 'bold');
     expect(bold.map((s) => s.text).filter((name) => !labels.has(name))).toEqual([]);
   });

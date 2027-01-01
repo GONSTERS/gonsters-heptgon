@@ -54,6 +54,7 @@ fn connector(root: &Path, name: &str, points: &[PointSpec]) -> FileConnector {
         root: root.into(),
         name: name.into(),
         timeout: Duration::from_secs(2),
+        replay: false,
     };
     FileConnector::new(options, points).unwrap()
 }
@@ -161,6 +162,7 @@ async fn nothing_outside_the_directory_is_read() {
             root: dir.root(),
             name: name.into(),
             timeout: Duration::from_secs(1),
+            replay: false,
         };
         assert!(
             matches!(

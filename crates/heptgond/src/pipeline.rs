@@ -8,10 +8,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use heptgon_api::PointsNow;
+use heptgon_api::{PointsNow, QualityPoint};
 use heptgon_config::Config;
 use heptgon_config::model::{
-    ConnectorKind, Parity as ConfigParity, SerialSettings, TransformSettings,
+    ConnectorKind, LimitSettings, Parity as ConfigParity, SerialSettings, TransformSettings,
 };
 use heptgon_connector_ads::{AdsConnector, AdsOptions};
 use heptgon_connector_bacnet::{BacnetConnector, BacnetOptions};
@@ -22,6 +22,7 @@ use heptgon_connector_fins::{FinsConnector, FinsOptions, Transport as FinsTransp
 use heptgon_connector_hostlink::{HostlinkConnector, HostlinkOptions};
 use heptgon_connector_http::{HttpAuth, HttpConnector, HttpOptions};
 use heptgon_connector_iec104::{Iec104Connector, Iec104Options};
+use heptgon_connector_knx::{KnxConnector, KnxOptions};
 use heptgon_connector_mbus::{MbusConnector, MbusOptions};
 use heptgon_connector_mewtocol::{MewtocolConnector, MewtocolOptions};
 use heptgon_connector_modbus::{Endian, ModbusConnector, ModbusOptions, Parity, Transport};
@@ -35,13 +36,14 @@ use heptgon_connector_opcua::{
     Secret as UaSecret,
 };
 use heptgon_connector_s7::{S7Connector, S7Options};
-use heptgon_connector_sdk::{ConnectorError, PointSpec, Reading};
+use heptgon_connector_sdk::{AlarmReport, ConnectorError, PointSpec, Reading};
 use heptgon_connector_sim::{SimConnector, SimOptions, Window};
 use heptgon_connector_slmp::{SlmpConnector, SlmpOptions, XyRadix};
 use heptgon_connector_snmp::{
     AuthProtocol as SnmpAuth, Security as SnmpWire, SnmpConnector, SnmpOptions,
 };
 use heptgon_connector_sparkplug::{SparkplugIngestConnector, SparkplugIngestOptions};
+use heptgon_core::alarm::Alarm;
 use heptgon_core::epoch::{EpochError, Sequencer, SequencerError};
 use heptgon_core::hierarchy::PointId;
 use heptgon_core::names::Segment;
@@ -85,6 +87,7 @@ fn is_huge(value: &Value) -> bool {
 
 use crate::connectors::AnyConnector;
 use crate::derived::{DerivedPoint, Source};
+use crate::limits::LimitState;
 use crate::processors::ProcessorPlan;
 use crate::transform::PointTransform;
 
@@ -169,6 +172,7 @@ pub(crate) fn build_connector(
         ConnectorKind::Eip => build_eip(conn, specs).map(AnyConnector::Eip),
         ConnectorKind::Ads => build_ads(conn, specs).map(AnyConnector::Ads),
         ConnectorKind::Iec104 => build_iec104(conn, specs).map(AnyConnector::Iec104),
+        ConnectorKind::Knx => build_knx(conn, specs).map(AnyConnector::Knx),
         ConnectorKind::Bacnet => build_bacnet(conn, specs).map(AnyConnector::Bacnet),
         ConnectorKind::Snmp => build_snmp(conn, specs).map(AnyConnector::Snmp),
         ConnectorKind::Dnp3 => build_dnp3(conn, specs).map(AnyConnector::Dnp3),
@@ -321,6 +325,27 @@ fn build_iec104(
         timeout: conn.schedule.timeout,
     };
     Iec104Connector::new(options, specs).map_err(|e| match e {
+        ConnectorError::Config(msg) => {
+            ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
+        }
+        other => other,
+    })
+}
+
+fn build_knx(
+    conn: &heptgon_config::model::ConnectionConfig,
+    specs: &[PointSpec],
+) -> Result<KnxConnector, ConnectorError> {
+    let s = conn.knx.as_ref().ok_or_else(|| {
+        ConnectorError::Config(format!("connection '{}': missing knx settings", conn.id))
+    })?;
+    let options = KnxOptions {
+        host: s.host.clone(),
+        port: s.port,
+        read_at_start: s.read_at_start,
+        timeout: conn.schedule.timeout,
+    };
+    KnxConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => {
             ConnectorError::Config(format!("connection '{}': {msg}", conn.id))
         }
@@ -570,6 +595,7 @@ fn build_file(
         root: ingest_dir(),
         name: s.name.clone(),
         timeout: conn.schedule.timeout,
+        replay: s.replay,
     };
     FileConnector::new(options, specs).map_err(|e| match e {
         ConnectorError::Config(msg) => named(msg),
@@ -1080,6 +1106,9 @@ struct PointInfo {
     transform: PointTransform,
     /// Set for a computed point.
     derived: Option<DerivedPoint>,
+    /// Set for a point with alarm limits.
+    limits: Option<LimitState>,
+    counts: Counts,
     /// Slots of the derived points that collect the readings of this one.
     feeds: Vec<usize>,
     last: Option<LastReading>,
@@ -1113,6 +1142,66 @@ fn recount(
     }
 }
 
+/// What was read of a point since the daemon started.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    readings: u64,
+    uncertain: u64,
+    bad: u64,
+    /// Times it was marked stale because the source was silent.
+    stale: u64,
+    /// Times it turned bad.
+    outages: u64,
+}
+
+impl Counts {
+    fn add(&mut self, before: Option<Quality>, quality: Quality) {
+        self.readings += 1;
+        self.uncertain += u64::from(quality == Quality::Uncertain);
+        self.bad += u64::from(quality == Quality::Bad);
+        self.outages += u64::from(quality == Quality::Bad && before != Some(Quality::Bad));
+    }
+}
+
+/// The report of a limit that a point passed or came back within.
+fn limit_alarm(
+    connection: Segment,
+    id: &PointId,
+    cfg: LimitSettings,
+    condition: &str,
+    active: bool,
+    edge_ts: UtcTime,
+) -> AlarmReport {
+    let limit = if condition == "high" {
+        ("above", cfg.high)
+    } else {
+        ("below", cfg.low)
+    };
+    let mut message = format!(
+        "{} is {} {}",
+        id.point(),
+        limit.0,
+        limit.1.unwrap_or_default()
+    );
+    if !active {
+        message = format!("{} is back within the {condition} limit", id.point());
+    }
+    AlarmReport {
+        connection,
+        alarm: Alarm {
+            id: format!("limit:{id}:{condition}:{}", edge_ts.unix_nanos()),
+            source: id.to_string(),
+            condition: Some(condition.to_owned()),
+            message,
+            severity: cfg.severity,
+            active: Some(active),
+            acked: None,
+            ts: Some(edge_ts),
+        },
+        edge_ts,
+    }
+}
+
 /// Turns readings into samples. One per daemon: the epoch is per daemon (ADR-0007).
 #[derive(Debug)]
 pub(crate) struct Mapper {
@@ -1127,6 +1216,8 @@ pub(crate) struct Mapper {
     online: HashMap<Segment, bool>,
     /// Counted along by connection, so that the status does not walk all points.
     points_now: HashMap<String, PointsNow>,
+    /// Limit alarms not yet taken.
+    alarms: Vec<AlarmReport>,
 }
 
 impl Mapper {
@@ -1139,6 +1230,7 @@ impl Mapper {
             sequencer: Sequencer::new(0)?,
             online: HashMap::new(),
             points_now: HashMap::new(),
+            alarms: Vec::new(),
         };
         for c in plan {
             mapper.register(c);
@@ -1250,12 +1342,16 @@ impl Mapper {
             data_type: spec.data_type.clone(),
             transform: PointTransform::new(transform),
             derived,
+            limits: transform.limits.map(LimitState::new),
+            counts: Counts::default(),
             feeds: Vec::new(),
             last: None,
             configured: true,
         };
         if let Some(&slot) = self.slots.get(&spec.id) {
-            self.points[slot] = info;
+            // The counts are of the point, not of the config that runs.
+            let counts = self.points[slot].counts;
+            self.points[slot] = PointInfo { counts, ..info };
             slot
         } else {
             let slot = self.sequencer.add_point();
@@ -1263,6 +1359,28 @@ impl Mapper {
             self.slots.insert(spec.id.clone(), slot);
             slot
         }
+    }
+
+    /// The counts of the points that run, in the order of their slots.
+    pub(crate) fn quality(&self) -> Vec<QualityPoint> {
+        self.points
+            .iter()
+            .filter(|p| p.configured)
+            .map(|p| QualityPoint {
+                connection: p.connection.to_string(),
+                point: p.id.to_string(),
+                readings: p.counts.readings,
+                uncertain: p.counts.uncertain,
+                bad: p.counts.bad,
+                stale: p.counts.stale,
+                outages: p.counts.outages,
+            })
+            .collect()
+    }
+
+    /// The alarms of the limits that readings passed since the last call.
+    pub(crate) fn take_alarms(&mut self) -> Vec<AlarmReport> {
+        std::mem::take(&mut self.alarms)
     }
 
     pub(crate) fn sequencer(&self) -> &Sequencer {
@@ -1330,6 +1448,9 @@ impl Mapper {
             }
             let online = self.online.get(&p.connection).copied().unwrap_or(false);
             if let Some(s) = p.transform.tick(now, online) {
+                if s.reason == Some(QualityReason::Stale) {
+                    p.counts.stale += 1;
+                }
                 if let Some(last) = &mut p.last {
                     let before = last.quality;
                     last.quality = s.quality;
@@ -1443,7 +1564,24 @@ impl Mapper {
         last.quality = quality;
         last.reason = reason;
         last.read_ts = edge_ts;
+        info.counts.add(before, quality);
         recount(&mut self.points_now, info, before, Some(quality));
+        // Before the deadband too: a value past a limit counts even if it is not published.
+        if quality == Quality::Good
+            && let Some(limits) = &mut info.limits
+            && let Some(x) = value.as_ref().and_then(Value::to_f64)
+        {
+            for (condition, active) in limits.check(x) {
+                self.alarms.push(limit_alarm(
+                    info.connection.clone(),
+                    &info.id,
+                    limits.settings(),
+                    condition,
+                    active,
+                    edge_ts,
+                ));
+            }
+        }
         // Before the deadband: an aggregate is about the readings, not about what was published.
         if !info.feeds.is_empty() {
             for slot in info.feeds.clone() {
@@ -1536,6 +1674,68 @@ connections:
 
     fn now() -> UtcTime {
         UtcTime::from_unix_nanos(1_700_000_000_000_000_000).unwrap()
+    }
+
+    #[test]
+    fn a_reading_past_a_limit_raises_an_alarm_even_when_the_deadband_drops_it() {
+        let yaml = YAML.replace(
+            "{ path: f, address: sine, type: float64 }",
+            "{ path: f, address: sine, type: float64, deadband: { abs: 50 }, alarm: { high: 80 } }",
+        );
+        let config = Config::parse(&yaml).unwrap();
+        let mut m = Mapper::new(&build_plan(&config).unwrap()).unwrap();
+        let read = |m: &mut Mapper, v: f64, quality: Quality| {
+            let reading = Reading {
+                value: Some(Value::F64(v)),
+                quality,
+                reason: None,
+                source_ts: None,
+            };
+            m.map(0, reading, now(), Instant::now()).unwrap()
+        };
+        read(&mut m, 70.0, Quality::Good);
+        assert!(m.take_alarms().is_empty());
+        assert!(read(&mut m, 90.0, Quality::Uncertain).is_some());
+        assert!(m.take_alarms().is_empty(), "only good values count");
+        read(&mut m, 91.0, Quality::Good);
+        let raised = m.take_alarms();
+        let a = &raised[0];
+        assert_eq!(a.connection.as_str(), "c1");
+        assert_eq!(a.alarm.condition.as_deref(), Some("high"));
+        assert_eq!((a.alarm.active, a.alarm.severity), (Some(true), 500));
+        assert!(a.alarm.source.ends_with("/f"), "{}", a.alarm.source);
+        assert_eq!(a.alarm.message, "f is above 80");
+        assert!(
+            read(&mut m, 79.0, Quality::Good).is_none(),
+            "within the deadband"
+        );
+        assert_eq!(m.take_alarms()[0].alarm.active, Some(false));
+    }
+
+    #[test]
+    fn the_quality_of_each_point_is_counted_and_kept_over_a_reload() {
+        let (mut m, plan) = mapper();
+        for (value, quality) in [
+            (Some(1.0), Quality::Good),
+            (None, Quality::Bad),
+            (None, Quality::Bad),
+            (Some(2.0), Quality::Uncertain),
+            (None, Quality::Bad),
+        ] {
+            let reading = Reading {
+                value: value.map(Value::F64),
+                quality,
+                reason: None,
+                source_ts: None,
+            };
+            m.map(0, reading, now(), Instant::now()).unwrap();
+        }
+        m.register(&plan[0]);
+        let report = m.quality();
+        let f = &report[0];
+        assert_eq!((f.connection.as_str(), f.point.as_str()), ("c1", "a1/f"));
+        assert_eq!((f.readings, f.bad, f.uncertain, f.outages), (5, 3, 1, 2));
+        assert_eq!((report.len(), report[1].readings), (3, 0));
     }
 
     #[test]

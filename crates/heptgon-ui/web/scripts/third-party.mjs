@@ -14,6 +14,8 @@ const SHIPPED = ['heptgond', 'heptgonctl', 'heptgon-ui', 'heptgon-plugin-sql'];
 const TARGETS = ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'];
 /** Crates published without a licence file, whose text is that of a sibling crate. */
 const SIBLING = { 'tonic-prost': 'tonic' };
+/** Crates published without a licence file, whose upstream text is kept in deploy/licences. */
+const KEPT = { 'cookie-factory': 'cookie-factory-MIT.txt' };
 const LICENCE_FILE = /^(licen[cs]e|copying|notice|copyright|unlicense)/i;
 const NOT_COMPILED = new Set(['tests', 'test', 'benches', 'examples', 'target', 'node_modules']);
 
@@ -119,6 +121,7 @@ function main(argv) {
       let own = filesOf(dirOf(p));
       const sibling = !own.length && meta.packages.find((other) => other.name === SIBLING[p.name]);
       if (sibling) own = filesOf(dirOf(sibling));
+      if (!own.length && KEPT[p.name]) own = [readFileSync(join(root, 'deploy/licences', KEPT[p.name]), 'utf8')];
       return { name: p.name, version: p.version, license: p.license, texts: textsFor(p, own, standard) };
     });
 

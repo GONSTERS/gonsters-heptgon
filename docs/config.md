@@ -220,6 +220,31 @@ dropped alone and counted; any other error keeps the data in the queue.
 `client_key_file` work as for MQTT. `batch_max` is 1 to 1000 (default 500). No compression.
 Tested against Apache Kafka 4.1.0 without TLS; TLS, SCRAM and managed services are not tested.
 
+### OPC UA server (`type: opcua-server`)
+
+A server that SCADA and MES systems read (ADR-0061). Each data topic is a variable; its levels are
+folders. Read only: no writes, no methods.
+
+```yaml
+  - id: ua
+    type: opcua-server
+    url: opc.tcp://192.0.2.10:4840
+    username: scada
+    password: ${env:OPCUA_PASSWORD}
+    server_cert_file: /etc/heptgon/certs/opcua.pem
+    server_key_file: /etc/heptgon/certs/opcua.key
+    queue: { overflow: drop_oldest }
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `url` | yes | Address and port to listen on. The port is 4840 if not given. |
+| `username`, `password` | yes | The one user that may connect. |
+| `server_cert_file` | yes | Certificate of the server, PEM or DER. |
+| `server_key_file` | yes | Its RSA private key, PEM, not encrypted. |
+| `application_uri` | no | A URN that the certificate names. Default `urn:heptgon:<node id>`. |
+| `batch_max` | no | Most messages applied together, 1 to 1000 (default 500). |
+
 ### `sinks[].queue`
 
 Every sink has its own queue (FR-S06). While the broker is unreachable, or slow, data is stored
@@ -362,6 +387,38 @@ They are computed inputs first. Points that use each other in a circle are refus
 `aggregate: { of: 'meter:power', function: mean, window_s: 60 }`. The two are polled on their own, so
 their values are not from the same instant.
 
+### Scripts
+
+`script` computes a point with code (ADR-0058). It needs `node.allow_scripts: true`; the default is
+`false`, and the web page cannot set it.
+
+| Key | Meaning |
+|---|---|
+| `inputs` | Map of the names in the code to points: `<path>` or `<connection>:<path>`. 1 to 16. |
+| `code` | The script, at most 4096 characters. Its last line is the value. |
+
+The type of the point is a number or `bool`. The language is the expression language with `let`,
+`state`, `if`/`else`, `fn`, `dt` and `sqrt`, `exp`, `ln`, `floor`, `ceil`, `pow`; see the
+[user manual](user-manual.md#signal-scripts). There are no loops and no recursion, and one run has at
+most 10,000 operations. A template fills its parameters into `inputs`, not into `code`.
+
+### OEE and downtime
+
+`oee` computes one number about a machine (ADR-0059). Each input is a point: `<path>` or
+`<connection>:<path>`, a number or `bool`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `running` | required | true or not zero while the machine produces |
+| `total` | required | counter of all parts |
+| `good` | all are good | counter of good parts |
+| `reset` | never | a change starts all counts at zero |
+| `ideal_cycle_s` | required | seconds per part at full speed, greater than 0 |
+| `value` | required | `oee`, `availability`, `performance`, `quality`, `run_s`, `down_s` or `stops` |
+
+The formulas are in the [user manual](user-manual.md#oee-and-downtime). A template fills its
+parameters into the inputs.
+
 ### Asset templates
 
 A template is a named point list. Connections that name it get its points, with their own parameters
@@ -400,7 +457,7 @@ spindle/speed,"sine:amplitude=1500,offset=1500",float64,rpm,500
 
 ### Connector blocks (ADR-0016)
 
-A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `ads:`, `eip:`, `fins:`, `sparkplug:`, `plugin:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
+A connection carries exactly one option block, named like its connector: `modbus:`, `mqtt:`, `opcua:`, `s7:`, `slmp:`, `hostlink:`, `mewtocol:`, `mbus:`, `http:`, `file:`, `mtconnect:`, `dnp3:`, `snmp:`, `bacnet:`, `iec104:`, `knx:`, `ads:`, `eip:`, `fins:`, `sparkplug:`, `plugin:` or `sim:`. A block of another connector is an error, and a connector other than `sim` needs its block. Unknown keys are errors. Secrets are references (`${env:NAME}` or `${file:/abs/path}`); a plain value is refused and never echoed. Files (certificates, trust store, CA) are checked when the daemon starts, not when the config loads.
 
 **`modbus`** (function codes 1 to 4 only; read-only)
 
@@ -492,6 +549,14 @@ where the network is not yours alone.
 | `host`, `common_address` | required | address of the station and its common (ASDU) address |
 | `port` | 2404 | |
 
+**`knx`** (no writes, see [connectors/knx.md](connectors/knx.md))
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | required | KNXnet/IP interface or router with tunnelling |
+| `port` | 3671 | UDP |
+| `read_at_start` | `false` | ask the bus once for each group after connecting |
+
 **`bacnet`** (reads only)
 
 | Key | Default | Meaning |
@@ -560,6 +625,7 @@ where the network is not yours alone.
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | required | path below the ingest directory, ending in `.csv` or `.json` |
+| `replay` | `false` | the file is a recording (the CSV of the file output), at most 16 MiB, played back at its own pace and again from the start; the address of a point is `point` or `asset:point` |
 
 The ingest directory is `/var/lib/heptgon-ingest`, or `HEPTGON_INGEST_DIR` in the environment of the
 daemon. The configuration cannot change it.

@@ -45,6 +45,50 @@ pub(crate) struct RawNode {
     /// Warm standby: read the devices only while another gateway is away.
     #[serde(default)]
     pub(crate) standby: Option<RawStandby>,
+    /// A webhook that is told about problems.
+    #[serde(default)]
+    pub(crate) notify: Option<RawNotify>,
+    /// Allows points that are computed by a script.
+    #[serde(default)]
+    pub(crate) allow_scripts: bool,
+}
+
+/// Where problems of the gateway are reported.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawNotify {
+    /// Webhook: `https://host/path`, or `http://` on a trusted network.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) url: Option<Spanned<String>>,
+    /// Sent to the webhook as a bearer token; only with `https` or to this host.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) token: Option<Spanned<String>>,
+    #[serde(default)]
+    pub(crate) email: Option<RawEmail>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) ca_file: Option<Spanned<String>>,
+    /// Seconds a connection or output must be down: 10 to 86400, default 60.
+    #[serde(default)]
+    pub(crate) after_s: Option<u64>,
+}
+
+/// The mail server that sends each problem.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawEmail {
+    /// `smtps://host:465` (TLS) or `smtp://host:587` (STARTTLS).
+    #[schemars(with = "String")]
+    pub(crate) url: Spanned<String>,
+    #[serde(default)]
+    pub(crate) username: Option<String>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) password: Option<Spanned<String>>,
+    pub(crate) from: String,
+    pub(crate) to: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -144,11 +188,45 @@ pub(crate) struct RawSink {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) sasl: Option<Spanned<String>>,
-    /// `postgresql` only: `table` or `schema.table` (default `heptgon_samples`).
+    /// `postgresql` and `mssql` only: `table` or `schema.table` (default `heptgon_samples`).
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub(crate) table: Option<Spanned<String>>,
-    /// `http-push`, `influxdb`, `postgresql` and `kafka`: most messages in one request or statement,
+    /// `amqp` only: an existing exchange (default `amq.topic`).
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) exchange: Option<Spanned<String>>,
+    /// `opcua-server` only: PEM or DER certificate of the server. Its subject alternative names
+    /// must hold `application_uri`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) server_cert_file: Option<Spanned<String>>,
+    /// `opcua-server` only: the RSA private key of that certificate, PEM, not encrypted.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) server_key_file: Option<Spanned<String>>,
+    /// `opcua-server` only: default `urn:heptgon:<node id>`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) application_uri: Option<Spanned<String>>,
+    /// `file` only: `csv` (default) or `parquet`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) format: Option<Spanned<String>>,
+    /// `file` only: a file is finished this many seconds after its first sample, 10 to 86400
+    /// (default 300).
+    #[serde(default)]
+    #[schemars(with = "Option<u32>")]
+    pub(crate) rotate_s: Option<Spanned<u32>>,
+    /// `file` with `s3://` only: the region the request is signed for, like `eu-central-1`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) region: Option<Spanned<String>>,
+    /// `file` with `s3://` only: another server with the S3 API, like `https://minio.plant:9000`.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) s3_endpoint: Option<Spanned<String>>,
+    /// `http-push`, `influxdb`, `postgresql`, `mssql`, `kafka`, `amqp` and `opcua-server`: most messages in one request or statement,
     /// 1 to 1000 (default 100 for `http-push`, else 500).
     #[serde(default)]
     #[schemars(with = "Option<u16>")]
@@ -267,6 +345,9 @@ pub(crate) struct RawConnection {
     /// `iec104` connections only.
     #[serde(default)]
     pub(crate) iec104: Option<RawIec104>,
+    /// `knx` connections only.
+    #[serde(default)]
+    pub(crate) knx: Option<RawKnx>,
     /// `bacnet` connections only.
     #[serde(default)]
     pub(crate) bacnet: Option<RawBacnet>,
@@ -630,6 +711,19 @@ pub(crate) struct RawIec104 {
     pub(crate) common_address: Option<u16>,
 }
 
+/// KNXnet/IP interface, used for tunnelling.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawKnx {
+    pub(crate) host: Option<String>,
+    /// UDP port. Default 3671.
+    #[serde(default)]
+    pub(crate) port: Option<u16>,
+    /// Ask the bus once for each group address after connecting. Default false: listen only.
+    #[serde(default)]
+    pub(crate) read_at_start: Option<bool>,
+}
+
 /// BACnet/IP device.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -780,6 +874,9 @@ pub(crate) struct RawHttp {
 pub(crate) struct RawFile {
     /// Relative path that ends in `.csv` or `.json`.
     pub(crate) name: Option<String>,
+    /// Plays a recording back: a CSV of the file output.
+    #[serde(default)]
+    pub(crate) replay: bool,
 }
 
 /// M-Bus meters behind a TCP gateway (read only).
@@ -894,6 +991,65 @@ pub(crate) struct RawPoint {
     /// Takes the value of another point of the connection when a trigger changes (FR-D10).
     #[serde(default)]
     pub(crate) sample: Option<RawSample>,
+    /// Computes the point with a script from other points. Needs `node.allow_scripts`.
+    #[serde(default)]
+    pub(crate) script: Option<RawScript>,
+    /// OEE or downtime of a machine, from its signals.
+    #[serde(default)]
+    pub(crate) oee: Option<RawOee>,
+    /// Alarms when the value is above `high` or below `low` (FR-C10).
+    #[serde(default)]
+    pub(crate) alarm: Option<RawLimits>,
+}
+
+/// OEE and downtime (ADR-0059). Each input is `<path>` or `<connection>:<path>`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawOee {
+    /// True or not zero while the machine produces.
+    #[schemars(with = "String")]
+    pub(crate) running: Spanned<String>,
+    /// A counter of all parts.
+    #[schemars(with = "String")]
+    pub(crate) total: Spanned<String>,
+    /// A counter of good parts.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) good: Option<Spanned<String>>,
+    /// When this changes, for example the number of the shift, everything starts at zero.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub(crate) reset: Option<Spanned<String>>,
+    /// Seconds that one part takes at full speed.
+    pub(crate) ideal_cycle_s: f64,
+    /// `oee`, `availability`, `performance`, `quality`, `run_s`, `down_s` or `stops`.
+    #[schemars(with = "String")]
+    pub(crate) value: Spanned<String>,
+}
+
+/// A point computed by a script (ADR-0058).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawScript {
+    /// The name the script uses, and the point: `<path>` or `<connection>:<path>`.
+    pub(crate) inputs: std::collections::BTreeMap<String, String>,
+    /// The script.
+    #[schemars(with = "String")]
+    pub(crate) code: Spanned<String>,
+}
+
+/// The alarm limits of a numeric point.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawLimits {
+    #[serde(default)]
+    pub(crate) high: Option<f64>,
+    #[serde(default)]
+    pub(crate) low: Option<f64>,
+    #[serde(default)]
+    pub(crate) hysteresis: Option<f64>,
+    #[serde(default)]
+    pub(crate) severity: Option<u16>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Clone)]

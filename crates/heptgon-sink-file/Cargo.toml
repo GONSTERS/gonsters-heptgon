@@ -1,0 +1,33 @@
+[package]
+name = "heptgon-sink-file"
+description = "File output: the samples of JSON UNS as CSV or Parquet files, in a folder or in S3 (FR-S06)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heptgon-core.workspace = true
+heptgon-mqtt.workspace = true
+heptgon-sink-http.workspace = true
+heptgon-sink-json.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+parquet = { version = "60", default-features = false, features = ["snap"] }
+ring = "0.17"
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "sync", "rt", "macros", "io-util"] }
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

@@ -37,6 +37,9 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "async-opcua-macros" },
     { allow = ["MPL-2.0"], crate = "async-opcua-nodes" },
     { allow = ["MPL-2.0"], crate = "async-opcua-types" },
+    # ADR-0061: the server half, for the read-only OPC UA output.
+    { allow = ["MPL-2.0"], crate = "async-opcua-server" },
+    { allow = ["MPL-2.0"], crate = "async-opcua-core-namespace" },
 ]
 
 [licenses.private]

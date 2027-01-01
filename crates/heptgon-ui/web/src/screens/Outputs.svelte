@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Catalogue from '../components/Catalogue.svelte';
   import Mark from '../components/Mark.svelte';
   import Notice from '../components/Notice.svelte';
   import { age, amount, clock, formatNumber, moment, plain, span } from '../lib/format';
@@ -18,6 +19,10 @@
     'http-push': 'JSON, HTTPS push',
     influxdb: 'InfluxDB',
     postgresql: 'PostgreSQL',
+    mssql: 'SQL Server',
+    file: 'CSV / Parquet',
+    amqp: 'AMQP (RabbitMQ)',
+    'opcua-server': 'OPC UA server',
     kafka: 'Kafka',
   };
 
@@ -175,6 +180,8 @@
     {/if}
   </div>
 {/if}
+
+{#if gateway.status}<Catalogue />{/if}
 
 <style>
   .add {

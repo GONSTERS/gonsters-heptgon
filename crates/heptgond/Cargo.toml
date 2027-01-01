@@ -19,12 +19,21 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 heptgon-buffer.workspace = true
 heptgon-obs.workspace = true
+heptgon-mqtt.workspace = true
+base64.workspace = true
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-rustls.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
 heptgon-sink-http.workspace = true
 heptgon-sink-json.workspace = true
 heptgon-sink-kafka.workspace = true
 heptgon-serial.workspace = true
+heptgon-sink-amqp.workspace = true
+heptgon-sink-opcua.workspace = true
+heptgon-sink-file.workspace = true
+heptgon-sink-mssql.workspace = true
 heptgon-sink-postgres.workspace = true
 heptgon-sink-sparkplug.workspace = true
 heptgon-api.workspace = true
@@ -39,6 +48,7 @@ heptgon-connector-fins = { path = "../connectors/fins" }
 heptgon-connector-eip = { path = "../connectors/eip" }
 heptgon-connector-ads = { path = "../connectors/ads" }
 heptgon-connector-iec104 = { path = "../connectors/iec104" }
+heptgon-connector-knx = { path = "../connectors/knx" }
 heptgon-connector-bacnet = { path = "../connectors/bacnet" }
 heptgon-connector-snmp = { path = "../connectors/snmp" }
 heptgon-connector-dnp3 = { path = "../connectors/dnp3" }
@@ -53,8 +63,10 @@ heptgon-connector-slmp = { path = "../connectors/slmp" }
 heptgon-connector-sim = { path = "../connectors/sim" }
 heptgon-core.workspace = true
 thiserror.workspace = true
+x509-parser = "0.18"
 
 [dev-dependencies]
+rcgen.workspace = true
 proptest.workspace = true
 jsonschema.workspace = true
 tokio = { workspace = true, features = ["test-util", "time", "sync", "signal"] }

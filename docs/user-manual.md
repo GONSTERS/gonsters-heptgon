@@ -157,6 +157,31 @@ Passwords go into a `Secret` named in `existingSecret`, and the config names the
 `${file:/etc/heptgon/secrets/KEY}`. The pod restarts when the config changes. The chart has not been
 installed on a real cluster.
 
+### Try it without a PLC (demo)
+
+From the source folder, with Docker:
+
+```
+docker compose -f deploy/demo/compose.yaml up --build -d
+```
+
+It runs a simulated machine, the gateway, an MQTT broker (`127.0.0.1:11884`), Prometheus and Grafana
+(`http://127.0.0.1:13000`), without the Heptgon web pages. For trying only: the broker and Grafana
+accept anyone on that computer. Remove it with `docker compose -f deploy/demo/compose.yaml down -v`.
+
+Examples for Node-RED, Power BI and Ignition are in `examples/integrations/`. Devices that users
+report are listed in `docs/device-matrix.md`.
+
+### Update a gateway without internet
+
+1. On a computer with internet: `deploy/offline/bundle.sh 1.4.1 deb amd64 heptgon-update`
+   (choose the version, `deb` or `rpm`, and `amd64` or `arm64`).
+2. Copy the folder `heptgon-update` to the gateway.
+3. On the gateway: `sudo ./heptgon-update/install.sh`. The files are checked against their checksums
+   first; if they differ, nothing is installed.
+
+The gateway needs the package `ca-certificates`; a gateway that already runs Heptgon has it.
+
 ## Reach the pages from another computer
 
 By default only the gateway itself can open them. The simplest way is a tunnel from your computer:
@@ -200,6 +225,10 @@ sudo openssl x509 -in /var/lib/heptgon-ui/tls/cert.pem -noout -fingerprint -sha2
 
 It is valid for 820 days. To renew it, repeat step 2 above.
 
+The service writes a warning to its log 30 days before this certificate ends, and once a day after.
+The certificate is read from the file at each check. A new one is used after a restart of
+`heptgon-ui`.
+
 ### Use your own certificate
 
 Put the certificate (PEM, with the chain, yours first) and its key where the web service can read
@@ -242,6 +271,12 @@ To find one, type in **Search by asset or point**. Part of a name is enough, als
 as `press01/temp`. Select a point to see its age, address and topic beside the table.
 
 Press Ctrl+K (Cmd+K on a Mac) on any page to search connections, points and pages.
+
+### Trend of a point
+
+The details of a point show a small line chart under **Trend**. It holds the values seen while the page
+was open, at most 600 of them. Nothing is stored: close the page and the chart starts again. For long
+history, use an output such as InfluxDB or PostgreSQL.
 
 ### Outputs
 
@@ -599,6 +634,27 @@ The address is the information object address. Each reading asks the station for
 a long interval. Single and double points are `bool`, scaled values `int16`, normalised and short
 float values `float32`, counters `int32`.
 
+### KNX (knx)
+
+For building and utility values through a KNXnet/IP interface or router.
+
+```
+connector: knx
+knx: { host: 192.0.2.30, read_at_start: true }
+points:
+  - { path: room/temperature, address: 3/1/10, type: float32 }
+  - { path: pump/running, address: 1/2/3, type: bool }
+```
+
+- The address is a group address from the ETS project: `main/middle/sub`.
+- The type is chosen by the size of the value: `bool` for 1 bit, `uint8` for 1 byte, `float32` for
+  2-byte and 4-byte floating point, `int32` or `uint32` for 4-byte counters, `string` for text.
+- Values arrive when a telegram is on the bus. Until then the point is **Bad**. With
+  `read_at_start: true` the gateway asks once for each group after connecting; an object answers
+  only if its read flag is set in ETS.
+- The gateway cannot write to the bus. It takes one of the tunnels of the interface.
+- KNX Secure is not supported. Tested only against a simulator written for this project.
+
 ### DNP3 (dnp3), experimental
 
 ```
@@ -725,6 +781,32 @@ In a `.csv` file the first line names the columns, and the last complete line is
 column. In a `.json` file the address is a JSON pointer. Set `stale_after_s` to notice a writer that
 stopped.
 
+### Record and replay
+
+Play recorded signals back to try scripts, alarms and dashboards with real data.
+
+1. Record: add a file output with `format: csv` (see *CSV and Parquet files, and S3*). Each file it
+   writes is one recording.
+2. Copy a file into the ingest directory of the gateway that replays it.
+3. Name it with `replay: true`:
+
+```yaml
+connector: file
+file: { name: recordings/monday.csv, replay: true }
+points:
+  - { path: temp, address: 'line1:temp', type: float64 }
+  - { path: running, address: 'running', type: bool }
+```
+
+The address is the point as the recording names it, or `asset:point` when the recording holds the
+same point of several assets. The rows are played as far apart as they were recorded, and one second
+after the last row the recording starts again. A quality of `bad` or `uncertain` is played too.
+Before the first row of a point its value is bad. A recording is at most 16 MiB and is read when the
+connection starts.
+
+Replayed values are published like live ones, with the time of the replay. Give the connection an
+asset of its own, so that nobody takes them for the machine.
+
 ### SQL database (plugin), experimental
 
 Reads one row from PostgreSQL. The package brings the program.
@@ -773,6 +855,44 @@ sudo systemctl daemon-reload && sudo systemctl restart heptgond
 4. Give one port to one connection only.
 
 Serial lines were tested without real devices.
+
+### Device inventory
+
+Heptgon can ask a device what it is: maker, model, firmware, serial number and name. It only reads.
+
+| Protocol | What the device must allow |
+|---|---|
+| Siemens S7 | PUT/GET access, as for reading values |
+| EtherNet/IP | nothing extra |
+| Modbus TCP | "read device identification" (function 43/14); many devices lack it |
+| Mitsubishi, Omron, Beckhoff | nothing extra |
+| OPC UA | the server answers about itself, not about the machine behind it |
+| SNMP | `system` objects; maker, firmware and serial need ENTITY-MIB |
+
+Other protocols, and serial lines, cannot tell.
+
+On the Connections page (Engineer), open **Device inventory**, then **Read device identities** and
+**Download the inventory as CSV**. Without the pages: `heptgonctl inventory > inventory.csv`.
+
+The text comes from the device. Treat it as a claim, not as proof. These requests are tested against
+simulators only, not against real equipment.
+
+### Find devices on a network
+
+Before you write connections, Heptgon can look which controllers answer:
+
+```
+heptgonctl discover 192.168.1.0/24 > found.csv
+```
+
+Run it only on a network you are allowed to probe, and best while the line is stopped: some old
+devices react badly to any probe.
+
+It asks one address at a time, pauses 500 ms before each connection, and only reads. It takes one
+private network of at most /24 per run; a full one takes minutes. It tries Modbus (502), S7 (102),
+EtherNet/IP (44818), Mitsubishi (5007), Omron over TCP (9600) and notes an open OPC UA port (4840).
+`--protocol s7,modbus` looks for fewer, `--port modbus=1502` for another port, `--delay-ms 2000` is
+gentler. There is no button for this in the pages, and agents cannot do it.
 
 ## Passwords
 
@@ -853,6 +973,104 @@ The point becomes `motor/speed`. Its topic moves, and the old retained message s
 - In the points table, **Columns** adds `filter`, `aggregate`, `expression` and `sample`.
 - For your own program over several signals, add `processors` to the connection in the config
   file (experimental). The program is installed on the gateway by an administrator.
+
+### Signal scripts
+
+When an expression is not enough, a point can be computed by a short script that you write. It is a
+function: named inputs go in, one value comes out. It cannot read files, use the network or change
+anything on a device.
+
+An administrator turns scripts on in the config file, with `node.allow_scripts: true`. The web page
+cannot turn them on.
+
+```yaml
+node:
+  allow_scripts: true               # only in the config file
+
+connections:
+  - id: line1
+    points:
+      - path: energy_kwh
+        type: float64
+        script:
+          inputs: { power: power_kw, run: meter:running }
+          code: |
+            fn kwh(kw, seconds) { kw * seconds / 3600 }
+            state total = 0;
+            if run > 0 { total = total + kwh(power, dt); }
+            total
+```
+
+In the web page, open the connection, and in the points table use **Script** on the row of the
+point. Name each input and the point it reads, write the code, and give sample values. **Try the
+script** runs it on those values without saving or reading anything. **Add an input**, **Remove the
+script** and **Close the script** do what they say. Save the change like any other; the activity
+list records it.
+
+The language:
+
+- `let x = a * 2;` names a value. `x = x + 1;` changes it.
+- `state total = 0;` keeps a value from one run to the next. It starts again when the gateway
+  restarts or the connection is reloaded.
+- `dt` is the number of seconds since the last run; it is 0 on the first run and after a bad input.
+- `if a > 10 { 1 } else if a > 5 { 2 } else { 3 }`.
+- `fn scale(v, k) { v * k }` is your own function. It can call the functions above it, not itself.
+- `abs`, `round`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `min`, `max`, `pow`, the operators of
+  `expression`, and comments after `//`.
+- The last line is the value of the point.
+
+There are no loops. A script has at most 4096 characters, 16 inputs and 10,000 operations for one
+run. A bad input, a result that is not a number, or too many operations give a bad value, and the
+states stay as they were. The script runs once every interval of the point.
+
+### OEE and downtime
+
+The gateway can count how well a machine produces from three or four of its signals. Each point
+gives one number.
+
+```yaml
+- { path: shift/oee, type: float64,
+    oee: { running: running, total: parts, good: parts_ok, reset: shift_no,
+           ideal_cycle_s: 2.5, value: oee } }
+- { path: shift/downtime_s, type: float64,
+    oee: { running: running, total: parts, reset: shift_no, ideal_cycle_s: 2.5, value: down_s } }
+```
+
+| `value` | The point is |
+|---|---|
+| `availability` | running time divided by the whole time |
+| `performance` | all parts times `ideal_cycle_s`, divided by the running time |
+| `quality` | good parts divided by all parts |
+| `oee` | good parts times `ideal_cycle_s`, divided by the whole time |
+| `run_s`, `down_s` | seconds running, seconds stopped |
+| `stops` | how often the machine went from running to stopped |
+
+- The ratios are between 0 and 1. A `performance` above 1 means that `ideal_cycle_s` is too long.
+- `running` is true or not zero while the machine produces. `total` and `good` are counters of the
+  machine; a counter that goes back to zero is followed. Without `good`, every part is good.
+- `reset` is any signal; when it changes, for example to the next shift number, all counts start at
+  zero. Planned breaks are not taken out: they count as stopped time.
+- Time and parts while a signal is bad are not counted.
+- The counts are kept in memory. They start again when the gateway restarts or the connection is
+  reloaded.
+
+### Limit alarms
+
+For sources that have no alarms of their own (Modbus, S7 and others), the gateway can raise them from
+the value of a numeric point:
+
+```
+- { path: temp, address: '40001', type: float64,
+    alarm: { high: 80, low: 10, hysteresis: 2, severity: 700 } }
+```
+
+- The `high` alarm starts when the value is above `high` and ends when it is down to `high` minus
+  `hysteresis`. `low` works the other way.
+- Set `high`, `low` or both. `severity` is 1 to 1000, 500 by default.
+- Only good values are checked, before the deadband.
+- The alarm shows on the **Alarms** page and is published as an event, like an alarm of a source.
+  In the point table, add the columns with **Columns**.
+- After the config is loaded again, an alarm that still holds is reported again.
 
 ### Your own program (processors), experimental
 
@@ -1059,6 +1277,160 @@ grant insert on heptgon_samples to heptgon;
 
 TLS is required; `?sslmode=disable` at the end of the `url` turns it off. TimescaleDB was not tested.
 
+### SQL Server and Azure SQL (mssql)
+
+SQL Server 2016 or later, at database compatibility level 130 or higher.
+
+1. Create the table, the index and a login that may only insert:
+
+```
+create table dbo.heptgon_samples (
+  time       datetimeoffset(3) not null,
+  asset      nvarchar(255)     not null,
+  point      nvarchar(255)     not null,
+  value      float,
+  value_bool bit,
+  value_text nvarchar(max),
+  quality    nvarchar(16)      not null,
+  seq        bigint            not null,
+  epoch      nvarchar(32)      not null
+);
+create unique index heptgon_samples_once on dbo.heptgon_samples (asset, point, time, epoch, seq)
+  with (ignore_dup_key = on);
+grant insert on dbo.heptgon_samples to heptgon;
+```
+
+The index with `ignore_dup_key` is needed: without it a sample that is sent again is rejected.
+
+2. Add the output:
+
+```
+- id: sqlserver
+  type: mssql
+  url: mssql://db.example:1433/plant
+  username: heptgon
+  password: ${env:DB_PASSWORD}
+  table: dbo.heptgon_samples
+  queue: { overflow: drop_oldest }
+```
+
+TLS is required. Name the certificate authority of the server with `ca_file`; it is trusted in
+addition to those of the system. `?sslmode=disable` at the end of the `url` turns TLS off, and the
+password can then be read on the network. A client certificate and Windows sign-in are not
+supported. Tested with SQL Server 2022. Azure SQL was not tested.
+
+### CSV and Parquet files, and S3 (file)
+
+```
+- id: hist
+  type: file
+  url: file:///var/lib/heptgon/export
+  format: parquet
+  rotate_s: 3600
+  queue: { overflow: drop_oldest }
+
+- id: lake
+  type: file
+  url: s3://plant-data/line1
+  region: eu-central-1
+  username: AKIAEXAMPLE
+  password: ${env:S3_SECRET}
+  queue: { overflow: drop_oldest }
+```
+
+| Key | Meaning |
+|---|---|
+| `url` | `file:///folder`, or `s3://bucket` with an optional folder |
+| `format` | `csv` (default) or `parquet` |
+| `rotate_s` | A file is finished this long after its first sample: 10 to 86400 seconds, default 300 |
+| `region` | Required with `s3://` |
+| `s3_endpoint` | Another server with the S3 API, like `https://minio.plant:9000` |
+| `username`, `password` | With `s3://`: the access key id and the secret key. The key needs only `s3:PutObject` |
+
+The columns are `time`, `asset`, `point`, `value`, `value_bool`, `value_text`, `quality`, `seq` and
+`epoch`. A file also ends at 32 MiB of collected samples. Its name starts with the id of the output
+and the time it was finished.
+
+A sample is acknowledged once it is synced to the spool, in `spool/ID` under the state folder
+(`/var/lib/heptgon`). While a file cannot be stored, the output counts as disconnected, the file is
+kept and tried again, and new samples wait in the queue. Files in the spool stay there if you remove
+the output.
+
+- A sample can be in two files after a failure. Remove duplicates by `asset`, `point`, `time`,
+  `epoch` and `seq`.
+- In CSV, a text value that starts with `=`, `+`, `-` or `@` gets a `'` in front, so that a
+  spreadsheet does not run it as a formula. Parquet keeps the text as it is.
+- The service may write only to `/var/lib/heptgon`, which only the user `heptgon` and root can
+  read. For another folder add `ReadWritePaths=` with `sudo systemctl edit heptgond`, and give the
+  user `heptgon` the right to write there.
+- `s3_endpoint` with `http://` sends the data without TLS.
+- S3 was tested with `versitygw`, a server with the same API. AWS itself was not tested.
+### RabbitMQ and other AMQP 0-9-1 brokers (amqp)
+
+1. Create the user, and bind a queue to the exchange. Messages that no queue is bound for are
+   dropped by the broker.
+2. Add the output:
+
+```
+- id: rabbit
+  type: amqp
+  url: amqps://rabbit.example:5671/plant
+  username: heptgon
+  password: ${env:AMQP_PASSWORD}
+  exchange: amq.topic
+  queue: { overflow: drop_oldest }
+```
+
+- The messages are those of JSON UNS. The routing key is the topic with `.` instead of `/`, so
+  bind for example `enterprise.site.#`.
+- The exchange has to exist. It is `amq.topic` when `exchange` is not set. The path of the `url` is
+  the virtual host.
+- A message is acknowledged once the broker confirmed it, so it can arrive twice after a failure.
+- With `amqp://` there is no TLS, and no user name and password: the broker uses `guest`, which
+  RabbitMQ accepts only from the same computer. Name a private certificate authority with `ca_file`.
+- A client certificate is not supported. AMQP 1.0 is a different protocol and is not supported.
+- Tested with RabbitMQ 4.
+
+### OPC UA server (opcua-server)
+
+For a SCADA or MES system that reads over OPC UA. The gateway is the server; the other system
+connects to it and reads. Nothing can be written.
+
+1. Make a certificate for the server. It has to name the application URI, which is
+   `urn:heptgon:` followed by the node id:
+
+```
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=heptgon \
+  -addext "subjectAltName=URI:urn:heptgon:edge-01,IP:192.0.2.10" \
+  -keyout opcua.key -out opcua.pem
+sudo install -m 0640 -g heptgon opcua.pem opcua.key /etc/heptgon/certs/
+```
+
+2. Add the output, with the address of the gateway on the network of that system:
+
+```
+- id: ua
+  type: opcua-server
+  url: opc.tcp://192.0.2.10:4840
+  username: scada
+  password: ${env:OPCUA_PASSWORD}
+  server_cert_file: /etc/heptgon/certs/opcua.pem
+  server_key_file: /etc/heptgon/certs/opcua.key
+  queue: { overflow: drop_oldest }
+```
+
+3. Open the port in the firewall for that system only.
+4. In the client, choose `Basic256Sha256`, sign and encrypt, and the user name and password. Trust
+   the certificate of the gateway.
+
+- The points are under `Objects`, in folders that follow the topic:
+  `enterprise/site/line/asset/point`.
+- Any client with the password can read all points. The gateway does not check which certificate
+  the client shows.
+- A point appears after its first value. After a restart the server is empty until values arrive.
+- Only the present value is served: no history and no alarms.
+- Tested with the client of the `async-opcua` library only.
+
 ### AWS IoT Core
 
 1. Create a thing with a certificate in AWS. Its policy has to allow `iot:Connect` for the client id, and
@@ -1104,6 +1476,19 @@ queue:
 - `inflight`: messages on the way at once. Raise it to 256 if the queue grows while the broker is well.
 - `replay_max_msgs_per_s`: speed of sending stored values. Keep it well above the number of values a
   second.
+
+### UNS catalogue
+
+The catalogue lists what the gateway publishes: each topic, its type and its unit. It is made from the
+config file. It has no device address and no password. Give it to the people who build on the data.
+
+On the Outputs page, open **UNS catalogue**, then **Download the catalogue as CSV** or
+**Download the catalogue as AsyncAPI**. Without the pages:
+
+```
+heptgonctl catalogue /etc/heptgon/heptgon.yaml > catalogue.csv
+heptgonctl catalogue /etc/heptgon/heptgon.yaml --format asyncapi > asyncapi.json
+```
 
 ## Check, apply, go back
 
@@ -1231,6 +1616,60 @@ Set an alarm on these:
 - `heptgon_clock_steps_total` rises: the clock jumped.
 
 The service restarts itself when it hangs for a minute. The queue is kept.
+
+### Notifications by webhook and e-mail
+
+The gateway can tell another system (a webhook of Teams, Slack or n8n, for example) about problems:
+
+```
+node:
+  notify:
+    url: https://hooks.example/heptgon
+    token: ${env:HOOK_TOKEN}   # optional, sent as a bearer token
+    after_s: 60
+```
+
+It is sent once when a problem starts (`raised`) and once when it ends (`cleared`): a connection or
+output down for longer than `after_s` seconds, a queue more than 80% full, and a certificate that
+expires soon. The body is JSON with `node`, `kind`, `target`, `state`, `message` and `ts`. A send that
+fails is tried again. A `token` needs `https`, or a webhook on the gateway itself. After a restart of
+the gateway, problems that are still there are reported again.
+
+It can also be sent by e-mail, alone or with the webhook:
+
+```
+node:
+  notify:
+    email:
+      url: smtp://mail.example:587    # STARTTLS; smtps://...:465 for TLS from the start
+      username: gateway
+      password: ${env:MAIL_PASSWORD}
+      from: gateway@example.com
+      to: [ops@example.com]
+```
+
+The connection is always encrypted, unless the mail server is on the gateway itself. The only login is
+`AUTH PLAIN`; a server that asks for OAuth2 does not work. It has not been tried with a real mail server.
+
+### Data quality report
+
+For a record of data quality, at a handover for example:
+
+```
+sudo heptgonctl quality -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token > quality.csv
+```
+
+One line for each point since the gateway started: the number of readings, the good percentage, how
+many were uncertain and bad, how often it went stale, and how often it turned bad. The counts start
+again at zero when the gateway restarts.
+
+### Certificates that expire soon
+
+From 30 days before the end, the gateway writes a warning to its log once a day for each certificate
+that the config names: the CA and client certificates of outputs and connections, and the OPC UA
+client certificate. The metric is `heptgon_certificate_expiry_timestamp_seconds`, and the alert rule
+`HeptgonCertificateExpiring` is in the alerts file. The certificate of the Heptgon web pages is not
+covered yet.
 
 ### Charts with Prometheus and Grafana
 

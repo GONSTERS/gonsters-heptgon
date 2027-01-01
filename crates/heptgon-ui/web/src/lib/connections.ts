@@ -17,6 +17,7 @@ const PROTOCOLS = new Map([
   ['eip', 'EtherNet/IP'],
   ['ads', 'ADS'],
   ['iec104', 'IEC 104'],
+  ['knx', 'KNX'],
   ['bacnet', 'BACnet/IP'],
   ['snmp', 'SNMP'],
   ['dnp3', 'DNP3'],

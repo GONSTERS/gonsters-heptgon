@@ -157,6 +157,31 @@ Kata sandi ditaruh di `Secret` yang disebut di `existingSecret`, dan config mema
 `${file:/etc/heptgon/secrets/KEY}`. Pod dimulai ulang saat config berubah. Chart ini belum pernah
 dipasang di cluster sungguhan.
 
+### Mencoba tanpa PLC (demo)
+
+Dari folder kode sumber, dengan Docker:
+
+```
+docker compose -f deploy/demo/compose.yaml up --build -d
+```
+
+Isinya mesin simulasi, gateway, broker MQTT (`127.0.0.1:11884`), Prometheus, dan Grafana
+(`http://127.0.0.1:13000`), tanpa halaman web Heptgon. Hanya untuk mencoba: broker dan Grafana
+menerima siapa saja di komputer itu. Hapus dengan `docker compose -f deploy/demo/compose.yaml down -v`.
+
+Contoh untuk Node-RED, Power BI, dan Ignition ada di `examples/integrations/`. Daftar perangkat yang
+dilaporkan pengguna ada di `docs/device-matrix.md`.
+
+### Memperbarui gateway tanpa internet
+
+1. Di komputer yang punya internet: `deploy/offline/bundle.sh 1.4.1 deb amd64 heptgon-update`
+   (ganti versi, `deb` atau `rpm`, dan `amd64` atau `arm64`).
+2. Salin folder `heptgon-update` ke gateway.
+3. Di gateway: `sudo ./heptgon-update/install.sh`. File diperiksa checksum-nya dulu; kalau tidak cocok,
+   tidak ada yang dipasang.
+
+Gateway harus sudah punya paket `ca-certificates`; gateway yang sudah terpasang Heptgon memilikinya.
+
 ## Membuka halaman dari komputer lain
 
 Secara bawaan hanya gateway itu sendiri yang bisa membukanya. Cara termudah adalah tunnel dari
@@ -201,6 +226,10 @@ sudo openssl x509 -in /var/lib/heptgon-ui/tls/cert.pem -noout -fingerprint -sha2
 
 Berlaku 820 hari. Untuk memperbarui, ulangi langkah 2 di atas.
 
+Layanan menulis peringatan ke log mulai 30 hari sebelum sertifikat ini berakhir, lalu sekali sehari.
+Sertifikat dibaca dari file pada tiap pemeriksaan. Sertifikat baru dipakai setelah `heptgon-ui`
+dijalankan ulang.
+
 ### Memakai sertifikat sendiri
 
 Letakkan sertifikat (PEM, beserta rantainya, milikmu paling atas) dan kuncinya di tempat yang bisa
@@ -244,6 +273,12 @@ Untuk mencari, ketik di **Cari aset atau titik**. Cukup sebagian nama, juga lint
 `press01/temp`. Pilih satu titik untuk melihat umur, alamat, dan topic di samping tabel.
 
 Tekan Ctrl+K (Cmd+K di Mac) di halaman mana pun untuk mencari koneksi, titik, dan halaman.
+
+### Tren sebuah titik
+
+Rincian titik menampilkan grafik garis kecil di bawah **Tren**. Isinya nilai yang terlihat selama
+halaman dibuka, paling banyak 600. Tidak ada yang disimpan: tutup halaman dan grafik mulai lagi. Untuk
+riwayat panjang, pakai tujuan seperti InfluxDB atau PostgreSQL.
 
 ### Tujuan
 
@@ -601,6 +636,27 @@ Alamatnya adalah information object address. Setiap pembacaan meminta semua nila
 pilih interval panjang. Single dan double point adalah `bool`, nilai scaled `int16`, normalised dan
 short float `float32`, counter `int32`.
 
+### KNX (knx)
+
+Untuk nilai gedung dan utilitas lewat interface atau router KNXnet/IP.
+
+```
+connector: knx
+knx: { host: 192.0.2.30, read_at_start: true }
+points:
+  - { path: room/temperature, address: 3/1/10, type: float32 }
+  - { path: pump/running, address: 1/2/3, type: bool }
+```
+
+- Alamatnya adalah group address dari proyek ETS: `main/middle/sub`.
+- Tipe dipilih menurut ukuran nilai: `bool` untuk 1 bit, `uint8` untuk 1 byte, `float32` untuk
+  floating point 2 byte dan 4 byte, `int32` atau `uint32` untuk counter 4 byte, `string` untuk teks.
+- Nilai datang saat ada telegram di bus. Sebelum itu titik berstatus **Buruk**. Dengan
+  `read_at_start: true` gateway bertanya sekali untuk tiap group setelah tersambung; objek hanya
+  menjawab jika read flag-nya aktif di ETS.
+- Gateway tidak bisa menulis ke bus. Ia memakai satu tunnel dari interface.
+- KNX Secure tidak didukung. Baru diuji dengan simulator buatan proyek ini.
+
 ### DNP3 (dnp3), eksperimental
 
 ```
@@ -728,6 +784,31 @@ Pada file `.csv`, baris pertama menamai kolom dan baris lengkap terakhir yang di
 kolom. Pada file `.json`, alamatnya JSON pointer. Isi `stale_after_s` supaya ketahuan kalau penulisnya
 berhenti.
 
+### Rekam dan putar ulang
+
+Putar ulang sinyal yang direkam untuk mencoba skrip, alarm, dan dasbor dengan data nyata.
+
+1. Rekam: tambahkan output file dengan `format: csv` (lihat bagian output file CSV dan Parquet). Tiap
+   file yang ditulisnya adalah satu rekaman.
+2. Salin satu file ke direktori ingest di gateway yang memutarnya.
+3. Sebutkan dengan `replay: true`:
+
+```yaml
+connector: file
+file: { name: recordings/monday.csv, replay: true }
+points:
+  - { path: temp, address: 'line1:temp', type: float64 }
+  - { path: running, address: 'running', type: bool }
+```
+
+Alamatnya nama titik seperti di rekaman, atau `asset:titik` kalau rekaman berisi titik yang sama dari
+beberapa asset. Baris diputar dengan jarak waktu seperti saat direkam, dan satu detik setelah baris
+terakhir rekaman mulai lagi. Kualitas `bad` atau `uncertain` ikut diputar. Sebelum baris pertama
+suatu titik, nilainya buruk. Rekaman paling besar 16 MiB dan dibaca saat koneksi mulai.
+
+Nilai putar ulang diterbitkan seperti nilai langsung, dengan waktu saat diputar. Beri koneksinya asset
+sendiri, supaya tidak ada yang mengiranya data mesin.
+
 ### Database SQL (plugin), eksperimental
 
 Membaca satu baris dari PostgreSQL. Programnya sudah ada di paket.
@@ -776,6 +857,46 @@ sudo systemctl daemon-reload && sudo systemctl restart heptgond
 4. Pakai satu port untuk satu koneksi saja.
 
 Jalur serial belum diuji dengan perangkat asli.
+
+### Inventaris perangkat
+
+Heptgon bisa menanyakan identitas perangkat: pembuat, model, firmware, nomor seri, dan nama. Hanya
+membaca.
+
+| Protokol | Syarat di perangkat |
+|---|---|
+| Siemens S7 | akses PUT/GET, sama seperti membaca nilai |
+| EtherNet/IP | tidak ada syarat tambahan |
+| Modbus TCP | "read device identification" (fungsi 43/14); banyak perangkat tidak punya |
+| Mitsubishi, Omron, Beckhoff | tidak ada syarat tambahan |
+| OPC UA | server menjawab tentang dirinya, bukan tentang mesin di belakangnya |
+| SNMP | objek `system`; pembuat, firmware, dan nomor seri memerlukan ENTITY-MIB |
+
+Protokol lain, dan jalur serial, tidak bisa.
+
+Di halaman Koneksi (Engineer), buka **Inventaris perangkat**, lalu **Baca identitas perangkat** dan
+**Unduh inventaris sebagai CSV**. Tanpa halaman web: `heptgonctl inventory > inventory.csv`.
+
+Teksnya berasal dari perangkat. Anggap sebagai pengakuan, bukan bukti. Permintaan ini baru diuji
+terhadap simulator, bukan peralatan asli.
+
+### Mencari perangkat di jaringan
+
+Sebelum menulis koneksi, Heptgon bisa melihat pengendali mana yang menjawab:
+
+```
+heptgonctl discover 192.168.1.0/24 > found.csv
+```
+
+Jalankan hanya pada jaringan yang boleh Anda periksa, sebaiknya saat lini berhenti: sebagian
+perangkat lama bereaksi buruk terhadap pemeriksaan apa pun.
+
+Satu alamat diperiksa pada satu waktu, ada jeda 500 ms sebelum tiap koneksi, dan hanya membaca. Satu
+kali jalan mencakup satu jaringan privat paling besar /24; jaringan penuh butuh beberapa menit. Yang
+dicoba: Modbus (502), S7 (102), EtherNet/IP (44818), Mitsubishi (5007), Omron lewat TCP (9600), dan
+port OPC UA (4840) hanya dicatat terbuka. `--protocol s7,modbus` untuk sebagian saja,
+`--port modbus=1502` untuk port lain, `--delay-ms 2000` lebih halus. Tidak ada tombol untuk ini di
+halaman web, dan agen tidak bisa melakukannya.
 
 ## Kata sandi
 
@@ -855,6 +976,104 @@ Titik menjadi `motor/speed`. Topic-nya pindah, dan pesan retained lama tetap ada
 - Di tabel titik, **Kolom** menambahkan `filter`, `aggregate`, `expression`, dan `sample`.
 - Untuk program sendiri atas beberapa sinyal, tambahkan `processors` pada koneksi di file
   konfigurasi (eksperimental). Programnya dipasang di gateway oleh administrator.
+
+### Skrip olah sinyal
+
+Kalau expression tidak cukup, sebuah titik bisa dihitung oleh skrip pendek yang Anda tulis. Skrip ini
+berbentuk fungsi: input bernama masuk, satu nilai keluar. Skrip tidak bisa membaca file, memakai
+jaringan, atau mengubah apa pun di perangkat.
+
+Administrator menyalakan skrip di file konfigurasi, dengan `node.allow_scripts: true`. Halaman web
+tidak bisa menyalakannya.
+
+```yaml
+node:
+  allow_scripts: true               # hanya di file konfigurasi
+
+connections:
+  - id: line1
+    points:
+      - path: energy_kwh
+        type: float64
+        script:
+          inputs: { power: power_kw, run: meter:running }
+          code: |
+            fn kwh(kw, seconds) { kw * seconds / 3600 }
+            state total = 0;
+            if run > 0 { total = total + kwh(power, dt); }
+            total
+```
+
+Di halaman web, buka koneksinya, lalu di tabel titik pakai **Skrip** pada baris titiknya. Beri nama
+tiap input dan titik yang dibacanya, tulis kodenya, dan isi nilai contoh. **Coba skrip** menjalankannya
+pada nilai itu tanpa menyimpan atau membaca apa pun. **Tambah input**, **Hapus skrip**, dan **Tutup
+skrip** sesuai namanya. Simpan perubahan seperti biasa; daftar aktivitas mencatatnya.
+
+Bahasanya:
+
+- `let x = a * 2;` memberi nama pada nilai. `x = x + 1;` mengubahnya.
+- `state total = 0;` menyimpan nilai dari satu jalan ke jalan berikutnya. Mulai lagi dari awal saat
+  gateway di-restart atau koneksinya dimuat ulang.
+- `dt` adalah jumlah detik sejak jalan terakhir; nilainya 0 pada jalan pertama dan setelah input buruk.
+- `if a > 10 { 1 } else if a > 5 { 2 } else { 3 }`.
+- `fn scale(v, k) { v * k }` adalah fungsi buatan sendiri. Ia bisa memanggil fungsi di atasnya, bukan
+  dirinya sendiri.
+- `abs`, `round`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `min`, `max`, `pow`, operator milik
+  `expression`, dan komentar setelah `//`.
+- Baris terakhir adalah nilai titik.
+
+Tidak ada loop. Skrip paling banyak 4096 karakter, 16 input, dan 10.000 operasi sekali jalan. Input
+buruk, hasil yang bukan angka, atau operasi terlalu banyak memberi nilai buruk, dan state tetap
+seperti semula. Skrip jalan sekali setiap interval titik.
+
+### OEE dan downtime
+
+Gateway bisa menghitung seberapa baik mesin berproduksi dari tiga atau empat sinyalnya. Tiap titik
+memberi satu angka.
+
+```yaml
+- { path: shift/oee, type: float64,
+    oee: { running: running, total: parts, good: parts_ok, reset: shift_no,
+           ideal_cycle_s: 2.5, value: oee } }
+- { path: shift/downtime_s, type: float64,
+    oee: { running: running, total: parts, reset: shift_no, ideal_cycle_s: 2.5, value: down_s } }
+```
+
+| `value` | Isi titik |
+|---|---|
+| `availability` | waktu jalan dibagi seluruh waktu |
+| `performance` | semua produk kali `ideal_cycle_s`, dibagi waktu jalan |
+| `quality` | produk bagus dibagi semua produk |
+| `oee` | produk bagus kali `ideal_cycle_s`, dibagi seluruh waktu |
+| `run_s`, `down_s` | detik jalan, detik berhenti |
+| `stops` | berapa kali mesin berubah dari jalan ke berhenti |
+
+- Rasionya antara 0 dan 1. `performance` di atas 1 berarti `ideal_cycle_s` terlalu panjang.
+- `running` bernilai true atau bukan nol selama mesin berproduksi. `total` dan `good` adalah counter
+  mesin; counter yang kembali ke nol tetap diikuti. Tanpa `good`, semua produk dianggap bagus.
+- `reset` sinyal apa saja; saat nilainya berubah, misalnya ke nomor shift berikutnya, semua hitungan
+  mulai dari nol. Istirahat terencana tidak dikurangkan: ia terhitung waktu berhenti.
+- Waktu dan produk selama ada sinyal buruk tidak dihitung.
+- Hitungan disimpan di memori. Mulai lagi dari nol saat gateway di-restart atau koneksinya dimuat
+  ulang.
+
+### Alarm batas nilai
+
+Untuk sumber yang tidak punya alarm sendiri (Modbus, S7, dan lain-lain), gateway bisa membuatnya dari
+nilai titik angka:
+
+```
+- { path: temp, address: '40001', type: float64,
+    alarm: { high: 80, low: 10, hysteresis: 2, severity: 700 } }
+```
+
+- Alarm `high` aktif saat nilai di atas `high`, dan selesai saat nilai turun sampai `high` dikurangi
+  `hysteresis`. `low` kebalikannya.
+- Isi `high`, `low`, atau keduanya. `severity` 1 sampai 1000, bawaannya 500.
+- Hanya nilai baik (`good`) yang diperiksa, sebelum deadband.
+- Alarmnya muncul di halaman **Alarm** dan diterbitkan sebagai kejadian, seperti alarm dari sumber.
+  Di tabel titik, tambahkan lewat **Kolom**.
+- Setelah konfigurasi dimuat ulang, alarm yang masih berlaku dilaporkan lagi.
 
 ### Program sendiri (processors), eksperimental
 
@@ -1061,6 +1280,160 @@ grant insert on heptgon_samples to heptgon;
 
 TLS wajib; `?sslmode=disable` di akhir `url` mematikannya. TimescaleDB belum diuji.
 
+### SQL Server dan Azure SQL (mssql)
+
+SQL Server 2016 atau lebih baru, dengan compatibility level database 130 atau lebih tinggi.
+
+1. Buat tabel, indeks, dan login yang hanya boleh menambah data:
+
+```
+create table dbo.heptgon_samples (
+  time       datetimeoffset(3) not null,
+  asset      nvarchar(255)     not null,
+  point      nvarchar(255)     not null,
+  value      float,
+  value_bool bit,
+  value_text nvarchar(max),
+  quality    nvarchar(16)      not null,
+  seq        bigint            not null,
+  epoch      nvarchar(32)      not null
+);
+create unique index heptgon_samples_once on dbo.heptgon_samples (asset, point, time, epoch, seq)
+  with (ignore_dup_key = on);
+grant insert on dbo.heptgon_samples to heptgon;
+```
+
+Indeks dengan `ignore_dup_key` wajib ada: tanpanya, sampel yang dikirim ulang akan ditolak.
+
+2. Tambahkan output:
+
+```
+- id: sqlserver
+  type: mssql
+  url: mssql://db.example:1433/plant
+  username: heptgon
+  password: ${env:DB_PASSWORD}
+  table: dbo.heptgon_samples
+  queue: { overflow: drop_oldest }
+```
+
+TLS wajib. Sebutkan certificate authority server dengan `ca_file`; CA itu dipercaya selain CA
+milik sistem. `?sslmode=disable` di akhir `url` mematikan TLS, dan password lalu bisa dibaca di
+jaringan. Sertifikat klien dan login Windows tidak didukung. Diuji dengan SQL Server 2022. Azure
+SQL belum diuji.
+
+### File CSV dan Parquet, serta S3 (file)
+
+```
+- id: hist
+  type: file
+  url: file:///var/lib/heptgon/export
+  format: parquet
+  rotate_s: 3600
+  queue: { overflow: drop_oldest }
+
+- id: lake
+  type: file
+  url: s3://plant-data/line1
+  region: eu-central-1
+  username: AKIAEXAMPLE
+  password: ${env:S3_SECRET}
+  queue: { overflow: drop_oldest }
+```
+
+| Kunci | Arti |
+|---|---|
+| `url` | `file:///folder`, atau `s3://bucket` dengan folder opsional |
+| `format` | `csv` (bawaan) atau `parquet` |
+| `rotate_s` | File diselesaikan sekian detik setelah sampel pertamanya: 10 sampai 86400, bawaan 300 |
+| `region` | Wajib untuk `s3://` |
+| `s3_endpoint` | Server lain dengan API S3, misalnya `https://minio.plant:9000` |
+| `username`, `password` | Untuk `s3://`: access key id dan secret key. Kunci itu cukup punya `s3:PutObject` |
+
+Kolomnya `time`, `asset`, `point`, `value`, `value_bool`, `value_text`, `quality`, `seq`, dan
+`epoch`. File juga diakhiri saat sampel terkumpul mencapai 32 MiB. Namanya diawali id output dan
+waktu file diselesaikan.
+
+Sampel diakui setelah tersimpan aman (sync) di spool, yaitu `spool/ID` di bawah folder state
+(`/var/lib/heptgon`). Selama file belum bisa disimpan, output dianggap terputus, file disimpan dan
+dicoba lagi, dan sampel baru menunggu di antrean. File di spool tetap ada jika output dihapus.
+
+- Setelah gangguan, satu sampel bisa ada di dua file. Buang duplikat berdasarkan `asset`, `point`,
+  `time`, `epoch`, dan `seq`.
+- Di CSV, nilai teks yang diawali `=`, `+`, `-`, atau `@` diberi `'` di depan agar tidak dijalankan
+  spreadsheet sebagai formula. Parquet menyimpan teks apa adanya.
+- Layanan hanya boleh menulis ke `/var/lib/heptgon`, yang hanya bisa dibaca pengguna `heptgon` dan
+  root. Untuk folder lain, tambahkan `ReadWritePaths=` lewat `sudo systemctl edit heptgond`, dan
+  beri pengguna `heptgon` hak tulis di sana.
+- `s3_endpoint` dengan `http://` mengirim data tanpa TLS.
+- S3 diuji dengan `versitygw`, server dengan API yang sama. AWS sendiri belum diuji.
+### RabbitMQ dan broker AMQP 0-9-1 lain (amqp)
+
+1. Buat penggunanya, lalu ikat (bind) sebuah antrean ke exchange. Pesan yang tidak punya antrean
+   terikat dibuang oleh broker.
+2. Tambahkan output:
+
+```
+- id: rabbit
+  type: amqp
+  url: amqps://rabbit.example:5671/plant
+  username: heptgon
+  password: ${env:AMQP_PASSWORD}
+  exchange: amq.topic
+  queue: { overflow: drop_oldest }
+```
+
+- Pesannya sama dengan JSON UNS. Routing key adalah topik dengan `.` sebagai ganti `/`, jadi ikat
+  misalnya `enterprise.site.#`.
+- Exchange harus sudah ada. Jika `exchange` tidak diisi, dipakai `amq.topic`. Path pada `url`
+  adalah virtual host.
+- Pesan diakui setelah dikonfirmasi broker, jadi setelah gangguan bisa sampai dua kali.
+- Dengan `amqp://` tidak ada TLS, dan tidak bisa memakai username dan password: broker memakai
+  `guest`, yang oleh RabbitMQ hanya diterima dari komputer yang sama. CA privat disebutkan dengan
+  `ca_file`.
+- Sertifikat klien tidak didukung. AMQP 1.0 adalah protokol yang berbeda dan tidak didukung.
+- Diuji dengan RabbitMQ 4.
+
+### Server OPC UA (opcua-server)
+
+Untuk sistem SCADA atau MES yang membaca lewat OPC UA. Gateway menjadi servernya; sistem lain
+tersambung dan membaca. Tidak ada yang bisa ditulis.
+
+1. Buat sertifikat untuk server. Sertifikat harus menyebut application URI, yaitu `urn:heptgon:`
+   diikuti node id:
+
+```
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj /CN=heptgon \
+  -addext "subjectAltName=URI:urn:heptgon:edge-01,IP:192.0.2.10" \
+  -keyout opcua.key -out opcua.pem
+sudo install -m 0640 -g heptgon opcua.pem opcua.key /etc/heptgon/certs/
+```
+
+2. Tambahkan output, dengan alamat gateway di jaringan sistem tersebut:
+
+```
+- id: ua
+  type: opcua-server
+  url: opc.tcp://192.0.2.10:4840
+  username: scada
+  password: ${env:OPCUA_PASSWORD}
+  server_cert_file: /etc/heptgon/certs/opcua.pem
+  server_key_file: /etc/heptgon/certs/opcua.key
+  queue: { overflow: drop_oldest }
+```
+
+3. Buka port di firewall hanya untuk sistem itu.
+4. Di klien, pilih `Basic256Sha256`, sign and encrypt, serta username dan password. Percayai
+   sertifikat gateway.
+
+- Titik data ada di bawah `Objects`, dalam folder yang mengikuti topik:
+  `enterprise/site/line/asset/point`.
+- Klien mana pun yang punya password bisa membaca semua titik. Gateway tidak memeriksa sertifikat
+  yang ditunjukkan klien.
+- Titik muncul setelah nilai pertamanya. Setelah restart, server kosong sampai nilai datang.
+- Hanya nilai terkini: tidak ada riwayat dan alarm.
+- Baru diuji dengan klien dari pustaka `async-opcua`.
+
 ### AWS IoT Core
 
 1. Buat thing beserta sertifikat di AWS. Policy-nya harus mengizinkan `iot:Connect` untuk client id itu,
@@ -1106,6 +1479,19 @@ queue:
 - `inflight`: jumlah pesan dalam perjalanan. Naikkan ke 256 kalau antrean tumbuh padahal broker sehat.
 - `replay_max_msgs_per_s`: kecepatan mengirim nilai tersimpan. Jaga jauh di atas jumlah nilai per
   detik.
+
+### Katalog UNS
+
+Katalog memuat apa yang diterbitkan gateway: setiap topic, tipe, dan satuannya. Katalog dibuat dari
+file config. Tidak ada alamat perangkat atau kata sandi di dalamnya. Berikan kepada pengguna datanya.
+
+Di halaman Tujuan, buka **Katalog UNS**, lalu **Unduh katalog sebagai CSV** atau
+**Unduh katalog sebagai AsyncAPI**. Tanpa halaman web:
+
+```
+heptgonctl catalogue /etc/heptgon/heptgon.yaml > catalogue.csv
+heptgonctl catalogue /etc/heptgon/heptgon.yaml --format asyncapi > asyncapi.json
+```
 
 ## Periksa, terapkan, kembali
 
@@ -1234,6 +1620,59 @@ Pasang alarm untuk ini:
 - `heptgon_clock_steps_total` naik: jamnya melompat.
 
 Layanan mulai ulang sendiri kalau macet satu menit. Antreannya tetap ada.
+
+### Pemberitahuan lewat webhook dan email
+
+Gateway bisa memberi tahu sistem lain (misalnya lewat Teams, Slack, atau n8n yang menerima webhook)
+saat ada masalah:
+
+```
+node:
+  notify:
+    url: https://hooks.example/heptgon
+    token: ${env:HOOK_TOKEN}   # opsional, dikirim sebagai Bearer
+    after_s: 60
+```
+
+Dikirim satu kali saat masalah mulai (`raised`) dan satu kali saat selesai (`cleared`): koneksi atau
+tujuan putus lebih lama dari `after_s` detik, antrean terisi lebih dari 80%, dan sertifikat yang
+hampir kedaluwarsa. Isinya JSON dengan `node`, `kind`, `target`, `state`, `message`, dan `ts`.
+Kalau pengiriman gagal, dicoba lagi. `token` hanya boleh dengan `https` atau ke gateway itu sendiri.
+Setelah gateway dimulai ulang, masalah yang masih ada dilaporkan lagi.
+
+Bisa juga lewat email, sendiri atau bersama webhook:
+
+```
+node:
+  notify:
+    email:
+      url: smtp://mail.example:587    # STARTTLS; smtps://...:465 untuk TLS langsung
+      username: gateway
+      password: ${env:MAIL_PASSWORD}
+      from: gateway@example.com
+      to: [ops@example.com]
+```
+
+Sambungan selalu terenkripsi, kecuali server email ada di gateway itu sendiri. Login hanya
+`AUTH PLAIN`; server yang meminta OAuth2 belum bisa. Belum diuji dengan server email asli.
+
+### Laporan kualitas data
+
+Untuk bukti mutu data, misalnya saat serah terima:
+
+```
+sudo heptgonctl quality -c /etc/heptgon/heptgon.yaml --token-file /var/lib/heptgon/api-token > kualitas.csv
+```
+
+Satu baris per titik sejak gateway dimulai: jumlah pembacaan, persen baik, jumlah tidak pasti, buruk,
+berapa kali basi, dan berapa kali menjadi buruk. Hitungannya kembali nol saat gateway dimulai ulang.
+
+### Sertifikat yang hampir kedaluwarsa
+
+Mulai 30 hari sebelum habis, gateway menulis satu baris peringatan di log, sekali sehari, untuk tiap
+sertifikat yang disebut di konfigurasi: CA dan sertifikat klien milik tujuan dan koneksi, serta
+sertifikat klien OPC UA. Metriknya `heptgon_certificate_expiry_timestamp_seconds`, dan aturan alarm
+`HeptgonCertificateExpiring` ada di berkas alarm. Sertifikat halaman web Heptgon belum termasuk.
 
 ### Grafik dengan Prometheus dan Grafana
 

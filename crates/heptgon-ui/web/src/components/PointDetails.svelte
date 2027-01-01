@@ -6,6 +6,7 @@
   import { prefs } from '../lib/prefs.svelte';
   import type { PointValue } from '../lib/types';
   import Topic from './Topic.svelte';
+  import TrendChart from './TrendChart.svelte';
 
   type Props = {
     p: PointValue;
@@ -35,6 +36,10 @@
     <h2 class="m"><bdi>{plain(p.point)}</bdi></h2>
     <button class="l" type="button" onclick={close}>{t('close')}</button>
   </div>
+  {#if history && history.points.length > 1}
+    <h3>{t('trend')}</h3>
+    <TrendChart {history} lang={prefs.lang} />
+  {/if}
   <div class="under">
     <div>
       <h3>{t('published_as')}</h3>

@@ -48,6 +48,40 @@ pub enum Operator {
     Remainder,
 }
 
+fn truth(b: bool) -> f64 {
+    if b { 1.0 } else { 0.0 }
+}
+
+/// `!x`. What is not a number stays so.
+pub(crate) fn not(x: f64) -> f64 {
+    if x.is_nan() { x } else { truth(x == 0.0) }
+}
+
+impl Operator {
+    /// The result for two values.
+    pub(crate) fn apply(self, a: f64, b: f64) -> f64 {
+        // A comparison with NaN must not look like a real answer.
+        if a.is_nan() || b.is_nan() {
+            return f64::NAN;
+        }
+        match self {
+            Self::Or => truth(a != 0.0 || b != 0.0),
+            Self::And => truth(a != 0.0 && b != 0.0),
+            Self::Equal => truth(a == b),
+            Self::NotEqual => truth(a != b),
+            Self::Less => truth(a < b),
+            Self::LessEqual => truth(a <= b),
+            Self::Greater => truth(a > b),
+            Self::GreaterEqual => truth(a >= b),
+            Self::Add => a + b,
+            Self::Subtract => a - b,
+            Self::Multiply => a * b,
+            Self::Divide => a / b,
+            Self::Remainder => a % b,
+        }
+    }
+}
+
 /// The functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -62,34 +96,12 @@ impl Expr {
     /// The value for these inputs. The result may be infinite or `NaN` (division by zero).
     #[must_use]
     pub fn eval(&self, inputs: &[f64]) -> f64 {
-        let truth = |b: bool| if b { 1.0 } else { 0.0 };
         match self {
             Self::Number(x) => *x,
             Self::Input(i) => inputs.get(*i).copied().unwrap_or(f64::NAN),
             Self::Negate(x) => -x.eval(inputs),
-            Self::Not(x) => truth(x.eval(inputs) == 0.0),
-            Self::Binary(op, a, b) => {
-                let (a, b) = (a.eval(inputs), b.eval(inputs));
-                // A comparison with NaN must not look like a real answer.
-                if a.is_nan() || b.is_nan() {
-                    return f64::NAN;
-                }
-                match op {
-                    Operator::Or => truth(a != 0.0 || b != 0.0),
-                    Operator::And => truth(a != 0.0 && b != 0.0),
-                    Operator::Equal => truth(a == b),
-                    Operator::NotEqual => truth(a != b),
-                    Operator::Less => truth(a < b),
-                    Operator::LessEqual => truth(a <= b),
-                    Operator::Greater => truth(a > b),
-                    Operator::GreaterEqual => truth(a >= b),
-                    Operator::Add => a + b,
-                    Operator::Subtract => a - b,
-                    Operator::Multiply => a * b,
-                    Operator::Divide => a / b,
-                    Operator::Remainder => a % b,
-                }
-            }
+            Self::Not(x) => not(x.eval(inputs)),
+            Self::Binary(op, a, b) => op.apply(a.eval(inputs), b.eval(inputs)),
             Self::Call(f, args) => {
                 let mut args = args.iter().map(|a| a.eval(inputs));
                 let first = args.next().unwrap_or(f64::NAN);
@@ -135,7 +147,7 @@ pub fn parse(text: &str) -> Result<(Expr, Vec<String>), String> {
 }
 
 /// Operators by rising binding power. Longer symbols come before their prefixes.
-const LEVELS: [&[(&str, Operator)]; 5] = [
+pub(crate) const LEVELS: [&[(&str, Operator)]; 5] = [
     &[("||", Operator::Or)],
     &[("&&", Operator::And)],
     &[
@@ -320,6 +332,7 @@ mod tests {
         assert!(!value("1 / 0", &[]).is_finite());
         assert!(value("0 / 0 > 1", &[]).is_nan());
         assert!(value("min(0 / 0, 1)", &[]).is_nan());
+        assert!(value("!(0 / 0 > 1)", &[]).is_nan());
     }
 
     #[test]

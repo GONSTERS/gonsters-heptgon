@@ -462,6 +462,51 @@ async fn the_file_its_versions_and_an_apply() {
     assert!(log().contains("action=config-apply"), "{}", log());
 }
 
+/// Only somebody with the file on the gateway says that it runs scripts.
+#[tokio::test]
+async fn the_web_page_cannot_turn_scripts_on() {
+    let ui = Ui::new().await;
+    for text in [
+        "node: { allow_scripts: true }",
+        "a: &n { allow_scripts: true }\nnode: { <<: *n }",
+    ] {
+        for page in [ui.check(text).await, ui.apply(text).await] {
+            page.is(422, "scripts_admin");
+        }
+        assert_eq!(ui.drafts_sent(), [""; 0], "{text}");
+        assert_eq!(ui.on_disk(), OLD);
+    }
+    ui.audited("config-apply", "scripts_admin").await;
+
+    // Once it is in the file, a draft keeps it.
+    std::fs::write(ui.file(), "node: { allow_scripts: true }").unwrap();
+    let page = ui.check("node: { allow_scripts: true }\na: 2").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+}
+
+#[tokio::test]
+async fn the_catalogue_of_what_the_file_publishes() {
+    let ui = Ui::new().await;
+    std::fs::write(ui.file(), config("c", "sim", "", "counter")).unwrap();
+    let page = ui.get("/api/catalogue?format=csv").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.body["name"], "uns-catalogue.csv");
+    assert!(
+        page.body["text"].as_str().unwrap().contains("/data/"),
+        "{}",
+        page.body
+    );
+    let page = ui.get("/api/catalogue?format=asyncapi").await;
+    assert_eq!(page.body["name"], "uns-asyncapi.json");
+    ui.get("/api/catalogue?format=xml")
+        .await
+        .is(400, "bad_request");
+    std::fs::write(ui.file(), "a: [").unwrap();
+    ui.get("/api/catalogue?format=csv")
+        .await
+        .is(422, "file_unparsable");
+}
+
 #[tokio::test]
 async fn a_new_secret_reference_never_reaches_the_daemon() {
     let ui = Ui::new().await;

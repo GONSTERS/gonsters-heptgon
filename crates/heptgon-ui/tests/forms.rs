@@ -201,7 +201,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-fn routes() -> [(&'static str, Option<String>); 5] {
+fn routes() -> [(&'static str, Option<String>); 6] {
     let change = json!({"text": TEXT, "change": {"op": "remove", "kind": "sink", "id": "j"}});
     [
         ("/api/config/schema", None),
@@ -214,6 +214,10 @@ fn routes() -> [(&'static str, Option<String>); 5] {
         (
             "/api/config/tia",
             Some(json!({"kind": "sdf", "data": "Ik1vdG9yIiwiJU0wLjAiLCJCb29sIg=="}).to_string()),
+        ),
+        (
+            "/api/config/script",
+            Some(json!({"code": "a", "inputs": {"a": 1}}).to_string()),
         ),
     ]
 }
@@ -357,6 +361,37 @@ async fn the_errors() {
     let huge = json!({ "text": "a".repeat(7 << 20) });
     fails("/api/config/items", huge, 413, "too_large").await;
     assert_not_logged();
+}
+
+/// A script is tried with sample values before it is saved: nothing is written or read.
+#[tokio::test]
+async fn a_script_is_tried_with_sample_values() {
+    let ui = Ui::new(true).await;
+    let before = files(ui.dir.path());
+    let path = "/api/config/script";
+    let total = "state t = 0; t = t + x * dt; t";
+    let run = |code: &str| json!({"code": code, "inputs": {"x": 2}, "dt": 3, "runs": 3});
+    let (status, answer) = ui.post(path, &run(total)).await;
+    assert_eq!((status, answer), (200, json!({"values": [0.0, 6.0, 12.0]})));
+
+    for (code, says) in [("y", "'y' is not known"), ("x / 0", "not a number")] {
+        let (status, answer) = ui.post(path, &run(code)).await;
+        assert_eq!(
+            (status, &answer["code"]),
+            (422, &json!("script")),
+            "{answer}"
+        );
+        assert!(
+            answer["message"].as_str().unwrap().contains(says),
+            "{answer}"
+        );
+    }
+    let many = json!({"code": "1", "inputs": {}, "runs": 101});
+    let (status, answer) = ui.post(path, &many).await;
+    assert_eq!(status, 422, "{answer}");
+
+    assert_eq!(files(ui.dir.path()), before);
+    assert_eq!(*ui.seen.lock().unwrap(), [""; 0]);
 }
 
 /// The body of a change is read before its turn and taken apart in it: the answers are those of

@@ -4,20 +4,24 @@
 //! API address in use.
 
 mod alarms;
+mod certs;
 mod clock;
 mod connectors;
 mod control;
 mod derived;
 mod events;
+mod limits;
 mod log_noise;
 mod notify;
 mod pipeline;
+mod problems;
 mod processors;
 mod reload;
 mod runtime;
 mod secrets;
 mod settings;
 mod shared;
+mod smtp;
 mod sparkplug_feed;
 mod standby;
 mod status;
@@ -300,6 +304,20 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // At start and once a day, for the config that runs then.
+    let certificates = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(86_400));
+            loop {
+                every.tick().await;
+                if let Some(config) = backend.running() {
+                    certs::warn_due(&config);
+                }
+            }
+        }
+    });
+    let problems = tokio::spawn(problems::watch(Arc::clone(&backend)));
     let applied = {
         let backend = Arc::clone(&backend);
         Box::new(move |c: Arc<Config>| backend.set_config(c))
@@ -324,6 +342,8 @@ async fn main() -> ExitCode {
     )
     .await;
     api.abort();
+    certificates.abort();
+    problems.abort();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

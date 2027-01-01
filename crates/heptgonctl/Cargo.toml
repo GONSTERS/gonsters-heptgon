@@ -15,5 +15,12 @@ workspace = true
 [dependencies]
 clap.workspace = true
 heptgon-config.workspace = true
+heptgon-connector-sdk.workspace = true
+heptgon-connector-eip = { path = "../connectors/eip" }
+heptgon-connector-fins = { path = "../connectors/fins" }
+heptgon-connector-modbus = { path = "../connectors/modbus" }
+heptgon-connector-s7 = { path = "../connectors/s7" }
+heptgon-connector-slmp = { path = "../connectors/slmp" }
+tokio = { workspace = true, features = ["rt", "time"] }
 serde_json.workspace = true
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::model::{
     AdsSettings, BacnetSettings, ConnectorKind, Dnp3Settings, EipSettings, Endian, FinsSettings,
-    HostlinkSettings, Iec104Settings, MbusSettings, MewtocolSettings, ModbusSettings,
+    HostlinkSettings, Iec104Settings, KnxSettings, MbusSettings, MewtocolSettings, ModbusSettings,
     ModbusTransport, MqttIngestSettings, MqttVersion, MtconnectSettings, OpcUaAlarms, OpcUaAuth,
     OpcUaMode, OpcUaPolicy, OpcUaSettings, Parity, PluginSettings, S7Settings, SerialSettings,
     SlmpSettings, SnmpSecurity, SnmpSettings, SparkplugIngestSettings,
@@ -18,8 +18,9 @@ use crate::model::{HttpCredentials, HttpSettings};
 use crate::raw::RawFile;
 use crate::raw::RawHttp;
 use crate::raw::{
-    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawMbus,
-    RawMewtocol, RawModbus, RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp, RawSnmp,
+    RawAds, RawBacnet, RawConnection, RawDnp3, RawEip, RawFins, RawHostlink, RawIec104, RawKnx,
+    RawMbus, RawMewtocol, RawModbus, RawMqttIngest, RawMtconnect, RawOpcUa, RawS7, RawSlmp,
+    RawSnmp,
 };
 use crate::secret::SecretRef;
 
@@ -39,6 +40,7 @@ pub(super) struct Blocks {
     pub(super) eip: Option<EipSettings>,
     pub(super) ads: Option<AdsSettings>,
     pub(super) iec104: Option<Iec104Settings>,
+    pub(super) knx: Option<KnxSettings>,
     pub(super) bacnet: Option<BacnetSettings>,
     pub(super) snmp: Option<SnmpSettings>,
     pub(super) dnp3: Option<Dnp3Settings>,
@@ -73,6 +75,7 @@ pub(super) fn validate(
         (ConnectorKind::Eip, raw.eip.is_some()),
         (ConnectorKind::Ads, raw.ads.is_some()),
         (ConnectorKind::Iec104, raw.iec104.is_some()),
+        (ConnectorKind::Knx, raw.knx.is_some()),
         (ConnectorKind::Bacnet, raw.bacnet.is_some()),
         (ConnectorKind::Snmp, raw.snmp.is_some()),
         (ConnectorKind::Dnp3, raw.dnp3.is_some()),
@@ -111,6 +114,7 @@ pub(super) fn validate(
         ConnectorKind::Eip => out.eip = eip(base, raw.eip.as_ref(), problems),
         ConnectorKind::Ads => out.ads = ads(base, raw.ads.as_ref(), problems),
         ConnectorKind::Iec104 => out.iec104 = iec104(base, raw.iec104.as_ref(), problems),
+        ConnectorKind::Knx => out.knx = knx(base, raw.knx.as_ref(), problems),
         ConnectorKind::Bacnet => out.bacnet = bacnet(base, raw.bacnet.as_ref(), problems),
         ConnectorKind::Snmp => out.snmp = snmp(base, raw.snmp.as_ref(), problems),
         ConnectorKind::Dnp3 => out.dnp3 = dnp3(base, raw.dnp3.as_ref(), problems),
@@ -138,6 +142,7 @@ pub(super) fn validate(
         ConnectorKind::Eip => out.eip.is_some(),
         ConnectorKind::Ads => out.ads.is_some(),
         ConnectorKind::Iec104 => out.iec104.is_some(),
+        ConnectorKind::Knx => out.knx.is_some(),
         ConnectorKind::Bacnet => out.bacnet.is_some(),
         ConnectorKind::Snmp => out.snmp.is_some(),
         ConnectorKind::Dnp3 => out.dnp3.is_some(),
@@ -1122,6 +1127,32 @@ fn iec104(base: &str, raw: Option<&RawIec104>, problems: &mut Problems) -> Optio
     ok.then_some(settings)
 }
 
+fn knx(base: &str, raw: Option<&RawKnx>, problems: &mut Problems) -> Option<KnxSettings> {
+    let Some(raw) = raw else {
+        missing_block(base, "knx", problems);
+        return None;
+    };
+    let b = format!("{base}.knx");
+    let mut ok = true;
+    let host = required(raw.host.as_ref(), format!("{b}.host"), "host", problems);
+    if let Some(h) = host
+        && !host_ok(h)
+    {
+        add(problems, format!("{b}.host"), bad_host(h));
+        ok = false;
+    }
+    if raw.port == Some(0) {
+        add(problems, format!("{b}.port"), "port must not be 0");
+        ok = false;
+    }
+    let settings = KnxSettings {
+        host: host?.to_owned(),
+        port: raw.port.unwrap_or(3671),
+        read_at_start: raw.read_at_start.unwrap_or(false),
+    };
+    ok.then_some(settings)
+}
+
 fn bacnet(base: &str, raw: Option<&RawBacnet>, problems: &mut Problems) -> Option<BacnetSettings> {
     let Some(raw) = raw else {
         missing_block(base, "bacnet", problems);
@@ -1617,8 +1648,13 @@ fn file(base: &str, raw: Option<&RawFile>, problems: &mut Problems) -> Option<Fi
         );
         return None;
     }
+    if raw.replay && !name.ends_with(".csv") {
+        add(problems, path, "a recording to replay ends in .csv");
+        return None;
+    }
     Some(FileSettings {
         name: name.to_owned(),
+        replay: raw.replay,
     })
 }
 

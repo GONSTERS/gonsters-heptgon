@@ -1,0 +1,21 @@
+[
+  { "id": "heptgon-tab", "type": "tab", "label": "Heptgon" },
+  {
+    "id": "heptgon-broker", "type": "mqtt-broker", "name": "broker", "broker": "broker", "port": "1883",
+    "protocolVersion": "4", "cleansession": true, "autoConnect": true
+  },
+  {
+    "id": "heptgon-in", "type": "mqtt in", "z": "heptgon-tab", "name": "values",
+    "topic": "example/demo/+/+/data/#", "qos": "1", "datatype": "json", "broker": "heptgon-broker",
+    "x": 130, "y": 100, "wires": [["heptgon-good"]]
+  },
+  {
+    "id": "heptgon-good", "type": "function", "z": "heptgon-tab", "name": "good values only",
+    "func": "if (msg.payload.q !== 'good') return null;\nconst [, , line, asset, , ...point] = msg.topic.split('/');\nmsg.payload = { line, asset, point: point.join('/'), value: msg.payload.v, ts: msg.payload.ts };\nreturn msg;",
+    "outputs": 1, "x": 340, "y": 100, "wires": [["heptgon-debug"]]
+  },
+  {
+    "id": "heptgon-debug", "type": "debug", "z": "heptgon-tab", "name": "show", "active": true,
+    "tosidebar": true, "console": true, "complete": "payload", "x": 540, "y": 100, "wires": []
+  }
+]

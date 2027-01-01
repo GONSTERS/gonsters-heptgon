@@ -1,5 +1,6 @@
 //! The connection to the PLC over TCP (with the FINS/TCP node handshake) or UDP.
 
+use heptgon_connector_sdk::Identity;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -155,6 +156,41 @@ impl Link {
                         let n = udp.recv(&mut buf).await.map_err(|e| io(&e))?;
                         match frame::parse_read(&buf[..n], sid, request) {
                             // A late answer to an earlier request: keep waiting.
+                            Err(FrameError::Stale) => {}
+                            other => return Ok(other?),
+                        }
+                    }
+                }
+            }
+        };
+        timeout(self.wait, exchange)
+            .await
+            .map_err(|_| LinkError::Timeout)?
+    }
+
+    pub(crate) async fn identify(&mut self) -> Result<Identity, LinkError> {
+        self.sid = self.sid.wrapping_add(1);
+        let (sid, command) = (self.sid, frame::controller_data(self.route, self.sid));
+        let socket = &mut self.socket;
+        let exchange = async {
+            match socket {
+                Socket::Tcp(stream) => {
+                    stream
+                        .write_all(&frame::tcp(frame::TCP_FRAME, &command))
+                        .await
+                        .map_err(|e| io(&e))?;
+                    let (kind, body) = read_tcp(stream).await?;
+                    if kind != frame::TCP_FRAME {
+                        return Err(LinkError::Protocol("unexpected FINS/TCP message".into()));
+                    }
+                    Ok(frame::parse_controller_data(&body, sid)?)
+                }
+                Socket::Udp(udp) => {
+                    udp.send(&command).await.map_err(|e| io(&e))?;
+                    let mut buf = vec![0u8; MAX_FRAME + 1];
+                    loop {
+                        let n = udp.recv(&mut buf).await.map_err(|e| io(&e))?;
+                        match frame::parse_controller_data(&buf[..n], sid) {
                             Err(FrameError::Stale) => {}
                             other => return Ok(other?),
                         }

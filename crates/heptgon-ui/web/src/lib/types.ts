@@ -214,3 +214,14 @@ export type Fleet = {
     config_differs: string[];
   }[];
 };
+
+/** What a device says it is. `note` is the code of why it was not asked. */
+export interface Identity {
+  connection: string;
+  vendor?: string;
+  model?: string;
+  firmware?: string;
+  serial?: string;
+  name?: string;
+  note?: string;
+}

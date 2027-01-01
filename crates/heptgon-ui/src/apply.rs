@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use heptgon_api::{ConfigCheck, DiagnosticReport, ReloadResult, valid_secret_name};
 use heptgon_config::model::{HttpCredentials, OpcUaAuth, SnmpSecurity};
-use heptgon_config::{Config, ConfigError, MAX_CONFIG_BYTES, secret_references};
+use heptgon_config::{Config, ConfigError, MAX_CONFIG_BYTES, allows_scripts, secret_references};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -37,6 +37,8 @@ pub(crate) enum Refused {
     /// The secret references of the file on disk cannot be known.
     FileUnparsable,
     NewSecretReference(Vec<String>),
+    /// The text turns on `node.allow_scripts`, which only an administrator does, in the file.
+    ScriptsAdmin,
     /// Why a proposal cannot be applied or rejected.
     Proposal(&'static str),
     /// What the check says against the text.
@@ -72,6 +74,7 @@ impl Refused {
             Self::Unreadable(_) => "file_unreadable",
             Self::FileUnparsable => "file_unparsable",
             Self::NewSecretReference(_) => "new_secret_reference",
+            Self::ScriptsAdmin => "scripts_admin",
             Self::Proposal(code) => code,
             Self::Invalid(_) => "invalid",
             Self::Daemon(DaemonError::Unreachable) => "daemon_unreachable",
@@ -332,9 +335,16 @@ async fn refused(
     let turn = PARSING.acquire().await;
     let found = task::spawn_blocking(move || {
         let _turn = turn;
-        (secret_references(&disk), secret_references(&draft))
+        // A file that says nothing that can be read allows no scripts.
+        let turned_on =
+            allows_scripts(&draft).unwrap_or(false) && !allows_scripts(&disk).unwrap_or(false);
+        (
+            secret_references(&disk),
+            secret_references(&draft),
+            turned_on,
+        )
     });
-    let (disk, draft) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
+    let (disk, draft, turned_on) = found.await.map_err(|e| Refused::Internal(e.to_string()))?;
     // The draft first: a broken file then has its lines told when it is compared with itself.
     let draft = match draft {
         Ok(draft) => draft,
@@ -342,6 +352,9 @@ async fn refused(
         Err(e) => return Ok(Some(unreadable(e))),
     };
     let disk = disk.map_err(|_| Refused::FileUnparsable)?;
+    if turned_on {
+        return Err(Refused::ScriptsAdmin);
+    }
     let new: Vec<String> = draft.difference(&disk).cloned().collect();
     if !new.is_empty() {
         let new = not_stored(daemon, new).await?;

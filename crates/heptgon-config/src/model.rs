@@ -59,6 +59,62 @@ pub struct NodeConfig {
     pub time: TimeConfig,
     /// Warm standby of another gateway. `None`: this one always reads.
     pub standby: Option<StandbyConfig>,
+    /// Who is told about problems. `None`: nobody.
+    pub notify: Option<NotifySettings>,
+    /// Whether points may be computed by a script (ADR-0058).
+    pub allow_scripts: bool,
+}
+
+/// Where problems of the gateway are reported (NFR-06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifySettings {
+    /// An HTTP endpoint that gets each problem as JSON.
+    pub webhook: Option<WebhookSettings>,
+    /// A mail server that sends each problem.
+    pub email: Option<EmailSettings>,
+    /// CA file for the TLS of both.
+    pub ca_file: Option<PathBuf>,
+    /// How long a connection or output must be down before it is reported.
+    pub after: Duration,
+}
+
+/// The webhook of [`NotifySettings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookSettings {
+    /// Server of the webhook.
+    pub url: BrokerUrl,
+    /// Path and query of the webhook.
+    pub path: String,
+    /// Bearer token.
+    pub token: Option<SecretRef>,
+}
+
+/// The mail server of [`NotifySettings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailSettings {
+    /// Mail server.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// How the connection is protected.
+    pub security: SmtpSecurity,
+    /// User name and password of `AUTH PLAIN`.
+    pub login: Option<(String, SecretRef)>,
+    /// Sender address.
+    pub from: String,
+    /// Receivers, at least one.
+    pub to: Vec<String>,
+}
+
+/// How a connection to a mail server is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpSecurity {
+    /// TLS from the first byte (`smtps://`).
+    Tls,
+    /// `STARTTLS`, and nothing else is sent without it (`smtp://`).
+    StartTls,
+    /// Not protected: only to this host.
+    Plain,
 }
 
 /// What the gateway and source clocks are compared with (FR-R08).
@@ -126,8 +182,16 @@ pub enum SinkKind {
     InfluxDb,
     /// Samples as rows of a PostgreSQL or TimescaleDB table.
     Postgres,
+    /// Samples as rows of a Microsoft SQL Server or Azure SQL table.
+    Mssql,
+    /// Samples as CSV or Parquet files, in a folder or in S3.
+    File,
+    /// The messages of JSON UNS to an AMQP 0-9-1 exchange, as of RabbitMQ.
+    Amqp,
     /// JSON UNS messages as records of a Kafka topic.
     Kafka,
+    /// A read-only OPC UA server with the last value of each point.
+    OpcUaServer,
 }
 
 impl SinkKind {
@@ -205,10 +269,67 @@ pub struct SinkConfig {
     pub sparkplug: Option<SparkplugSettings>,
     /// Request settings. `Some` exactly for [`SinkKind::HttpPush`] and [`SinkKind::InfluxDb`].
     pub http: Option<HttpPushSettings>,
-    /// Table settings. `Some` exactly for [`SinkKind::Postgres`].
+    /// Table settings. `Some` exactly for [`SinkKind::Postgres`] and [`SinkKind::Mssql`].
     pub database: Option<DatabaseSettings>,
     /// Topic settings. `Some` exactly for [`SinkKind::Kafka`].
     pub kafka: Option<KafkaSettings>,
+    /// File settings. `Some` exactly for [`SinkKind::File`].
+    pub file: Option<FileSinkSettings>,
+    /// Exchange settings. `Some` exactly for [`SinkKind::Amqp`].
+    pub amqp: Option<AmqpSettings>,
+    /// Server settings. `Some` exactly for [`SinkKind::OpcUaServer`].
+    pub opcua_server: Option<OpcUaServerSettings>,
+}
+
+/// Settings only the OPC UA server has. The URL is the address it listens on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpcUaServerSettings {
+    /// Certificate of the server, PEM or DER.
+    pub certificate: PathBuf,
+    /// Its RSA private key, PEM.
+    pub private_key: PathBuf,
+    /// Application URI, which the certificate names (default `urn:heptgon:<node id>`).
+    pub application_uri: String,
+    /// Most messages applied together (default 500).
+    pub batch_max: u16,
+}
+
+/// Settings only the AMQP output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmqpSettings {
+    /// Virtual host.
+    pub vhost: String,
+    /// Exchange to publish to. It must exist.
+    pub exchange: String,
+    /// Most messages that wait for their confirmation together (default 500).
+    pub batch_max: u16,
+}
+
+/// Settings only the file output has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSinkSettings {
+    /// Parquet instead of CSV.
+    pub parquet: bool,
+    /// How long after its first sample a file is finished.
+    pub rotate: Duration,
+    /// Where the files go.
+    pub target: FileSinkTarget,
+}
+
+/// Where the file output stores its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSinkTarget {
+    /// An absolute folder.
+    Folder(PathBuf),
+    /// A bucket; the server is the URL of the output.
+    S3 {
+        /// Region of the signature.
+        region: String,
+        /// Bucket name.
+        bucket: String,
+        /// Folder inside the bucket, may be empty.
+        prefix: String,
+    },
 }
 
 /// How a Kafka login is shown to the broker.
@@ -347,6 +468,8 @@ pub enum ConnectorKind {
     Ads,
     /// IEC 60870-5-104.
     Iec104,
+    /// KNXnet/IP tunnelling.
+    Knx,
     /// BACnet/IP.
     Bacnet,
     /// SNMP.
@@ -388,6 +511,7 @@ impl ConnectorKind {
             Self::Eip => "eip",
             Self::Ads => "ads",
             Self::Iec104 => "iec104",
+            Self::Knx => "knx",
             Self::Bacnet => "bacnet",
             Self::Snmp => "snmp",
             Self::Dnp3 => "dnp3",
@@ -704,6 +828,17 @@ pub struct AdsSettings {
     pub source_net_id: Option<[u8; 6]>,
 }
 
+/// Settings of a KNX connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnxSettings {
+    /// Host name or address of the KNXnet/IP interface.
+    pub host: String,
+    /// UDP port.
+    pub port: u16,
+    /// Ask the bus once for each group after connecting.
+    pub read_at_start: bool,
+}
+
 /// Settings of an IEC 60870-5-104 connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Iec104Settings {
@@ -800,6 +935,8 @@ pub struct MtconnectSettings {
 pub struct FileSettings {
     /// Path below the ingest directory of the host.
     pub name: String,
+    /// The file is a recording to play back.
+    pub replay: bool,
 }
 
 /// Settings of an HTTP polling connection.
@@ -901,6 +1038,8 @@ pub struct ConnectionConfig {
     pub ads: Option<AdsSettings>,
     /// Settings of `connector: iec104`.
     pub iec104: Option<Iec104Settings>,
+    /// Settings of `connector: knx`.
+    pub knx: Option<KnxSettings>,
     /// Settings of `connector: bacnet`.
     pub bacnet: Option<BacnetSettings>,
     /// Settings of `connector: snmp`.
@@ -1044,6 +1183,26 @@ pub enum Derived {
         /// Its inputs.
         inputs: Vec<InputRef>,
     },
+    /// By a script, from the last values of the inputs, once every interval of the point.
+    Script {
+        /// The compiled script.
+        script: crate::script::Script,
+        /// The inputs, in the numbering of the script: by their names.
+        inputs: Vec<InputRef>,
+    },
+    /// How well a machine produces, or how long it stands, since the start or the last reset.
+    Oee {
+        /// `running`, `total`, then `good` and `reset` when they are given.
+        inputs: Vec<InputRef>,
+        /// Whether `good` is given. Without it every part is good.
+        good: bool,
+        /// Whether `reset` is given.
+        reset: bool,
+        /// Seconds that one part takes at full speed.
+        ideal_cycle_s: f64,
+        /// Which number the point is.
+        value: OeeValue,
+    },
     /// The value of one point each time another one changes.
     Sample {
         /// The point whose value is taken.
@@ -1053,6 +1212,25 @@ pub enum Derived {
         /// Which change of the trigger counts.
         edge: Edge,
     },
+}
+
+/// The number that an OEE point gives. The ratios are between 0 and 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OeeValue {
+    /// Good parts at full speed over the whole time.
+    Oee,
+    /// Running time over the whole time.
+    Availability,
+    /// All parts at full speed over the running time.
+    Performance,
+    /// Good parts over all parts.
+    Quality,
+    /// Seconds running.
+    RunSeconds,
+    /// Seconds stopped.
+    DownSeconds,
+    /// How often it stopped.
+    Stops,
 }
 
 /// A point that a derived point uses (FR-D11).
@@ -1135,6 +1313,21 @@ pub struct TransformSettings {
     pub stale_after: Option<Duration>,
     /// Extract this bit of an integer as `bool`.
     pub bit: Option<u8>,
+    /// Alarms that the gateway raises on the value (FR-C10).
+    pub limits: Option<LimitSettings>,
+}
+
+/// High and low alarm limits of a numeric point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimitSettings {
+    /// Alarm above this value.
+    pub high: Option<f64>,
+    /// Alarm below this value.
+    pub low: Option<f64>,
+    /// How far back the value must be before the alarm ends. Not negative.
+    pub hysteresis: f64,
+    /// 1 (lowest) to 1000 (highest).
+    pub severity: u16,
 }
 
 /// Linear scaling.

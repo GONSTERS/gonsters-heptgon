@@ -1,5 +1,6 @@
 //! Turns validated config into what the sink and the MQTT client need.
 
+use std::path::Path;
 use std::time::Duration;
 
 use heptgon_config::Config;
@@ -265,6 +266,119 @@ pub(crate) fn postgres_options(
         tls,
         batch_max: usize::from(database.batch_max),
         timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the transport of a `mssql` sink is given.
+pub(crate) fn mssql_options(sink: &SinkConfig) -> Result<heptgon_sink_mssql::Options, StartError> {
+    let database = sink
+        .database
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no database settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_mssql::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        database: database.name.clone(),
+        table: database.table.clone(),
+        username: sink.username.clone().unwrap_or_default(),
+        password,
+        tls,
+        batch_max: usize::from(database.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the transport of a `file` sink is given. Its spool is in the state folder.
+pub(crate) fn file_options(
+    sink: &SinkConfig,
+    state_dir: &std::path::Path,
+) -> Result<heptgon_sink_file::Options, StartError> {
+    use heptgon_config::model::FileSinkTarget;
+    let file = sink
+        .file
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no file settings", sink.id)))?;
+    let destination = match &file.target {
+        FileSinkTarget::Folder(path) => heptgon_sink_file::Destination::Folder(path.clone()),
+        FileSinkTarget::S3 {
+            region,
+            bucket,
+            prefix,
+        } => {
+            let (password, tls) = credentials(sink)?;
+            heptgon_sink_file::Destination::S3(heptgon_sink_file::S3 {
+                host: sink.url.host.clone(),
+                port: sink.url.port,
+                tls,
+                region: region.clone(),
+                bucket: bucket.clone(),
+                prefix: prefix.clone(),
+                key_id: sink.username.clone().unwrap_or_default(),
+                secret: password.ok_or_else(|| {
+                    StartError::Other(format!("sink '{}' has no secret key", sink.id))
+                })?,
+            })
+        }
+    };
+    Ok(heptgon_sink_file::Options {
+        spool: state_dir.join("spool").join(sink.id.as_str()),
+        name: sink.id.to_string(),
+        destination,
+        format: if file.parquet {
+            heptgon_sink_file::Format::Parquet
+        } else {
+            heptgon_sink_file::Format::Csv
+        },
+        rotate: file.rotate,
+    })
+}
+
+/// What the transport of an `amqp` sink is given.
+pub(crate) fn amqp_options(sink: &SinkConfig) -> Result<heptgon_sink_amqp::Options, StartError> {
+    let amqp = sink
+        .amqp
+        .as_ref()
+        .ok_or_else(|| StartError::Other(format!("sink '{}' has no AMQP settings", sink.id)))?;
+    let (password, tls) = credentials(sink)?;
+    Ok(heptgon_sink_amqp::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        vhost: amqp.vhost.clone(),
+        exchange: amqp.exchange.clone(),
+        username: sink.username.clone(),
+        password,
+        tls,
+        batch_max: usize::from(amqp.batch_max),
+        timeout: Duration::from_secs(30),
+    })
+}
+
+/// What the OPC UA server is given. Its PKI folder is under the state folder.
+pub(crate) fn opcua_server_options(
+    sink: &SinkConfig,
+    state_dir: &Path,
+) -> Result<heptgon_sink_opcua::Options, StartError> {
+    let server = sink.opcua_server.as_ref().ok_or_else(|| {
+        StartError::Other(format!("sink '{}' has no OPC UA server settings", sink.id))
+    })?;
+    let (password, _) = credentials(sink)?;
+    let (Some(username), Some(password)) = (sink.username.clone(), password) else {
+        return Err(StartError::Other(format!(
+            "sink '{}' has no user name and password",
+            sink.id
+        )));
+    };
+    Ok(heptgon_sink_opcua::Options {
+        host: sink.url.host.clone(),
+        port: sink.url.port,
+        username,
+        password,
+        certificate: server.certificate.clone(),
+        private_key: server.private_key.clone(),
+        pki_dir: state_dir.join("opcua-pki").join(sink.id.as_str()),
+        application_uri: server.application_uri.clone(),
+        batch_max: usize::from(server.batch_max),
     })
 }
 

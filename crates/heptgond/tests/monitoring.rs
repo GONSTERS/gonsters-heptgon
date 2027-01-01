@@ -14,11 +14,14 @@ fn names(text: &str) -> BTreeSet<&str> {
 #[test]
 fn the_monitoring_files_name_only_metrics_that_exist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let status = std::fs::read_to_string(root.join("src/status.rs")).unwrap();
+    let sources: Vec<String> = ["src/status.rs", "src/certs.rs"]
+        .iter()
+        .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
+        .collect();
     // The names are the string literals of the code that writes the page.
-    let code = status.split("#[cfg(test)]").next().unwrap();
-    let exported: BTreeSet<&str> = code
-        .split('"')
+    let exported: BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|source| source.split("#[cfg(test)]").next().unwrap().split('"'))
         .filter(|s| s.starts_with("heptgon_"))
         .collect();
     let dir = root.join("../../deploy/monitoring");

@@ -52,7 +52,7 @@ fn error_text_is_stable() {
     assert_eq!(
         err(&with("address: 'ramp'", "adress: 'ramp'")),
         "configuration: 1 problem\n  - connections[0].points[1].adress (line 29, column 26): \
-         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `filter`, `sample`"
+         unknown field `adress`, expected one of `path`, `dataset`, `address`, `type`, `unit`, `interval_ms`, `description`, `range`, `scale`, `deadband`, `heartbeat_s`, `stale_after_s`, `bit`, `expression`, `aggregate`, `filter`, `sample`, `script`, `oee`, `alarm`"
     );
     assert_eq!(
         err(&with("type: int32", "type: int33").replace("qos: 1", "qos: 9")),
@@ -683,7 +683,9 @@ fn keys_of_the_other_sink_type_are_rejected_not_ignored() {
 fn unknown_sink_types_name_the_kinds() {
     let e = err(&with("type: mqtt-json", "type: mqtt-sp"));
     assert!(
-        e.contains("expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql or kafka"),
+        e.contains(
+            "expected mqtt-json, mqtt-sparkplug, http-push, influxdb, postgresql, mssql, kafka, file, amqp or opcua-server"
+        ),
         "{e}"
     );
 }
@@ -1077,6 +1079,140 @@ fn database_outputs_take_their_urls() {
 }
 
 #[test]
+fn a_sql_server_output_takes_a_database_url_and_a_login() {
+    let ms = PUSH
+        .replace("type: http-push", "type: mssql")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "mssql://db.local/plant",
+        )
+        .replace("    queue:", "    username: heptgon\n    queue:");
+    let sink = &Config::parse(&ms).unwrap().sinks[0];
+    assert_eq!(sink.kind, SinkKind::Mssql);
+    assert_eq!((sink.url.port, sink.url.tls), (1433, true));
+    assert_eq!(sink.database.as_ref().unwrap().name, "plant");
+    for (from, to, why) in [
+        ("    username: heptgon\n", "", "username is required"),
+        (
+            "/plant",
+            "",
+            "expected a URL like mssql://host:1433/database",
+        ),
+        (
+            "    queue:",
+            "    client_cert_file: a.pem\n    client_key_file: a.key\n    queue:",
+            "client_cert_file is not used by type mssql",
+        ),
+    ] {
+        let e = err(&ms.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+}
+
+#[test]
+fn a_file_output_takes_a_folder_or_a_bucket() {
+    let folder = PUSH
+        .replace("type: http-push", "type: file")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "file:///var/lib/heptgon/export",
+        )
+        .replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let sink = &Config::parse(&folder).unwrap().sinks[0];
+    let file = sink.file.as_ref().unwrap();
+    assert_eq!((file.parquet, file.rotate.as_secs()), (false, 300));
+
+    let s3 = folder
+        .replace(
+            "file:///var/lib/heptgon/export",
+            "s3://plant-data/raw/line1/",
+        )
+        .replace(
+            "    queue:",
+            "    format: parquet\n    rotate_s: 60\n    region: eu-central-1\n    \
+             username: AKIA\n    password: ${env:HOME}\n    queue:",
+        );
+    let sink = &Config::parse(&s3).unwrap().sinks[0];
+    assert_eq!(sink.url.host, "s3.eu-central-1.amazonaws.com");
+    assert!(sink.url.tls);
+    assert_eq!(
+        sink.file.as_ref().unwrap().target,
+        heptgon_config::model::FileSinkTarget::S3 {
+            region: "eu-central-1".into(),
+            bucket: "plant-data".into(),
+            prefix: "raw/line1".into(),
+        }
+    );
+    for (from, to, why) in [
+        ("    region: eu-central-1\n", "", "region is required"),
+        ("    username: AKIA\n", "", "access key id"),
+        ("raw/line1/", "../x", "expected s3://bucket"),
+        ("rotate_s: 60", "rotate_s: 1", "out of range"),
+        ("format: parquet", "format: xlsx", "expected csv or parquet"),
+        (
+            "    queue:",
+            "    s3_endpoint: host\n    queue:",
+            "like https://host:9000",
+        ),
+        (
+            "    queue:",
+            "    table: x\n    queue:",
+            "only valid for type postgresql",
+        ),
+    ] {
+        let e = err(&s3.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&folder.replace("file:///var/lib/heptgon/export", "file://export"));
+    assert!(e.contains("expected a folder"), "{e}");
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    format: csv\n"));
+    assert!(e.contains("format is only valid for type file"), "{e}");
+}
+
+#[test]
+fn an_amqp_output_takes_a_broker_a_virtual_host_and_an_exchange() {
+    let amqp = PUSH
+        .replace("type: http-push", "type: amqp")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "amqps://broker",
+        )
+        .replace("    queue:", "    username: u\n    queue:");
+    let sink = &Config::parse(&amqp).unwrap().sinks[0];
+    assert_eq!((sink.url.port, sink.url.tls), (5671, true));
+    let settings = sink.amqp.as_ref().unwrap();
+    assert_eq!(
+        (settings.vhost.as_str(), settings.exchange.as_str()),
+        ("/", "amq.topic")
+    );
+    let named = amqp
+        .replace("amqps://broker", "amqps://broker:7000/plant")
+        .replace("    queue:", "    exchange: uns\n    queue:");
+    let sink = &Config::parse(&named).unwrap().sinks[0];
+    assert_eq!(sink.url.port, 7000);
+    assert_eq!(sink.amqp.as_ref().unwrap().vhost, "plant");
+    for (from, to, why) in [
+        ("amqps://", "amqp://", "only sent over amqps://"),
+        ("    username: u\n", "", "together"),
+        (
+            "amqps://broker",
+            "amqps://broker/a/b",
+            "expected a URL like amqps://",
+        ),
+        (
+            "    queue:",
+            "    qos: 1\n    queue:",
+            "qos is not used by type amqp",
+        ),
+    ] {
+        let e = err(&amqp.replace(from, to));
+        assert!(e.contains(why), "{from} -> {to}: {e}");
+    }
+    let e = err(&with("    qos: 1\n", "    qos: 1\n    exchange: x\n"));
+    assert!(e.contains("exchange is only valid for type amqp"), "{e}");
+}
+
+#[test]
 fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
     let plain = PUSH
         .replace("type: http-push", "type: kafka")
@@ -1124,7 +1260,7 @@ fn a_kafka_output_takes_one_broker_a_topic_and_a_login() {
         (
             "    queue:",
             "    table: x\n    queue:",
-            "only valid for type postgresql",
+            "only valid for type postgresql or mssql",
         ),
     ] {
         let e = err(&secure.replace(from, to));
@@ -1252,4 +1388,153 @@ fn a_metrics_token_file_is_optional_and_not_the_api_token_file() {
     );
     let same = err(&api("{ token_file: /run/t, metrics_token_file: /run/t }"));
     assert!(same.contains("node.api.metrics_token_file"), "{same}");
+}
+
+#[test]
+fn alarm_limits_of_a_point_are_read_with_their_defaults() {
+    let yaml = with("unit: rpm }", "unit: rpm, alarm: { high: 80, low: 10 } }");
+    let config = Config::parse(&yaml).unwrap();
+    let limits = config.connections[0].points[0].transform.limits.unwrap();
+    assert_eq!((limits.high, limits.low), (Some(80.0), Some(10.0)));
+    assert_eq!((limits.hysteresis, limits.severity), (0.0, 500));
+}
+
+#[test]
+fn alarm_limits_that_make_no_sense_are_refused() {
+    for (alarm, why) in [
+        ("{}", "set high, low or both"),
+        ("{ high: 1, low: 2 }", "high must be above low"),
+        (
+            "{ high: 1, hysteresis: -1 }",
+            "hysteresis must not be negative",
+        ),
+        ("{ high: 1, severity: 0 }", "severity must be 1 to 1000"),
+        ("{ high: .nan }", "high and low must be finite numbers"),
+    ] {
+        let message = err(&with(
+            "unit: rpm }",
+            &format!("unit: rpm, alarm: {alarm} }}"),
+        ));
+        assert!(message.contains(why), "{alarm}: {message}");
+    }
+}
+
+#[test]
+fn a_notify_webhook_is_read_and_a_token_needs_https() {
+    let with_notify = |notify: &str| {
+        with(
+            "  hierarchy: [area, line, asset]",
+            &format!("  hierarchy: [area, line, asset]\n  notify: {notify}"),
+        )
+    };
+    let config = Config::parse(&with_notify("{ url: 'https://hooks.example/x?a=1' }")).unwrap();
+    let notify = config.node.notify.unwrap();
+    assert_eq!(notify.after.as_secs(), 60);
+    let hook = notify.webhook.unwrap();
+    assert_eq!((hook.url.port, hook.path.as_str()), (443, "/x?a=1"));
+    for (notify, why) in [
+        (
+            "{ url: 'ftp://x' }",
+            "expected a URL like https://host/path",
+        ),
+        ("{ url: 'https://x', after_s: 5 }", "expected 10 to 86400"),
+        (
+            "{ url: 'http://hooks.example', token: '${env:T}' }",
+            "a token goes only over https",
+        ),
+    ] {
+        let message = err(&with_notify(notify));
+        assert!(message.contains(why), "{notify}: {message}");
+    }
+}
+
+#[test]
+fn a_notify_mail_server_is_protected_unless_it_is_this_host() {
+    use heptgon_config::model::SmtpSecurity;
+
+    let mail = |url: &str, rest: &str| {
+        with(
+            "  hierarchy: [area, line, asset]",
+            &format!(
+                "  hierarchy: [area, line, asset]\n  notify: {{ email: {{ url: '{url}', {rest} }} }}"
+            ),
+        )
+    };
+    let ok = "from: gw@example.com, to: [ops@example.com]";
+    for (url, port, security) in [
+        ("smtps://mail.example", 465, SmtpSecurity::Tls),
+        ("smtp://mail.example", 587, SmtpSecurity::StartTls),
+        ("smtp://127.0.0.1:2525", 2525, SmtpSecurity::Plain),
+    ] {
+        let config = Config::parse(&mail(url, ok)).unwrap();
+        let email = config.node.notify.unwrap().email.unwrap();
+        assert_eq!((email.port, email.security), (port, security), "{url}");
+    }
+    for (rest, why) in [
+        (
+            "from: gw, to: [ops@example.com]",
+            "from is not a mail address",
+        ),
+        (
+            "from: gw@example.com, to: []",
+            "to needs one or more mail addresses",
+        ),
+        (
+            "from: gw@example.com, to: ['a@b.c> x']",
+            "to needs one or more mail addresses",
+        ),
+        (
+            "from: gw@example.com, to: [a@b.c], username: u",
+            "set username and password together",
+        ),
+    ] {
+        let message = err(&mail("smtps://mail.example", rest));
+        assert!(message.contains(why), "{rest}: {message}");
+    }
+    let message = err(&mail("https://mail.example", ok));
+    assert!(
+        message.contains("expected a URL like smtps://"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_opcua_server_output_takes_an_address_a_user_and_its_certificate() {
+    let server = PUSH
+        .replace("type: http-push", "type: opcua-server")
+        .replace(
+            "https://ingest.example.com/v1/data?site=a",
+            "opc.tcp://192.0.2.10",
+        );
+    let server = server.replace("    password: ${env:PUSH_TOKEN}\n", "");
+    let e = err(&server);
+    for key in [
+        "username",
+        "password",
+        "server_cert_file",
+        "server_key_file",
+    ] {
+        assert!(e.contains(&format!("{key} is required")), "{key}: {e}");
+    }
+    let full = server.replace(
+        "    queue:",
+        "    username: reader\n    password: ${env:OPCUA_PASSWORD}\n    server_cert_file: /c.pem\n    server_key_file: /k.pem\n    queue:",
+    );
+    let sink = &Config::parse(&full).unwrap().sinks[0];
+    assert_eq!(sink.url.port, 4840);
+    let settings = sink.opcua_server.as_ref().unwrap();
+    assert!(settings.application_uri.starts_with("urn:heptgon:"));
+    assert_eq!(settings.batch_max, 500);
+    let e = err(&full.replace("    queue:", "    ca_file: /ca.pem\n    queue:"));
+    assert!(
+        e.contains("ca_file is not used by type opcua-server"),
+        "{e}"
+    );
+    let e = err(&full.replace("opc.tcp://192.0.2.10", "opc.tcp://192.0.2.10/path"));
+    assert!(e.contains("opc.tcp://"), "{e}");
+    let e = err(&with(
+        "    qos: 1\n",
+        "    qos: 1\n    server_cert_file: /c.pem\n",
+    ));
+    assert!(e.contains("only valid for type opcua-server"), "{e}");
 }

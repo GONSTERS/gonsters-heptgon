@@ -14,7 +14,7 @@ mod state;
 mod supervisor;
 
 pub use connector::{
-    BrowseNode, Capabilities, Connector, ConnectorError, Health, PointSpec, Reading,
+    BrowseNode, Capabilities, Connector, ConnectorError, Health, Identity, PointSpec, Reading,
 };
 pub use state::{ConnectionState, StateChange};
 pub use supervisor::{AlarmReport, Event, PointReading, ReadMetrics, Settings, supervise};

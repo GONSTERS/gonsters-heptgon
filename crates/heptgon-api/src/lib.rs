@@ -257,6 +257,28 @@ pub struct BrowseResult {
     pub nodes: Vec<BrowseEntry>,
 }
 
+/// What a source says it is. Text from the device: treat it as untrusted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityResult {
+    /// Connection id.
+    pub connection: String,
+    /// Manufacturer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// Model, product name or order number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Firmware or software version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    /// Serial number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    /// The name somebody gave the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// What a reload changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReloadResult {
@@ -470,6 +492,34 @@ pub struct AlarmPage {
     pub alarms: Vec<AlarmEntry>,
 }
 
+/// How well one point was read since the gateway started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityPoint {
+    /// Connection id.
+    pub connection: String,
+    /// Asset and point path.
+    pub point: String,
+    /// Readings of the point.
+    pub readings: u64,
+    /// Of them uncertain.
+    pub uncertain: u64,
+    /// Of them bad.
+    pub bad: u64,
+    /// Times it was marked stale.
+    pub stale: u64,
+    /// Times it turned bad.
+    pub outages: u64,
+}
+
+/// The answer of `GET /v1/quality`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityReport {
+    /// When the counting began (RFC 3339).
+    pub since: String,
+    /// Every point that runs.
+    pub points: Vec<QualityPoint>,
+}
+
 /// The query of `GET /v1/events`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -554,6 +604,8 @@ pub trait StatusSource: Send + Sync + 'static {
     fn events(&self, after: u64) -> EventPage;
     /// The latest state of the alarms the sources reported since the daemon started.
     fn alarms(&self) -> AlarmPage;
+    /// How well each point was read.
+    fn quality(&self) -> QualityReport;
     /// The Prometheus text page for `GET /metrics`.
     fn metrics(&self) -> String;
     /// Readiness checks.
@@ -571,6 +623,12 @@ pub trait StatusSource: Send + Sync + 'static {
         &self,
         connection: &str,
     ) -> impl Future<Output = Result<BrowseResult, ApiError>> + Send;
+    /// What the source says it is, through a temporary connector. Read-only. `501` when the
+    /// connector cannot tell, `404` for an unknown connection.
+    fn identity(
+        &self,
+        connection: &str,
+    ) -> impl Future<Output = Result<IdentityResult, ApiError>> + Send;
     /// One read of `points` through a temporary connector. Read-only, not published.
     fn test_read(
         &self,
@@ -610,6 +668,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/connections/{id}"),
     ("post", "/v1/connections/{id}/test-read"),
     ("get", "/v1/connections/{id}/browse"),
+    ("get", "/v1/connections/{id}/identity"),
     ("get", "/v1/connections/{id}/values"),
     ("get", "/v1/sinks"),
     ("get", "/v1/sinks/{id}"),
@@ -887,6 +946,14 @@ async fn alarms<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: Header
     )
 }
 
+async fn quality<S: StatusSource>(State(app): State<Arc<App<S>>>, headers: HeaderMap) -> Response {
+    guarded!(
+        app,
+        headers,
+        axum::Json(app.source.quality()).into_response()
+    )
+}
+
 async fn events<S: StatusSource>(
     State(app): State<Arc<App<S>>>,
     headers: HeaderMap,
@@ -912,6 +979,26 @@ async fn browse<S: StatusSource>(
         audit(
             &token_id(&app.token),
             "browse",
+            &id,
+            if result.is_ok() { "ok" } else { "failed" },
+        );
+        match result {
+            Ok(r) => axum::Json(r).into_response(),
+            Err(e) => e.into_response(),
+        }
+    })
+}
+
+async fn identity<S: StatusSource>(
+    State(app): State<Arc<App<S>>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    guarded!(app, headers, {
+        let result = app.source.identity(&id).await;
+        audit(
+            &token_id(&app.token),
+            "identity",
             &id,
             if result.is_ok() { "ok" } else { "failed" },
         );
@@ -1274,11 +1361,13 @@ pub fn router<S: StatusSource>(tokens: impl Into<Tokens>, source: Arc<S>) -> Rou
         .route("/v1/connections/{id}", get(connection::<S>))
         .route("/v1/connections/{id}/test-read", post(test_read::<S>))
         .route("/v1/connections/{id}/browse", get(browse::<S>))
+        .route("/v1/connections/{id}/identity", get(identity::<S>))
         .route("/v1/connections/{id}/values", get(values::<S>))
         .route("/v1/sinks", get(sinks::<S>))
         .route("/v1/sinks/{id}", get(sink::<S>))
         .route("/v1/events", get(events::<S>))
         .route("/v1/alarms", get(alarms::<S>))
+        .route("/v1/quality", get(quality::<S>))
         .route("/v1/config", get(config::<S>))
         .route(
             "/v1/config/check",
@@ -1411,6 +1500,12 @@ mod tests {
         fn alarms(&self) -> AlarmPage {
             AlarmPage { alarms: vec![] }
         }
+        fn quality(&self) -> QualityReport {
+            QualityReport {
+                since: String::new(),
+                points: vec![],
+            }
+        }
         fn metrics(&self) -> String {
             "# TYPE x gauge\nx 1\n".into()
         }
@@ -1424,6 +1519,16 @@ mod tests {
         }
         fn config(&self) -> serde_json::Value {
             serde_json::json!({ "node": { "id": "edge-01" } })
+        }
+        async fn identity(&self, connection: &str) -> Result<IdentityResult, ApiError> {
+            match connection {
+                "c1" => Ok(IdentityResult {
+                    connection: "c1".into(),
+                    model: Some("PLC-1".into()),
+                    ..IdentityResult::default()
+                }),
+                _ => Err(ApiError::not_found("connection")),
+            }
         }
         async fn browse(&self, connection: &str) -> Result<BrowseResult, ApiError> {
             match connection {

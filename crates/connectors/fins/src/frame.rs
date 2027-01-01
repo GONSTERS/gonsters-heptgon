@@ -2,9 +2,11 @@
 //!
 //! The only command that can be built is Memory Area Read (`0101`). There is no builder for
 //! memory write, fill, mode change (run, stop) or any other command (FR-M07).
+use heptgon_connector_sdk::Identity;
 
 /// Memory area read.
 const MEMORY_AREA_READ: [u8; 2] = [0x01, 0x01];
+const CONTROLLER_DATA_READ: [u8; 2] = [0x05, 0x01];
 /// Bytes of the FINS header.
 const HEADER: usize = 10;
 /// Most words in one read.
@@ -71,6 +73,53 @@ pub(crate) fn read(route: Route, sid: u8, r: Request) -> Vec<u8> {
         count[0],
         count[1],
     ]
+}
+
+/// Builds "controller data read": model and version of the CPU.
+pub(crate) fn controller_data(route: Route, sid: u8) -> Vec<u8> {
+    vec![
+        0x80,
+        0x00,
+        0x02,
+        route.dest_network,
+        route.dest_node,
+        route.dest_unit,
+        0x00,
+        route.source_node,
+        0x00,
+        sid,
+        CONTROLLER_DATA_READ[0],
+        CONTROLLER_DATA_READ[1],
+        0x00, // all of it
+    ]
+}
+
+/// The answer to [`controller_data`]: 20 characters of model, 20 of version, then more.
+pub(crate) fn parse_controller_data(frame: &[u8], sid: u8) -> Result<Identity, FrameError> {
+    let bad = |m: &str| FrameError::Malformed(m.into());
+    if frame.len() < HEADER + 4 || frame[0] & 0x40 == 0 {
+        return Err(bad("not a FINS response"));
+    }
+    if frame[9] != sid {
+        return Err(FrameError::Stale);
+    }
+    if frame[HEADER..HEADER + 2] != CONTROLLER_DATA_READ {
+        return Err(bad("answer to another command"));
+    }
+    let end = u16::from_be_bytes([frame[HEADER + 2], frame[HEADER + 3]]);
+    if end & 0x7F3F != 0 {
+        return Err(FrameError::EndCode(end));
+    }
+    let data = &frame[HEADER + 4..];
+    let Some(fixed) = data.first_chunk::<40>() else {
+        return Err(bad("short controller data"));
+    };
+    Ok(Identity {
+        vendor: Some("Omron".to_owned()),
+        model: Identity::text(&fixed[..20]),
+        firmware: Identity::text(&fixed[20..]),
+        ..Identity::default()
+    })
 }
 
 /// Parses the response to `r`: one value per word or bit.

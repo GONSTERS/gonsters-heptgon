@@ -1,0 +1,41 @@
+# Demo: simulated machine, gateway, broker, Prometheus and Grafana. Not for production.
+#   docker compose -f deploy/demo/compose.yaml up --build -d
+#   Grafana: http://127.0.0.1:13000   broker: 127.0.0.1:11884
+#   docker compose -f deploy/demo/compose.yaml down -v
+name: heptgon-demo
+services:
+  broker:
+    image: eclipse-mosquitto:2
+    command: ["mosquitto", "-c", "/demo/mosquitto.conf"]
+    volumes: ["./mosquitto.conf:/demo/mosquitto.conf:ro"]
+    ports: ["127.0.0.1:11884:1883"]
+  gateway:
+    build: .
+    depends_on: [broker]
+    volumes:
+      - ./heptgon.yaml:/etc/heptgon/heptgon.yaml:ro
+      - token:/run/heptgon-demo
+    ports: ["127.0.0.1:13000:3000"]
+  # The API of the gateway listens on loopback only, so Prometheus and Grafana share its network.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    network_mode: service:gateway
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=6h"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - token:/run/heptgon-demo:ro
+  grafana:
+    image: grafana/grafana-oss:11.4.0
+    network_mode: service:gateway
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/dashboards/heptgon-dashboard.json
+    volumes:
+      - ./grafana:/etc/grafana/provisioning:ro
+      - ../monitoring/heptgon-dashboard.json:/var/lib/dashboards/heptgon-dashboard.json:ro
+volumes:
+  token:

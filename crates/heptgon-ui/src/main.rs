@@ -330,6 +330,20 @@ async fn health(settings: &Settings) -> Result<(), Failure> {
     }
 }
 
+/// A log line at start and once a day while the certificate of the pages is about to end.
+async fn warn_of_expiry(cert: std::path::PathBuf) {
+    loop {
+        if let Some(days_left) = tls::expires_soon(&cert, time::OffsetDateTime::now_utc()) {
+            tracing::warn!(
+                path = %cert.display(),
+                days_left,
+                "the certificate of the pages expires soon or has expired"
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+    }
+}
+
 /// Runs the web server until SIGTERM or SIGINT.
 #[tokio::main]
 async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
@@ -362,6 +376,9 @@ async fn serve(settings: &Settings, users: UserStore) -> Result<(), Failure> {
         );
     }
     tracing::info!(%listen, tls = tls.is_some(), "web UI listening");
+    if let Some(files) = &settings.tls {
+        tokio::spawn(warn_of_expiry(files.cert.clone()));
+    }
     let stop = async {
         tokio::select! {
             _ = term.recv() => tracing::info!("SIGTERM received"),

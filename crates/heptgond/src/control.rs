@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use heptgon_api::{
     AlarmPage, ApiError, BrowseEntry, BrowseResult, Check, ConfigCheck, ConnectionValues,
-    DiagnosticReport, EventPage, MAX_TEST_READ_POINTS, PointValue, Readiness, ReloadResult, Report,
-    SecretList, StatusSource, TestReadResult, TestReading, ValuesQuery,
+    DiagnosticReport, EventPage, IdentityResult, MAX_TEST_READ_POINTS, PointValue, QualityReport,
+    Readiness, ReloadResult, Report, SecretList, StatusSource, TestReadResult, TestReading,
+    ValuesQuery,
 };
 use heptgon_config::Config;
 use heptgon_config::model::{
@@ -27,6 +28,7 @@ use heptgon_sink_json::encode::encode_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::certs;
 use crate::connectors::AnyConnector;
 use crate::pipeline::{LastReading, Mapper, build_connector, point_specs};
 use crate::reload::{Lists, ReloadRequest, prepare_reload, restart_only};
@@ -59,6 +61,8 @@ pub(crate) struct Backend {
     mapper: Arc<Mutex<Mapper>>,
     state_dir: PathBuf,
     secrets: Store,
+    /// When the daemon started, for what is counted since then.
+    since: String,
 }
 
 /// Clears the busy flag of a reload or a draft test when the request ends, however it ends.
@@ -89,6 +93,7 @@ impl Backend {
             mapper,
             secrets: Store::new(&state_dir),
             state_dir,
+            since: heptgon_core::time::UtcTime::now().to_rfc3339_millis(),
         }
     }
 
@@ -99,7 +104,7 @@ impl Backend {
         }
     }
 
-    fn running(&self) -> Option<Arc<Config>> {
+    pub(crate) fn running(&self) -> Option<Arc<Config>> {
         self.config.lock().ok().map(|c| Arc::clone(&c))
     }
 }
@@ -135,10 +140,33 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                     heptgon_config::model::SinkKind::HttpPush => "http-push",
                     heptgon_config::model::SinkKind::InfluxDb => "influxdb",
                     heptgon_config::model::SinkKind::Postgres => "postgresql",
+                    heptgon_config::model::SinkKind::Mssql => "mssql",
+                    heptgon_config::model::SinkKind::File => "file",
+                    heptgon_config::model::SinkKind::Amqp => "amqp",
                     heptgon_config::model::SinkKind::Kafka => "kafka",
+                    heptgon_config::model::SinkKind::OpcUaServer => "opcua-server",
                 },
                 "sparkplug": sparkplug,
                 "url": match &s.http {
+                    _ if s.file.is_some() => s.file.as_ref().map_or_else(String::new, |f| {
+                        match &f.target {
+                            heptgon_config::model::FileSinkTarget::Folder(p) => {
+                                format!("file://{}", p.display())
+                            }
+                            heptgon_config::model::FileSinkTarget::S3 { bucket, prefix, .. } => {
+                                format!("s3://{bucket}/{prefix}")
+                            }
+                        }
+                    }),
+                    _ if s.opcua_server.is_some() => {
+                        format!("opc.tcp://{}:{}", s.url.host, s.url.port)
+                    }
+                    _ if s.amqp.is_some() => format!(
+                        "{}://{}:{}",
+                        if s.url.tls { "amqps" } else { "amqp" },
+                        s.url.host,
+                        s.url.port,
+                    ),
                     Some(h) => format!(
                         "{}://{}:{}{}",
                         if s.url.tls { "https" } else { "http" },
@@ -148,7 +176,12 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                         h.path.split('?').next().unwrap_or("/"),
                     ),
                     None if s.database.is_some() => format!(
-                        "postgresql://{}:{}/{}",
+                        "{}://{}:{}/{}",
+                        if s.kind == heptgon_config::model::SinkKind::Mssql {
+                            "mssql"
+                        } else {
+                            "postgresql"
+                        },
                         s.url.host,
                         s.url.port,
                         s.database.as_ref().map_or("", |d| d.name.as_str()),
@@ -176,6 +209,7 @@ pub(crate) fn config_json(config: &Config) -> serde_json::Value {
                 "password": s.password.as_ref().map(|p| format!("{p:?}")),
                 "ca_file": s.ca_file.as_ref().map(|p| p.display().to_string()),
                 "client_cert_file": s.client_cert_file.as_ref().map(|p| p.display().to_string()),
+                "server_cert_file": s.opcua_server.as_ref().map(|o| o.certificate.display().to_string()),
                 "client_key_file": s.client_key_file.as_ref().map(|p| p.display().to_string()),
                 "retain": s.retain,
                 "retained_refresh": s.retained_refresh,
@@ -498,6 +532,40 @@ async fn browse_once(
     })
 }
 
+/// Asks the source what it is through a temporary connector: read-only, nothing is published.
+async fn identify_once(
+    conn: &ConnectionConfig,
+    mut connector: AnyConnector,
+) -> Result<IdentityResult, ApiError> {
+    let timeout = conn.schedule.timeout;
+    open(&mut connector, timeout).await?;
+    // A device may need several requests.
+    let found = tokio::time::timeout(timeout * 4, connector.identify()).await;
+    close(&mut connector, timeout).await;
+    let found = match found {
+        Ok(Ok(found)) => found,
+        Ok(Err(ConnectorError::Unsupported(_))) => {
+            return Err(ApiError::new(
+                501,
+                "not_supported",
+                format!(
+                    "the {} connector cannot tell what the device is",
+                    conn.connector.as_str()
+                ),
+            ));
+        }
+        _ => return Err(source_error("identity")),
+    };
+    Ok(IdentityResult {
+        connection: conn.id.to_string(),
+        vendor: found.vendor,
+        model: found.model,
+        firmware: found.firmware,
+        serial: found.serial,
+        name: found.name,
+    })
+}
+
 /// A draft that cannot be run, answered as a reload would.
 fn draft_invalid(message: String, mut diagnostics: Vec<DiagnosticReport>) -> ApiError {
     if diagnostics.is_empty() {
@@ -686,8 +754,19 @@ impl StatusSource for Backend {
         self.status.events(after)
     }
 
+    fn quality(&self) -> QualityReport {
+        QualityReport {
+            since: self.since.clone(),
+            points: self.mapper.lock().map(|m| m.quality()).unwrap_or_default(),
+        }
+    }
+
     fn metrics(&self) -> String {
-        self.status.render_metrics()
+        let mut page = self.status.render_metrics();
+        if let Some(config) = self.running() {
+            page.push_str(&certs::metrics(&config));
+        }
+        page
     }
 
     fn values(&self, connection: &str, query: &ValuesQuery) -> Result<ConnectionValues, ApiError> {
@@ -814,6 +893,23 @@ impl StatusSource for Backend {
         let connector = temporary(&config.node, conn, &point_specs(conn))
             .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
         browse_once(conn, connector).await
+    }
+
+    async fn identity(&self, connection: &str) -> Result<IdentityResult, ApiError> {
+        let config = self
+            .running()
+            .ok_or_else(|| ApiError::new(500, "internal", "no config"))?;
+        let conn = config
+            .connections
+            .iter()
+            .find(|c| c.id.as_str() == connection)
+            .ok_or_else(|| ApiError::not_found("connection"))?;
+        self.rate_limit(&format!("identity:{connection}"))?;
+        let (_busy, conn) = self.start_saved(conn)?;
+        let conn = &conn;
+        let connector = temporary(&config.node, conn, &point_specs(conn))
+            .map_err(|e| ApiError::new(500, "internal", e.to_string()))?;
+        identify_once(conn, connector).await
     }
 
     async fn test_read(
