@@ -1109,6 +1109,20 @@ test('an output offers every type and shows the fields of the chosen one', async
   expect(labels()).not.toContain('retain');
 });
 
+test('certificate settings are offered only where the daemon takes them', async () => {
+  await open('#edit/sink/uns');
+  expect(labels()).toEqual(expect.arrayContaining(['ca_file', 'client_cert_file', 'client_key_file']));
+  await type('type', 'opcua-server');
+  expect(labels()).toEqual(expect.arrayContaining(['server_cert_file', 'server_key_file', 'application_uri']));
+  for (const key of ['ca_file', 'client_cert_file', 'client_key_file']) expect(labels()).not.toContain(key);
+  for (const other of ['mssql', 'amqp', 'file']) {
+    await type('type', other);
+    expect(labels()).toContain('ca_file');
+    expect(labels()).not.toContain('client_cert_file');
+    expect(labels()).not.toContain('client_key_file');
+  }
+});
+
 test('a setting that the new type does not take is left out, and comes back with the old type', async () => {
   answers['POST /api/config/items'] = () => [
     200,

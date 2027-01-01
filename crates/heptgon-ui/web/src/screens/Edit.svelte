@@ -36,6 +36,7 @@
   const SINK_TYPES = ['mqtt-json', 'mqtt-sparkplug', 'http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'file', 'amqp', 'opcua-server'];
   const MQTT = ['mqtt-json', 'mqtt-sparkplug'];
   const PUSH = ['http-push', 'influxdb', 'postgresql', 'mssql', 'kafka', 'amqp', 'opcua-server'];
+  const CLIENT_CERT = [...MQTT, 'http-push', 'influxdb', 'postgresql', 'kafka'];
   /** The types that take a setting, as the daemon checks it. A setting not listed is taken by all. */
   const ONLY: Record<string, string[]> = {
     client_id: MQTT,
@@ -55,6 +56,9 @@
     sasl: ['kafka'],
     table: ['postgresql', 'mssql'],
     exchange: ['amqp'],
+    ca_file: SINK_TYPES.filter((t) => t !== 'opcua-server'),
+    client_cert_file: CLIENT_CERT,
+    client_key_file: CLIENT_CERT,
     server_cert_file: ['opcua-server'],
     server_key_file: ['opcua-server'],
     application_uri: ['opcua-server'],

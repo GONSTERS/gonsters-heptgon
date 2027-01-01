@@ -280,8 +280,8 @@ history, use an output such as InfluxDB or PostgreSQL.
 
 ### Outputs
 
-Each broker: connected or not, waiting values, space used, age of the oldest value and lost values
-with the reason.
+Each output with its type: connected or not, its address, waiting values, space used, age of the
+oldest value and lost values with the reason.
 
 ### Alarms
 

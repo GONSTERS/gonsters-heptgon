@@ -80,7 +80,7 @@ export type Config = {
   node?: { enterprise: string; site: string };
   sinks: {
     id: string;
-    /** The `kind` of the status. */
+    /** As in the config file, for example `opcua-server`. */
     type: string;
     url: string;
     sparkplug: { primary_host_id: string | null } | null;
