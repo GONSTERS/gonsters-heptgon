@@ -1670,9 +1670,11 @@ berapa kali basi, dan berapa kali menjadi buruk. Hitungannya kembali nol saat ga
 ### Sertifikat yang hampir kedaluwarsa
 
 Mulai 30 hari sebelum habis, gateway menulis satu baris peringatan di log, sekali sehari, untuk tiap
-sertifikat yang disebut di konfigurasi: CA dan sertifikat klien milik tujuan dan koneksi, serta
-sertifikat klien OPC UA. Metriknya `heptgon_certificate_expiry_timestamp_seconds`, dan aturan alarm
-`HeptgonCertificateExpiring` ada di berkas alarm. Sertifikat halaman web Heptgon belum termasuk.
+sertifikat yang disebut di konfigurasi: CA dan sertifikat klien milik tujuan dan koneksi, sertifikat
+klien OPC UA, serta sertifikat server OPC UA. Metriknya
+`heptgon_certificate_expiry_timestamp_seconds`, dan aturan alarm `HeptgonCertificateExpiring` ada di
+berkas alarm. Sertifikat halaman web Heptgon tidak masuk metrik ini: `heptgon-ui` menulis
+peringatannya sendiri di log (lihat "Memeriksa sertifikat").
 
 ### Grafik dengan Prometheus dan Grafana
 
