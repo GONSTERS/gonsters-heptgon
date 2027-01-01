@@ -174,7 +174,7 @@ report are listed in `docs/device-matrix.md`.
 
 ### Update a gateway without internet
 
-1. On a computer with internet: `deploy/offline/bundle.sh 1.4.1 deb amd64 heptgon-update`
+1. On a computer with internet: `deploy/offline/bundle.sh 1.5.0 deb amd64 heptgon-update`
    (choose the version, `deb` or `rpm`, and `amd64` or `arm64`).
 2. Copy the folder `heptgon-update` to the gateway.
 3. On the gateway: `sudo ./heptgon-update/install.sh`. The files are checked against their checksums

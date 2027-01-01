@@ -7,7 +7,7 @@ Each release from 1.4.0 publishes `ghcr.io/gonsters/heptgon` (and `heptgon-ui`) 
 aarch64, and the chart uses it. To use your own, build it and set `image.repository`:
 
 ```sh
-docker buildx build -f deploy/containers/Dockerfile -t registry.example/heptgon:1.4.1 --push .
+docker buildx build -f deploy/containers/Dockerfile -t registry.example/heptgon:1.5.0 --push .
 ```
 
 ```sh
